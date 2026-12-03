@@ -1,0 +1,689 @@
+"""Revit's sheets in a live Tetragon model: each opens in a window of its own ("Sheet: A-101 -
+Ground plan"), drawn from the live model and drawn again after every revision.
+
+A sheet is drawn as a build draws it, by the same job (tetragon.subtasks "sheet") in a FreeCAD
+process of its own, from a snapshot of the live model's shapes and the project at its
+revision: what it shows is what the next build's sheet will be, and FreeCAD stays responsive
+while it is drawn. The job also writes the sheet's PDF page, which Export PDF saves.
+
+A sheet of several views (tetragon.models.Sheet) is composed from its views' sheets
+(tetragon.sheet_composition); drag a view on it to move it. *Sheet* (View › Sheet Composition)
+makes one of the views ticked, as Revit's Sheet and Place View do. Each view keeps its own sheet.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+
+from PySide import QtCore, QtGui, QtSvg
+
+from tetragon import placing
+
+Qt = QtCore.Qt
+# Open sheets: (document, drawing id) -> SheetWindow.
+_sheets = {}
+_state = {"timer": None}
+PAPER = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594)}
+REDRAW_MS = 1200  # after a revision, open sheets are drawn again once edits pause
+
+
+def freecad_python():
+    """FreeCAD's own Python, which draws sheets as the build does."""
+    import FreeCAD as App
+
+    for name in ("bin/python", "bin/python3", "bin/python.exe"):
+        path = Path(App.getHomePath()) / name
+        if path.is_file():
+            return path
+    return None
+
+
+def title(drawing):
+    number = drawing.get("sheet_number")
+    return f"Sheet: {number} - {drawing['title']}" if number else f"Sheet: {drawing['title']}"
+
+
+def mdi():
+    import FreeCADGui as Gui
+
+    return Gui.getMainWindow().findChild(QtGui.QMdiArea)
+
+
+def open_sheet(session, drawing_id):
+    """Open (or bring forward) a drawing's sheet, drawn from the live model."""
+    key = (session.doc_name, drawing_id)
+    window = _sheets.get(key)
+    try:
+        if window is not None:
+            mdi().setActiveSubWindow(window.frame)
+            if window.stale:
+                window.draw()
+            return window
+    except RuntimeError:  # its window was closed
+        _sheets.pop(key, None)
+    window = SheetWindow(session, drawing_id)
+    frame = mdi().addSubWindow(window)
+    frame.setAttribute(Qt.WA_DeleteOnClose)
+    window.frame = frame
+    frame.setWindowTitle(window.windowTitle())
+    frame.show()
+    mdi().setActiveSubWindow(frame)
+    _sheets[key] = window
+    window.destroyed.connect(lambda *_: _sheets.pop(key, None))
+    window.draw()
+    return window
+
+
+def model_changed(doc_name):
+    """The live model followed a revision: its open sheets are out of date. The one in front is
+    drawn again once edits pause; the others when they are brought forward."""
+    stale = False
+    for (doc, _), window in list(_sheets.items()):
+        if doc == doc_name:
+            window.stale = stale = True
+    if not stale:
+        return  # no sheet of it is open (and without FreeCAD's GUI there is none)
+    timer = _state["timer"]
+    if timer is None:
+        timer = _state["timer"] = QtCore.QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(redraw_front)
+        mdi().subWindowActivated.connect(lambda frame: redraw_front())
+    timer.start(REDRAW_MS)
+
+
+def redraw_front():
+    area = mdi()
+    front = area.activeSubWindow() if area is not None else None
+    for window in list(_sheets.values()):
+        try:
+            if window.stale and window.frame is front:
+                window.draw()
+        except RuntimeError:
+            pass
+
+
+def snapshot(session, folder):
+    """The live model's shapes and the project, as the build's sheet jobs read them: (brep,
+    element ids in its order, project file)."""
+    import Part
+
+    doc = session.document()
+    objects = {
+        o.TetragonId: o
+        for o in doc.Objects
+        if hasattr(o, "TetragonId") and hasattr(o, "Specification") and not o.Shape.isNull()
+    }
+    ids = list(objects)
+    folder.mkdir(parents=True, exist_ok=True)
+    brep, model = folder / "model.brep", folder / "project.json"
+    Part.makeCompound([objects[i].Shape for i in ids]).exportBinary(str(brep))
+    model.write_text(json.dumps(session.project))
+    return brep, ids, model
+
+
+def draw_view(session, drawing, folder, model, key, done):
+    """One view's sheet, drawn by the build's own job (tetragon.subtasks "sheet") in FreeCAD's
+    Python: `done(svg bytes, pdf path, error)` once it ends."""
+    from tetragon.subtasks import freecad_environment
+
+    brep, ids, project = model
+    folder.mkdir(parents=True, exist_ok=True)
+    page = json.loads(json.dumps(drawing))
+    page["position_mm"], page["scale"] = float(page["position_mm"]), int(page["scale"])
+    job = {
+        "index": 0,
+        "snapshot": str(brep),
+        "ids": ids,
+        "project": str(project),
+        "drawing": page,
+        "page": page,
+        "svg": str(folder / "sheet.svg"),
+        "pdf": str(folder / "sheet.pdf"),
+    }
+    (folder / "job.json").write_text(json.dumps(job))
+    result = folder / "job.done"
+    result.unlink(missing_ok=True)
+
+    def ended(code, out, err):
+        try:
+            outcome = json.loads(result.read_text())
+            svg = Path(job["svg"]).read_bytes() if outcome.get("ok") else None
+        except (OSError, ValueError):
+            outcome, svg = {"error": (err or "").strip()[-300:] or "it stopped"}, None
+        pdf = Path(job["pdf"]) if svg is not None and Path(job["pdf"]).is_file() else None
+        done(svg, pdf, outcome.get("error"))
+
+    session.runner.start(
+        freecad_python(),
+        ["-m", "tetragon.subtasks", "sheet", folder / "job.json", result],
+        ended,
+        key=key,
+        cwd=folder,
+        environment=freecad_environment(os.environ),
+    )
+
+
+class SheetWindow(QtGui.QWidget):
+    def __init__(self, session, drawing_id, parent=None):
+        super().__init__(parent)
+        self.session, self.drawing_id = session, drawing_id
+        self.frame = None
+        self.stale = False
+        self.revision = None
+        self.pdf = None
+        self.started = 0.0
+        layout = QtGui.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        strip = QtGui.QWidget()
+        strip.setObjectName("SheetBar")
+        # FreeCAD themes with a stylesheet its palette doesn't show: colour the bar as the
+        # ribbon is, from the theme Studio reads.
+        import tetragon_studio
+
+        dark = tetragon_studio.freecad_prefers_dark()
+        strip.setStyleSheet(
+            "#SheetBar { background: %s; } #SheetBar QLabel { color: %s; }"
+            % (("#2a2a2a", "#e8e8e8") if dark else ("#f2f2f2", "#202020"))
+        )
+        bar = QtGui.QHBoxLayout(strip)
+        bar.setContentsMargins(8, 4, 8, 4)
+        self.status = QtGui.QLabel("")
+        bar.addWidget(self.status, 1)
+        self.refresh = QtGui.QPushButton("Refresh")
+        self.refresh.clicked.connect(self.draw)
+        bar.addWidget(self.refresh)
+        self.export = QtGui.QPushButton("Export PDF…")
+        self.export.setEnabled(False)
+        self.export.clicked.connect(lambda: self.export_pdf())
+        bar.addWidget(self.export)
+        layout.addWidget(strip)
+        self.canvas = SheetCanvas()
+        layout.addWidget(self.canvas, 1)
+        drawing = self.drawing()
+        self.setWindowTitle(title(drawing) if drawing else str(self.drawing_id or ""))
+        self.setAccessibleName("Sheet")
+
+    def drawing(self):
+        return next(
+            (d for d in self.session.project.get("drawings", []) if d["id"] == self.drawing_id),
+            None,
+        )
+
+    def draw(self):
+        """Draw the sheet from the live model, as the build would, in a process of its own."""
+        drawing = self.drawing()
+        if drawing is None or self.session.document() is None or freecad_python() is None:
+            self.status.setText("This sheet can't be drawn: its view or the model is gone.")
+            return
+        self.stale = False
+        if self.frame is not None:
+            self.frame.setWindowTitle(title(drawing))
+        self.revision = self.session.project["revision"]
+        folder = self.session.scratch(f"sheet-{self.drawing_id}")
+        model = snapshot(self.session, folder)
+        self.started = time.monotonic()
+        self.status.setText(f"Drawing the sheet from revision {self.revision}…")
+        self.refresh.setEnabled(False)
+        draw_view(
+            self.session,
+            drawing,
+            folder,
+            model,
+            f"sheet-{self.session.doc_name}-{self.drawing_id}",
+            self.drawn,
+        )
+
+    def drawn(self, svg, pdf, error):
+        try:
+            self.refresh.setEnabled(True)
+        except RuntimeError:  # the window closed meanwhile
+            return
+        if svg is None:
+            self.status.setText(f"The sheet couldn't be drawn: {error}")
+            return
+        drawing = self.drawing() or {}
+        self.canvas.set_svg(svg, PAPER.get(drawing.get("paper", "A3"), PAPER["A3"]))
+        self.pdf = pdf
+        self.export.setEnabled(self.pdf is not None)
+        seconds = time.monotonic() - self.started
+        note = " (out of date: drawing again…)" if self.stale else ""
+        self.status.setText(
+            f"Drawn from revision {self.revision} in {seconds:.0f} s, as a build draws it.{note}"
+        )
+
+    def export_pdf(self, path=None):
+        """Save the sheet's PDF page, as drawn."""
+        if self.pdf is None:
+            return None
+        if path is None:
+            drawing = self.drawing() or {}
+            name = title(drawing).removeprefix("Sheet: ") + ".pdf"
+            path, _ = QtGui.QFileDialog.getSaveFileName(
+                self, "Export PDF", str(Path.home() / name), "PDF (*.pdf)"
+            )
+            if not path:
+                return None
+        shutil.copyfile(self.pdf, path)
+        self.status.setText(f"Exported {Path(path).name}.")
+        return Path(path)
+
+
+def sheet_title(sheet):
+    return f"Sheet: {sheet['number']} - {sheet['name']}"
+
+
+def views_digest(project):
+    """What a project's views draw: all of it but its sheets, revision and notes. A sheet whose
+    views drew from the same is composed again without drawing them."""
+    import hashlib
+
+    kept = {k: v for k, v in project.items() if k not in ("sheets", "revision", "notes")}
+    return hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
+
+
+def open_composed(session, sheet_id):
+    """Open (or bring forward) a sheet of several views, drawn from the live model."""
+    key = (session.doc_name, f"sheet:{sheet_id}")
+    window = _sheets.get(key)
+    try:
+        if window is not None:
+            mdi().setActiveSubWindow(window.frame)
+            if window.stale:
+                window.draw()
+            return window
+    except RuntimeError:
+        _sheets.pop(key, None)
+    window = ComposedSheetWindow(session, sheet_id)
+    frame = mdi().addSubWindow(window)
+    frame.setAttribute(Qt.WA_DeleteOnClose)
+    window.frame = frame
+    frame.setWindowTitle(window.windowTitle())
+    frame.show()
+    mdi().setActiveSubWindow(frame)
+    _sheets[key] = window
+    window.destroyed.connect(lambda *_: _sheets.pop(key, None))
+    window.draw()
+    return window
+
+
+class ComposedSheetWindow(SheetWindow):
+    """A sheet of several views (tetragon.sheet_composition): each view drawn by the build's
+    job, cropped to its ink and placed; drag a view to move it on the sheet."""
+
+    def __init__(self, session, sheet_id, parent=None):
+        self.sheet_id = sheet_id
+        self.views, self.boxes, self.digest, self.svg = {}, {}, None, None
+        super().__init__(session, None, parent)
+        self.canvas.dragged.connect(self.moved)
+        sheet = self.sheet()
+        self.setWindowTitle(sheet_title(sheet) if sheet else sheet_id)
+        self.setAccessibleName("Sheet of views")
+
+    def sheet(self):
+        return next(
+            (s for s in self.session.project.get("sheets", []) if s["id"] == self.sheet_id), None
+        )
+
+    def drawing(self):
+        return None
+
+    def draw(self):
+        sheet = self.sheet()
+        if sheet is None or self.session.document() is None or freecad_python() is None:
+            self.status.setText("This sheet can't be drawn: it or the model is gone.")
+            return
+        self.stale = False
+        if self.frame is not None:
+            self.frame.setWindowTitle(sheet_title(sheet))
+        project = self.session.project
+        self.revision = project["revision"]
+        digest = views_digest(project)
+        if digest != self.digest:
+            self.views, self.boxes, self.digest = {}, {}, digest
+        drawings = {d["id"]: d for d in project["drawings"]}
+        missing = [v["drawing"] for v in sheet["views"] if v["drawing"] not in self.views]
+        if not missing:
+            self.compose()
+            return
+        folder = self.session.scratch(f"composed-{self.sheet_id}")
+        model = snapshot(self.session, folder)
+        self.started = time.monotonic()
+        self.status.setText(f"Drawing {len(missing)} views from revision {self.revision}…")
+        self.refresh.setEnabled(False)
+        pending = set(missing)
+        for id in missing:
+            draw_view(
+                self.session,
+                drawings[id],
+                folder / id,
+                model,
+                f"composed-{self.session.doc_name}-{self.sheet_id}-{id}",
+                lambda svg, pdf, error, id=id: self.view_drawn(id, svg, error, pending, digest),
+            )
+
+    def view_drawn(self, id, svg, error, pending, digest):
+        from tetragon.sheet_composition import ink_box
+
+        try:
+            self.refresh.setEnabled(True)
+        except RuntimeError:
+            return
+        if digest != self.digest:
+            return  # drawn from an older revision; a newer drawing is on its way
+        if svg is None:
+            self.status.setText(f"A view couldn't be drawn: {error}")
+            return
+        drawing = next(d for d in self.session.project["drawings"] if d["id"] == id)
+        self.views[id] = svg.decode("utf-8")
+        try:
+            self.boxes[id] = ink_box(self.views[id], drawing)
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        pending.discard(id)
+        if not pending:
+            self.compose()
+
+    def compose(self):
+        from tetragon.sheet_composition import compose, placed
+
+        sheet, project = self.sheet(), self.session.project
+        drawings = {d["id"]: d for d in project["drawings"]}
+        try:
+            self.svg = compose(sheet, drawings, self.views, self.boxes, project)
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        self.canvas.set_svg(self.svg.encode("utf-8"), PAPER[sheet["paper"]])
+        self.canvas.rects = placed(sheet, self.boxes)
+        self.export.setEnabled(True)
+        seconds = time.monotonic() - self.started if self.started else 0
+        self.status.setText(
+            f"Drawn from revision {self.revision} in {seconds:.0f} s. Drag a view to move it."
+        )
+
+    def moved(self, id, x, y):
+        """A view dragged to a new place on the sheet: saved, and composed again there."""
+        sheet = self.sheet()
+        width, height = PAPER[sheet["paper"]]
+        x, y = round(min(max(x, 0), width), 1), round(min(max(y, 0), height), 1)
+        views = [{**v, "x_mm": x, "y_mm": y} if v["drawing"] == id else v for v in sheet["views"]]
+        record = {**sheet, "views": views}
+        self.started = 0
+        title = next(d["title"] for d in self.session.project["drawings"] if d["id"] == id)
+
+        def done(ok, text):
+            if not ok:
+                self.status.setText(text)
+
+        self.session.edit((), (), f"{sheet['number']}: {title} moved", done, sheets=[record])
+
+    def export_pdf(self, path=None):
+        """Write the sheet's PDF page, as composed."""
+        from types import SimpleNamespace
+
+        from tetragon.native_sheets import write_pdf
+
+        sheet = self.sheet()
+        if self.svg is None or sheet is None:
+            return None
+        if path is None:
+            name = f"{sheet['number']} - {sheet['name']}.pdf"
+            path, _ = QtGui.QFileDialog.getSaveFileName(
+                self, "Export PDF", str(Path.home() / name), "PDF (*.pdf)"
+            )
+            if not path:
+                return None
+        page = {"paper": sheet["paper"], "title": sheet["name"]}
+        write_pdf([(page, None, SimpleNamespace(Symbol=self.svg))], Path(path), sheet["name"])
+        self.status.setText(f"Exported {Path(path).name}.")
+        return Path(path)
+
+
+class SheetCanvas(QtGui.QWidget):
+    """The sheet on its paper: the wheel zooms about the cursor, a drag pans, a double-click
+    fits it, as Revit's sheet views do. On a sheet of several views a view drags to a new
+    place (`dragged(drawing id, its new centre x, y)` in paper mm)."""
+
+    dragged = QtCore.Signal(str, float, float)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rects = {}  # draggable views: drawing id -> (left, top, width, height), paper mm
+        self.moving = None  # (drawing id, where the drag started, its offset so far)
+        self.setMouseTracking(True)
+        self.renderer = None
+        self.paper = PAPER["A3"]
+        self.zoom = None  # pixels per paper mm; None fits the sheet
+        self.offset = QtCore.QPointF(0, 0)
+        self.drag = None
+        self.cache = None  # (zoom, pixmap)
+        self.setMinimumSize(320, 240)
+        self.setAccessibleName("Sheet canvas")
+
+    def set_svg(self, svg, paper):
+        renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(svg))
+        if not renderer.isValid():
+            return
+        first = self.renderer is None or paper != self.paper
+        self.renderer, self.paper, self.cache = renderer, paper, None
+        if first:
+            self.fit()
+        self.update()
+
+    def fit(self):
+        if not self.paper:
+            return
+        w, h = self.paper
+        margin = 24
+        self.zoom = max(0.05, min((self.width() - margin) / w, (self.height() - margin) / h))
+        self.offset = QtCore.QPointF(
+            (self.width() - w * self.zoom) / 2, (self.height() - h * self.zoom) / 2
+        )
+        self.cache = None
+        self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.renderer is not None and self.cache is None:
+            self.fit()
+
+    def page(self):
+        w, h = self.paper
+        return QtCore.QRectF(self.offset.x(), self.offset.y(), w * self.zoom, h * self.zoom)
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        painter.fillRect(self.rect(), QtGui.QColor("#8c8c8c"))
+        if self.renderer is None or self.zoom is None:
+            painter.setPen(QtGui.QColor("#f0f0f0"))
+            painter.drawText(self.rect(), Qt.AlignCenter, "Drawing the sheet…")
+            return
+        target = self.page()
+        ratio = self.devicePixelRatioF()
+        pixels = target.width() * target.height() * ratio * ratio
+        if pixels > 60e6:  # very close in: draw the vectors straight
+            painter.fillRect(target, Qt.white)
+            self.renderer.render(painter, target)
+            self.paint_moving(painter)
+            return
+        if self.cache is None or self.cache[0] != self.zoom:
+            image = QtGui.QPixmap(int(target.width() * ratio), int(target.height() * ratio))
+            image.setDevicePixelRatio(ratio)
+            image.fill(Qt.white)
+            sheet = QtGui.QPainter(image)
+            sheet.setRenderHint(QtGui.QPainter.Antialiasing)
+            self.renderer.render(sheet, QtCore.QRectF(0, 0, target.width(), target.height()))
+            sheet.end()
+            self.cache = (self.zoom, image)
+        painter.drawPixmap(target.topLeft(), self.cache[1])
+        self.paint_moving(painter)
+
+    def paint_moving(self, painter):
+        """Where the view being dragged will go, outlined in blue as Revit outlines it."""
+        if self.moving is None:
+            return
+        view, _, (dx, dy) = self.moving
+        left, top, w, h = self.rects[view]
+        pen = QtGui.QPen(QtGui.QColor("#0070ff"))
+        pen.setWidthF(1.5)
+        pen.setStyle(Qt.DashLine)
+        painter.setPen(pen)
+        painter.drawRect(
+            QtCore.QRectF(
+                self.offset.x() + (left + dx) * self.zoom,
+                self.offset.y() + (top + dy) * self.zoom,
+                w * self.zoom,
+                h * self.zoom,
+            )
+        )
+
+    def wheelEvent(self, event):
+        if self.zoom is None:
+            return
+        factor = 1.0015 ** event.angleDelta().y()
+        point = event.position()
+        zoom = max(0.05, min(60.0, self.zoom * factor))
+        scale = zoom / self.zoom
+        self.offset = QtCore.QPointF(
+            point.x() - (point.x() - self.offset.x()) * scale,
+            point.y() - (point.y() - self.offset.y()) * scale,
+        )
+        self.zoom = zoom
+        self.update()
+
+    def on_paper(self, point):
+        return (
+            (point.x() - self.offset.x()) / self.zoom,
+            (point.y() - self.offset.y()) / self.zoom,
+        )
+
+    def view_at(self, point):
+        if self.zoom is None:
+            return None
+        x, y = self.on_paper(point)
+        for id, (left, top, w, h) in self.rects.items():
+            if left <= x <= left + w and top <= y <= top + h:
+                return id
+        return None
+
+    def mousePressEvent(self, event):
+        view = self.view_at(event.position())
+        if view is not None and event.button() == Qt.LeftButton:
+            self.moving = (view, self.on_paper(event.position()), (0.0, 0.0))
+            return
+        self.drag = (event.position(), QtCore.QPointF(self.offset))
+
+    def mouseMoveEvent(self, event):
+        if self.moving is not None:
+            view, (x0, y0), _ = self.moving
+            x, y = self.on_paper(event.position())
+            self.moving = (view, (x0, y0), (x - x0, y - y0))
+            self.update()
+            return
+        if self.drag is not None:
+            start, offset = self.drag
+            self.offset = offset + (event.position() - start)
+            self.update()
+            return
+        hover = self.view_at(event.position()) is not None
+        self.setCursor(Qt.OpenHandCursor if hover else Qt.ArrowCursor)
+
+    def mouseReleaseEvent(self, event):
+        self.drag = None
+        if self.moving is not None:
+            view, _, (dx, dy) = self.moving
+            self.moving = None
+            self.update()
+            if abs(dx) > 0.5 or abs(dy) > 0.5:
+                left, top, w, h = self.rects[view]
+                self.dragged.emit(view, left + w / 2 + dx, top + h / 2 + dy)
+
+    def mouseDoubleClickEvent(self, event):
+        self.fit()
+
+
+class NewSheet(QtGui.QDialog):
+    """Revit's Sheet with Place View: its number (the next one), name and title block size, and
+    the views to place on it, ticked in a list; they go side by side, to be dragged."""
+
+    def __init__(self, project, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("New Sheet")
+        self.project = project
+        form = QtGui.QFormLayout(self)
+        self.number = QtGui.QLineEdit(placing.next_sheet_number(project))
+        self.number.setAccessibleName("Sheet Number")
+        form.addRow("Sheet Number:", self.number)
+        self.name = QtGui.QLineEdit("Unnamed")
+        self.name.setAccessibleName("Sheet Name")
+        form.addRow("Sheet Name:", self.name)
+        self.paper = QtGui.QComboBox()
+        self.paper.addItems(list(PAPER))
+        self.paper.setCurrentText("A3")
+        form.addRow("Title block:", self.paper)
+        self.views = QtGui.QListWidget()
+        self.views.setAccessibleName("Views")
+        for drawing in project.get("drawings", []):
+            item = QtGui.QListWidgetItem(drawing["title"])
+            item.setData(Qt.UserRole, drawing["id"])
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Unchecked)
+            self.views.addItem(item)
+        form.addRow("Place views:", self.views)
+        buttons = QtGui.QDialogButtonBox(QtGui.QDialogButtonBox.Ok | QtGui.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def chosen(self):
+        return [
+            self.views.item(i).data(Qt.UserRole)
+            for i in range(self.views.count())
+            if self.views.item(i).checkState() == Qt.Checked
+        ]
+
+    def sheet(self):
+        return placing.new_sheet(
+            self.project,
+            self.chosen(),
+            self.number.text(),
+            self.name.text(),
+            self.paper.currentText(),
+        )
+
+
+def new_sheet(dialog=None):
+    """View › Sheet: a sheet of the views chosen, saved to the project; it opens, drawn."""
+    import FreeCAD as App
+    import tetragon_place
+
+    session = tetragon_place.session_for(App.ActiveDocument)
+    if session is None or not session.can_edit():
+        tetragon_place.message("Open a project live to make sheets of its views.", error=True)
+        return None
+    if not session.project.get("drawings"):
+        tetragon_place.message("The project has no views to put on a sheet.", error=True)
+        return None
+    dialog = dialog or NewSheet(session.project)
+    if dialog.exec_() != QtGui.QDialog.Accepted or not dialog.number.text().strip():
+        return None
+    try:
+        sheet = dialog.sheet()
+    except ValueError as exc:
+        tetragon_place.message(str(exc), error=True)
+        return None
+
+    def done(ok, text):
+        tetragon_place.message(text, error=not ok)
+        if ok:
+            open_composed(session, sheet["id"])
+
+    session.edit((), (), sheet_title(sheet), done, sheets=[sheet])
+    return sheet

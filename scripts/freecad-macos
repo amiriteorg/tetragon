@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Run FreeCAD from a retained official DMG without needing a second app copy.
+
+Default: forward arguments to FreeCAD's Python. --launch: start the native GUI.
+The image is supplied by the user/setup; this launcher never downloads code.
+"""
+
+import fcntl
+import hashlib
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main():
+    root = Path.home() / "Library/Application Support/Tetragon/runtime"
+    dmg = root / "FreeCAD-1.1.4-arm64.dmg"
+    mount = root / "mount"
+    binary = mount / "FreeCAD.app/Contents/Resources/bin"
+    if sys.platform != "darwin":
+        raise ValueError(
+            "This launcher requires macOS; configure FreeCAD's Python directly on Linux"
+        )
+    if not dmg.is_file():
+        raise ValueError(f"Retained FreeCAD image missing: {dmg}. See README setup.")
+    # Two MCP clients can request their first build simultaneously after a reboot.
+    with (root / ".mount.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (binary / "python").is_file():
+            with dmg.open("rb") as stream:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                checksum = digest.hexdigest()
+            expected = "071343b4abb70492b75c973f41eaf1d2528f9b9c7ea018d22a4f46ae14d27ac0"
+            if checksum != expected:
+                raise ValueError("FreeCAD image checksum mismatch; no code launched")
+            mount.mkdir(exist_ok=True)
+            subprocess.run(
+                [
+                    "/usr/bin/hdiutil",
+                    "attach",
+                    str(dmg),
+                    "-readonly",
+                    "-nobrowse",
+                    "-mountpoint",
+                    str(mount),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                timeout=60,
+            )
+    args = sys.argv[1:]
+    program = binary / "python"
+    if args and args[0] == "--launch":
+        program = binary / "freecad"
+        args = args[1:]
+    os.execv(str(program), [str(program), *args])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"Tetragon runtime: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None

@@ -1,0 +1,1710 @@
+{
+  "schema_version": 1,
+  "id": "demo",
+  "name": "Tetragon · courtyard house study",
+  "revision": 0,
+  "units": "mm",
+  "site": {
+    "address": "",
+    "crs": "EPSG:25832",
+    "origin_easting_m": null,
+    "origin_northing_m": null,
+    "origin_elevation_m": 0.0,
+    "north_angle_deg": 0.0,
+    "vertical_datum": "unknown",
+    "dar_id": null,
+    "bbr_id": null,
+    "parcel_id": null
+  },
+  "storeys": [
+    {
+      "id": "ground",
+      "name": "Ground floor",
+      "elevation_mm": 0.0,
+      "height_mm": 3000.0
+    },
+    {
+      "id": "first",
+      "name": "First floor",
+      "elevation_mm": 3000.0,
+      "height_mm": 3000.0
+    }
+  ],
+  "elements": [
+    {
+      "id": "ground_slab",
+      "name": "",
+      "storey": "ground",
+      "material": "Concrete",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": null,
+      "kind": "slab",
+      "outline": [
+        [
+          -204.0,
+          -204.0
+        ],
+        [
+          12204.0,
+          -204.0
+        ],
+        [
+          12204.0,
+          8204.0
+        ],
+        [
+          -204.0,
+          8204.0
+        ]
+      ],
+      "thickness_mm": 200.0,
+      "base_mm": -200.0
+    },
+    {
+      "id": "ground_south",
+      "name": "",
+      "storey": "ground",
+      "material": "Brick / insulation / block",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "brick-cavity-wall",
+      "kind": "wall",
+      "start": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        12000.0,
+        0.0
+      ],
+      "height_mm": 2800.0,
+      "thickness_mm": 408.0,
+      "base_mm": 0.0,
+      "layers": [
+        {
+          "material": "Facing brick",
+          "thickness_mm": 108.0
+        },
+        {
+          "material": "Insulation",
+          "thickness_mm": 200.0
+        },
+        {
+          "material": "Blockwork",
+          "thickness_mm": 100.0
+        }
+      ]
+    },
+    {
+      "id": "ground_south_window_0",
+      "name": "",
+      "storey": "ground",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "ground_south",
+      "offset_mm": 800.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "ground_south_door",
+      "name": "",
+      "storey": "ground",
+      "material": "Painted timber",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "panel-door",
+      "host": "ground_south",
+      "offset_mm": 4800.0,
+      "sill_mm": 0.0,
+      "width_mm": 990.0,
+      "height_mm": 2090.0,
+      "depth_mm": 120.0,
+      "frame_mm": 55.0,
+      "kind": "door",
+      "leaf_mm": 45.0,
+      "panels": 3,
+      "panel_recess_mm": 8.0
+    },
+    {
+      "id": "ground_south_window_2",
+      "name": "",
+      "storey": "ground",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "ground_south",
+      "offset_mm": 9200.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "ground_east",
+      "name": "",
+      "storey": "ground",
+      "material": "Brick / insulation / block",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "brick-cavity-wall",
+      "kind": "wall",
+      "start": [
+        12000.0,
+        204.0
+      ],
+      "end": [
+        12000.0,
+        7796.0
+      ],
+      "height_mm": 2800.0,
+      "thickness_mm": 408.0,
+      "base_mm": 0.0,
+      "layers": [
+        {
+          "material": "Facing brick",
+          "thickness_mm": 108.0
+        },
+        {
+          "material": "Insulation",
+          "thickness_mm": 200.0
+        },
+        {
+          "material": "Blockwork",
+          "thickness_mm": 100.0
+        }
+      ]
+    },
+    {
+      "id": "ground_east_window_0",
+      "name": "",
+      "storey": "ground",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "ground_east",
+      "offset_mm": 1500.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "ground_east_window_1",
+      "name": "",
+      "storey": "ground",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "ground_east",
+      "offset_mm": 4700.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "ground_north",
+      "name": "",
+      "storey": "ground",
+      "material": "Brick / insulation / block",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "brick-cavity-wall",
+      "kind": "wall",
+      "start": [
+        12000.0,
+        8000.0
+      ],
+      "end": [
+        0.0,
+        8000.0
+      ],
+      "height_mm": 2800.0,
+      "thickness_mm": 408.0,
+      "base_mm": 0.0,
+      "layers": [
+        {
+          "material": "Facing brick",
+          "thickness_mm": 108.0
+        },
+        {
+          "material": "Insulation",
+          "thickness_mm": 200.0
+        },
+        {
+          "material": "Blockwork",
+          "thickness_mm": 100.0
+        }
+      ]
+    },
+    {
+      "id": "ground_north_window_0",
+      "name": "",
+      "storey": "ground",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "ground_north",
+      "offset_mm": 800.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "ground_north_window_1",
+      "name": "",
+      "storey": "ground",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "ground_north",
+      "offset_mm": 4800.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "ground_north_window_2",
+      "name": "",
+      "storey": "ground",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "ground_north",
+      "offset_mm": 9200.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "ground_west",
+      "name": "",
+      "storey": "ground",
+      "material": "Brick / insulation / block",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "brick-cavity-wall",
+      "kind": "wall",
+      "start": [
+        0.0,
+        7796.0
+      ],
+      "end": [
+        0.0,
+        204.0
+      ],
+      "height_mm": 2800.0,
+      "thickness_mm": 408.0,
+      "base_mm": 0.0,
+      "layers": [
+        {
+          "material": "Facing brick",
+          "thickness_mm": 108.0
+        },
+        {
+          "material": "Insulation",
+          "thickness_mm": 200.0
+        },
+        {
+          "material": "Blockwork",
+          "thickness_mm": 100.0
+        }
+      ]
+    },
+    {
+      "id": "ground_west_window_0",
+      "name": "",
+      "storey": "ground",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "ground_west",
+      "offset_mm": 1500.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "ground_west_window_1",
+      "name": "",
+      "storey": "ground",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "ground_west",
+      "offset_mm": 4700.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "ground_cornice",
+      "name": "",
+      "storey": "ground",
+      "material": "Rendered masonry",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "masonry-cornice",
+      "kind": "cornice",
+      "path": [
+        [
+          0.0,
+          -204.0,
+          2700.0
+        ],
+        [
+          12000.0,
+          -204.0,
+          2700.0
+        ]
+      ],
+      "profile": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          180.0,
+          0.0
+        ],
+        [
+          180.0,
+          35.0
+        ],
+        [
+          140.0,
+          35.0
+        ],
+        [
+          140.0,
+          70.0
+        ],
+        [
+          100.0,
+          70.0
+        ],
+        [
+          100.0,
+          110.0
+        ],
+        [
+          60.0,
+          110.0
+        ],
+        [
+          60.0,
+          150.0
+        ],
+        [
+          0.0,
+          150.0
+        ]
+      ]
+    },
+    {
+      "id": "first_slab",
+      "name": "",
+      "storey": "first",
+      "material": "Concrete",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": null,
+      "kind": "slab",
+      "outline": [
+        [
+          -204.0,
+          -204.0
+        ],
+        [
+          12204.0,
+          -204.0
+        ],
+        [
+          12204.0,
+          8204.0
+        ],
+        [
+          -204.0,
+          8204.0
+        ]
+      ],
+      "thickness_mm": 200.0,
+      "base_mm": -200.0
+    },
+    {
+      "id": "first_south",
+      "name": "",
+      "storey": "first",
+      "material": "Brick / insulation / block",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "brick-cavity-wall",
+      "kind": "wall",
+      "start": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        12000.0,
+        0.0
+      ],
+      "height_mm": 2800.0,
+      "thickness_mm": 408.0,
+      "base_mm": 0.0,
+      "layers": [
+        {
+          "material": "Facing brick",
+          "thickness_mm": 108.0
+        },
+        {
+          "material": "Insulation",
+          "thickness_mm": 200.0
+        },
+        {
+          "material": "Blockwork",
+          "thickness_mm": 100.0
+        }
+      ]
+    },
+    {
+      "id": "first_south_window_0",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "first_south",
+      "offset_mm": 800.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "first_south_window_1",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "first_south",
+      "offset_mm": 4800.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "first_south_window_2",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "first_south",
+      "offset_mm": 9200.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "first_east",
+      "name": "",
+      "storey": "first",
+      "material": "Brick / insulation / block",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "brick-cavity-wall",
+      "kind": "wall",
+      "start": [
+        12000.0,
+        204.0
+      ],
+      "end": [
+        12000.0,
+        7796.0
+      ],
+      "height_mm": 2800.0,
+      "thickness_mm": 408.0,
+      "base_mm": 0.0,
+      "layers": [
+        {
+          "material": "Facing brick",
+          "thickness_mm": 108.0
+        },
+        {
+          "material": "Insulation",
+          "thickness_mm": 200.0
+        },
+        {
+          "material": "Blockwork",
+          "thickness_mm": 100.0
+        }
+      ]
+    },
+    {
+      "id": "first_east_window_0",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "first_east",
+      "offset_mm": 1500.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "first_east_window_1",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "first_east",
+      "offset_mm": 4700.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "first_north",
+      "name": "",
+      "storey": "first",
+      "material": "Brick / insulation / block",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "brick-cavity-wall",
+      "kind": "wall",
+      "start": [
+        12000.0,
+        8000.0
+      ],
+      "end": [
+        0.0,
+        8000.0
+      ],
+      "height_mm": 2800.0,
+      "thickness_mm": 408.0,
+      "base_mm": 0.0,
+      "layers": [
+        {
+          "material": "Facing brick",
+          "thickness_mm": 108.0
+        },
+        {
+          "material": "Insulation",
+          "thickness_mm": 200.0
+        },
+        {
+          "material": "Blockwork",
+          "thickness_mm": 100.0
+        }
+      ]
+    },
+    {
+      "id": "first_north_window_0",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "first_north",
+      "offset_mm": 800.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "first_north_window_1",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "first_north",
+      "offset_mm": 4800.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "first_north_window_2",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "first_north",
+      "offset_mm": 9200.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "first_west",
+      "name": "",
+      "storey": "first",
+      "material": "Brick / insulation / block",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "brick-cavity-wall",
+      "kind": "wall",
+      "start": [
+        0.0,
+        7796.0
+      ],
+      "end": [
+        0.0,
+        204.0
+      ],
+      "height_mm": 2800.0,
+      "thickness_mm": 408.0,
+      "base_mm": 0.0,
+      "layers": [
+        {
+          "material": "Facing brick",
+          "thickness_mm": 108.0
+        },
+        {
+          "material": "Insulation",
+          "thickness_mm": 200.0
+        },
+        {
+          "material": "Blockwork",
+          "thickness_mm": 100.0
+        }
+      ]
+    },
+    {
+      "id": "first_west_window_0",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "first_west",
+      "offset_mm": 1500.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "first_west_window_1",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-casement",
+      "host": "first_west",
+      "offset_mm": 4700.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 115.0,
+      "frame_mm": 62.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 45.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 50.0
+    },
+    {
+      "id": "first_cornice",
+      "name": "",
+      "storey": "first",
+      "material": "Rendered masonry",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "masonry-cornice",
+      "kind": "cornice",
+      "path": [
+        [
+          0.0,
+          -204.0,
+          2700.0
+        ],
+        [
+          12000.0,
+          -204.0,
+          2700.0
+        ]
+      ],
+      "profile": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          180.0,
+          0.0
+        ],
+        [
+          180.0,
+          35.0
+        ],
+        [
+          140.0,
+          35.0
+        ],
+        [
+          140.0,
+          70.0
+        ],
+        [
+          100.0,
+          70.0
+        ],
+        [
+          100.0,
+          110.0
+        ],
+        [
+          60.0,
+          110.0
+        ],
+        [
+          60.0,
+          150.0
+        ],
+        [
+          0.0,
+          150.0
+        ]
+      ]
+    },
+    {
+      "id": "roof",
+      "name": "",
+      "storey": "first",
+      "material": "Terracotta tiles",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": null,
+      "kind": "roof",
+      "origin": [
+        0.0,
+        0.0
+      ],
+      "length_mm": 12000.0,
+      "width_mm": 8000.0,
+      "eaves_mm": 3000.0,
+      "pitch_deg": 35.0,
+      "roof_type": "gable",
+      "thickness_mm": 200.0,
+      "overhang_mm": 400.0,
+      "rotation_deg": 0.0
+    },
+    {
+      "id": "south_gutter",
+      "name": "",
+      "storey": "first",
+      "material": "Zinc",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "half-round-gutter",
+      "kind": "gutter",
+      "path": [
+        [
+          -400.0,
+          -450.0,
+          2650.0
+        ],
+        [
+          12400.0,
+          -450.0,
+          2650.0
+        ]
+      ],
+      "profile": [
+        [
+          75.0,
+          -0.0
+        ],
+        [
+          74.63885450041477,
+          -7.351285524717046
+        ],
+        [
+          73.55889603024228,
+          -14.631774151209619
+        ],
+        [
+          71.77052517991567,
+          -21.771350794084675
+        ],
+        [
+          69.2909649383465,
+          -28.701257427381734
+        ],
+        [
+          66.14409482612663,
+          -35.354755261949826
+        ],
+        [
+          62.36022092269089,
+          -41.66776747647016
+        ],
+        [
+          57.97578400220527,
+          -47.57949631227341
+        ],
+        [
+          53.033008588991066,
+          -53.03300858899106
+        ],
+        [
+          47.57949631227341,
+          -57.97578400220527
+        ],
+        [
+          41.667767476470175,
+          -62.36022092269089
+        ],
+        [
+          35.35475526194983,
+          -66.14409482612662
+        ],
+        [
+          28.701257427381737,
+          -69.2909649383465
+        ],
+        [
+          21.771350794084675,
+          -71.77052517991567
+        ],
+        [
+          14.631774151209624,
+          -73.55889603024228
+        ],
+        [
+          7.351285524717058,
+          -74.63885450041477
+        ],
+        [
+          4.592425496802574e-15,
+          -75.0
+        ],
+        [
+          -7.351285524717048,
+          -74.63885450041477
+        ],
+        [
+          -14.631774151209614,
+          -73.55889603024228
+        ],
+        [
+          -21.77135079408466,
+          -71.77052517991567
+        ],
+        [
+          -28.70125742738173,
+          -69.2909649383465
+        ],
+        [
+          -35.354755261949826,
+          -66.14409482612663
+        ],
+        [
+          -41.66776747647015,
+          -62.3602209226909
+        ],
+        [
+          -47.579496312273406,
+          -57.97578400220528
+        ],
+        [
+          -53.03300858899106,
+          -53.033008588991066
+        ],
+        [
+          -57.97578400220527,
+          -47.57949631227341
+        ],
+        [
+          -62.3602209226909,
+          -41.66776747647016
+        ],
+        [
+          -66.14409482612662,
+          -35.35475526194984
+        ],
+        [
+          -69.2909649383465,
+          -28.70125742738174
+        ],
+        [
+          -71.77052517991567,
+          -21.77135079408468
+        ],
+        [
+          -73.55889603024228,
+          -14.631774151209646
+        ],
+        [
+          -74.63885450041477,
+          -7.351285524717062
+        ],
+        [
+          -75.0,
+          -9.184850993605149e-15
+        ],
+        [
+          -73.0,
+          -8.939921633775678e-15
+        ],
+        [
+          -72.64848504707037,
+          -7.15525124405794
+        ],
+        [
+          -71.59732546943582,
+          -14.241593507177388
+        ],
+        [
+          -69.85664450845124,
+          -21.190781439575755
+        ],
+        [
+          -67.44320587332393,
+          -27.93589056265156
+        ],
+        [
+          -64.3802522974299,
+          -34.411961788297845
+        ],
+        [
+          -60.69728169808581,
+          -40.55662701043096
+        ],
+        [
+          -56.4297630954798,
+          -46.31070974394612
+        ],
+        [
+          -51.61879502661797,
+          -51.618795026617974
+        ],
+        [
+          -46.31070974394611,
+          -56.42976309547981
+        ],
+        [
+          -40.556627010430944,
+          -60.69728169808581
+        ],
+        [
+          -34.41196178829783,
+          -64.38025229742992
+        ],
+        [
+          -27.93589056265155,
+          -67.44320587332393
+        ],
+        [
+          -21.190781439575737,
+          -69.85664450845125
+        ],
+        [
+          -14.241593507177358,
+          -71.59732546943582
+        ],
+        [
+          -7.1552512440579275,
+          -72.64848504707038
+        ],
+        [
+          4.469960816887839e-15,
+          -73.0
+        ],
+        [
+          7.155251244057936,
+          -72.64848504707037
+        ],
+        [
+          14.241593507177368,
+          -71.59732546943582
+        ],
+        [
+          21.19078143957575,
+          -69.85664450845124
+        ],
+        [
+          27.935890562651558,
+          -67.44320587332393
+        ],
+        [
+          34.41196178829784,
+          -64.3802522974299
+        ],
+        [
+          40.556627010430965,
+          -60.6972816980858
+        ],
+        [
+          46.31070974394612,
+          -56.4297630954798
+        ],
+        [
+          51.618795026617974,
+          -51.61879502661797
+        ],
+        [
+          56.4297630954798,
+          -46.31070974394612
+        ],
+        [
+          60.6972816980858,
+          -40.55662701043096
+        ],
+        [
+          64.38025229742992,
+          -34.41196178829783
+        ],
+        [
+          67.44320587332393,
+          -27.935890562651554
+        ],
+        [
+          69.85664450845124,
+          -21.19078143957575
+        ],
+        [
+          71.59732546943582,
+          -14.241593507177361
+        ],
+        [
+          72.64848504707038,
+          -7.155251244057924
+        ],
+        [
+          73.0,
+          -0.0
+        ]
+      ]
+    },
+    {
+      "id": "north_gutter",
+      "name": "",
+      "storey": "first",
+      "material": "Zinc",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "half-round-gutter",
+      "kind": "gutter",
+      "path": [
+        [
+          -400.0,
+          8450.0,
+          2650.0
+        ],
+        [
+          12400.0,
+          8450.0,
+          2650.0
+        ]
+      ],
+      "profile": [
+        [
+          75.0,
+          -0.0
+        ],
+        [
+          74.63885450041477,
+          -7.351285524717046
+        ],
+        [
+          73.55889603024228,
+          -14.631774151209619
+        ],
+        [
+          71.77052517991567,
+          -21.771350794084675
+        ],
+        [
+          69.2909649383465,
+          -28.701257427381734
+        ],
+        [
+          66.14409482612663,
+          -35.354755261949826
+        ],
+        [
+          62.36022092269089,
+          -41.66776747647016
+        ],
+        [
+          57.97578400220527,
+          -47.57949631227341
+        ],
+        [
+          53.033008588991066,
+          -53.03300858899106
+        ],
+        [
+          47.57949631227341,
+          -57.97578400220527
+        ],
+        [
+          41.667767476470175,
+          -62.36022092269089
+        ],
+        [
+          35.35475526194983,
+          -66.14409482612662
+        ],
+        [
+          28.701257427381737,
+          -69.2909649383465
+        ],
+        [
+          21.771350794084675,
+          -71.77052517991567
+        ],
+        [
+          14.631774151209624,
+          -73.55889603024228
+        ],
+        [
+          7.351285524717058,
+          -74.63885450041477
+        ],
+        [
+          4.592425496802574e-15,
+          -75.0
+        ],
+        [
+          -7.351285524717048,
+          -74.63885450041477
+        ],
+        [
+          -14.631774151209614,
+          -73.55889603024228
+        ],
+        [
+          -21.77135079408466,
+          -71.77052517991567
+        ],
+        [
+          -28.70125742738173,
+          -69.2909649383465
+        ],
+        [
+          -35.354755261949826,
+          -66.14409482612663
+        ],
+        [
+          -41.66776747647015,
+          -62.3602209226909
+        ],
+        [
+          -47.579496312273406,
+          -57.97578400220528
+        ],
+        [
+          -53.03300858899106,
+          -53.033008588991066
+        ],
+        [
+          -57.97578400220527,
+          -47.57949631227341
+        ],
+        [
+          -62.3602209226909,
+          -41.66776747647016
+        ],
+        [
+          -66.14409482612662,
+          -35.35475526194984
+        ],
+        [
+          -69.2909649383465,
+          -28.70125742738174
+        ],
+        [
+          -71.77052517991567,
+          -21.77135079408468
+        ],
+        [
+          -73.55889603024228,
+          -14.631774151209646
+        ],
+        [
+          -74.63885450041477,
+          -7.351285524717062
+        ],
+        [
+          -75.0,
+          -9.184850993605149e-15
+        ],
+        [
+          -73.0,
+          -8.939921633775678e-15
+        ],
+        [
+          -72.64848504707037,
+          -7.15525124405794
+        ],
+        [
+          -71.59732546943582,
+          -14.241593507177388
+        ],
+        [
+          -69.85664450845124,
+          -21.190781439575755
+        ],
+        [
+          -67.44320587332393,
+          -27.93589056265156
+        ],
+        [
+          -64.3802522974299,
+          -34.411961788297845
+        ],
+        [
+          -60.69728169808581,
+          -40.55662701043096
+        ],
+        [
+          -56.4297630954798,
+          -46.31070974394612
+        ],
+        [
+          -51.61879502661797,
+          -51.618795026617974
+        ],
+        [
+          -46.31070974394611,
+          -56.42976309547981
+        ],
+        [
+          -40.556627010430944,
+          -60.69728169808581
+        ],
+        [
+          -34.41196178829783,
+          -64.38025229742992
+        ],
+        [
+          -27.93589056265155,
+          -67.44320587332393
+        ],
+        [
+          -21.190781439575737,
+          -69.85664450845125
+        ],
+        [
+          -14.241593507177358,
+          -71.59732546943582
+        ],
+        [
+          -7.1552512440579275,
+          -72.64848504707038
+        ],
+        [
+          4.469960816887839e-15,
+          -73.0
+        ],
+        [
+          7.155251244057936,
+          -72.64848504707037
+        ],
+        [
+          14.241593507177368,
+          -71.59732546943582
+        ],
+        [
+          21.19078143957575,
+          -69.85664450845124
+        ],
+        [
+          27.935890562651558,
+          -67.44320587332393
+        ],
+        [
+          34.41196178829784,
+          -64.3802522974299
+        ],
+        [
+          40.556627010430965,
+          -60.6972816980858
+        ],
+        [
+          46.31070974394612,
+          -56.4297630954798
+        ],
+        [
+          51.618795026617974,
+          -51.61879502661797
+        ],
+        [
+          56.4297630954798,
+          -46.31070974394612
+        ],
+        [
+          60.6972816980858,
+          -40.55662701043096
+        ],
+        [
+          64.38025229742992,
+          -34.41196178829783
+        ],
+        [
+          67.44320587332393,
+          -27.935890562651554
+        ],
+        [
+          69.85664450845124,
+          -21.19078143957575
+        ],
+        [
+          71.59732546943582,
+          -14.241593507177361
+        ],
+        [
+          72.64848504707038,
+          -7.155251244057924
+        ],
+        [
+          73.0,
+          -0.0
+        ]
+      ]
+    }
+  ],
+  "references": [],
+  "drawings": [
+    {
+      "id": "ground_plan",
+      "title": "Ground floor · cut +1.20 m",
+      "kind": "plan",
+      "axis": "z",
+      "position_mm": 1200.0,
+      "direction": 1,
+      "scale": 100
+    },
+    {
+      "id": "section_a",
+      "title": "Section A–A",
+      "kind": "section",
+      "axis": "x",
+      "position_mm": 6000.0,
+      "direction": 1,
+      "scale": 100
+    },
+    {
+      "id": "south_elevation",
+      "title": "South elevation",
+      "kind": "elevation",
+      "axis": "y",
+      "position_mm": 0.0,
+      "direction": -1,
+      "scale": 100
+    }
+  ],
+  "notes": "Synthetic designed geometry for tests and onboarding. Not an as-built model or construction documentation."
+}

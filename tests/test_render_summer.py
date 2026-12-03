@@ -1,0 +1,824 @@
+"""Opt-in photoreal summer look: a geolocated sun, AgX looks, node weathering and the
+plaster/paving asset roles (a render study, 2026-11-21)."""
+
+import json
+import math
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from tetragon.coordinates import model_to_map
+from tetragon.models import Site
+from tetragon.render_assets import AssetPack, import_pack, manifest_spec, stage_pack
+from tetragon.rendering import RenderOptions, find_blender, solar_position, sun_direction
+from tetragon.storage import Workspace
+
+FIXTURES = Path(__file__).parent / "fixtures"
+COPENHAGEN = dict(latitude_deg=55.69, longitude_deg=12.55)
+
+
+def _blender_probe(blender, probe, timeout=600):
+    """Run a probe script in Blender; it prints its findings as one RESULT{json} line."""
+    import subprocess
+
+    run = subprocess.run(
+        [str(blender), "--background", "--factory-startup", "--python-exit-code", "1"]
+        + ["--python", str(probe)],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
+    line = next(line for line in run.stdout.splitlines() if line.startswith("RESULT"))
+    return json.loads(line[6:])
+
+
+def test_summer_options_are_opt_in_and_validated():
+    defaults = RenderOptions()
+    assert defaults.sun is None and defaults.agx_look is None and defaults.weathering == 0
+    options = RenderOptions(
+        sun=dict(time="2026-06-24T15:00:00+02:00", **COPENHAGEN),
+        agx_look="medium_high_contrast",
+        weathering=0.5,
+        material_colors={"paving": "#8a8a85"},
+    )
+    assert options.sun.time.utcoffset().total_seconds() == 7200
+    assert RenderOptions.model_validate_json(options.model_dump_json()) == options
+    # The request and report are JSON: the sun's time dumps as ISO 8601 text.
+    assert json.loads(json.dumps(options.model_dump(mode="json")))["sun"]["time"].startswith(
+        "2026-06-24T15:00:00"
+    )
+    for invalid in (
+        {"sun": dict(time="2026-06-24T15:00:00", **COPENHAGEN)},  # no UTC offset
+        {"sun": dict(time="2026-06-24T15:00:00+02:00", latitude_deg=91, longitude_deg=0)},
+        {"sun": dict(time="2026-06-24T15:00:00+02:00", latitude_deg=0, longitude_deg=181)},
+        {"agx_look": "punchy", "tone_mapping": "neutral"},  # a look needs AgX
+        {"agx_look": "sepia"},
+        {"weathering": 1.5},
+        {"weathering": -0.1},
+    ):
+        with pytest.raises(ValidationError):
+            RenderOptions.model_validate(invalid)
+
+
+@pytest.mark.parametrize(
+    "when, latitude, longitude, elevation, azimuth",
+    [
+        # Wolfram|Alpha horizon coordinates of the Sun (2026-11-21).
+        ("2026-06-24T15:00:00+02:00", 55.69, 12.55, 52.118, 222.601),
+        ("2026-06-24T17:00:00+02:00", 55.69, 12.55, 37.616, 256.132),
+        ("2025-12-01T07:30:00+00:00", -33.92, 18.42, 47.683, 85.851),
+    ],
+)
+def test_solar_position_matches_reference(when, latitude, longitude, elevation, azimuth):
+    got_azimuth, got_elevation = solar_position(datetime.fromisoformat(when), latitude, longitude)
+    assert got_elevation == pytest.approx(elevation, abs=0.1)
+    assert got_azimuth == pytest.approx(azimuth, abs=0.1)
+
+
+def test_sun_direction_turns_map_bearings_into_the_model():
+    # North-up model: the noon sun due south lies along -Y.
+    x, y, z = sun_direction(180, 30, 0)
+    assert (x, y, z) == pytest.approx((0, -math.cos(math.radians(30)), 0.5), abs=1e-9)
+    # Any north angle: the model direction maps back to the same bearing on the map.
+    site = Site(origin_easting_m=0, origin_northing_m=0, north_angle_deg=148.635)
+    for azimuth in (0, 95, 222.6, 300):
+        x, y, z = sun_direction(azimuth, 40, site.north_angle_deg)
+        east, north, _ = model_to_map(site, (x * 1000, y * 1000, 0))
+        bearing = math.degrees(math.atan2(east, north))
+        assert (bearing - azimuth + 180) % 360 - 180 == pytest.approx(0, abs=1e-9)
+        assert math.hypot(x, y) == pytest.approx(math.cos(math.radians(40)))
+    # A courtyard at 15:00 CEST in late June: the +Y courtyard face takes the sun nearly square on,
+    # the +X face only grazing light.
+    azimuth, elevation = solar_position(
+        datetime(2026, 6, 24, 13, tzinfo=UTC), COPENHAGEN["latitude_deg"], 12.55
+    )
+    x, y, _ = sun_direction(azimuth, elevation, 148.635)
+    assert y > 0.55 and 0 < x < 0.2
+
+
+def test_asset_pack_accepts_old_and_new_manifest_forms():
+    old = json.loads((FIXTURES / "render-pack-v1.json").read_text())
+    new = json.loads((FIXTURES / "render-pack-summer.json").read_text())
+    for manifest in (old, new):
+        assert manifest["schema_version"] == 1
+        manifest_spec(manifest)
+    assert set(old["materials"]) == {"brick", "tile", "deck"}
+    assert {"plaster", "paving"} <= set(new["materials"])
+    with pytest.raises(ValidationError):
+        AssetPack.model_validate(
+            {
+                **{k: new[k] for k in AssetPack.model_fields if k in new},
+                "materials": {"stucco": {"albedo": "a"}},
+            }
+        )
+
+
+def test_plaster_and_paving_roles_import_and_stage(tmp_path):
+    ws = Workspace(tmp_path)
+    png = b"\x89PNG\r\n\x1a\n" + bytes(32)
+    for name in ("plaster.png", "paving.png", "joints.png"):
+        (tmp_path / name).write_bytes(png + name.encode())
+    spec = dict(
+        id="summer",
+        materials=dict(
+            plaster=dict(albedo=str(tmp_path / "plaster.png"), repeat_m=[1.5, 1.5]),
+            paving=dict(
+                albedo=str(tmp_path / "paving.png"),
+                displacement=str(tmp_path / "joints.png"),
+                repeat_m=[1.68, 1.12],
+            ),
+        ),
+        attribution="Test fixture",
+        license="CC0",
+    )
+    assert import_pack(ws, spec)["files"] == 3
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    manifest = stage_pack(ws, "summer", stage)
+    assert set(manifest["materials"]) == {"plaster", "paving"}
+    assert len(list((stage / "assets").iterdir())) == 3
+
+
+def test_summer_look_is_wired_only_when_asked_in_blender(tmp_path):
+    """Runs the worker's main() on a tiny courtyard scene, plain and in the summer look, and
+    checks the sun on its own: skipped without Blender. The defaults must build the earlier
+    scene: no sun lamp, no look and no weathering nodes."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+
+    def boxed(x0, y0, z0, x1, y1, z1):
+        vertices = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]
+        faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4)]
+        faces += [(2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+        return dict(vertices=vertices, triangles=faces)
+
+    mesh = dict(
+        project_id="probe",
+        project_revision=1,
+        balconies=[],
+        meshes=[
+            dict(
+                element_id="wall",
+                role="brick",
+                display_color="#8c8270",
+                **boxed(0, 0, 0, 4, 0.3, 3),
+            ),
+            dict(element_id="pane", role="glass", **boxed(1, -0.02, 1, 2, -0.01, 2)),
+            dict(element_id="pane2", role="glass", **boxed(2.5, -0.02, 1, 3.5, -0.01, 2)),
+            dict(element_id="rail", role="metal", **boxed(0.5, -1, 1, 3.5, -0.95, 1.05)),
+            dict(element_id="gutter", role="zinc", **boxed(0, -0.2, 3, 4, 0, 3.1)),
+            dict(element_id="roof", role="tile", **boxed(0, 0, 3.1, 4, 0.3, 3.2)),
+        ],
+    )
+    sun = dict(azimuth_deg=222.6, elevation_deg=52.1, direction=list(sun_direction(222.6, 52.1, 0)))
+    common = dict(
+        width=320, height=240, samples=8, device="cpu", context="courtyard", surface_detail=True
+    )
+    summer = RenderOptions(
+        **common,
+        tone_mapping="agx",
+        agx_look="medium_high_contrast",
+        weathering=0.5,
+        sun=dict(time="2026-06-24T15:00:00+02:00", **COPENHAGEN),
+    )
+    extra = dict(sun_position=sun, north_angle_deg=0.0)
+    hdri = dict(environment="sky.hdr", materials={}, attribution="Test sky", license="CC0")
+    cases = {
+        "plain": (RenderOptions(**common), {}, None),
+        "summer": (summer, extra, hdri),  # an HDRI: its sun clamped out, a lamp instead
+        "sky": (summer, extra, None),  # the sky texture's own sun moves
+    }
+    for name, (options, more, assets) in cases.items():
+        directory = tmp_path / name
+        (directory / "assets").mkdir(parents=True)
+        (directory / "mesh.json").write_text(json.dumps(mesh))
+        request = {**options.model_dump(mode="json"), "assets": assets, "balcony_layout": []}
+        (directory / "request.json").write_text(json.dumps({**request, **more}))
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json, math
+from pathlib import Path
+import bpy
+from mathutils import Vector
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+root = Path({str(tmp_path)!r})
+
+# An equirectangular sky of radiance 1 with a 1-degree sun disc of radiance 20000 at azimuth
+# 30 deg (anticlockwise from +X), elevation 40: the clamp keeps the sky and takes out the disc.
+width, height = 720, 360
+image = bpy.data.images.new("sky", width, height, float_buffer=True)
+pixels, disc = [], 0.0
+for row in range(height):
+    lat = (row + 0.5) / height * math.pi - math.pi / 2
+    for col in range(width):
+        lon = (0.5 - (col + 0.5) / width) * 2 * math.pi
+        c = math.sin(lat) * math.sin(math.radians(40)) + math.cos(lat) * math.cos(
+            math.radians(40)) * math.cos(lon - math.radians(30))
+        inside = c > math.cos(math.radians(0.5))
+        disc += inside * (20000.0 - 1.0) * (2 * math.pi / width) * (math.pi / height) * math.cos(lat)
+        v = 20000.0 if inside else 1.0
+        pixels += [v, v, v, 1.0]
+image.pixels.foreach_set(pixels)
+found = w.hdri_sun(image)
+out = dict(disc=disc, hdri=dict(direction=list(found["direction"]), threshold=found["threshold"],
+                                irradiance=list(found["irradiance"])))
+# image.save() does not keep float values in a .hdr (Blender 5.2); save_render does.
+bpy.context.scene.render.image_settings.file_format = "HDR"
+image.save_render(str(root / "summer" / "assets" / "sky.hdr"), scene=bpy.context.scene)
+bpy.data.images.remove(image)
+
+def names(name):
+    mat = bpy.data.objects[name].active_material
+    return sorted(n.name for n in mat.node_tree.nodes)
+
+for case in ("plain", "summer", "sky"):
+    w.main(root / case)
+    suns = [o for o in bpy.data.objects if o.type == "LIGHT" and o.data.type == "SUN"]
+    scene = bpy.context.scene
+    world = scene.world.node_tree.nodes
+    mapping = next((n for n in world if n.type == "MAPPING"), None)
+    sky = next((n for n in world if n.type == "TEX_SKY"), None)
+    out[case] = dict(
+        suns=[dict(toward=list(o.matrix_world.to_3x3() @ Vector((0, 0, 1))),
+                   irradiance=[o.data.energy * c for c in o.data.color]) for o in suns],
+        sky_turn=mapping.inputs["Rotation"].default_value[2] if mapping else None,
+        sky_sun=[sky.sun_elevation, sky.sun_rotation] if sky else None,
+        look=scene.view_settings.look,
+        transform=scene.view_settings.view_transform,
+        wall=names("wall / brick"),
+        pane=names("pane / glass"),
+        rail=names("rail / metal"),
+        gutter=names("gutter / zinc"),
+        roof=names("roof / tile"),
+        ground=names("Illustrative urban ground"),
+    )
+    for collection in (bpy.data.objects, bpy.data.materials, bpy.data.lights, bpy.data.worlds,
+                       bpy.data.images):
+        for item in list(collection):
+            collection.remove(item)
+print("RESULT" + json.dumps(out))
+"""
+    )
+    out = _blender_probe(blender, probe)
+    plain, summer, sky = out["plain"], out["summer"], out["sky"]
+    # Defaults: the earlier scene.
+    assert plain["suns"] == [] and plain["look"] == "None"
+    assert plain["sky_sun"] == pytest.approx([math.radians(32), math.radians(225)])
+    for part in ("wall", "pane", "rail", "gutter", "roof", "ground"):
+        assert not any(n.startswith("Tetragon weathering") for n in plain[part]), part
+    # The HDRI sun: found where it is, clamped above the sky and its energy kept.
+    a, e = math.radians(30), math.radians(40)
+    toward = [math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e)]
+    assert out["hdri"]["direction"] == pytest.approx(toward, abs=0.01)
+    assert 1.0 <= out["hdri"]["threshold"] < 20000
+    assert out["hdri"]["irradiance"] == pytest.approx([out["disc"]] * 3, rel=0.01)
+    # With the HDRI: one sun lamp from the asked direction carrying the disc's energy, and the
+    # sky turned so its own (clamped) sun lies the same way.
+    assert len(summer["suns"]) == 1
+    assert summer["suns"][0]["toward"] == pytest.approx(sun["direction"], abs=1e-4)
+    assert summer["suns"][0]["irradiance"] == pytest.approx([out["disc"]] * 3, rel=0.02)
+    turned = a - summer["sky_turn"]
+    asked = math.atan2(sun["direction"][1], sun["direction"][0])
+    assert math.cos(turned - asked) == pytest.approx(1, abs=1e-4)
+    # Without one: no lamp; the sky texture's sun (a bearing clockwise from +Y) moves there.
+    assert sky["suns"] == []
+    bearing = math.atan2(sun["direction"][0], sun["direction"][1])
+    assert sky["sky_sun"] == pytest.approx([math.radians(52.1), bearing], abs=1e-4)
+    # An AgX look; weathering on the old fabric and the paving, varied rooms behind the glass;
+    # the new galvanised balcony steel stays clean.
+    for case in (summer, sky):
+        assert case["transform"] == "AgX" and "medium high contrast" in case["look"].lower()
+        for part in ("wall", "gutter", "roof", "ground", "pane"):
+            assert any(n.startswith("Tetragon weathering") for n in case[part]), part
+        assert not any(n.startswith("Tetragon weathering") for n in case["rail"])
+
+
+def test_patinated_zinc_is_matte_and_opt_in_in_blender(tmp_path):
+    """Old zinc under its carbonate patina is rough and mostly diffuse, so dormer cheeks in shade
+    read grey instead of mirroring the sky. The default keeps the earlier weathered zinc. Runs the
+    worker's main() on two zinc boxes, one in a display colour, weathered: skipped without
+    Blender."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+
+    def boxed(x0, y0, z0, x1, y1, z1):
+        vertices = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]
+        faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4)]
+        faces += [(2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+        return dict(vertices=vertices, triangles=faces)
+
+    mesh = dict(
+        project_id="probe",
+        project_revision=1,
+        balconies=[],
+        meshes=[
+            dict(element_id="cheek", role="zinc", **boxed(0, 0, 0, 1, 0.05, 1)),
+            dict(
+                element_id="front",
+                role="zinc",
+                display_color="#868e93",
+                **boxed(2, 0, 0, 3, 0.05, 1),
+            ),
+        ],
+    )
+    common = dict(
+        width=320, height=240, samples=8, device="cpu", context="courtyard", weathering=0.5
+    )
+    cases = {
+        "default": RenderOptions(**common),
+        "patinated": RenderOptions(**common, zinc_finish="patinated"),
+    }
+    for name, options in cases.items():
+        directory = tmp_path / name
+        (directory / "assets").mkdir(parents=True)
+        (directory / "mesh.json").write_text(json.dumps(mesh))
+        request = {**options.model_dump(mode="json"), "assets": None, "balcony_layout": []}
+        (directory / "request.json").write_text(json.dumps(request))
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json
+from pathlib import Path
+import bpy
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+root = Path({str(tmp_path)!r})
+out = {{}}
+for case in ("default", "patinated"):
+    w.main(root / case)
+    out[case] = {{}}
+    for part in ("cheek", "front"):
+        bsdf = bpy.data.objects[part + " / zinc"].active_material.node_tree.nodes["Principled BSDF"]
+        rough = bsdf.inputs["Roughness"]
+        feed = rough.links[0].from_node if rough.links else None
+        out[case][part] = dict(
+            metallic=bsdf.inputs["Metallic"].default_value,
+            roughness=[feed.inputs["To Min"].default_value, feed.inputs["To Max"].default_value]
+            if feed is not None and feed.type == "MAP_RANGE" else [rough.default_value] * 2,
+        )
+    for collection in (bpy.data.objects, bpy.data.materials, bpy.data.lights, bpy.data.worlds,
+                       bpy.data.images):
+        for item in list(collection):
+            collection.remove(item)
+print("RESULT" + json.dumps(out))
+"""
+    )
+    out = _blender_probe(blender, probe)
+    for part in ("cheek", "front"):
+        # The default: the earlier metallic zinc, its patina's roughness 0.3 .. 0.3 + 0.3 * 0.5.
+        default = out["default"][part]
+        assert default["metallic"] == pytest.approx(0.8)
+        assert sorted(default["roughness"]) == pytest.approx([0.3, 0.45])
+        # Patinated: mostly diffuse and rough, also where the patina is brightest.
+        patinated = out["patinated"][part]
+        assert patinated["metallic"] <= 0.3, part
+        assert min(patinated["roughness"]) >= 0.6, (part, patinated)
+
+
+# ---- Context massing (GeoDanmark neighbours) --------------------------------------------------
+
+
+def _outline(identifier, ring, roof):
+    return dict(id=identifier, status=None, ring=ring, roof_z=[roof] * len(ring))
+
+
+def test_context_massing_maps_outlines_into_the_model():
+    from tetragon.context_massing import map_to_local, massing
+
+    # North 90 deg (north lies along model +X): 10 m east of the origin is 10 m along model -Y.
+    site = Site(origin_easting_m=723000, origin_northing_m=6178000, north_angle_deg=90)
+    assert map_to_local(site, 723010, 6178000) == pytest.approx((0, -10))
+    # Every ring corner maps back through coordinates.model_to_map to its map point.
+    site = Site(
+        origin_easting_m=723200.163,
+        origin_northing_m=6178100.348,
+        origin_elevation_m=14.75,
+        north_angle_deg=148.635,
+    )
+    ring = [
+        [723190.0, 6178060.0],
+        [723200.0, 6178060.0],
+        [723200.0, 6178050.0],
+        [723190.0, 6178050.0],
+    ]
+    (building,) = massing(site, [_outline("100", ring, 30.75)], (0, 0, 40, 30), exclude_ids=())
+    # (Rings are rounded to 0.1 mm.)
+    mapped = sorted(
+        tuple(round(v, 2) for v in model_to_map(site, (x * 1000, y * 1000, 0))[:2])
+        for x, y in building["ring"]
+    )
+    assert mapped == sorted(tuple(p) for p in ring)
+    assert building["eave_m"] == pytest.approx(16.0)  # roof edge 30.75 DVR90, origin at 14.75
+    assert building["ridge_m"] > building["eave_m"]
+    RenderOptions(context_buildings=[building])  # a valid render option as it stands
+
+
+def test_context_massing_excludes_the_case_and_far_buildings_and_meets_party_walls():
+    from tetragon.context_massing import massing
+
+    site = Site(origin_easting_m=0 + 700000, origin_northing_m=6100000, north_angle_deg=0)
+
+    def square(x0, y0, x1, y1):
+        return [[700000 + x, 6100000 + y] for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+
+    outlines = [
+        _outline("own", square(0, 0, 20, 12), 30),  # the case's own building
+        _outline("next", square(20.15, 0, 32, 12), 33),  # a neighbour, 15 cm off the party wall
+        _outline("far", square(300, 0, 310, 10), 30),  # beyond the radius
+        _outline("bay", square(5, -1, 8, 0.2), 29),  # a bay on the case's own front: its part
+        _outline("shed", square(5, 20, 9, 23), 2),  # a 2 m courtyard shed
+    ]
+    # The case's party wall: centre line x = 19.8 m, 400 mm thick: outer face at x = 20.0.
+    walls = [((19.8, 0.0), (19.8, 12.0), 0.4)]
+    result = massing(site, outlines, (0, 0, 20, 12), exclude_ids=("own",), walls=walls)
+    assert [b["id"] for b in result] == ["next"]
+    (building,) = result
+    xs = sorted({round(x, 6) for x, _ in building["ring"]})
+    assert xs == [20.0, 32.0]  # snapped flush onto the party wall's outer face, no gap
+    # The edge on the party wall is a vertical gable (not inset); the others carry the roof.
+    on_wall = [
+        i
+        for i in range(4)
+        if building["ring"][i][0] == building["ring"][(i + 1) % 4][0] == pytest.approx(20.0)
+    ]
+    assert len(on_wall) == 1 and building["party"][on_wall[0]] is True
+    i = on_wall[0]
+    assert building["roof"] == building["ring"]  # a plain box: the roof stands on its outline
+    assert building["cap"][i][0] == pytest.approx(20.0)
+    assert building["cap"][(i + 1) % 4][0] == pytest.approx(20.0)
+    assert sum(building["party"]) == 1
+    assert all(20.0 <= x <= 32.0 and 0.0 <= y <= 12.0 for x, y in building["cap"])
+    with pytest.raises(ValidationError):
+        RenderOptions(context_buildings=[{**building, "cap": building["cap"][:2]}])
+    assert RenderOptions().context_buildings is None and RenderOptions().context_windows is False
+
+
+def test_context_massing_is_built_and_keeps_the_balconies_in_view_in_blender(tmp_path):
+    """The worker builds each neighbour's walls and roof, and cuts away the massing that holds
+    the camera or stands in front of a balcony; none without the option."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+
+    def boxed(x0, y0, z0, x1, y1, z1):
+        vertices = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]
+        faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4)]
+        faces += [(2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+        return dict(vertices=vertices, triangles=faces)
+
+    def building(identifier, x0, y0, x1, y1, eave, ridge, party=(False,) * 4):
+        ring = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        inset = 0.4 if ridge > eave else 0
+        cap = [(x0 + inset, y0 + inset), (x1 - inset, y0 + inset), (x1 - inset, y1 - inset)]
+        cap.append((x0 + inset, y1 - inset))
+        return dict(
+            id=identifier,
+            ring=ring,
+            party=list(party),
+            eave_m=eave,
+            roof=ring,
+            cap=cap,
+            ridge_m=ridge,
+        )
+
+    balcony = dict(id="bal", rotation_deg=180, origin_m=[2, 0], width_m=2, projection_m=1)
+    balcony.update(deck_elevation_m=1, railing_height_m=1)
+    mesh = dict(
+        project_id="probe",
+        project_revision=1,
+        balconies=[balcony],
+        meshes=[
+            dict(element_id="wall", role="brick", **boxed(0, 0, 0, 4, 0.3, 3)),
+            dict(element_id="bal", role="metal", **boxed(1.5, -1, 1, 2.5, 0, 1.1)),
+        ],
+    )
+    neighbours = [
+        building("holder", -40, -80, 44, -2, 6, 8),  # the camera (y -2.6) stands in it
+        building("screen", 1, -1.8, 3, -1.4, 3, 3),  # between the camera and the balcony
+        building("low", 1, -2.3, 3, -2.1, 0.5, 0.5),  # in between, but the camera sees over it
+        building("post", 2.38, -1.3, 2.45, -1.2, 3, 3),  # hides only a corner of the balcony
+        building("side", 10, -3, 14, 0, 5, 6),  # off to the side
+        building("joined", 4, 0, 8, 0.3, 4, 4, (False, False, False, True)),  # on the gable
+    ]
+    common = dict(
+        width=320,
+        height=240,
+        samples=8,
+        device="cpu",
+        context="courtyard",
+        view="garden",
+        frame_element_ids=["bal"],
+        camera_azimuth_deg=0,
+        camera_height_m=1.6,
+    )
+    cases = {
+        "plain": RenderOptions(**common),
+        "context": RenderOptions(**common, context_buildings=neighbours, context_windows=True),
+    }
+    for name, options in cases.items():
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "mesh.json").write_text(json.dumps(mesh))
+        request = {**options.model_dump(mode="json"), "assets": None, "balcony_layout": []}
+        (directory / "request.json").write_text(json.dumps(request))
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json
+from pathlib import Path
+import bpy
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+out = {{}}
+for case in ("plain", "context"):
+    directory = Path({str(tmp_path)!r}) / case
+    w.main(directory)
+    massing = {{o["GeoDanmarkId"]: o for o in bpy.data.objects if o.name.startswith("Context massing")}}
+    out[case] = dict(
+        result=json.loads((directory / "result.json").read_text()),
+        massing={{k: dict(rendered=not o.hide_render,
+                          materials=[s.material.name for s in o.material_slots],
+                          top=max(v.co.z for v in o.data.vertices),
+                          faces=len(o.data.polygons)) for k, o in massing.items()}},
+    )
+    for collection in (bpy.data.objects, bpy.data.materials, bpy.data.lights, bpy.data.worlds):
+        for item in list(collection):
+            collection.remove(item)
+print("RESULT" + json.dumps(out))
+"""
+    )
+    out = _blender_probe(blender, probe)
+    plain, context = out["plain"], out["context"]
+    assert plain["massing"] == {} and "context_buildings" not in plain["result"]
+    assert set(context["massing"]) == {"holder", "screen", "low", "post", "side", "joined"}
+    assert context["result"]["context_buildings"] == 6
+    assert context["result"]["context_cut_away"] == ["holder", "screen"]
+    assert context["massing"]["low"]["rendered"] and context["massing"]["post"]["rendered"]
+    # Each framed balcony's share of sight lines from the camera that reach it: the post, kept,
+    # hides two of its nine sample points.
+    assert context["result"]["balcony_visibility"] == {"bal": pytest.approx(7 / 9, abs=0.002)}
+    assert not context["massing"]["holder"]["rendered"]
+    assert not context["massing"]["screen"]["rendered"]
+    assert context["massing"]["side"]["rendered"] and context["massing"]["joined"]["rendered"]
+    assert context["massing"]["side"]["top"] == pytest.approx(6)  # roof up to the ridge
+    assert context["massing"]["joined"]["top"] == pytest.approx(4)  # a flat roof at the eave
+    # Four walls, the eave and, with a roof, four slopes and its top; three finishes (windows).
+    assert context["massing"]["side"]["faces"] == 4 + 1 + 4 + 1
+    assert context["massing"]["joined"]["faces"] == 4 + 1
+    assert any("windows" in name for name in context["massing"]["side"]["materials"])
+
+
+# ---- Round 2 (a later study): brighter sun, warmer brick, even textures, stik, sightlines ----
+
+
+def test_round_two_options_are_opt_in_and_validated():
+    defaults = RenderOptions()
+    assert defaults.sun_strength == 1 and defaults.display_color_map == {}
+    assert defaults.flatten_banding is False and defaults.stik_on_end is False
+    assert defaults.saturation == 1
+    options = RenderOptions(
+        saturation=1.15,
+        sun_strength=1.3,
+        display_color_map={"#8C8270": "#a58a55"},
+        flatten_banding=True,
+        stik_on_end=True,
+    )
+    assert options.display_color_map == {"#8c8270": "#a58a55"}  # keys match any case
+    assert RenderOptions.model_validate_json(options.model_dump_json()) == options
+    for invalid in (
+        {"sun_strength": 0},
+        {"sun_strength": 6},
+        {"saturation": 0.4},
+        {"saturation": 2.5},
+        {"display_color_map": {"8c8270": "#a58a55"}},
+        {"display_color_map": {"#8c8270": "brown"}},
+    ):
+        with pytest.raises(ValidationError):
+            RenderOptions.model_validate(invalid)
+
+
+def test_round_two_render_features_in_blender(tmp_path):
+    """Windows keep reflections and varied rooms but no curtains or blinds; flatten_banding
+    evens a scan's row tone and keeps its detail; stik_on_end turns a scanned brick's head
+    arch into bricks on end with radial joints (the default keeps its courses); a display
+    colour map recolours an element; sun_strength scales the sun lamp only."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+
+    def boxed(x0, y0, z0, x1, y1, z1):
+        vertices = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]
+        faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4)]
+        faces += [(2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+        return dict(vertices=vertices, triangles=faces)
+
+    mesh = dict(
+        project_id="probe",
+        project_revision=1,
+        balconies=[],
+        meshes=[
+            dict(
+                element_id="wall",
+                role="brick",
+                display_color="#8c8270",
+                **boxed(0, 0, 0, 4, 0.3, 3),
+            ),
+            dict(element_id="pane", role="glass", **boxed(1, -0.02, 1, 2, -0.01, 2)),
+        ],
+    )
+    common = dict(width=320, height=240, samples=8, device="cpu", context="courtyard")
+    sun = dict(azimuth_deg=222.6, elevation_deg=52.1, direction=list(sun_direction(222.6, 52.1, 0)))
+    look = dict(
+        **common,
+        weathering=0.5,
+        sun=dict(time="2026-06-24T15:00:00+02:00", **COPENHAGEN),
+        display_color_map={"#8c8270": "#a58a55"},
+        sun_strength=1.5,
+        saturation=1.2,
+    )
+    hdri = dict(environment="sky.hdr", materials={}, attribution="Test sky", license="CC0")
+    cases = {"plain": (RenderOptions(**common), None), "look": (RenderOptions(**look), hdri)}
+    for name, (options, assets) in cases.items():
+        directory = tmp_path / name
+        (directory / "assets").mkdir(parents=True)
+        (directory / "mesh.json").write_text(json.dumps(mesh))
+        request = {**options.model_dump(mode="json"), "assets": assets, "balcony_layout": []}
+        request.update(sun_position=sun, north_angle_deg=0.0)
+        (directory / "request.json").write_text(json.dumps(request))
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json, math
+from pathlib import Path
+import bpy, numpy
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+root = Path({str(tmp_path)!r})
+out = {{}}
+
+# A sky with a sun disc, as in the summer test.
+sky = bpy.data.images.new("sky", 360, 180, float_buffer=True)
+pixels = []
+for row in range(180):
+    lat = (row + 0.5) / 180 * math.pi - math.pi / 2
+    for col in range(360):
+        lon = (0.5 - (col + 0.5) / 360) * 2 * math.pi
+        c = math.sin(lat) * math.sin(0.7) + math.cos(lat) * math.cos(0.7) * math.cos(lon - 0.5)
+        v = 20000.0 if c > math.cos(math.radians(1)) else 1.0
+        pixels += [v, v, v, 1.0]
+sky.pixels.foreach_set(pixels)
+found = w.hdri_sun(sky)
+bpy.context.scene.render.image_settings.file_format = "HDR"
+sky.save_render(str(root / "look" / "assets" / "sky.hdr"), scene=bpy.context.scene)
+bpy.data.images.remove(sky)
+out["measured"] = max(found["irradiance"])
+
+for case in ("plain", "look"):
+    w.main(root / case)
+    glass = bpy.data.objects["pane / glass"].active_material.node_tree.nodes
+    suns = [o for o in bpy.data.objects if o.type == "LIGHT"]
+    out[case] = dict(
+        glass=sorted(n.type for n in glass),
+        brick=bpy.data.objects["wall / brick"].active_material.name,
+        sun=max(o.data.energy * c for o in suns for c in o.data.color) if suns else None,
+        saturation=[n.inputs["Saturation"].default_value
+                    for n in (bpy.context.scene.compositing_node_group.nodes
+                              if bpy.context.scene.compositing_node_group else [])
+                    if n.type == "HUE_SAT"],
+    )
+    for collection in (bpy.data.objects, bpy.data.materials, bpy.data.lights, bpy.data.worlds,
+                       bpy.data.images):
+        for item in list(collection):
+            collection.remove(item)
+
+# flatten_banding: row tone swinging +/-33 % over 32 rows (courses darker and lighter than
+# their neighbours), a fine checker inside each row; evened over a 4-row window.
+size = 64
+image = bpy.data.images.new("bands", size, size, float_buffer=True)
+rgb = numpy.zeros((size, size, 4), numpy.float32)
+for y in range(size):
+    for x in range(size):
+        band = 0.45 + 0.15 * math.sin(2 * math.pi * y / 32)
+        rgb[y, x] = [band * (1.1 if (x + y) % 2 else 0.9)] * 3 + [1]
+image.pixels.foreach_set(rgb.ravel())
+even = w.flatten_banding(image, 4)
+flat = numpy.empty(size * size * 4, numpy.float32)
+even.pixels.foreach_get(flat)
+flat = flat.reshape(size, size, 4)[..., 0]
+rows = flat.mean(axis=1)
+out["bands"] = dict(spread=float(rows.max() / rows.min()), detail=float(flat[20, 21] / flat[20, 20]),
+                    mean=float(flat.mean()), before=float(rgb[..., 0].mean()))
+
+# stik: a scanned brick keeps its courses by default; on end it becomes radial soldiers.
+albedo = bpy.data.images.new("albedo", 8, 8)
+scanned = w.material("Scanned brick", (0.5, 0.5, 0.5))
+node = scanned.node_tree.nodes.new("ShaderNodeTexImage")
+node.name = "Tetragon albedo"
+node.image = albedo
+scanned.node_tree.links.new(node.outputs["Color"], scanned.node_tree.nodes["Principled BSDF"].inputs["Base Color"])
+out["stik_default"] = w.stik(scanned, 0.066) is None
+soldiers = w.stik(scanned, 0.066, on_end=True)
+bricks = [n for n in soldiers.node_tree.nodes if n.type == "TEX_BRICK"]
+out["stik_on_end"] = dict(count=len(bricks), width=bricks[0].inputs["Brick Width"].default_value if bricks else None,
+                          offset=bricks[0].offset if bricks else None, mean="TetragonMeanColor" in soldiers)
+print("RESULT" + json.dumps(out))
+"""
+    )
+    out = _blender_probe(blender, probe)
+    plain, look = out["plain"], out["look"]
+    # Windows: reflective glass over varied rooms (Object Info), no curtain or blind backdrop.
+    assert "OBJECT_INFO" in look["glass"]
+    assert "MIX_SHADER" not in look["glass"] and look["glass"].count("BSDF_PRINCIPLED") == 1
+    assert "OBJECT_INFO" not in plain["glass"]
+    # The swatch map recolours the element; the plain render keeps its own swatch.
+    assert plain["brick"].endswith("#8c8270") and look["brick"].endswith("#a58a55")
+    assert plain["sun"] is None
+    # Saturation: one compositor step in scene light; none by default.
+    assert plain["saturation"] == [] and look["saturation"] == [pytest.approx(1.2)]
+    assert look["sun"] == pytest.approx(1.5 * out["measured"], rel=0.02)
+    # Banding: rows even (within 3 %), the checker and the mean kept.
+    assert out["bands"]["spread"] < 1.03
+    assert out["bands"]["detail"] == pytest.approx(1.1 / 0.9, rel=0.02)
+    assert out["bands"]["mean"] == pytest.approx(out["bands"]["before"], rel=0.02)
+    assert out["stik_default"] is True
+    assert out["stik_on_end"] == dict(count=1, width=pytest.approx(0.066), offset=0, mean=True)
+
+
+def test_explicit_camera_position_is_opt_in_and_aims_at_its_target_in_blender(tmp_path):
+    """camera_location_m and camera_target_m place the camera exactly (a courtyard corner, say)
+    instead of fitting a framing: converging verticals aim at the target; parallel ones keep a
+    level camera and shift the frame onto it."""
+    assert RenderOptions().camera_location_m is None and RenderOptions().camera_target_m is None
+    for invalid in (
+        {"camera_location_m": [1, 2, 3]},  # a target is needed too
+        {"camera_target_m": [1, 2, 3]},
+        {"camera_location_m": [1, 2, 3], "camera_target_m": [1, 2, 3]},  # the same point
+        {"camera_location_m": [1, 2, 9000], "camera_target_m": [0, 0, 0]},
+    ):
+        with pytest.raises(ValidationError):
+            RenderOptions.model_validate(invalid)
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+    vertices = [(x, y, z) for z in (0, 3) for y in (0, 0.3) for x in (0, 4)]
+    faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4)]
+    faces += [(2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+    mesh = dict(
+        project_id="probe",
+        project_revision=1,
+        balconies=[],
+        meshes=[dict(element_id="wall", role="brick", vertices=vertices, triangles=faces)],
+    )
+    common = dict(width=320, height=240, samples=8, device="cpu", context="courtyard")
+    place = dict(camera_location_m=[8, -9, 6], camera_target_m=[2, 0, 1.5], camera_lens_mm=20)
+    for name, extra in {"converging": dict(vertical_lines="converging"), "parallel": {}}.items():
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "mesh.json").write_text(json.dumps(mesh))
+        options = RenderOptions(**common, **place, **extra)
+        request = {**options.model_dump(mode="json"), "assets": None, "balcony_layout": []}
+        (directory / "request.json").write_text(json.dumps(request))
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json, math
+from pathlib import Path
+import bpy
+from bpy_extras.object_utils import world_to_camera_view
+from mathutils import Vector
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+out = {{}}
+for case in ("converging", "parallel"):
+    w.main(Path({str(tmp_path)!r}) / case)
+    scene, camera = bpy.context.scene, bpy.context.scene.camera
+    bpy.context.view_layer.update()
+    out[case] = dict(location=list(camera.location), lens=camera.data.lens,
+                     target=list(world_to_camera_view(scene, camera, Vector((2, 0, 1.5))))[:2],
+                     pitch=camera.rotation_euler.x)
+    for collection in (bpy.data.objects, bpy.data.materials, bpy.data.cameras, bpy.data.worlds):
+        for item in list(collection):
+            collection.remove(item)
+print("RESULT" + json.dumps(out))
+"""
+    )
+    out = _blender_probe(blender, probe)
+    for case in ("converging", "parallel"):
+        assert out[case]["location"] == pytest.approx([8, -9, 6])
+        assert out[case]["lens"] == pytest.approx(20)
+        assert out[case]["target"] == pytest.approx([0.5, 0.5], abs=1e-3)
+    assert out["parallel"]["pitch"] == pytest.approx(math.pi / 2)  # level: verticals parallel
+    assert out["converging"]["pitch"] < math.pi / 2  # tilted down at the target

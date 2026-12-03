@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "danish",
+  "name": "Danish wording",
+  "booklet": {
+    "text": {
+      "kicker": "OPLÆG TIL NYE ALTANER",
+      "kicker_minimal": "ALTANOPLÆG",
+      "case_number": "SAGSNR.",
+      "date": "DATO",
+      "scope": "OMFANG",
+      "scope_value": "{count} altaner",
+      "revision": "REVISION",
+      "storeys": "ETAGER",
+      "storeys_value": "{count} etager",
+      "company": "FIRMA",
+      "prepared_by": "UDARBEJDET AF",
+      "prepared_by_value": "Tetragon",
+      "basis": "GRUNDLAG",
+      "sales_person": "SÆLGER",
+      "contact": "KONTAKT",
+      "phone": "TELEFON",
+      "visual_only": "Visualisering · ikke opmålt",
+      "party_lines": "Røde streg-prik-linjer: bolig- og trapperumsadskillelser. Foreløbige markeringer.",
+      "render_captions": {
+        "garden": "Altaner mod haven",
+        "garden_street": "Altaner mod gaden",
+        "detail": "Altaner, materialer og ophold",
+        "street": "Gadefacade",
+        "axonometric": "Bygningens sammenhæng"
+      },
+      "status": "Illustrativt studie",
+      "note": "Illustrativt studie. Ikke opmålt eller til udførelse.",
+      "document_title": "{title} - salgsoplæg"
+    }
+  }
+}

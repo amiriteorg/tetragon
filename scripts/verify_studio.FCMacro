@@ -1,0 +1,1153 @@
+"""Tetragon Studio GUI QA in a separate FreeCAD process. Writes PNGs and result.json, then quits.
+
+Environment:
+  TETRAGON_QA_OUTPUT     output directory (required)
+  TETRAGON_QA_WORKSPACE  workspace for live doctor/list/inspect (default: <repo>/.tetragon)
+  TETRAGON_QA_PROJECT    project to select (default: first)
+  TETRAGON_QA_ADDRESS    address typed into Site (default: Rådhuspladsen 1)
+  TETRAGON_QA_LIVE       1 (default) uses live site/Skråfoto calls; 0 uses fixtures only
+  TETRAGON_QA_THEMES     comma list of light,dark (default: both)
+  TETRAGON_QA_WIDTH      dock width in pixels (default: 400)
+  TETRAGON_QA_CLAUDE     1 sends one real message through Claude Code; default replays a fixture
+  TETRAGON_QA_ACTIONS    1 creates a project from the outline, adds sources, binds, builds and
+                         draws the outline. Use a scratch TETRAGON_QA_WORKSPACE: it writes there.
+  TETRAGON_QA_KEY_SAVE   1 saves a fake key through Settings. Refused unless
+                         TETRAGON_CREDENTIALS_DIR points at a scratch directory.
+  TETRAGON_QA_FAMILIES   1 edits families (inline errors, save, update, a revision conflict),
+                         inserts a window and a cornice into a new project qa-families and
+                         builds it; then a failed insert that keeps its dialog open, a capped
+                         interior wall, the Profiles mode (mouse, keys, table, undo, save,
+                         a sweep along a picked FreeCAD wire), editing selected elements and
+                         a second build. Needs no network; refused on the repository workspace.
+
+Preferences stay in memory: the run never changes the user's FreeCAD settings.
+"""
+
+import json
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui
+
+import FreeCAD as App
+
+REPOSITORY = Path(os.environ.get("TETRAGON_REPOSITORY", "")).resolve()
+if not (REPOSITORY / "freecad/Tetragon").is_dir():
+    REPOSITORY = Path(App.getUserAppDataDir()) / "Mod" / "Tetragon"
+    REPOSITORY = REPOSITORY.resolve().parents[1]
+OUTPUT = Path(os.environ["TETRAGON_QA_OUTPUT"])
+OUTPUT.mkdir(parents=True, exist_ok=True)
+FIXTURES = REPOSITORY / "tests/fixtures/studio"
+WORKSPACE = Path(os.environ.get("TETRAGON_QA_WORKSPACE") or REPOSITORY / ".tetragon")
+LIVE = os.environ.get("TETRAGON_QA_LIVE", "1") == "1"
+THEMES = [t for t in os.environ.get("TETRAGON_QA_THEMES", "light,dark").split(",") if t]
+WIDTH = int(os.environ.get("TETRAGON_QA_WIDTH", "400"))
+ADDRESS = os.environ.get("TETRAGON_QA_ADDRESS", "Rådhuspladsen 1")
+CLAUDE = os.environ.get("TETRAGON_QA_CLAUDE", "0") == "1"
+ACTIONS = os.environ.get("TETRAGON_QA_ACTIONS", "0") == "1"
+KEY_SAVE = os.environ.get("TETRAGON_QA_KEY_SAVE", "0") == "1"
+FAMILIES = os.environ.get("TETRAGON_QA_FAMILIES", "0") == "1"
+for path in (REPOSITORY / "src", REPOSITORY / "freecad/Tetragon"):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+import tetragon_studio  # noqa: E402
+
+from tetragon import studio as logic  # noqa: E402
+
+result = {"ok": False, "screenshots": [], "checks": {}, "notes": [], "live": LIVE}
+state = {"dock": None, "studio": None}
+
+
+class MemoryPreferences(tetragon_studio.Preferences):
+    def __init__(self):
+        self.memory = {}
+        self.group = None
+
+
+tetragon_studio.Preferences = MemoryPreferences
+
+
+def finish(ok, error=None):
+    result["ok"] = ok
+    if error:
+        result["error"] = error
+    (OUTPUT / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False))
+    dock = state.get("dock")
+    if dock is not None:
+        dock.studio.runner.shutdown()
+    QtCore.QTimer.singleShot(200, QtCore.QCoreApplication.quit)
+
+
+def settle(ms=250):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+
+
+def wait_until(predicate, timeout=90, step=100):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, step)
+        if predicate():
+            return True
+        time.sleep(step / 1000)
+    return False
+
+
+def blank(image):
+    colors = {
+        image.pixel(x, y) & 0xFFFFFF
+        for x in range(0, image.width(), max(1, image.width() // 40))
+        for y in range(0, image.height(), max(1, image.height() // 60))
+    }
+    return len(colors) < 4
+
+
+def grab(widget, name):
+    settle(150)
+    pixmap = widget.grab()
+    path = OUTPUT / f"{name}.png"
+    pixmap.save(str(path))
+    if blank(pixmap.toImage()):
+        raise AssertionError(f"{name} screenshot is blank")
+    result["screenshots"].append(str(path))
+    return path
+
+
+def idle(studio, *keys):
+    keys = keys or tuple(studio.runner.active)
+    return not any(studio.runner.running(k) for k in keys)
+
+
+def claude_done(studio):
+    # mcp-config runs first, so "assistant" may not have started yet.
+    page = studio.pages["assistant"]
+    return not page.transcript.running and idle(studio, "assistant", "mcp-config")
+
+
+def placeholder_photo(direction):
+    image = QtGui.QImage(960, 640, QtGui.QImage.Format_RGB32)
+    gradient = QtGui.QLinearGradient(0, 0, 960, 640)
+    gradient.setColorAt(0, QtGui.QColor("#8aa07a"))
+    gradient.setColorAt(1, QtGui.QColor("#4c6150"))
+    painter = QtGui.QPainter(image)
+    painter.fillRect(image.rect(), gradient)
+    painter.setPen(QtGui.QColor(255, 255, 255, 180))
+    font = painter.font()
+    font.setPixelSize(42)
+    painter.setFont(font)
+    painter.drawText(image.rect(), int(QtCore.Qt.AlignCenter), f"fixture · {direction}")
+    painter.end()
+    path = OUTPUT / f"fixture-{direction}.jpg"
+    image.save(str(path))
+    return str(path)
+
+
+def fixture_site():
+    site = json.loads((FIXTURES / "site.json").read_text())
+    image = QtGui.QImage(1200, 1200, QtGui.QImage.Format_RGB32)
+    image.fill(QtGui.QColor("#f2f1ec"))
+    painter = QtGui.QPainter(image)
+    painter.setPen(QtGui.QPen(QtGui.QColor("#ffffff"), 40))
+    painter.drawLine(0, 600, 1200, 520)
+    painter.end()
+    path = OUTPUT / "fixture-map.png"
+    image.save(str(path))
+    site["maps"] = {"basis": str(path)}
+    return site
+
+
+def run():
+    studio = state["studio"]
+    dock = state["dock"]
+    window = Gui.getMainWindow()
+    checks = result["checks"]
+    checks["commands"] = sorted(n for n in Gui.listCommands() if n.startswith("Tetragon_"))
+    assert "Tetragon_Studio" in checks["commands"], checks["commands"]
+
+    # Project: live doctor and list from the workspace.
+    assert wait_until(lambda: idle(studio, "doctor", "list"), 60), "doctor/list timed out"
+    checks["doctor"] = studio.doctor
+    checks["projects"] = len(studio.projects)
+    wanted = os.environ.get("TETRAGON_QA_PROJECT")
+    if wanted and any(r["id"] == wanted for r in studio.projects):
+        studio.pages["project"].show_projects(studio.projects, select=wanted)
+    checks["project"] = (studio.project or {}).get("id")
+
+    # Site: type the address, take the first suggestion, load the site.
+    site_page = studio.pages["site"]
+    studio.go("site")
+    site_live = False
+    if LIVE:
+        site_page.search.setText(ADDRESS)
+        site_page._typed(ADDRESS)
+        site_page._lookup()
+        wait_until(lambda: idle(studio, "address"), 30)
+        suggestions = site_page.suggestions.count()
+        checks["address_suggestions"] = suggestions
+        if suggestions:
+            for theme in THEMES[:1]:
+                studio.set_theme_mode(theme)
+                grab(dock, f"{theme}-site-suggestions")
+            site_page._choose(site_page.suggestions.item(0))
+            wait_until(lambda: idle(studio, "site"), 90)
+            site_live = bool(studio.site)
+    if not site_live:
+        result["notes"].append("Site uses fixture data (live site unavailable or disabled)")
+        site_page.show_suggestions(json.loads((FIXTURES / "address.json").read_text())["results"])
+        grab(dock, f"{THEMES[0]}-site-suggestions")
+        site_page.suggestions.hide()
+        studio.set_site(fixture_site())
+    checks["site_live"] = site_live
+    checks["outlines"] = len((studio.site or {}).get("outlines") or [])
+    checks["address_outline"] = studio.outline
+
+    if ACTIONS:
+        assert site_live, "Actions need a live site"
+        assert WORKSPACE.resolve() != (REPOSITORY / ".tetragon").resolve(), (
+            "Use a scratch workspace"
+        )
+        actions(studio, dock)
+
+    # Skråfoto: live skraafoto-view through the queue, or fixture images.
+    photos = studio.pages["skraafoto"]
+    if not LIVE or not site_live:
+
+        def fake(photo, callback):
+            data = json.loads((FIXTURES / "skraafoto-view.json").read_text())
+            data["image"] = placeholder_photo(photo.get("direction"))
+            callback(True, data)
+
+        photos.request_view = fake
+        photos.populate()
+    studio.go("skraafoto")
+    wait_until(lambda: not photos.queue and photos.active == 0, 180)
+    settle(400)
+    states = [card.tile.state for card in photos.cards]
+    checks["photos"] = states
+    assert states and all(s == "ready" for s in states), states
+
+    # Sources: live inspect of the selected project.
+    studio.go("sources")
+    wait_until(lambda: idle(studio, "inspect"), 60)
+    settle(800)
+    checks["references"] = len(studio.pages["sources"].references)
+
+    # Assistant: replay a recorded stream, or send one real message.
+    assistant = studio.pages["assistant"]
+    studio.go("assistant")
+    if CLAUDE:
+        assistant.send(
+            "Call tetragon_status once and tell me in one sentence whether FreeCAD is configured."
+        )
+        wait_until(lambda: claude_done(studio), 300)
+        checks["claude_session"] = assistant.transcript.session_id
+        checks["claude_items"] = [i["kind"] for i in assistant.transcript.items]
+    else:
+        assistant.apply(
+            assistant.transcript.add_user("Is FreeCAD configured, and are both keys set?")
+        )
+        parser = logic.StreamJsonParser()
+        for event in parser.feed((FIXTURES / "claude-stream.jsonl").read_bytes()) + parser.flush():
+            assistant.apply(assistant.transcript.apply(event))
+        assistant.update_context()
+    for container in assistant.widgets:
+        if container.chat.kind == "tool":
+            container.chat.mouseReleaseEvent(
+                type("E", (), {"button": lambda self: QtCore.Qt.LeftButton})()
+            )
+            break
+    checks["assistant_items"] = [i["kind"] for i in assistant.transcript.items]
+
+    if FAMILIES:
+        families(studio, dock)
+        phase3(studio, dock)
+
+    studio.go("settings")
+    settle(200)
+    if KEY_SAVE:
+        key_save(studio, dock)
+
+    # "Match FreeCAD" must follow FreeCAD's own theme (a stylesheet preference here).
+    studio.set_theme_mode("auto")
+    settle(100)
+    group = App.ParamGet("User parameter:BaseApp/Preferences/MainWindow")
+    checks["freecad_theme"] = group.GetString("StyleSheet", "") or group.GetString("Theme", "")
+    checks["auto_theme"] = "dark" if studio.theme is tetragon_studio.DARK else "light"
+
+    overflow = {}
+    for theme in THEMES:
+        studio.set_theme_mode(theme)
+        settle(300)
+        for key in ("project", "site", "skraafoto", "sources", "families", "assistant", "settings"):
+            studio.go(key)
+            if key == "families":
+                studio.pages[key].set_mode("families")
+            if key == "sources":
+                wait_until(lambda: idle(studio, "inspect"), 60)
+                settle(600)
+            grab(dock, f"{theme}-{key}")
+            page = studio.pages[key]
+            if key == "families":
+                if page.family:
+                    grab(page.widget(), f"{theme}-families-full")
+                page.set_mode("profiles")
+                grab(dock, f"{theme}-profiles")
+                body, view = page.widget().width(), page.viewport().width()
+                if body > view:
+                    overflow[f"{theme}-profiles"] = [body, view]
+                page.set_mode("families")
+            if isinstance(page, QtGui.QScrollArea):
+                body, view = page.widget().width(), page.viewport().width()
+                if body > view:
+                    overflow[f"{theme}-{key}"] = [body, view]
+            if key == "assistant":
+                chat = page.scroll
+                body, view = chat.widget().width(), chat.viewport().width()
+                if body > view:
+                    overflow[f"{theme}-{key}"] = [body, view]
+    checks["overflow"] = overflow
+    assert not overflow, f"Content wider than the dock: {overflow}"
+    checks["audit"] = audit(studio)
+    families_page = studio.pages["families"]
+    families_page.set_mode("profiles")
+    checks["audit_profiles"] = audit(studio)["families"]
+    families_page.set_mode("families")
+    findings = {k: v for k, v in checks["audit"].items() if v["unnamed"] or v["clipped"]}
+    if checks["audit_profiles"]["unnamed"] or checks["audit_profiles"]["clipped"]:
+        findings["profiles"] = checks["audit_profiles"]
+    assert not findings, f"Accessibility or truncation findings: {findings}"
+
+    # Dialogs and an empty assistant, in the first theme.
+    studio.set_theme_mode(THEMES[0])
+    settle(200)
+    # Keyboard: a photo tile takes focus, shows a ring and opens with Enter.
+    from PySide6.QtTest import QTest
+
+    studio.go("skraafoto")
+    tile = photos.cards[0].tile
+    tile.setFocus()
+    settle(150)
+    result["checks"]["tile_focus"] = [tile.hasFocus(), tile.accessibleName()]
+    grab(dock, f"{THEMES[0]}-skraafoto-focus")
+    QTest.keyClick(tile, QtCore.Qt.Key_Return)
+    settle(300)
+    opened_dialogs = [
+        w for w in QtGui.QApplication.topLevelWidgets()
+        if isinstance(w, tetragon_studio.PhotoDialog) and w.isVisible()
+    ]  # fmt: skip
+    result["checks"]["tile_enter_opens"] = bool(opened_dialogs)
+    assert tile.hasFocus() or opened_dialogs, "photo tile is not focusable"
+    assert opened_dialogs, "Enter on a photo tile does not open it"
+    for dialog in opened_dialogs:
+        dialog.close()
+    card = photos.cards[0]
+    dialog = tetragon_studio.PhotoDialog(photos, card.group, card.photo)
+    dialog.resize(760, 640)
+    dialog.show()
+    wait_until(lambda: dialog.tile.state in ("ready", "error"), 90)
+    grab(dialog, f"{THEMES[0]}-photo-dialog")
+    dialog.close()
+    if studio.site:
+        address = studio.site.get("address") or {}
+        storeys = (studio.site.get("bbr") or {}).get("storeys")
+        create = tetragon_studio.ProjectDialog(
+            studio,
+            "Create project from outline",
+            "Create project",
+            name=(address.get("text") or "").split(",")[0],
+            storeys=storeys,
+            outline=True,
+        )
+        create.show()
+        grab(create, f"{THEMES[0]}-create-dialog")
+        create.reject()
+    assistant.reset()
+    studio.go("assistant")
+    grab(dock, f"{THEMES[0]}-assistant-empty")
+    chat = assistant.scroll
+    result["checks"]["assistant_empty_fits"] = chat.widget().width() <= chat.viewport().width()
+    assert result["checks"]["assistant_empty_fits"], [
+        chat.widget().width(),
+        chat.viewport().width(),
+    ]
+    assert not assistant.widgets and assistant.empty.isVisible()
+    studio.go("project")
+    settle(300)
+    grab(window, f"{THEMES[0]}-freecad-window")
+    finish(True)
+
+
+def actions(studio, dock):
+    """Drive the real buttons' code paths against a scratch workspace."""
+    checks = result["checks"]
+    site_page = studio.pages["site"]
+    project_id = "qa-outline"
+    site_page.create_from_outline(
+        {
+            "id": project_id,
+            "name": "QA outline",
+            "storeys": None,
+            "storey_height_mm": 2800,
+            "wall_mm": 360,
+        }
+    )
+    assert wait_until(lambda: idle(studio, "outline-project", "list"), 120), "create timed out"
+    settle(300)
+    checks["created"] = (studio.project or {}).get("id")
+    checks["create_banner"] = site_page.banner.text.text()
+    assert checks["created"] == project_id, checks["create_banner"]
+    grab(dock, "actions-site-created")
+
+    # Files outside the workspace: the Studio trusts their folder for that import only.
+    inbox = OUTPUT / "inbox"
+    inbox.mkdir(exist_ok=True)
+    photo = QtGui.QImage(640, 480, QtGui.QImage.Format_RGB32)
+    photo.fill(QtGui.QColor("#7d8f6a"))
+    photo.save(str(inbox / "IMG_0001.jpg"))
+    (inbox / "Grundplan 1957.pdf").write_bytes(b"%PDF-1.4\n% Tetragon QA fixture\n%%EOF\n")
+    added = {}
+    studio.add_sources(
+        [(str(inbox / "IMG_0001.jpg"), "image"), (str(inbox / "Grundplan 1957.pdf"), "plan")],
+        lambda ok, message: added.update(ok=ok, message=message),
+    )
+    assert wait_until(lambda: "ok" in added, 60), "source import timed out"
+    checks["sources_added"] = added
+    assert added["ok"], added
+    studio.go("sources")
+    wait_until(lambda: idle(studio, "inspect", "list"), 60)
+    settle(600)
+    names = [r.get("name") for r in studio.pages["sources"].references]
+    checks["source_names"] = names
+    assert "IMG_0001.jpg" in names and "Grundplan 1957.pdf" in names, names
+    grab(dock, "actions-sources")
+
+    # An outline project is already bound: rebinding would move its origin under the walls.
+    site_page.update_selection()
+    checks["bind_disabled_when_bound"] = not site_page.bind_button.isEnabled()
+    assert checks["bind_disabled_when_bound"], site_page.bind_button.toolTip()
+
+    # Bind on a fresh, empty project.
+    created = {}
+    studio.cli(
+        logic.create_args("qa-empty", "QA empty"),
+        lambda code, out, err: created.update(result=logic.parse_cli_result(code, out, err)),
+    )
+    assert wait_until(lambda: "result" in created, 30), "create timed out"
+    studio.refresh_projects(select="qa-empty")
+    assert wait_until(lambda: (studio.project or {}).get("id") == "qa-empty", 30)
+    site_page.update_selection()
+    assert site_page.bind_button.isEnabled(), site_page.bind_button.toolTip()
+    revision = studio.project["revision"]
+    site_page.bind_now()
+    assert wait_until(lambda: idle(studio, "bind", "list"), 60), "bind timed out"
+    settle(300)
+    checks["bind_banner"] = site_page.banner.text.text()
+    checks["revision_after_bind"] = [revision, studio.project["revision"]]
+    checks["bound_dar"] = (studio.project.get("site") or {}).get("dar_id")
+    assert studio.project["revision"] == revision + 1, checks["bind_banner"]
+    studio.refresh_projects(select=project_id)
+    assert wait_until(lambda: (studio.project or {}).get("id") == project_id, 30)
+
+    page = studio.pages["project"]
+    studio.go("project")
+    page.build()
+    settle(1500)
+    grab(dock, "actions-building")
+    assert wait_until(lambda: idle(studio, "build"), 420), "build timed out"
+    wait_until(lambda: idle(studio, "list"), 30)
+    settle(500)
+    checks["build_banner"] = page.banner.text.text()
+    doc = App.ActiveDocument
+    checks["opened_model"] = doc.FileName if doc else None
+    assert doc and doc.FileName.endswith("building.FCStd"), checks["build_banner"]
+    assert (studio.project.get("build") or {}).get("is_current"), studio.project
+    grab(dock, "actions-built")
+
+    studio.go("site")
+    site_page.draw()
+    settle(300)
+    outline = [o for o in doc.Objects if o.Name.startswith("GeoDanmarkOutline")]
+    assert outline, site_page.banner.text.text()
+    shape = outline[-1].Shape
+    box = shape.BoundBox
+    checks["drawn_outline"] = {
+        "label": outline[-1].Label,
+        "closed": shape.isClosed(),
+        "vertices": len(shape.Vertexes),
+        "bounds_mm": [round(v, 1) for v in (box.XMin, box.YMin, box.XMax, box.YMax)],
+        "banner": site_page.banner.text.text(),
+    }
+    assert shape.isClosed()
+    grab(Gui.getMainWindow(), "actions-freecad-outline")
+    # grab() cannot read the OpenGL view; save it the way verify_gui does.
+    view = Gui.activeDocument().activeView()
+    view.viewTop()
+    view.fitAll()
+    view.saveImage(str(OUTPUT / "actions-3d-top.png"), 1600, 1000, "White")
+    view.viewAxonometric()
+    view.fitAll()
+    view.saveImage(str(OUTPUT / "actions-3d-axo.png"), 1600, 1000, "White")
+    result["screenshots"] += [
+        str(OUTPUT / "actions-3d-top.png"),
+        str(OUTPUT / "actions-3d-axo.png"),
+    ]
+
+    if CLAUDE:
+        studio.go("assistant")
+        assistant = studio.pages["assistant"]
+        assistant.send(
+            "Using only Tetragon tools, list this workspace's projects and inspect qa-outline. "
+            "Reply in two short sentences."
+        )
+        wait_until(lambda: claude_done(studio), 300)
+        settle(500)
+        config = logic.studio_cache(WORKSPACE) / "mcp.json"
+        checks["claude"] = {
+            "session": assistant.transcript.session_id,
+            "items": [i["kind"] for i in assistant.transcript.items],
+            "tools": [i["title"] for i in assistant.transcript.items if i["kind"] == "tool"],
+            "mcp_config_mode": oct(config.stat().st_mode & 0o777) if config.exists() else None,
+        }
+        assert "assistant" in checks["claude"]["items"], checks["claude"]
+        assert checks["claude"]["mcp_config_mode"] == "0o600", checks["claude"]
+        grab(dock, "actions-claude-live")
+
+
+def family_row(page, family_id):
+    return next((i for i, r in enumerate(page.rows) if r and r["id"] == family_id), -1)
+
+
+def field(page, name):
+    return next(row for row in page.field_rows if row.name == name)
+
+
+def opened(page, studio, family_id):
+    """Select a family and wait until its own form is showing."""
+    page.list.setCurrentRow(family_row(page, family_id))
+    assert wait_until(
+        lambda: (page.family or {}).get("id") == family_id
+        and idle(studio, "family-schema")
+        and page.editor.isVisible()
+        and page.fields is page.schemas.get(page.family["kind"]),
+        30,
+    ), family_id
+
+
+def checked(page, studio):
+    """Wait for the debounced validation to start and finish."""
+    settle(600)
+    assert wait_until(lambda: idle(studio, "family-validate", "family-schema"), 60)
+    settle(200)
+    return page.check.text()
+
+
+def families(studio, dock):
+    """Families tab end to end in a scratch workspace: edit, save, insert, build."""
+    assert WORKSPACE.resolve() != (REPOSITORY / ".tetragon").resolve(), "Use a scratch workspace"
+    checks = result["checks"]["families"] = {}
+    page = studio.pages["families"]
+    studio.go("families")
+    assert wait_until(lambda: idle(studio, "families") and page.listing is not None, 60)
+    settle(300)
+    checks["listed"] = sum(1 for r in page.rows if r)
+    assert checks["listed"] >= 27, checks
+    page.search.setText("futura")
+    settle(200)
+    checks["search_futura"] = [r["id"] for r in page.rows if r]
+    assert checks["search_futura"] == ["idealcombi-futura-plus-window"], checks
+    grab(dock, "families-search")
+    page.search.setText("")
+    settle(200)
+
+    opened(page, studio, "danish-casement")
+    checks["initial_check"] = checked(page, studio)
+    assert page.valid, checks["initial_check"]
+    field(page, "columns").editor.setValue(3)
+    checks["three_columns"] = checked(page, studio)
+    glass = [s for s in page._views[0]["shapes"] if s["role"] == "glass"]
+    checks["preview_panes"] = len(glass)
+    assert page.valid and len(glass) == 6, checks
+    assert field(page, "columns").reset.isVisible()
+
+    # Inline errors: a field-located CLI error, a local parse error and a cross-field rule.
+    colour = field(page, "display_color")
+    colour.editor.setText("red")
+    colour._edited()
+    checked(page, studio)
+    checks["field_error"] = colour.error.text()
+    assert colour.error.isVisible() and "pattern" in checks["field_error"], checks
+    assert not page.insert_button.isEnabled()
+    colour.restore()
+    ratios = field(page, "row_ratios")
+    ratios.editor.setText("1, x")
+    ratios._edited()
+    settle(200)
+    checks["parse_error"] = ratios.error.text()
+    assert "Not a number: x" in checks["parse_error"], checks
+    ratios.restore()
+    field(page, "frame_mm").editor.setValue(700)
+    checks["general_error"] = checked(page, studio)
+    assert "Frame must leave a positive opening" in checks["general_error"], checks
+    grab(dock, "families-errors")
+    grab(page.widget(), "families-errors-full")
+    field(page, "frame_mm").restore()
+    assert "Valid" in checked(page, studio)
+
+    # Save as a custom family, update it, then provoke a revision conflict.
+    def fake_save(dialog, family_id="qa-casement", name="QA casement"):
+        dialog.show()
+        dialog.name.setText(name)
+        dialog.family_id.setText(family_id)
+        dialog._id_edited()
+        grab(dialog, "families-save-dialog")
+        dialog.accept()
+        return QtGui.QDialog.Accepted
+
+    tetragon_studio.SaveFamilyDialog.exec_ = fake_save
+    page.save()
+    assert wait_until(lambda: idle(studio, "family-save", "families", "family-schema"), 60)
+    settle(300)
+    checks["save_banner"] = page.banner.text.text()
+    saved = WORKSPACE / "_families" / "qa-casement.json"
+    assert saved.is_file() and json.loads(saved.read_text())["revision"] == 0, checks
+    assert (page.family or {}).get("id") == "qa-casement", page.family
+    assert json.loads(saved.read_text())["parameters"]["columns"] == 3
+    checked(page, studio)
+    field(page, "glass_mm").editor.setValue(28)
+    checked(page, studio)
+    page.save_as("qa-casement", "QA casement")
+    assert wait_until(lambda: idle(studio, "family-save", "families", "family-schema"), 60)
+    settle(300)
+    checks["update_banner"] = page.banner.text.text()
+    assert json.loads(saved.read_text())["revision"] == 1, checks
+    page.listing["custom"]["qa-casement"]["revision"] = 0  # as if loaded before the update
+    page.save_as("qa-casement", "QA casement")
+    assert wait_until(lambda: idle(studio, "family-save"), 60)
+    settle(200)
+    checks["conflict_banner"] = page.banner.text.text()
+    assert "conflict" in checks["conflict_banner"].lower(), checks
+    assert page.banner.action.text() == "Reload"
+    grab(dock, "families-conflict")
+    page.refresh(select="qa-casement")
+    assert wait_until(lambda: idle(studio, "families", "family-schema"), 60)
+    settle(300)
+
+    # Previews of the other drawing kinds: a balcony's two views, a wall section, a sweep.
+    opened(page, studio, "danish-steel-balcony-frederiksberg")
+    field(page, "left_splay_mm").editor.setValue(400)
+    checks["balcony_views"] = [b.text() for b in page.view_buttons]
+    assert "Valid" in checked(page, studio), page.check.text()
+    grab(page.widget(), "families-balcony-plan")
+    page.set_view(1)
+    grab(page.widget(), "families-balcony-front")
+    for family_id in ("brick-cavity-wall", "half-round-gutter"):
+        opened(page, studio, family_id)
+        assert "Valid" in checked(page, studio), page.check.text()
+        grab(page.widget(), f"families-{family_id}")
+
+    # A scratch project with one storey and a host wall.
+    house = OUTPUT / "qa-families.json"
+    house.write_text(
+        json.dumps(
+            {
+                "id": "qa-families",
+                "name": "QA families",
+                "storeys": [
+                    {"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 2800}
+                ],
+                "elements": [
+                    {
+                        "kind": "wall",
+                        "id": "front",
+                        "storey": "ground",
+                        "start": [0, 0],
+                        "end": [6000, 0],
+                        "height_mm": 2800,
+                        "thickness_mm": 360,
+                    }
+                ],
+            }
+        )
+    )
+    loaded = {}
+    studio.cli(
+        ["load", str(house)],
+        lambda code, out, err: loaded.update(result=logic.parse_cli_result(code, out, err)),
+    )
+    assert wait_until(lambda: "result" in loaded, 30) and loaded["result"][0], loaded
+    studio.refresh_projects(select="qa-families")
+    assert wait_until(lambda: (studio.project or {}).get("id") == "qa-families", 30)
+    studio.go("families")
+
+    def fake_insert(dialog, configure=None):
+        dialog.show()
+        if configure:
+            configure(dialog)
+        settle(200)
+        grab(dialog, f"families-insert-{dialog.kind}")
+        checks[f"insert_summary_{dialog.kind}"] = dialog.summary.text()
+        assert dialog.ok.isEnabled(), dialog.summary.text()
+        applied(dialog, studio)
+        return dialog.result()
+
+    def window(dialog):
+        dialog.inputs["offset_mm"].setValue(1000)
+
+    def overlong(dialog):
+        dialog.inputs["offset_mm"].setValue(5500)
+        settle(100)
+        checks["overlong_blocked"] = not dialog.ok.isEnabled()
+        dialog.inputs["offset_mm"].setValue(1000)
+
+    tetragon_studio.InsertDialog.exec_ = lambda d: fake_insert(d, lambda x: (overlong(x), window(x)))
+    opened(page, studio, "qa-casement")
+    checked(page, studio)
+    revision = studio.project["revision"]
+    page.insert()
+    assert wait_until(lambda: idle(studio, "family-inspect", "family-apply", "list"), 60)
+    settle(300)
+    checks["insert_banner"] = page.banner.text.text()
+    assert checks["overlong_blocked"], checks
+    assert studio.project["revision"] == revision + 1, checks
+
+    opened(page, studio, "masonry-cornice")
+    checked(page, studio)
+
+    def cornice(dialog):
+        dialog.path.item(0, 2).setText("2800")
+        dialog.path.item(1, 0).setText("6000")
+        dialog.path.item(1, 2).setText("2800")
+
+    tetragon_studio.InsertDialog.exec_ = lambda d: fake_insert(d, cornice)
+    page.insert()
+    assert wait_until(lambda: idle(studio, "family-inspect", "family-apply", "list"), 60)
+    settle(300)
+    checks["cornice_banner"] = page.banner.text.text()
+    assert page.banner.action.text() == "Build", checks
+    stored = json.loads((WORKSPACE / "qa-families" / "project.json").read_text())
+    checks["elements"] = {e["id"]: e.get("family") for e in stored["elements"]}
+    assert checks["elements"] == {
+        "front": None,
+        "window-1": "qa-casement",
+        "cornice-1": "masonry-cornice",
+    }, checks
+    grab(dock, "families-inserted")
+
+    # Build from the banner's action, as a user would.
+    page.banner.action.click()
+    settle(1500)
+    assert wait_until(lambda: idle(studio, "build"), 420), "build timed out"
+    wait_until(lambda: idle(studio, "list"), 30)
+    settle(500)
+    checks["build_banner"] = studio.pages["project"].banner.text.text()
+    doc = App.ActiveDocument
+    assert doc and doc.FileName.endswith("building.FCStd"), checks["build_banner"]
+    ids = {getattr(o, "TetragonId", None) for o in doc.Objects} - {None}
+    checks["built_ids"] = sorted(ids)
+    assert {"front", "window-1", "cornice-1"} <= ids, checks
+    built = {o.TetragonId: o for o in doc.Objects if getattr(o, "TetragonId", None)}
+    checks["window_solids"] = len(built["window-1"].Shape.Solids)
+    checks["cornice_volume_mm3"] = round(built["cornice-1"].Shape.Volume)
+    assert built["cornice-1"].Shape.isValid() and checks["cornice_volume_mm3"] > 0
+    view = Gui.activeDocument().activeView()
+    view.viewIsometric()
+    view.fitAll()
+    view.saveImage(str(OUTPUT / "families-3d.png"), 1600, 1000, "White")
+    result["screenshots"].append(str(OUTPUT / "families-3d.png"))
+    grab(dock, "families-built")
+    studio.go("families")
+    page.list.setCurrentRow(family_row(page, "qa-casement"))
+    wait_until(lambda: (page.family or {}).get("id") == "qa-casement", 30)
+    checked(page, studio)
+
+
+def applied(dialog, studio):
+    """Press the dialog's Apply and wait for the batch; returns its outcome."""
+    dialog.outcome = None
+    dialog.ok.click()
+    assert wait_until(lambda: dialog.outcome is not None and idle(studio, "family-apply"), 90)
+    settle(200)
+    return dialog.outcome
+
+
+def cli_now(studio, args):
+    done = {}
+    studio.cli(args, lambda code, out, err: done.update(r=logic.parse_cli_result(code, out, err)))
+    assert wait_until(lambda: "r" in done, 60), args
+    ok, data = done["r"]
+    assert ok, data
+    return data
+
+
+def build_now(studio, banner):
+    """Click Build on the banner that offered it, as a user would; wait for a new model."""
+    assert not banner.action.isHidden() and banner.action.text() == "Build", banner.text.text()
+    before = App.ActiveDocument.FileName if App.ActiveDocument else None
+    banner.action.click()
+    settle(1500)
+    assert wait_until(lambda: idle(studio, "build"), 480), "build timed out"
+    wait_until(lambda: idle(studio, "list"), 30)
+    settle(500)
+    doc = App.ActiveDocument
+    assert doc and doc.FileName.endswith("building.FCStd"), studio.pages["project"].banner.text.text()
+    assert doc.FileName != before, "no new build was opened"
+    return doc, {o.TetragonId: o for o in doc.Objects if getattr(o, "TetragonId", None)}
+
+
+def phase3(studio, dock):
+    """Insert failures, a capped interior wall, the Profiles mode and editing placed elements."""
+    from PySide6.QtTest import QTest
+
+    checks = result["checks"]["phase3"] = {}
+    page = studio.pages["families"]
+    studio.go("families")
+    project = cli_now(studio, ["inspect", "qa-families"])["project"]
+    roof = {
+        "kind": "roof", "id": "roof-1", "storey": "ground", "origin": [0, 0],
+        "length_mm": 6000, "width_mm": 4000, "eaves_mm": 2800, "pitch_deg": 40,
+        "roof_type": "gable", "thickness_mm": 200, "overhang_mm": 300,
+    }  # fmt: skip
+    batch = OUTPUT / "roof-batch.json"
+    batch.write_text(json.dumps({"elements": [roof]}))
+    cli_now(studio, ["apply", "qa-families", str(batch), "--revision", str(project["revision"])])
+    studio.refresh_projects(select="qa-families")
+    assert wait_until(lambda: idle(studio, "list"), 30)
+
+    # 1. A failed insert keeps its dialog open, with the error under the sill.
+    opened(page, studio, "qa-casement")
+    checked(page, studio)
+
+    def failing(dialog):
+        dialog.show()
+        dialog.inputs["offset_mm"].setValue(3500)
+        dialog.inputs["sill_mm"].setValue(2000)
+        settle(200)
+        outcome = applied(dialog, studio)
+        checks["failed_outcome"] = outcome
+        checks["failed_visible"] = dialog.isVisible()
+        checks["sill_error"] = dialog.errors["sill_mm"].text()
+        checks["sill_error_shown"] = dialog.errors["sill_mm"].isVisible()
+        grab(dialog, "phase3-insert-failed")
+        dialog.inputs["sill_mm"].setValue(900)
+        checks["retry_outcome"] = applied(dialog, studio)
+        return dialog.result()
+
+    tetragon_studio.InsertDialog.exec_ = failing
+    page.insert()
+    assert wait_until(lambda: idle(studio, "family-inspect", "family-apply", "list"), 60)
+    assert checks["failed_outcome"] == "failed" and checks["failed_visible"], checks
+    assert checks["sill_error_shown"] and "above wall" in checks["sill_error"], checks
+    assert checks["retry_outcome"] == "applied", checks
+
+    # 2. An interior partition capped by the roof, inserted from a wall family.
+    opened(page, studio, "brick-cavity-wall")
+    field(page, "height_mm").editor.setValue(5200)
+    checked(page, studio)
+
+    def partition(dialog):
+        dialog.show()
+        for key, value in (("start_x", 3000), ("start_y", 200), ("end_x", 3000), ("end_y", 3800)):
+            dialog.inputs[key].setValue(value)
+        dialog.role.setCurrentIndex(dialog.role.findData("interior"))
+        dialog.caps.item(0).setCheckState(QtCore.Qt.Checked)
+        settle(200)
+        grab(dialog, "phase3-insert-wall")
+        checks["wall_element"] = {
+            k: dialog.build_element()[k] for k in ("role", "cap_by", "start", "end")
+        }
+        checks["wall_outcome"] = applied(dialog, studio)
+        return dialog.result()
+
+    tetragon_studio.InsertDialog.exec_ = partition
+    page.insert()
+    assert wait_until(lambda: idle(studio, "family-inspect", "family-apply", "list"), 60)
+    assert checks["wall_outcome"] == "applied", checks
+    assert checks["wall_element"]["role"] == "interior", checks
+    assert checks["wall_element"]["cap_by"] == ["roof-1"], checks
+
+    # 3. Profiles mode with real mouse and key events.
+    page.set_mode("profiles")
+    editor = page.profile_editor
+    canvas = editor.canvas
+    settle(300)
+    editor.generator.setCurrentIndex(editor.generator.findData("handrail"))
+    editor.gen_inputs["radius_mm"][0].setValue(6)
+    editor.generate()
+    canvas.fit()
+    settle(200)
+    checks["handrail"] = editor.metrics.text()
+    assert editor.state_chip.text() == "Valid", editor.check.text()
+    grab(dock, "profiles-handrail")
+    editor.set_snap(5)
+
+    def at(point):
+        x, y = canvas.view.to_screen(point)
+        return QtCore.QPoint(round(x), round(y))
+
+    before = [list(p) for p in canvas.rings[0]]
+    first = before[0]
+    # A deferred refit after a layout change moves the view; press only once it has settled.
+    settle(500)
+    canvas.fit()
+    settle(100)
+    QTest.mousePress(canvas, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, at(first))
+    checks["press_picked"] = [canvas.active, canvas.vertex]
+    assert canvas.vertex == 0, checks["press_picked"]
+    for step in range(1, 6):
+        QTest.mouseMove(canvas, at([first[0] + 2 * step, first[1] - 2 * step]))
+        settle(20)
+    QTest.mouseRelease(canvas, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, at([first[0] + 10, first[1] - 10]))
+    settle(200)
+    checks["dragged"] = [before[0], canvas.rings[0][0]]
+    assert canvas.rings[0][0] == [first[0] + 10, first[1] - 10], checks["dragged"]
+    assert editor.table.item(0, 0).text() == f"{first[0] + 10:g}", "table follows the canvas"
+    a, b = canvas.rings[0][-1], canvas.rings[0][0]
+    count = len(canvas.rings[0])
+    QTest.mouseClick(canvas, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, at([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]))
+    settle(200)
+    checks["inserted_vertex"] = len(canvas.rings[0]) == count + 1
+    QTest.keyClick(canvas, QtCore.Qt.Key_Delete)
+    settle(200)
+    checks["deleted_vertex"] = len(canvas.rings[0]) == count
+    assert checks["inserted_vertex"] and checks["deleted_vertex"], checks
+    # Drag a corner across the rail: crossing edges, flagged at once.
+    top = max(canvas.rings[0], key=lambda p: (p[1], p[0]))
+    index = canvas.rings[0].index(top)
+    QTest.mousePress(canvas, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, at(top))
+    QTest.mouseMove(canvas, at([top[0] - 80, -30]))
+    QTest.mouseRelease(canvas, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, at([top[0] - 80, -30]))
+    settle(200)
+    checks["invalid"] = [editor.state_chip.text(), editor.check.text()]
+    assert editor.state_chip.text() == "Invalid", checks["invalid"]
+    assert any(p["code"] == "crossing" for p in canvas.problems), canvas.problems
+    grab(dock, "profiles-invalid")
+    QTest.keyClick(canvas, QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+    settle(200)
+    checks["undo_restores"] = editor.state_chip.text()
+    assert editor.state_chip.text() == "Valid" and canvas.rings[0][index] == top
+    editor.redo()
+    editor.undo()
+    editor.table.item(1, 1).setText("2")  # a typed coordinate reaches the canvas
+    settle(100)
+    checks["typed"] = canvas.rings[0][1]
+    assert canvas.rings[0][1][1] == 2, checks["typed"]
+    editor.add_void()
+    settle(100)
+    editor.transform("origin")
+    checks["voided"] = editor.metrics.text()
+    assert editor.state_chip.text() == "Valid", editor.check.text()
+    grab(dock, "profiles-void")
+    grab(page.widget(), "profiles-full")
+
+    def fake_profile(dialog):
+        dialog.show()
+        dialog.kind.setCurrentIndex(dialog.kind.findData("sweep"))
+        dialog.name.setText("QA cumaru rail")
+        dialog._name_edited("QA cumaru rail")
+        dialog.material.setText("Cumaru hardwood")
+        dialog.color.setText("#8a5a3c")
+        dialog._validate()
+        grab(dialog, "profiles-save-dialog")
+        dialog.accept()
+        return QtGui.QDialog.Accepted
+
+    tetragon_studio.SaveProfileDialog.exec_ = fake_profile
+    editor.save()
+    assert wait_until(lambda: idle(studio, "profile-save", "families"), 60)
+    settle(200)
+    saved = json.loads((WORKSPACE / "_families" / "qa-cumaru-rail.json").read_text())
+    checks["profile_family"] = {k: saved["parameters"].get(k) for k in ("material", "display_color")}
+    numbers = [v for p in saved["parameters"]["profile"] for v in p]
+    assert all(v == round(v, 1) for v in numbers) and "-0.0" not in json.dumps(saved), saved
+    assert saved["kind"] == "sweep" and len(saved["parameters"]["profile_voids"]) == 1
+
+    # A sweep along a wire picked in FreeCAD: a 3 m rail at 1 m above the storey.
+    doc = App.ActiveDocument
+    import Part
+
+    wire = doc.addObject("Part::Feature", "QaRailPath")
+    wire.Shape = Part.makePolygon([App.Vector(500, -800, 1000), App.Vector(3500, -800, 1000)])
+    doc.recompute()
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(doc.Name, wire.Name)
+
+    def fake_sweep(dialog):
+        dialog.show()
+        dialog.from_selection()
+        settle(200)
+        checks["picked_path"] = dialog.path.points()
+        grab(dialog, "profiles-create-sweep")
+        checks["sweep_outcome"] = applied(dialog, studio)
+        return dialog.result()
+
+    tetragon_studio.SweepDialog.exec_ = fake_sweep
+    editor.create()
+    assert wait_until(lambda: idle(studio, "profile-inspect", "family-apply", "list"), 60)
+    assert checks["picked_path"] == [[500, -800, 1000], [3500, -800, 1000]], checks
+    assert checks["sweep_outcome"] == "applied", checks
+    Gui.Selection.clearSelection()
+    page.set_mode("families")
+
+    # 4. Build, then edit the placed window from the FreeCAD selection.
+    doc, built = build_now(studio, editor.banner)
+    checks["built_ids"] = sorted(built)
+    assert {"window-2", "wall-1", "roof-1", "sweep-1"} <= set(built), checks["built_ids"]
+    checks["sweep_volume_mm3"] = round(built["sweep-1"].Shape.Volume)
+    assert built["wall-1"].Shape.isValid() and built["sweep-1"].Shape.isValid()
+    checks["wall_top_mm"] = round(built["wall-1"].Shape.BoundBox.ZMax)
+    assert checks["wall_top_mm"] < 5200, checks  # the roof cut the 5.2 m partition
+    studio.go("families")
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(doc.Name, built["window-1"].Name)
+    page.edit_selection()
+    assert wait_until(lambda: idle(studio, "family-inspect", "family-schema") and page.editing, 60)
+    settle(300)
+    checks["edit_meta"] = page.meta.text()
+    checks["edit_sections"] = [w.title for w, _ in page.sections]
+    assert checks["edit_sections"][:2] == ["Identity", "Placement"], checks
+    field(page, "offset_mm").editor.setValue(5500)
+    checked(page, studio)
+    page.apply_edit()
+    assert wait_until(lambda: idle(studio, "family-apply"), 60)
+    settle(200)
+    checks["edit_error"] = field(page, "offset_mm").error.text()
+    assert field(page, "offset_mm").error.isVisible(), page.banner.text.text()
+    grab(page.widget(), "phase3-edit-error")
+    field(page, "offset_mm").restore()
+    field(page, "width_mm").editor.setValue(1000)
+    assert "Valid" in checked(page, studio), page.check.text()
+    revision = page.editing["project"]["revision"]
+    grab(dock, "phase3-edit")
+    page.apply_edit()
+    assert wait_until(lambda: idle(studio, "family-apply", "family-schema"), 60)
+    settle(300)
+    stored = json.loads((WORKSPACE / "qa-families" / "project.json").read_text())
+    window = next(e for e in stored["elements"] if e["id"] == "window-1")
+    checks["edited_window"] = {k: window[k] for k in ("width_mm", "offset_mm", "family", "host")}
+    checks["edit_revision"] = [revision, stored["revision"]]
+    assert window["width_mm"] == 1000 and window["family"] == "qa-casement"
+    assert stored["revision"] == revision + 1 and "Updated" in page.banner.text.text()
+
+    doc, built = build_now(studio, page.banner)
+    checks["rebuilt_window_width"] = round(built["window-1"].Shape.BoundBox.XLength)
+    assert abs(checks["rebuilt_window_width"] - 1000) <= 1, checks
+    view = Gui.activeDocument().activeView()
+    view.viewAxonometric()
+    view.fitAll()
+    view.saveImage(str(OUTPUT / "phase3-3d.png"), 1600, 1000, "White")
+    result["screenshots"].append(str(OUTPUT / "phase3-3d.png"))
+
+    # The capped partition: role and caps in the edit form, from the new model.
+    studio.go("families")
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(doc.Name, built["wall-1"].Name)
+    page.edit_selection()
+    assert wait_until(
+        lambda: idle(studio, "family-inspect", "family-schema")
+        and page.editing
+        and page.editing["element"]["id"] == "wall-1",
+        60,
+    )
+    settle(300)
+    caps = field(page, "cap_by")
+    checks["edit_wall"] = {"role": field(page, "role").value(), "cap_by": caps.value()}
+    assert checks["edit_wall"] == {"role": "interior", "cap_by": ["roof-1"]}, checks
+    grab(page.widget(), "phase3-edit-wall")
+    page.exit_edit()
+
+
+def audit(studio):
+    """Focusable controls without accessible names, clipped single-line labels and the tab
+    order's backward jumps, per page as currently shown."""
+    from PySide6 import QtWidgets
+
+    report = {}
+    for key in tetragon_studio.PAGES:
+        key = key[0]
+        studio.go(key)
+        settle(250)
+        page = studio.pages[key]
+        unnamed, clipped = [], []
+        for widget in page.findChildren(QtWidgets.QWidget):
+            if not widget.isVisibleTo(page) or not widget.isVisible():
+                continue
+            focusable = widget.focusPolicy() & QtCore.Qt.TabFocus
+            text = widget.text() if isinstance(widget, QtWidgets.QAbstractButton) else ""
+            needs = isinstance(
+                widget,
+                (QtWidgets.QLineEdit, QtWidgets.QComboBox, QtWidgets.QAbstractSpinBox,
+                 QtWidgets.QPlainTextEdit, QtWidgets.QListWidget, QtWidgets.QTableWidget),
+            ) or (isinstance(widget, QtWidgets.QAbstractButton) and not text.strip())
+            if isinstance(widget.parentWidget(), QtWidgets.QAbstractSpinBox):
+                continue  # a spin box's own text field; the spin box carries the name
+            if focusable and needs and not widget.accessibleName():
+                unnamed.append(f"{type(widget).__name__}: {widget.toolTip() or getattr(widget, 'placeholderText', lambda: '')()}")
+            if (
+                type(widget) is QtWidgets.QLabel
+                and widget.text()
+                and not widget.wordWrap()
+                and widget.pixmap().isNull()
+                and widget.sizeHint().width() > widget.width() + 1
+            ):
+                clipped.append(widget.text()[:60])
+        report[key] = {"unnamed": unnamed, "clipped": clipped}
+    return report
+
+
+def key_save(studio, dock):
+    import tempfile
+
+    credentials = Path(os.environ.get("TETRAGON_CREDENTIALS_DIR", ""))
+    real = Path.home() / ".config/tetragon"
+    assert credentials.is_absolute() and credentials.resolve() != real.resolve(), (
+        "Key-save QA needs a scratch TETRAGON_CREDENTIALS_DIR"
+    )
+    before = set(Path(tempfile.gettempdir()).glob("tetragon-key-*"))
+    row = studio.pages["settings"].datafordeler
+    row.edit.setText("qa-fake-key-0001")
+    row.save()
+    checks = result["checks"]
+    checks["key_field_cleared"] = row.edit.text() == ""
+    saved = credentials / "datafordeler.key"
+    wait_until(lambda: saved.exists() and idle(studio), 30)
+    settle(500)
+    leftovers = set(Path(tempfile.gettempdir()).glob("tetragon-key-*")) - before
+    checks["key_save"] = {
+        "saved": saved.read_text() == "qa-fake-key-0001" if saved.exists() else False,
+        "mode": oct(saved.stat().st_mode & 0o777) if saved.exists() else None,
+        "temp_leftovers": [str(p) for p in leftovers],
+        "message": row.result.text(),
+    }
+    assert checks["key_field_cleared"] and checks["key_save"]["saved"], checks["key_save"]
+    assert checks["key_save"]["mode"] == "0o600" and not leftovers, checks["key_save"]
+    grab(dock, "keysave-settings")
+
+
+def start():
+    try:
+        Gui.activateWorkbench("TetragonWorkbench")
+        window = Gui.getMainWindow()
+        window.showNormal()
+        window.resize(1440, 920)
+        dock = tetragon_studio.toggle(workspace=str(WORKSPACE))
+        window.resizeDocks([dock], [WIDTH], QtCore.Qt.Horizontal)
+        state["dock"], state["studio"] = dock, dock.studio
+        QtCore.QTimer.singleShot(800, guarded)
+    except Exception:
+        finish(False, traceback.format_exc())
+
+
+def guarded():
+    try:
+        run()
+    except Exception:
+        finish(False, traceback.format_exc())
+
+
+QtCore.QTimer.singleShot(1500, start)

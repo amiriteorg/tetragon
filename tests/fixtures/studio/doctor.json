@@ -1,0 +1,10 @@
+{
+  "workspace": "/workspace",
+  "freecad_python": "/opt/freecad/bin/python",
+  "providers": {
+    "datafordeler": "configured (not yet tested)",
+    "dataforsyningen": "missing or insecure key file"
+  },
+  "platforms": "macOS/Linux",
+  "transport": "MCP stdio"
+}

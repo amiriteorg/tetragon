@@ -1,0 +1,404 @@
+"""Revit's Properties palette and Type Properties for Tetragon elements, and the edits they make.
+
+Standard library only: the FreeCAD workbench imports this module. Fields and their editors come
+from `tetragon family-schema`; which fields are an instance's own and which its type's come from
+tetragon.element_fields. Elements are complete records (validated dumps), as `tetragon project`
+prints them. Every edit here returns new records; the project saves them through `tetragon
+apply`, which validates them.
+"""
+
+from __future__ import annotations
+
+from tetragon.element_fields import IDENTITY, INSTANCE_FIELDS, norm
+from tetragon.live import CATEGORIES
+from tetragon.view_tools import all_instances
+
+GROUPS = (
+    "Constraints",
+    "Construction",
+    "Graphics",
+    "Materials and Finishes",
+    "Dimensions",
+    "Identity Data",
+    "Other",
+)
+
+# Revit's group and name for Tetragon's fields, per kind ("*" for all). Fields without one keep
+# their schema label: under Constraints if they place the element, else Other.
+NAMES = {
+    "*": {
+        "name": ("Identity Data", "Mark"),
+        "material": ("Materials and Finishes", "Material"),
+        "display_color": ("Graphics", "Color"),
+    },
+    "wall": {
+        "start": ("Constraints", "Start Point"),
+        "end": ("Constraints", "End Point"),
+        "base_mm": ("Constraints", "Base Offset"),
+        "height_mm": ("Constraints", "Unconnected Height"),
+        "cap_by": ("Constraints", "Top is Attached to"),
+        "trim_by": ("Constraints", "Cut by"),
+        "role": ("Construction", "Function"),
+        "thickness_mm": ("Construction", "Width"),
+        "layers": ("Construction", "Structure"),
+        "party_wall": ("Construction", "Party Wall"),
+    },
+    "window": {
+        "offset_mm": ("Constraints", "Offset from Wall Start"),
+        "sill_mm": ("Constraints", "Sill Height"),
+        "width_mm": ("Dimensions", "Width"),
+        "height_mm": ("Dimensions", "Height"),
+        "depth_mm": ("Dimensions", "Frame Depth"),
+        "frame_mm": ("Dimensions", "Frame Width"),
+        "columns": ("Construction", "Columns"),
+        "rows": ("Construction", "Rows"),
+    },
+    "slab": {
+        "base_mm": ("Constraints", "Height Offset From Level"),
+        "thickness_mm": ("Construction", "Thickness"),
+        "outline": ("Constraints", "Boundary"),
+    },
+    "roof": {
+        "eaves_mm": ("Constraints", "Base Offset From Level"),
+        "origin": ("Constraints", "Origin"),
+        "rotation_deg": ("Constraints", "Rotation"),
+        "pitch_deg": ("Construction", "Slope"),
+        "overhang_mm": ("Construction", "Overhang"),
+        "thickness_mm": ("Construction", "Thickness"),
+        "length_mm": ("Dimensions", "Length"),
+        "width_mm": ("Dimensions", "Width"),
+    },
+    "balcony": {
+        "origin": ("Constraints", "Origin"),
+        "rotation_deg": ("Constraints", "Rotation"),
+        "base_mm": ("Constraints", "Base Offset"),
+        "width_mm": ("Dimensions", "Width"),
+        "depth_mm": ("Dimensions", "Depth"),
+        "railing_height_mm": ("Dimensions", "Railing Height"),
+    },
+}
+NAMES["door"] = {**NAMES["window"]}
+
+# Fields Revit shows as an instance's though Tetragon's families count them as the type's: a
+# wall's height. Edited in the palette, they become that instance's overrides.
+PALETTE_INSTANCE = {"wall": {"height_mm"}}
+
+# Values the palette works out; they aren't fields of the record.
+HEAD_HEIGHT = "head_height"
+LEVEL = "storey"
+
+
+def name_of(kind, field, spec=None):
+    """Revit's (group, name) for a field."""
+    named = NAMES.get(kind, {}).get(field) or NAMES["*"].get(field)
+    if named:
+        return named
+    label = (spec or {}).get("label") or field.replace("_mm", "").replace("_", " ").capitalize()
+    return ("Constraints" if (spec or {}).get("placement") else "Other", label)
+
+
+def category(elements):
+    """The palette's category line: "Windows (3)", or "Common (5)" for mixed kinds."""
+    kinds = {e["kind"] for e in elements}
+    label = CATEGORIES[next(iter(kinds))] if len(kinds) == 1 else "Common"
+    return f"{label} ({len(elements)})"
+
+
+def type_name(element):
+    """A type's name, as Revit's Type Selector shows "Family: Type"."""
+    if element.get("family"):
+        return element["family"]
+    kind = element["kind"]
+    if kind == "wall":
+        return (
+            f"{str(element.get('role') or 'wall').title()} - {norm(element['thickness_mm']):g} mm"
+        )
+    if kind in ("window", "door"):
+        return f"{norm(element['width_mm']):g} x {norm(element['height_mm']):g} mm"
+    if kind == "slab":
+        return f"Floor - {norm(element['thickness_mm']):g} mm"
+    if kind == "stair":
+        return f"Closed timber - {norm(element['width_mm']):g} mm"
+    return CATEGORIES[kind]
+
+
+def project_types(elements, kind):
+    """The types of a category in the project, as the Type Selector lists them: (name, the id
+    of one of its elements, how many), by name."""
+    seen, types = set(), []
+    members = [e for e in elements if e["kind"] == kind]
+    for element in members:
+        if element["id"] in seen:
+            continue
+        ids = all_instances(members, [element["id"]])
+        seen.update(ids)
+        types.append((type_name(element), element["id"], len(ids)))
+    return sorted(types)
+
+
+def _value(elements, key):
+    values = [e.get(key) for e in elements]
+    first = values[0]
+    return (first, False) if all(norm(v) == norm(first) for v in values) else (None, True)
+
+
+def palette(elements, schemas, levels, metrics=None):
+    """The Properties palette for these elements: [(group, [row])], groups in Revit's order.
+
+    A row is {"key", "label", "value", "mixed", "spec", "editable"}. `schemas` are `family-
+    schema` results by kind; `levels` the project's storeys; `metrics` per element id the
+    model's {"length_mm", "volume_m3"}. Mixed kinds show only what they share, as in Revit.
+    """
+    kinds = {e["kind"] for e in elements}
+    kind = next(iter(kinds)) if len(kinds) == 1 else None
+    groups = {group: [] for group in GROUPS}
+
+    def add(group, key, label, value, mixed, spec, editable):
+        groups[group].append(
+            {
+                "key": key,
+                "label": label,
+                "value": value,
+                "mixed": mixed,
+                "spec": spec,
+                "editable": editable,
+            }
+        )
+
+    level, mixed = _value(elements, "storey")
+    level_spec = {
+        "type": "enum",
+        "values": [s["id"] for s in levels],
+        "labels": [s["name"] for s in levels],
+    }
+    hosted = kind in ("window", "door")
+    add(
+        "Constraints",
+        LEVEL,
+        "Level" if hosted or kind is None else "Base Constraint",
+        level,
+        mixed,
+        level_spec,
+        not hosted,  # an opening stays on its host's level
+    )
+    if kind is not None:
+        schema = {f["name"]: f for f in schemas.get(kind, {}).get("fields", [])}
+        instance = INSTANCE_FIELDS.get(kind, set()) | PALETTE_INSTANCE.get(kind, set())
+        for field, spec in schema.items():
+            if field not in instance or field == "host":
+                continue
+            group, label = name_of(kind, field, spec)
+            value, mixed = _value(elements, field)
+            simple = spec.get("type") in ("number", "integer", "enum", "bool", "string")
+            point = spec.get("type") == "list" and field in ("start", "end", "origin")
+            add(group, field, label, value, mixed, spec, simple or point)
+        if hosted:
+            heads = {norm(e["sill_mm"] + e["height_mm"]) for e in elements}
+            head = next(iter(heads)) if len(heads) == 1 else None
+            spec = {"type": "number", "min": 0, "unit": "mm", "label": "Head Height"}
+            add("Constraints", HEAD_HEIGHT, "Head Height", head, len(heads) > 1, spec, True)
+            host, mixed = _value(elements, "host")
+            add("Constraints", "host", "Host", host, mixed, None, False)
+    for id in (e["id"] for e in elements):
+        metric = (metrics or {}).get(id) or {}
+        if len(elements) == 1 and metric:
+            if kind == "wall" and "length_mm" in metric:
+                spec = {"type": "number", "unit": "mm"}
+                add("Dimensions", "length", "Length", metric["length_mm"], False, spec, False)
+            if "volume_m3" in metric:
+                spec = {"type": "number", "unit": "m³"}
+                add("Dimensions", "volume", "Volume", metric["volume_m3"], False, spec, False)
+    mark, mixed = _value(elements, "name")
+    add("Identity Data", "name", "Mark", mark, mixed, {"type": "string"}, True)
+    if len(elements) == 1:
+        element = elements[0]
+        add("Identity Data", "id", "Element ID", element["id"], False, None, False)
+        if element.get("family"):
+            family = element["family"]
+            revision = element.get("family_revision")
+            text = family if revision is None else f"{family} (revision {revision})"
+            add("Identity Data", "family", "Family", text, False, None, False)
+        status = (element.get("evidence") or {}).get("status")
+        if status:
+            add("Identity Data", "evidence", "Source", status, False, None, False)
+    return [(group, rows) for group, rows in groups.items() if rows]
+
+
+def edited(elements, key, value):
+    """The records with one palette value set on each: Head Height moves the sill, as in
+    Revit."""
+    out = []
+    for element in elements:
+        record = dict(element)
+        if key == HEAD_HEIGHT:
+            record["sill_mm"] = value - record["height_mm"]
+        else:
+            record[key] = value
+        out.append(record)
+    return out
+
+
+def type_fields(kind, schema):
+    """A kind's type parameters, as Type Properties lists them: every schema field but the
+    instance's own and its identity."""
+    skip = IDENTITY | INSTANCE_FIELDS.get(kind, set()) | PALETTE_INSTANCE.get(kind, set())
+    return [f for f in schema.get("fields", []) if f["name"] not in skip | {"name"}]
+
+
+def type_rows(element, schema):
+    """Type Properties' rows for an element's type: [(group, [row])]."""
+    kind = element["kind"]
+    groups = {group: [] for group in GROUPS}
+    for spec in type_fields(kind, schema):
+        group, label = name_of(kind, spec["name"], spec)
+        if group == "Constraints":
+            group = "Construction"
+        editable = spec.get("type") in ("number", "integer", "enum", "bool", "string")
+        groups[group].append(
+            {
+                "key": spec["name"],
+                "label": label,
+                "value": element.get(spec["name"]),
+                "mixed": False,
+                "spec": spec,
+                "editable": editable,
+            }
+        )
+    return [(group, rows) for group, rows in groups.items() if rows]
+
+
+def with_type(elements, ids, values):
+    """The records of `ids` with these type values: what OK in Type Properties saves."""
+    ids = set(ids)
+    return [{**e, **values} for e in elements if e["id"] in ids]
+
+
+def switched(elements, ids, source_id):
+    """The records of `ids` switched to the type of `source_id` (the Type Selector): its
+    type values and family, each keeping its own instance values."""
+    source = next(e for e in elements if e["id"] == source_id)
+    kind = source["kind"]
+    keep = IDENTITY | INSTANCE_FIELDS.get(kind, set()) | {"name"}
+    values = {k: v for k, v in source.items() if k not in keep}
+    for key in ("family", "family_revision"):
+        values[key] = source.get(key)
+    ids, out = set(ids), []
+    for element in elements:
+        if element["id"] in ids and element["kind"] == kind:
+            record = {**element, **values}
+            if record.get("family_revision") is None:
+                record.pop("family_revision", None)
+            out.append(record)
+    return out
+
+
+def deletion(elements, ids):
+    """What deleting these elements removes and changes, as Revit deletes a wall with what it
+    hosts (its doors and windows; a roof's gutters): (ids to remove, records whose trims and
+    caps named them)."""
+    from tetragon.placing import hosted_gutters
+
+    ids = set(ids)
+    remove = {e["id"] for e in elements if e["id"] in ids}
+    remove |= {e["id"] for e in elements if e.get("host") in remove}
+    for roof in [e for e in elements if e["id"] in remove and e["kind"] == "roof"]:
+        remove |= {gutter["id"] for gutter, _ in hosted_gutters(elements, roof)}
+    changed = []
+    for element in elements:
+        if element["id"] in remove:
+            continue
+        record = dict(element)
+        for key in ("trim_by", "cap_by"):
+            if any(id in remove for id in record.get(key) or ()):
+                record[key] = [id for id in record[key] if id not in remove]
+        if record != element:
+            changed.append(record)
+    order = [e["id"] for e in elements if e["id"] in remove]
+    return order, changed
+
+
+STAIR_TYPE = "Stair: Closed timber - design"
+
+
+def whole_stair(elements, project_elements):
+    """The stair these elements are, all its parts and nothing else (as a click selects a
+    stair), or None."""
+    from tetragon.placing import stair_of, stairs
+
+    ids = {e["id"] for e in elements}
+    found = {stair_of(id) for id in ids}
+    if len(found) != 1 or None in found:
+        return None
+    (stair,) = found
+    return stair if set(stairs(project_elements).get(stair, ())) == ids else None
+
+
+def is_stair(elements, project_elements):
+    """Whether these elements are one stair: a stair element, or an older stair's parts."""
+    if len(elements) == 1 and elements[0]["kind"] == "stair":
+        return True
+    return whole_stair(elements, project_elements) is not None
+
+
+def stair_palette(elements, levels):
+    """Revit's Stairs properties for one stair (a stair element, or an older stair's parts):
+    its base and top level, risers, riser height, tread depth, run width, runs and landings.
+    Desired Number of Risers, Actual Tread Depth and Actual Run Width are editable: the stair
+    is drawn again with them (tetragon.placing.stair_redrawn)."""
+    import math
+    import re
+
+    if len(elements) == 1 and elements[0]["kind"] == "stair":
+        stair = elements[0]
+        count = sum(run["risers"] for run in stair["runs"])
+        bottom = stair["runs"][0].get("base_mm", 0)
+        return _stair_rows(
+            stair["storey"], levels, bottom, bottom + count * stair["riser_mm"], count,
+            stair["going_mm"], stair["width_mm"], len(stair["runs"]), len(stair["landings"]),
+        )  # fmt: skip
+    risers = [e for e in elements if "_riser_" in e["id"] and e["kind"] == "slab"]
+    treads = [e for e in elements if "_tread_" in e["id"] and e["kind"] == "slab"]
+    landings = [e for e in elements if "_landing_" in e["id"]]
+    runs = {m.group(1) for e in elements if (m := re.search(r"_run_(\d+)_", e["id"]))}
+    first = sorted(risers, key=lambda e: (e["base_mm"], e["id"]))
+    width = math.dist(*first[0]["outline"][:2]) if first else None
+    going = math.dist(first[0]["outline"][0], first[1]["outline"][0]) if len(first) > 1 else None
+    bottom = first[0]["base_mm"] if first else 0
+    top = max((t["base_mm"] + t["thickness_mm"] for t in treads), default=bottom)
+    return _stair_rows(
+        elements[0]["storey"], levels, bottom, top, len(risers), going, width,
+        len(runs) or 1, len(landings),
+    )  # fmt: skip
+
+
+def _stair_rows(storey_id, levels, bottom, top, count, going, width, runs, landings):
+    storey = next((s for s in levels if s["id"] == storey_id), None)
+    above = [
+        s for s in levels
+        if storey and abs(s["elevation_mm"] - (storey["elevation_mm"] + top)) < 1
+    ]  # fmt: skip
+
+    def row(key, label, value, unit=None, editable=False, kind="number"):
+        spec = {"type": kind, "unit": unit} if unit or kind == "integer" else {"type": "text"}
+        return {"key": key, "label": label, "value": value, "mixed": False, "spec": spec,
+                "editable": editable}  # fmt: skip
+
+    def mm(value):
+        return None if value is None else round(value, 1)
+
+    return [
+        ("Constraints", [
+            row("base_level", "Base Level", storey["name"] if storey else storey_id),
+            row("top_level", "Top Level", above[0]["name"] if above else "Unconnected"),
+            row("height", "Desired Stair Height", mm(top - bottom), "mm"),
+        ]),
+        ("Dimensions", [
+            row("desired", "Desired Number of Risers", count, editable=True, kind="integer"),
+            row("risers", "Actual Number of Risers", count),
+            row("riser", "Actual Riser Height", mm((top - bottom) / count if count else None), "mm"),
+            row("going", "Actual Tread Depth", mm(going), "mm", editable=True),
+            row("width", "Actual Run Width", mm(width), "mm", editable=True),
+            row("runs", "Runs", runs),
+            row("landings", "Landings", landings),
+        ]),
+    ]  # fmt: skip

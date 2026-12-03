@@ -1,0 +1,9 @@
+{
+  "results": [
+    {"id_lokalId": "03f30000-0000-4000-8000-0000000000a3", "adgangsadressebetegnelse": "A.B. Testers Vej 4, 1961 Frederiksberg C", "husnummertekst": "4", "status": "3", "adgangspunkt": "0a3f50a0-0000-4000-8000-000000000001", "adgangTilBygning": "00000000-0000-4000-8000-0000000000bb", "jordstykke": null, "geoDanmarkBygning": "b1a2c3d4-0000-4000-8000-000000000001"},
+    {"id_lokalId": "13f30000-0000-4000-8000-0000000000a4", "adgangsadressebetegnelse": "A.B. Testers Vej 6, 1961 Frederiksberg C", "husnummertekst": "6", "status": "3", "adgangspunkt": "0a3f50a0-0000-4000-8000-000000000002", "adgangTilBygning": null, "jordstykke": null, "geoDanmarkBygning": null}
+  ],
+  "has_more": false,
+  "next_cursor": null,
+  "provenance": {"provider": "Datafordeler", "registry": "DAR", "endpoint": "https://graphql.datafordeler.dk/DAR/v3", "retrieved_at": "2026-11-18T03:00:00+00:00", "valid_at": "2026-11-18T03:00:00+00:00"}
+}

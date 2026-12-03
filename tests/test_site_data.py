@@ -1,0 +1,658 @@
+import io
+import json
+import logging
+import sys
+
+import httpx
+import pytest
+from PIL import Image, ImageDraw
+from tiff_builder import make_cog, pyramid, quadrants
+
+from tetragon.config import Settings
+from tetragon.layout import check_layout
+from tetragon.providers import DanishData, ProviderError
+from tetragon.service import Tetragon
+
+KEY, TOKEN = "fixture-secret-not-real", "fixture-token-not-real"
+DAR_ID = "00000000-0000-4000-8000-0000000000da"
+BBR_ID = "00000000-0000-4000-8000-0000000000bb"
+CDN = "https://skraafoto-cdn.dataforsyningen.dk/skraafoto_server/100mm/2025/10km_617_70/photo.tif"
+MAGENTA = (230, 20, 230)
+ATTRIBUTION = "Indeholder data fra Styrelsen for Dataforsyning og Infrastruktur / Datafordeler"
+
+
+@pytest.fixture
+def settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("TETRAGON_DATAFORDELER_API_KEY", KEY)
+    monkeypatch.setenv("TETRAGON_DATAFORSYNINGEN_TOKEN", TOKEN)
+    return Settings(workspace=tmp_path / "ws", credentials_dir=tmp_path / "creds")
+
+
+def camera_item(item_id, collection, direction, centre, when, cols=2048, rows=1536):
+    return {
+        "type": "Feature",
+        "id": item_id,
+        "collection": collection,
+        "properties": {
+            "direction": direction,
+            "datetime": when,
+            "gsd": 0.1,
+            "proj:shape": [rows, cols],
+            "pers:crs": 25832,
+            "pers:vertical_crs": 5799,
+            "pers:perspective_center": list(centre),
+            "pers:rotation_matrix": [1, 0, 0, 0, 1, 0, 0, 0, 1],
+            "pers:interior_orientation": {
+                "focal_length": 100.0,
+                "pixel_spacing": [0.01, 0.01],
+                "principal_point_offset": [0.0, 0.0],
+                "sensor_array_dimensions": [cols, rows],
+            },
+        },
+        "assets": {"data": {"href": CDN}},
+    }
+
+
+def photo_with_marker():
+    """Nadir camera at 1000 m: 0.1 m per pixel; ground point (700020, 6170010) at (1224, 668)."""
+    image = quadrants(2048, 1536)
+    ImageDraw.Draw(image).rectangle([1224 - 24, 668 - 24, 1224 + 24, 668 + 24], fill=MAGENTA)
+    return make_cog(pyramid(image, 4))
+
+
+class Router:
+    """MockTransport handler for every fixed endpoint used by the Studio backend."""
+
+    def __init__(self, cog=None, items=None, ring=None):
+        self.cog = cog or photo_with_marker()
+        self.items = items or {}
+        self.ring = ring or [
+            [700015, 6170000, 21.0],
+            [700015, 6170020, 21.0],
+            [700025, 6170020, 21.0],
+            [700025, 6170000, 21.0],
+            [700015, 6170000, 21.0],
+        ]  # Clockwise on purpose.
+        self.seen = []
+
+    def __call__(self, request):
+        self.seen.append(request)
+        url, host = request.url, request.url.host
+        if host != "api.dataforsyningen.dk" or url.path != "/wms/forvaltning2":
+            assert TOKEN not in str(url)
+        if host == "graphql.datafordeler.dk":
+            assert url.params["apiKey"] == KEY
+            query = json.loads(request.content)["query"]
+            if "DAR_Husnummer" in query:
+                nodes = [
+                    {
+                        "id_lokalId": DAR_ID,
+                        "adgangsadressebetegnelse": "A.B.Testers Vej 4, 1961 Frederiksberg C",
+                        "status": "3",
+                        "adgangspunkt": "point-1",
+                        "adgangTilBygning": BBR_ID,
+                        "jordstykke": "100000001",
+                        "geoDanmarkBygning": "1000000460",
+                    }
+                ]
+                entity = "DAR_Husnummer"
+            elif "DAR_Adressepunkt" in query:
+                nodes = [
+                    {
+                        "id_lokalId": "point-1",
+                        "position": {"crs": 25832, "wkt": "POINT(700020 6170010)"},
+                    }
+                ]
+                entity = "DAR_Adressepunkt"
+            else:
+                nodes = [
+                    {
+                        "id_lokalId": BBR_ID,
+                        "byg021BygningensAnvendelse": "140",
+                        "byg026Opfoerelsesaar": 1882,
+                        "byg032YdervaeggensMateriale": "1",
+                        "byg033Tagdaekningsmateriale": "90",
+                        "byg038SamletBygningsareal": 690,
+                        "byg041BebyggetAreal": 138,
+                        "byg054AntalEtager": 3,
+                    }
+                ]
+                entity = "BBR_Bygning"
+            page = {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}
+            return httpx.Response(200, json={"data": {entity: page}})
+        if host == "wfs.datafordeler.dk":
+            assert url.path == "/GEODKV/GEODKV_WFS/1.0.0/WFS"
+            assert url.params["apikey"] == KEY and "apiKey" not in url.params
+            return httpx.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "numberMatched": 2,
+                    "numberReturned": 2,
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Polygon", "coordinates": [self.ring]},
+                            "properties": {"id_lokalId": "1000000460", "status": "Anlagt"},
+                        },
+                        {
+                            "type": "Feature",
+                            "geometry": {
+                                "type": "Polygon",
+                                "coordinates": [
+                                    [[700040, 6170000], [700050, 6170000], [700050, 6170010]]
+                                ],
+                            },
+                            "properties": {"id_lokalId": "1056850461", "status": "Anlagt"},
+                        },
+                    ],
+                },
+            )
+        if host == "wms.datafordeler.dk":
+            assert url.path == "/GeoDanmarkOrto/orto_foraar/1.0.0/WMS"
+            assert url.params["apikey"] == KEY and "apiKey" not in url.params
+            assert "token" not in request.headers
+            assert url.params["LAYERS"] == "orto_foraar"
+            assert url.params["FORMAT"] == "image/jpeg"
+            return httpx.Response(200, content=b"\xff\xd8\xff ortho")
+        if host == "api.dataforsyningen.dk":
+            path = url.path
+            if path == "/wms/forvaltning2":
+                assert url.params["token"] == TOKEN and "token" not in request.headers
+                assert url.params["LAYERS"] == "basis_kort"
+                return httpx.Response(200, content=b"\x89PNG\r\n\x1a\n basis")
+            assert request.headers["token"] == TOKEN and "token" not in url.params
+            if path.endswith("/skraafoto_api/v2/collections"):
+                ids = ["skraafotos2021", "skraafotos2025", "skraafotos2023", "other"]
+                return httpx.Response(200, json={"collections": [{"id": i} for i in ids]})
+            if path.endswith("/skraafoto_api/v2/search"):
+                collection = url.params["collections"]
+                rows = [i for i in self.items.values() if i["collection"] == collection]
+                return httpx.Response(200, json={"type": "FeatureCollection", "features": rows})
+            if "/skraafoto_api/v2/collections/" in path:
+                item_id = path.rsplit("/", 1)[-1]
+                return httpx.Response(200, json=self.items[item_id])
+        if host == "skraafoto-cdn.dataforsyningen.dk":
+            assert request.headers["token"] == TOKEN and "token" not in url.params
+            start, end = map(int, request.headers["Range"].removeprefix("bytes=").split("-"))
+            body = self.cog[start : end + 1]
+            last = start + len(body) - 1
+            return httpx.Response(
+                206,
+                content=body,
+                headers={"Content-Range": f"bytes {start}-{last}/{len(self.cog)}"},
+            )
+        raise AssertionError(f"Unexpected request to {host}")
+
+
+def service_with(settings, router):
+    service = Tetragon(settings)
+    service.data = DanishData(settings, httpx.MockTransport(router))
+    return service
+
+
+# -- providers --------------------------------------------------------------------------------
+
+
+def test_building_outlines_wfs_request_and_parsing(settings):
+    router = Router()
+    data = DanishData(settings, httpx.MockTransport(router))
+    result = data.building_outlines([700000, 6169990, 700060, 6170030], limit=10)
+    request = router.seen[0]
+    assert request.url.params["typeNames"] == "geodkv_v001:bygning_current"
+    assert request.url.params["srsName"] == "urn:ogc:def:crs:EPSG::25832"
+    assert request.url.params["bbox"] == "700000,6169990,700060,6170030,urn:ogc:def:crs:EPSG::25832"
+    assert request.url.params["count"] == "10"
+    assert request.url.params["outputFormat"] == "application/json"
+    first, second = result["features"]
+    # The closing point is dropped: rings follow the project polygon convention.
+    assert first == {
+        "id": "1000000460",
+        "status": "Anlagt",
+        "ring": [[700015, 6170000], [700015, 6170020], [700025, 6170020], [700025, 6170000]],
+        "roof_z": [21.0, 21.0, 21.0, 21.0],
+    }
+    assert second["roof_z"] is None and len(second["ring"]) == 3
+    assert "roof" in result["provenance"]["note"] and not result["provenance"]["has_more"]
+    assert KEY not in json.dumps(result)
+
+
+def test_building_outlines_rejects_bad_input_and_shapes(settings):
+    data = DanishData(settings, httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    for bbox in ([6170000, 700000, 6170100, 700100], [700000, 6170000, 703000, 6170100]):
+        with pytest.raises(ValueError):
+            data.building_outlines(bbox)
+    with pytest.raises(ProviderError, match="unexpected"):
+        data.building_outlines([700000, 6170000, 700100, 6170100])
+    failing = DanishData(
+        settings, httpx.MockTransport(lambda r: httpx.Response(403, text=str(r.url)))
+    )
+    with pytest.raises(ProviderError) as error:
+        failing.building_outlines([700000, 6170000, 700100, 6170100])
+    assert KEY not in str(error.value) and "403" in str(error.value)
+
+
+def test_skraafoto_item_fixed_endpoint_and_strict_ids(settings):
+    item = camera_item(
+        "2025_84_40_1_0052_00001962_100mm", "skraafotos2025", "nadir", (0, 0, 0), "t"
+    )
+    router = Router(items={item["id"]: item})
+    data = DanishData(settings, httpx.MockTransport(router))
+    assert data.skraafoto_item("skraafotos2025", item["id"])["id"] == item["id"]
+    assert router.seen[0].url.path == (
+        "/rest/skraafoto_api/v2/collections/skraafotos2025/items/" + item["id"]
+    )
+    for collection, item_id in [
+        ("skraafotos2025", "../../search"),
+        ("skraafotos2025", "2025_84_40_1_0052_00001962_100mm/x"),
+        ("skraafotos2025", "2023_84_40_1_0052_00001962"),
+        ("skraafotos", "2025_84_40_1_0052_00001962"),
+        ("SKRAAFOTOS2025", "2025_84_40_1_0052_00001962"),
+    ]:
+        with pytest.raises(ValueError):
+            data.skraafoto_item(collection, item_id)
+    assert len(router.seen) == 1
+    wrong = DanishData(
+        settings, httpx.MockTransport(lambda r: httpx.Response(200, json={"type": "Feature"}))
+    )
+    with pytest.raises(ProviderError, match="unexpected"):
+        wrong.skraafoto_item("skraafotos2025", item["id"])
+
+
+def test_skraafoto_thumbnail_reads_a_low_overview_by_range_requests(settings):
+    router = Router()
+    data = DanishData(settings, httpx.MockTransport(router))
+    jpeg = data.skraafoto_thumbnail(CDN)
+    image = Image.open(io.BytesIO(jpeg))
+    assert image.format == "JPEG" and image.size == (1024, 768)
+    assert all(r.url.host == "skraafoto-cdn.dataforsyningen.dk" for r in router.seen)
+    assert all("Range" in r.headers for r in router.seen)
+    # Header plus one level's tiles, far less than the whole file.
+    fetched = sum(
+        int(r.headers["Range"].split("-")[1]) - int(r.headers["Range"].split("=")[1].split("-")[0])
+        for r in router.seen[1:]
+    )
+    assert fetched < len(router.cog) / 3
+
+
+def test_skraafoto_range_reader_requires_partial_content(settings):
+    data = DanishData(
+        settings,
+        httpx.MockTransport(lambda r: httpx.Response(200, content=b"<html>error</html>")),
+    )
+    with pytest.raises(ProviderError, match="range"):
+        data.skraafoto_thumbnail(CDN)
+    bigtiff = b"II+\0" + bytes(60)
+    data = DanishData(settings, httpx.MockTransport(Router(cog=bigtiff)))
+    with pytest.raises(ProviderError, match="BigTIFF"):
+        data.skraafoto_thumbnail(CDN)
+    with pytest.raises(ValueError, match="official CDN"):
+        data.skraafoto_thumbnail("https://evil.test/skraafoto_server/x.tif")
+
+
+def test_skraafoto_view_centres_the_point_and_picks_an_overview(settings):
+    item = camera_item(
+        "2025_84_40_1_0001_00000001_100mm",
+        "skraafotos2025",
+        "nadir",
+        (700000, 6170000, 1000),
+        "2025-04-27T10:15:40Z",
+    )
+    data = DanishData(settings, httpx.MockTransport(Router()))
+    fine = data.skraafoto_view(item, 700020, 6170010, 0, size_m=20, max_px=1280)
+    image = Image.open(io.BytesIO(fine["jpeg"]))
+    centre = image.getpixel((image.width // 2, image.height // 2))
+    assert all(abs(a - b) < 30 for a, b in zip(centre, MAGENTA, strict=True))
+    # 20 m at 0.1 m per pixel is 200 px; 1280 px is unreachable, so full resolution is used.
+    assert fine["overview"] == 0 and image.size == (200, 200)
+    assert fine["window_px"] == [1124, 568, 1324, 768]
+    assert fine["direction"] == "nadir" and fine["datetime"] == "2025-04-27T10:15:40Z"
+    assert fine["note"].startswith("Approximate projection, not rectified")
+    coarse = data.skraafoto_view(item, 700020, 6170010, 0, size_m=20, max_px=64)
+    assert coarse["overview"] == 1
+    # The 100 px window from overview 1 is then reduced to max_px.
+    assert Image.open(io.BytesIO(coarse["jpeg"])).size == (64, 64)
+    with pytest.raises(ValueError, match="outside"):
+        data.skraafoto_view(item, 700500, 6170010, 0)
+    with pytest.raises(ValueError):
+        data.skraafoto_view(item, 700020, 6170010, 0, size_m=0)
+
+
+def test_map_image_orthophoto_layer(settings):
+    router = Router()
+    data = DanishData(settings, httpx.MockTransport(router))
+    bbox = [700000, 6170000, 700120, 6170120]
+    assert data.map_image(bbox, layer="ortho").startswith(b"\xff\xd8\xff")
+    assert data.map_image(bbox).startswith(b"\x89PNG")
+    with pytest.raises(ValueError):
+        data.map_image(bbox, layer="satellite")
+
+
+def test_request_logs_never_carry_keys(settings, caplog):
+    # The MCP server logs at INFO; httpx would log each URL with the query-string key.
+    caplog.set_level(logging.DEBUG)
+    data = DanishData(settings, httpx.MockTransport(Router()))
+    data.building_outlines([700000, 6169990, 700060, 6170030])
+    data.address_detail(DAR_ID)
+    data.skraafoto_thumbnail(CDN)
+    data.map_image([700000, 6170000, 700120, 6170120], layer="basis")
+    data.map_image([700000, 6170000, 700120, 6170120], layer="ortho")
+    assert KEY not in caplog.text and TOKEN not in caplog.text
+
+
+# -- service and CLI --------------------------------------------------------------------------
+
+
+def site_items():
+    over = camera_item(
+        "2025_84_40_2_0001_00000001_100mm",
+        "skraafotos2025",
+        "north",
+        (700020, 6170010, 1000),
+        "2025-04-27T10:00:00Z",
+    )
+    aside = camera_item(
+        "2025_84_40_2_0001_00000002_100mm",
+        "skraafotos2025",
+        "north",
+        (700080, 6170010, 1000),
+        "2025-04-27T10:05:00Z",
+    )
+    nadir = camera_item(
+        "2025_84_40_1_0001_00000003_100mm",
+        "skraafotos2025",
+        "nadir",
+        (700020, 6170010, 1000),
+        "2025-04-27T09:00:00Z",
+    )
+    east = camera_item(
+        "2023_84_40_4_0001_00000004",
+        "skraafotos2023",
+        "east",
+        (700020, 6170010, 1000),
+        "2023-05-09T06:00:00Z",
+    )
+    north_old = camera_item(
+        "2023_84_40_2_0001_00000005",
+        "skraafotos2023",
+        "north",
+        (700020, 6170010, 1000),
+        "2023-05-09T07:00:00Z",
+    )
+    return {i["id"]: i for i in (aside, over, nadir, east, north_old)}
+
+
+def run_cli(monkeypatch, capsys, router, *args):
+    monkeypatch.setattr(
+        "tetragon.service.DanishData",
+        lambda s: DanishData(s, httpx.MockTransport(router)),
+    )
+    from tetragon.cli import main
+
+    monkeypatch.setattr(sys, "argv", ["tetragon", *args])
+    code = main()
+    out = capsys.readouterr()
+    assert KEY not in out.out + out.err and TOKEN not in out.out + out.err
+    return code, json.loads(out.out if code == 0 else out.err)
+
+
+def test_site_cli_json_contract(settings, monkeypatch, capsys, tmp_path):
+    router = Router(items=site_items())
+    workspace = str(settings.workspace)
+    code, site = run_cli(monkeypatch, capsys, router, "--workspace", workspace, "site", DAR_ID)
+    assert code == 0
+    assert list(site) == [
+        "address",
+        "bbr",
+        "bbox",
+        "maps",
+        "outlines",
+        "skraafoto",
+        "attribution",
+    ]
+    assert site["address"] == {
+        "text": "A.B.Testers Vej 4, 1961 Frederiksberg C",
+        "dar_id": DAR_ID,
+        "easting": 700020.0,
+        "northing": 6170010.0,
+        "bbr_id": BBR_ID,
+        "parcel_id": "100000001",
+        "geodanmark_id": "1000000460",
+    }
+    assert site["bbr"] == {
+        "year_built": 1882,
+        "storeys": 3,
+        "use": "Etagebolig-bygning, flerfamiliehus eller to-familiehus (140)",
+        "built_area_m2": 138,
+        "total_area_m2": 690,
+        "wall_material": "Mursten (tegl, kalksten, cementsten) (1)",
+        "roof_material": "Andet materiale (90)",
+    }
+    assert site["bbox"] == [699960.0, 6169950.0, 700080.0, 6170070.0]
+    cache = (settings.workspace / ".cache" / "studio").resolve()
+    assert set(site["maps"]) == {"basis", "ortho"}
+    for path in site["maps"].values():
+        assert path.startswith(str(cache)) and open(path, "rb").read()
+    assert [o["is_address_building"] for o in site["outlines"]] == [True, False]
+    assert set(site["outlines"][0]) == {"id", "ring", "roof_z", "is_address_building"}
+    # Newest per direction first (north, east, south, west, nadir), then older photos.
+    assert [(p["item_id"], p["direction"]) for p in site["skraafoto"]] == [
+        ("2025_84_40_2_0001_00000001_100mm", "north"),
+        ("2023_84_40_4_0001_00000004", "east"),
+        ("2025_84_40_1_0001_00000003_100mm", "nadir"),
+        ("2023_84_40_2_0001_00000005", "north"),
+    ]
+    assert set(site["skraafoto"][0]) == {"collection", "item_id", "direction", "datetime", "gsd"}
+    assert site["attribution"] == ATTRIBUTION
+
+
+def test_site_without_bbr_building_and_failed_ortho(settings):
+    class NoBbr(Router):
+        def __call__(self, request):
+            if request.url.host == "wms.datafordeler.dk":
+                return httpx.Response(503)
+            if request.url.host == "graphql.datafordeler.dk" and b"BBR_Bygning" in request.content:
+                page = {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}
+                return httpx.Response(200, json={"data": {"BBR_Bygning": page}})
+            return super().__call__(request)
+
+    site = service_with(settings, NoBbr(items={})).site(DAR_ID, radius_m=40)
+    assert site["bbr"] is None and site["skraafoto"] == [] and list(site["maps"]) == ["basis"]
+    with pytest.raises(ValueError):
+        service_with(settings, NoBbr()).site(DAR_ID, radius_m=5000)
+
+
+def test_skraafoto_view_cli_contract(settings, monkeypatch, capsys):
+    item = camera_item(
+        "2025_84_40_1_0001_00000001_100mm",
+        "skraafotos2025",
+        "nadir",
+        (700000, 6170000, 1000),
+        "2025-04-27T10:15:40Z",
+    )
+    router = Router(items={item["id"]: item})
+    args = ["--workspace", str(settings.workspace), "skraafoto-view", "skraafotos2025", item["id"]]
+    code, view = run_cli(
+        monkeypatch,
+        capsys,
+        router,
+        *args,
+        "--easting",
+        "700020",
+        "--northing",
+        "6170010",
+        "--height",
+        "0",
+        "--size-m",
+        "20",
+    )
+    assert code == 0
+    assert set(view) == {"image", "direction", "datetime", "window_px", "overview", "note"}
+    cache = (settings.workspace / ".cache" / "studio").resolve()
+    assert view["image"].startswith(str(cache)) and view["image"].endswith(".jpg")
+    image = Image.open(view["image"])
+    centre = image.getpixel((image.width // 2, image.height // 2))
+    assert all(abs(a - b) < 30 for a, b in zip(centre, MAGENTA, strict=True))
+    assert view["window_px"] == [1124, 568, 1324, 768] and view["overview"] == 0
+    code, error = run_cli(
+        monkeypatch, capsys, router, *args[:-1], "../x", "--easting", "1", "--northing", "2"
+    )
+    assert code == 1 and set(error) == {"error", "type"}
+
+
+def test_skraafoto_view_height_from_outline_or_default(settings):
+    item = camera_item(
+        "2025_84_40_1_0001_00000001_100mm", "skraafotos2025", "nadir", (700000, 6170000, 1000), "t"
+    )
+    service = service_with(settings, Router(items={item["id"]: item}))
+    heights = []
+    original = service.data.skraafoto_view
+
+    def spy(item, easting, northing, height_m=None, **kw):
+        heights.append(height_m)
+        return original(item, easting, northing, height_m, **kw)
+
+    service.data.skraafoto_view = spy
+    service.skraafoto_view("skraafotos2025", item["id"], 700020, 6170010)
+    service.skraafoto_view("skraafotos2025", item["id"], 700035, 6170010)
+    service.skraafoto_view("skraafotos2025", item["id"], 700020, 6170010, height_m=3)
+    assert heights == [21.0, 10.0, 3]
+
+
+def test_outline_project_cli_creates_a_valid_estimated_project(settings, monkeypatch, capsys):
+    router = Router()
+    workspace = str(settings.workspace)
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", workspace, "outline-project", DAR_ID, "jm4",
+        "--name", "A.B. Testers Vej 4",
+    )  # fmt: skip
+    assert code == 0
+    assert result == {"project_id": "jm4", "revision": 0, "storeys": 3, "walls": 12}
+    project = Tetragon(settings).workspace.load("jm4")
+    site = project.site
+    assert (site.origin_easting_m, site.origin_northing_m) == (700015, 6170000)
+    assert site.vertical_datum == "local" and site.dar_id == DAR_ID
+    assert (site.bbr_id, site.parcel_id) == (BBR_ID, "100000001")
+    assert [s.elevation_mm for s in project.storeys] == [0, 2800, 5600]
+    walls = [e for e in project.elements if e.kind == "wall" and e.storey == project.storeys[0].id]
+    centre = {(180, 180), (9820, 180), (9820, 19820), (180, 19820)}
+    assert {tuple(w.start) for w in walls} == centre == {tuple(w.end) for w in walls}
+    assert all(w.thickness_mm == 360 and w.role == "exterior" for w in walls)
+    assert all(w.height_mm == 2600 for w in walls)
+    slabs = [e for e in project.elements if e.kind == "slab"]
+    assert len(slabs) == 3
+    assert {tuple(p) for p in slabs[0].outline} == {(0, 0), (10000, 0), (10000, 20000), (0, 20000)}
+    names = {r.name: r for r in project.references}
+    assert set(names) == {"geodanmark-outline.json", "bbr.json", "site-map.png"}
+    outline_id = names["geodanmark-outline.json"].id
+    for element in project.elements:
+        assert element.evidence.status == "estimated"
+        assert outline_id in element.evidence.source_ids
+        assert "roof" in element.evidence.note
+    assert check_layout(project)["valid"]
+    code, two = run_cli(
+        monkeypatch, capsys, router, "--workspace", workspace, "outline-project", DAR_ID, "jm4b",
+        "--name", "Two storeys", "--storeys", "2", "--wall-mm", "480",
+    )  # fmt: skip
+    assert code == 0 and two["storeys"] == 2 and two["walls"] == 8
+    code, error = run_cli(
+        monkeypatch, capsys, router, "--workspace", workspace, "outline-project", DAR_ID, "jm4",
+        "--name", "Again",
+    )  # fmt: skip
+    assert code == 1 and "exists" in error["error"]
+
+
+def test_extract_context_buildings_excludes_subject_roof_overhang_outline():
+    """GeoDanmark roof outlines extend outside inset CAD slabs; interior area overlap must still
+    exclude every wing of the subject building while keeping adjacent wall-to-wall neighbours."""
+    from tetragon.models import Site
+    from tetragon.site_reference import extract_context_buildings
+
+    site = Site(
+        address="Test",
+        origin_easting_m=700000.0,
+        origin_northing_m=6170000.0,
+        origin_elevation_m=10.0,
+        north_angle_deg=0.0,
+    )
+    # Inset subject floor slab (wall thickness 0.4 m -> inside [0.4..19.6] x [0.4..9.6]).
+    subject_slab = [(0.4, 0.4), (19.6, 0.4), (19.6, 9.6), (0.4, 9.6)]
+    outlines = [
+        # Subject's own GeoDanmark roof outline: every vertex is 0.6 m OUTSIDE the inset slab!
+        {
+            "id": "subj-wing",
+            "ring": [[699999.8, 6169999.8], [700020.2, 6169999.8], [700020.2, 6170010.2], [699999.8, 6170010.2]],
+            "roof_z": [22.0, 22.0, 22.0, 22.0],
+        },
+        # Adjacent wall-to-wall neighbour immediately east of subject (X = 20.0..35.0): must stay!
+        {
+            "id": "neighbour-east",
+            "ring": [[700020.0, 6170000.0], [700035.0, 6170000.0], [700035.0, 6170010.0], [700020.0, 6170010.0]],
+            "roof_z": [21.5, 21.5, 21.5, 21.5],
+        },
+    ]
+    ctx = extract_context_buildings(site, outlines, (0.0, 0.0, 20.0, 10.0), [subject_slab])
+    ids = {str(b["id"]) for b in ctx}
+    assert "subj-wing" not in ids
+    assert "neighbour-east" in ids
+
+
+def test_build_site_reference_fetch_live_unpacks_provider_responses(tmp_path):
+    """`build_site_reference(..., fetch_live=True)` must unpack DanishData bytes + dict outputs."""
+    from tetragon.site_reference import build_site_reference
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (92, 130, 84)).save(buf, format="JPEG")
+    jpeg_bytes = buf.getvalue()
+
+    class StubProvider:
+        def map_image(self, bbox, width=1600, height=1600, layer="ortho"):
+            assert layer == "ortho" and len(bbox) == 4
+            return jpeg_bytes
+
+        def building_outlines(self, bbox, limit=150):
+            assert len(bbox) == 4 and limit >= 80
+            return {
+                "features": [
+                    {
+                        "id": "nb-1",
+                        "ring": [
+                            [700030, 6170000],
+                            [700045, 6170000],
+                            [700045, 6170012],
+                            [700030, 6170012],
+                        ],
+                        "roof_z": [20.0, 20.0, 20.0, 20.0],
+                    }
+                ]
+            }
+
+    project_path = tmp_path / "project.json"
+    project_path.write_text(
+        json.dumps(
+            {
+                "id": "live-test",
+                "site": {
+                    "address": "Test",
+                    "origin_easting_m": 700000.0,
+                    "origin_northing_m": 6170000.0,
+                    "origin_elevation_m": 10.0,
+                    "north_angle_deg": 0.0,
+                },
+                "elements": [
+                    {
+                        "id": "s0",
+                        "kind": "slab",
+                        "outline": [[0, 0], [12000, 0], [12000, 10000], [0, 10000]],
+                    }
+                ],
+            }
+        )
+    )
+    out_dir = tmp_path / "site-ref"
+    bundle = build_site_reference(
+        project_path, tmp_path / "empty-site", out_dir, fetch_live=True, provider=StubProvider()
+    )
+    assert bundle["context_buildings_count"] == 1
+    assert (out_dir / "ortho_ground.jpg").exists()
+    assert (out_dir / "site_reference.json").exists()

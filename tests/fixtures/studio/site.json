@@ -1,0 +1,54 @@
+{
+  "address": {
+    "text": "A.B. Testers Vej 4, 1961 Frederiksberg C",
+    "dar_id": "03f30000-0000-4000-8000-0000000000a3",
+    "easting": 681990.0,
+    "northing": 6153303.0,
+    "bbr_id": "00000000-0000-4000-8000-0000000000bb",
+    "parcel_id": null,
+    "geodanmark_id": "b1a2c3d4-0000-4000-8000-000000000001"
+  },
+  "bbr": {
+    "year_built": 1882,
+    "storeys": 5,
+    "use": "140",
+    "built_area_m2": 312,
+    "total_area_m2": 1450,
+    "wall_material": "1",
+    "roof_material": "5"
+  },
+  "bbox": [681930.0, 6153243.0, 682050.0, 6153363.0],
+  "maps": {"basis": "map-basis.png"},
+  "outlines": [
+    {
+      "id": "b1a2c3d4-0000-4000-8000-000000000001",
+      "ring": [[681975.0, 6153290.0], [682005.0, 6153290.0], [682005.0, 6153314.0], [681975.0, 6153314.0], [681975.0, 6153290.0]],
+      "roof_z": [21.4, 21.4, 23.8, 23.8, 21.4],
+      "is_address_building": true
+    },
+    {
+      "id": "b1a2c3d4-0000-4000-8000-000000000002",
+      "ring": [[682008.0, 6153290.0], [682030.0, 6153290.0], [682030.0, 6153318.0], [682008.0, 6153318.0]],
+      "roof_z": null,
+      "is_address_building": false
+    },
+    {
+      "id": "b1a2c3d4-0000-4000-8000-000000000003",
+      "ring": [[681940.0, 6153320.0], [681972.0, 6153320.0], [681972.0, 6153345.0], [681940.0, 6153345.0]],
+      "roof_z": [18.0, 18.0, 18.0, 18.0],
+      "is_address_building": false
+    }
+  ],
+  "skraafoto": [
+    {"collection": "skraafotos2025", "item_id": "2025_00_00_2_0000_00000001_100mm", "direction": "north", "datetime": "2025-04-27T10:23:15Z", "gsd": 0.1},
+    {"collection": "skraafotos2025", "item_id": "2025_84_40_4_0049_00002501_100mm", "direction": "east", "datetime": "2025-04-27T10:49:41Z", "gsd": 0.1},
+    {"collection": "skraafotos2025", "item_id": "2025_84_40_3_0051_00002083_100mm", "direction": "south", "datetime": "2025-04-27T10:24:04Z", "gsd": 0.1},
+    {"collection": "skraafotos2025", "item_id": "2025_00_00_5_0000_00000002_100mm", "direction": "west", "datetime": "2025-04-27T09:22:36Z", "gsd": 0.1},
+    {"collection": "skraafotos2025", "item_id": "2025_84_40_1_0052_00001962_100mm", "direction": "nadir", "datetime": "2025-04-27T10:15:40Z", "gsd": 0.1},
+    {"collection": "skraafotos2023", "item_id": "2023_84_40_2_0140_00055913", "direction": "north", "datetime": "2023-05-09T05:59:13Z", "gsd": 0.1},
+    {"collection": "skraafotos2023", "item_id": "2023_84_40_4_0138_00062638", "direction": "east", "datetime": "2023-05-09T06:26:38Z", "gsd": 0.1},
+    {"collection": "skraafotos2021", "item_id": "2021_84_40_5_0047_00073821", "direction": "west", "datetime": "2021-08-22T07:38:21Z", "gsd": 0.075},
+    {"collection": "skraafotos2019", "item_id": "2019_84_40_2_0038_00002979", "direction": "north", "datetime": "2019-06-23T10:49:33Z", "gsd": 0.1}
+  ],
+  "attribution": "Indeholder data fra Styrelsen for Dataforsyning og Infrastruktur / Datafordeler"
+}

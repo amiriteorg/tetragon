@@ -1,0 +1,394 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wckdboy/tetragon/client-profile.schema.json",
+  "title": "Tetragon client profile",
+  "description": "The identity a client's sales material carries. A profile file may name only what it changes; missing settings come from Tetragon's neutral profile (src/tetragon/data/neutral-profile.json). Relative paths are relative to the profile file's folder. Command-line flags of the sales scripts override the profile.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "booklet",
+    "sales_views"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Profile format version."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+      "description": "Short profile identifier."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Display name of the client or look."
+    },
+    "booklet": {
+      "type": "object",
+      "description": "make_sales_booklet.py: the sales deck.",
+      "additionalProperties": false,
+      "required": [
+        "company",
+        "author",
+        "colors",
+        "font",
+        "logos",
+        "text"
+      ],
+      "properties": {
+        "company": {
+          "type": "string",
+          "description": "Default --company: the classic cover's company field; empty prints the prepared-by field instead."
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1,
+          "description": "PDF metadata author."
+        },
+        "colors": {
+          "type": "object",
+          "description": "Deck colours, #RRGGBB.",
+          "additionalProperties": false,
+          "required": [
+            "panel",
+            "accent",
+            "cover_fade",
+            "cover_rule",
+            "cover_note",
+            "cover_arc",
+            "hero_fade",
+            "hero_fade_max",
+            "hero_rule",
+            "hero_soft"
+          ],
+          "properties": {
+            "panel": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "description": "Background of the classic cover and render pages, the drawing-page footer band and the panel behind a cover logo."
+            },
+            "accent": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "description": "Kicker and field labels on the covers, the footer tab on drawing pages."
+            },
+            "cover_fade": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "description": "Colour the classic cover's render fades into."
+            },
+            "cover_rule": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "description": "Classic cover: rules between the case fields."
+            },
+            "cover_note": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "description": "Classic cover: the note line."
+            },
+            "cover_arc": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "description": "Classic cover: the decorative arc."
+            },
+            "hero_fade": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "description": "Hero cover: colour the render fades into under the text."
+            },
+            "hero_fade_max": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Hero cover (bottom variant): opacity of the fade under the text; 1 hides the render."
+            },
+            "hero_rule": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "description": "Hero cover: the rule under the address."
+            },
+            "hero_soft": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "description": "Hero cover: the address text."
+            }
+          }
+        },
+        "font": {
+          "type": "object",
+          "description": "Typeface. Without a directory (here or --font-dir) the deck uses Helvetica.",
+          "additionalProperties": false,
+          "required": [
+            "family",
+            "directory"
+          ],
+          "properties": {
+            "family": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1,
+              "description": "Family whose <Family>-Regular.ttf, -Bold.ttf and -Light.ttf (spaces removed) the font directory holds; null takes the one family found there."
+            },
+            "directory": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1,
+              "description": "Default --font-dir."
+            }
+          }
+        },
+        "logos": {
+          "type": "object",
+          "description": "Default horizontal PNG/JPEG logos; null draws the Tetragon wordmark.",
+          "additionalProperties": false,
+          "required": [
+            "light",
+            "dark"
+          ],
+          "properties": {
+            "light": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1,
+              "description": "Default --logo-light, for dark pages."
+            },
+            "dark": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1,
+              "description": "Default --logo-dark, for white pages."
+            }
+          }
+        },
+        "text": {
+          "type": "object",
+          "description": "Wording printed in the deck.",
+          "additionalProperties": false,
+          "required": [
+            "kicker",
+            "kicker_minimal",
+            "case_number",
+            "date",
+            "scope",
+            "scope_value",
+            "revision",
+            "storeys",
+            "storeys_value",
+            "company",
+            "prepared_by",
+            "prepared_by_value",
+            "basis",
+            "sales_person",
+            "contact",
+            "phone",
+            "visual_only",
+            "party_lines",
+            "render_captions",
+            "status",
+            "note",
+            "document_title"
+          ],
+          "properties": {
+            "kicker": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Cover kicker above the title (classic cover; left hero cover)."
+            },
+            "kicker_minimal": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The kicker with --minimal."
+            },
+            "case_number": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Case-number field label."
+            },
+            "date": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Date field label."
+            },
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Classic cover: scope field label."
+            },
+            "scope_value": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Classic cover: scope value; {count} is the number of balconies."
+            },
+            "revision": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Classic cover: revision field label."
+            },
+            "storeys": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Classic cover: storeys field label, when there is no revision."
+            },
+            "storeys_value": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Classic cover: storeys value; {count} is the number of storeys."
+            },
+            "company": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Classic cover: company field label."
+            },
+            "prepared_by": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Classic cover: field label when there is no company."
+            },
+            "prepared_by_value": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Classic cover: its value."
+            },
+            "basis": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Classic cover: status field label."
+            },
+            "sales_person": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Hero cover: sales person field label."
+            },
+            "contact": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Hero cover: e-mail field label."
+            },
+            "phone": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Hero cover: phone field label."
+            },
+            "visual_only": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Printed in place of the scale on --visual-only pages."
+            },
+            "party_lines": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Drawing-page note on red dwelling and stairwell separation lines."
+            },
+            "render_captions": {
+              "type": "object",
+              "description": "Render-page captions by render view.",
+              "additionalProperties": false,
+              "required": [
+                "garden",
+                "garden_street",
+                "detail",
+                "street",
+                "axonometric"
+              ],
+              "properties": {
+                "garden": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Garden view."
+                },
+                "garden_street": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Garden view rendered in street context."
+                },
+                "detail": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Detail view."
+                },
+                "street": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Street view."
+                },
+                "axonometric": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Axonometric view."
+                }
+              }
+            },
+            "status": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Default --status."
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Default --note."
+            },
+            "document_title": {
+              "type": "string",
+              "minLength": 1,
+              "description": "PDF metadata title; {title} is --title."
+            }
+          }
+        }
+      }
+    },
+    "sales_views": {
+      "type": "object",
+      "description": "export_sales_views.py: palette of the sales views (--use-project-style keeps a project's own).",
+      "additionalProperties": false,
+      "required": [
+        "wall_color",
+        "roof_color",
+        "joinery_color",
+        "glass_color",
+        "accent_color"
+      ],
+      "properties": {
+        "wall_color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Wall surfaces."
+        },
+        "roof_color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Roof surfaces."
+        },
+        "joinery_color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Window and door frames."
+        },
+        "glass_color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Glazing."
+        },
+        "accent_color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Presentation accent."
+        }
+      }
+    }
+  }
+}

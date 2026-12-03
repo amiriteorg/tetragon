@@ -1,0 +1,624 @@
+"""Tetragon command line. stdout is machine-readable JSON; errors go to stderr."""
+
+import argparse
+import getpass
+import json
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+from tetragon.config import Settings
+from tetragon.models import Project
+from tetragon.service import Tetragon
+
+
+def parser():
+    p = argparse.ArgumentParser(
+        prog="tetragon", description="Precise FreeCAD BIM and Danish site data"
+    )
+    p.add_argument("--workspace", type=Path)
+    p.add_argument("--source-root", type=Path, action="append", default=[])
+    sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("doctor", help="Check runtime and key presence")
+    sub.add_parser("serve", help="Run the MCP stdio server")
+    sub.add_parser("schema", help="Print the v1 project JSON schema")
+    c = sub.add_parser("families", help="List parametric family presets")
+    c.add_argument(
+        "--all", action="store_true", help="Built-in presets and the workspace's custom families"
+    )
+    c = sub.add_parser(
+        "family-schema",
+        help="Form field specs for an element kind's parameters (all kinds if none)",
+    )
+    c.add_argument("kind", nargs="?")
+    c = sub.add_parser("save-family", help="Save a custom family; updating requires --revision")
+    c.add_argument("file", type=Path, help="Family JSON: id, name, kind, parameters")
+    c.add_argument("--revision", type=int)
+    c = sub.add_parser("instantiate-family", help="Expand a family into an element record")
+    c.add_argument("family_id")
+    c.add_argument("--parameters", type=Path, help="JSON object of instance parameters")
+    c.add_argument(
+        "--validate",
+        action="store_true",
+        help="Also return {valid, errors[loc, msg]}; missing placement gets neutral stand-ins",
+    )
+    c = sub.add_parser("family", help="One family: resolved parameters, lineage, children, usage")
+    c.add_argument("family_id")
+    c = sub.add_parser("family-history", help="Every revision of a custom family, newest first")
+    c.add_argument("family_id")
+    c = sub.add_parser("restore-family", help="Save an earlier family revision as the newest")
+    c.add_argument("family_id")
+    c.add_argument("from_revision", type=int)
+    c.add_argument("--revision", type=int, required=True, help="The family's current revision")
+    c = sub.add_parser("family-usage", help="Family instances across the workspace's projects")
+    c.add_argument("--family")
+    c.add_argument("--project")
+    c = sub.add_parser(
+        "repeated-elements", help="Elements sharing one type: candidates for a saved family"
+    )
+    c.add_argument("--project")
+    c.add_argument("--kind", action="append")
+    c.add_argument("--min-count", type=int, default=2)
+    c.add_argument("--ignore", action="append", default=[], help="Leave a parameter per instance")
+    c.add_argument("--limit", type=int, default=20)
+    c = sub.add_parser(
+        "family-from-element", help="Save a project element's type as a library family"
+    )
+    c.add_argument("id")
+    c.add_argument("element_id")
+    c.add_argument("family_id")
+    c.add_argument("--name", required=True)
+    c.add_argument("--extends")
+    c.add_argument("--description", default="")
+    c.add_argument("--tag", action="append", default=[])
+    c.add_argument("--revision", type=int, help="Updating a saved family needs its revision")
+    c = sub.add_parser("place-family", help="Place family instances in one revision-checked batch")
+    c.add_argument("id")
+    c.add_argument("family_id")
+    c.add_argument("file", type=Path, help="JSON list of instances: id, storey and placement")
+    c.add_argument("--revision", type=int, required=True)
+    c.add_argument("--replace", action="store_true")
+    c = sub.add_parser("link-family", help="Make existing elements instances of a family")
+    c.add_argument("id")
+    c.add_argument("family_id")
+    c.add_argument("element_ids", nargs="+")
+    c.add_argument("--revision", type=int, required=True)
+    c = sub.add_parser(
+        "update-family-instances", help="Move instances to their family's current revision"
+    )
+    c.add_argument("id")
+    c.add_argument("family_id")
+    c.add_argument("--element", action="append", help="Only these instances")
+    c.add_argument("--revision", type=int, required=True)
+    c.add_argument("--dry-run", action="store_true")
+    sub.add_parser("list", help="List workspace projects")
+    c = sub.add_parser("create")
+    c.add_argument("id")
+    c.add_argument("--name", required=True)
+    c.add_argument("--address", default="")
+    c = sub.add_parser("inspect")
+    c.add_argument("id")
+    c = sub.add_parser(
+        "project", help="Print a validated project exactly as the FreeCAD worker receives it"
+    )
+    c.add_argument("id")
+    c = sub.add_parser(
+        "sources",
+        help="Audit hashed references, calibration and retained registry/imagery coverage",
+    )
+    c.add_argument("id")
+    c = sub.add_parser(
+        "measure-reference",
+        help="Measure a calibrated plan or explicit photo plane; input is Measurement JSON",
+    )
+    c.add_argument("id")
+    c.add_argument("reference_id")
+    c.add_argument("file", type=Path)
+    c = sub.add_parser(
+        "import-skraafoto-preview", help="Import a catalogue-selected preview and provenance"
+    )
+    c.add_argument("id")
+    c.add_argument("catalogue_reference_id")
+    c.add_argument("item_id")
+    c.add_argument("--revision", type=int, required=True)
+    c = sub.add_parser("validate")
+    c.add_argument("file", type=Path)
+    c = sub.add_parser("load", help="Import a project JSON; updating requires --revision")
+    c.add_argument("file", type=Path)
+    c.add_argument("--revision", type=int)
+    c = sub.add_parser(
+        "validate-element", help="Check one element record: {valid, errors[loc, msg]}"
+    )
+    c.add_argument("file", type=Path, help="Element JSON; missing placement gets stand-ins")
+    c = sub.add_parser(
+        "apply",
+        help="Atomically upsert elements, storeys and drawings, remove elements, set notes; "
+        "needs --revision",
+    )
+    c.add_argument("id")
+    c.add_argument("file", type=Path, help="Batch JSON: elements, remove_elements, notes")
+    c.add_argument("--revision", type=int, required=True)
+    c = sub.add_parser(
+        "restore", help="Save an earlier revision of a project as its newest; needs --revision"
+    )
+    c.add_argument("id")
+    c.add_argument("from_revision", type=int)
+    c.add_argument("--revision", type=int, required=True, help="The project's current revision")
+    c = sub.add_parser("build")
+    c.add_argument("id")
+    c.add_argument(
+        "--formats",
+        nargs="+",
+        choices=["fcstd", "step", "svg", "ifc", "pdf", "mesh"],
+        default=["fcstd", "step", "svg"],
+    )
+    c = sub.add_parser("render", help="Render an immutable mesh build using Blender Cycles")
+    c.add_argument("id")
+    c.add_argument("build_id")
+    c.add_argument(
+        "--view", choices=["garden", "street", "detail", "axonometric"], default="garden"
+    )
+    c.add_argument("--context", choices=["studio", "garden", "street", "courtyard"], default="studio")
+    c.add_argument("--width", type=int, default=1600)
+    c.add_argument("--height", type=int, default=1000)
+    c.add_argument("--samples", type=int, default=64)
+    c.add_argument("--asset-pack")
+    c.add_argument("--environment-rotation-deg", type=float, default=0)
+    c.add_argument("--environment-strength", type=float, default=1)
+    c.add_argument("--exposure", type=float)
+    c.add_argument("--tone-mapping", choices=["agx", "neutral"], default="agx")
+    c.add_argument("--terrain-elevation-m", type=float)
+    c.add_argument("--balcony-staging", action="store_true")
+    c.add_argument("--photoreal", action="store_true")
+    c.add_argument("--film-grain", type=float, default=0.0)
+    c.add_argument("--aerial-haze", type=float, default=0.0)
+    c.add_argument("--white-balance-kelvin", type=float)
+    c.add_argument("--camera-azimuth-deg", type=float)
+    c.add_argument("--camera-height-m", type=float)
+    c = sub.add_parser("audit", help="Run native FreeCAD B-Rep clash & geometry QA on a build")
+    c.add_argument("id")
+    c.add_argument("--build-id")
+    c.add_argument("--storey", default="all")
+    c.add_argument("--jobs", type=int, default=4)
+    c.add_argument("--no-reuse", action="store_true")
+    c.add_argument("--rooms", action="store_true")
+    c = sub.add_parser(
+        "site-reference",
+        help="Build model-aligned orthophoto ground and GeoDanmark 3D neighbours for photoreal renders",
+    )
+    c.add_argument("id")
+    c.add_argument("--fetch-live", action="store_true")
+    c = sub.add_parser("import-render-assets", help="Import an immutable local HDRI/PBR asset pack")
+    c.add_argument("file", type=Path, help="AssetPack JSON; source files must be in allowed roots")
+    c = sub.add_parser("reference")
+    c.add_argument("id")
+    c.add_argument("file", type=Path)
+    c.add_argument("--kind", choices=["plan", "image", "regulation", "survey"], required=True)
+    c.add_argument("--revision", type=int, required=True)
+    c = sub.add_parser("address")
+    c.add_argument("prefix")
+    c.add_argument("--limit", type=int, default=20)
+    c = sub.add_parser("bind-address")
+    c.add_argument("id")
+    c.add_argument("dar_id")
+    c.add_argument("--revision", type=int, required=True)
+    c = sub.add_parser("bbr")
+    c.add_argument("bbr_id")
+    c = sub.add_parser("skraafoto")
+    c.add_argument("bbox", type=float, nargs=4)
+    c.add_argument("--collection")
+    c.add_argument("--limit", type=int, default=20)
+    c = sub.add_parser(
+        "site", help="Address, BBR facts, maps, GeoDanmark outlines and Skråfoto photo choices"
+    )
+    c.add_argument("dar_id")
+    c.add_argument("--radius", type=float, default=60, help="Half-width of the map in metres")
+    c = sub.add_parser(
+        "skraafoto-view", help="Skråfoto crop centred on a ground point; JPEG in the cache"
+    )
+    c.add_argument("collection")
+    c.add_argument("item_id")
+    c.add_argument("--easting", type=float, required=True)
+    c.add_argument("--northing", type=float, required=True)
+    c.add_argument("--height", type=float, help="DVR90 metres; default roof height or 10")
+    c.add_argument("--size-m", type=float, default=60)
+    c.add_argument("--max-px", type=int, default=1280)
+    c = sub.add_parser(
+        "outline-project", help="Create an estimated project from the address building outline"
+    )
+    c.add_argument("dar_id")
+    c.add_argument("project_id")
+    c.add_argument("--name", required=True)
+    c.add_argument("--storeys", type=int, help="Default: BBR byg054AntalEtager")
+    c.add_argument("--storey-height-mm", type=float, default=2800)
+    c.add_argument("--wall-mm", type=float, default=360)
+    c = sub.add_parser(
+        "configure-key", help="Secure terminal prompt; keys saved outside workspace with mode 0600"
+    )
+    c.add_argument("provider", choices=["datafordeler", "dataforsyningen"])
+    c.add_argument("--from-file", type=Path)
+    c = sub.add_parser("mcp-config", help="Print a client configuration without keys")
+    return p
+
+
+def apply_batch(service, project_id, revision, batch):
+    """The CLI form of MCP apply_building_changes, limited to elements, storeys, drawings,
+    rooms, sheets, grids, room separators and notes, and removals of elements, sheets, grids,
+    room separators and rooms."""
+    from pydantic import TypeAdapter
+
+    from tetragon.models import Drawing, Element, Grid, Room, RoomSeparator, Sheet, Storey
+
+    if not isinstance(batch, dict):
+        raise ValueError("A batch must be a JSON object")
+    known = {
+        "elements",
+        "storeys",
+        "drawings",
+        "rooms",
+        "sheets",
+        "grids",
+        "room_separators",
+        "remove_elements",
+        "remove_sheets",
+        "remove_grids",
+        "remove_room_separators",
+        "remove_rooms",
+    }
+    unknown = set(batch) - known - {"notes"}
+    if unknown:
+        raise ValueError(f"Unknown batch keys: {', '.join(sorted(unknown))}")
+    elements = batch.get("elements")
+    if elements is not None:
+        elements = [
+            e.model_dump(mode="json") for e in TypeAdapter(list[Element]).validate_python(elements)
+        ]
+    storeys = batch.get("storeys")
+    if storeys is not None:
+        storeys = [
+            s.model_dump(mode="json") for s in TypeAdapter(list[Storey]).validate_python(storeys)
+        ]
+    drawings = batch.get("drawings")
+    if drawings is not None:
+        drawings = [
+            d.model_dump(mode="json") for d in TypeAdapter(list[Drawing]).validate_python(drawings)
+        ]
+    rooms = batch.get("rooms")
+    if rooms is not None:
+        rooms = [r.model_dump(mode="json") for r in TypeAdapter(list[Room]).validate_python(rooms)]
+    sheets = batch.get("sheets")
+    if sheets is not None:
+        sheets = [
+            s.model_dump(mode="json") for s in TypeAdapter(list[Sheet]).validate_python(sheets)
+        ]
+    grids = batch.get("grids")
+    if grids is not None:
+        grids = [g.model_dump(mode="json") for g in TypeAdapter(list[Grid]).validate_python(grids)]
+    remove_grids = batch.get("remove_grids")
+    if remove_grids is not None and not (
+        isinstance(remove_grids, list) and all(isinstance(i, str) for i in remove_grids)
+    ):
+        raise ValueError("remove_grids must be a list of grid IDs")
+    separators = batch.get("room_separators")
+    if separators is not None:
+        separators = [
+            r.model_dump(mode="json")
+            for r in TypeAdapter(list[RoomSeparator]).validate_python(separators)
+        ]
+    remove_separators = batch.get("remove_room_separators")
+    if remove_separators is not None and not (
+        isinstance(remove_separators, list) and all(isinstance(i, str) for i in remove_separators)
+    ):
+        raise ValueError("remove_room_separators must be a list of room separator IDs")
+    remove_rooms = batch.get("remove_rooms")
+    if remove_rooms is not None and not (
+        isinstance(remove_rooms, list) and all(isinstance(i, str) for i in remove_rooms)
+    ):
+        raise ValueError("remove_rooms must be a list of room IDs")
+    remove_sheets = batch.get("remove_sheets")
+    if remove_sheets is not None and not (
+        isinstance(remove_sheets, list) and all(isinstance(i, str) for i in remove_sheets)
+    ):
+        raise ValueError("remove_sheets must be a list of sheet IDs")
+    remove = batch.get("remove_elements")
+    if remove is not None and not (
+        isinstance(remove, list) and all(isinstance(i, str) for i in remove)
+    ):
+        raise ValueError("remove_elements must be a list of element IDs")
+    notes = batch.get("notes")
+    if notes is not None and not isinstance(notes, str):
+        raise ValueError("notes must be a string")
+    return service.apply(
+        project_id,
+        revision,
+        storeys=storeys,
+        elements=elements,
+        drawings=drawings,
+        rooms=rooms,
+        sheets=sheets,
+        grids=grids,
+        room_separators=separators,
+        remove_elements=remove,
+        remove_sheets=remove_sheets,
+        remove_grids=remove_grids,
+        remove_room_separators=remove_separators,
+        remove_rooms=remove_rooms,
+        notes=notes,
+    ).model_dump(mode="json")
+
+
+def main():
+    args = parser().parse_args()
+    settings = Settings()
+    if args.workspace:
+        settings.workspace = args.workspace
+    if args.source_root:
+        settings.source_roots = tuple(args.source_root)
+    service = Tetragon(settings)
+    try:
+        command = args.command
+        if command == "serve":
+            from tetragon.server import create_server
+
+            create_server(service).run(transport="stdio")
+            return 0
+        if command == "doctor":
+            result = settings.status()
+        elif command == "schema":
+            result = Project.model_json_schema()
+        elif command == "families":
+            from tetragon.families import catalog
+
+            if args.all:
+                from tetragon.library import FamilyLibrary
+
+                result = FamilyLibrary(service.workspace).list()
+            else:
+                result = catalog()
+        elif command == "family-schema":
+            from tetragon.library import family_schema
+
+            if args.kind:
+                result = family_schema(args.kind)
+            else:
+                from tetragon.library import KINDS
+
+                result = {kind: family_schema(kind) for kind in KINDS}
+        elif command == "save-family":
+            from tetragon.library import Family, FamilyLibrary
+
+            family = Family.model_validate_json(args.file.read_text())
+            result = (
+                FamilyLibrary(service.workspace).save(family, args.revision).model_dump(mode="json")
+            )
+        elif command == "instantiate-family":
+            from tetragon.library import FamilyLibrary, validate_element
+
+            parameters = json.loads(args.parameters.read_text()) if args.parameters else {}
+            if not isinstance(parameters, dict):
+                raise ValueError("Instance parameters must be a JSON object")
+            result = FamilyLibrary(service.workspace).instantiate(args.family_id, **parameters)
+            if args.validate:
+                errors = validate_element(result)
+                result = {"element": result, "valid": not errors, "errors": errors}
+        elif command == "family":
+            result = service.families.get(args.family_id)
+        elif command == "family-history":
+            result = service.families.history(args.family_id)
+        elif command == "restore-family":
+            family = service.families.restore(args.family_id, args.from_revision, args.revision)
+            result = family.model_dump(mode="json")
+        elif command == "family-usage":
+            projects = [args.project] if args.project else None
+            result = service.families.usage(args.family, projects)
+        elif command == "repeated-elements":
+            result = service.families.repeated(
+                [args.project] if args.project else None,
+                args.kind,
+                max(2, args.min_count),
+                args.ignore,
+                max(1, min(args.limit, 200)),
+            )
+        elif command == "family-from-element":
+            result = service.family_from_element(
+                args.id, args.element_id, args.family_id, args.name, args.extends,
+                args.description, args.tag, args.revision,
+            )  # fmt: skip
+        elif command == "place-family":
+            instances = json.loads(args.file.read_text())
+            if not isinstance(instances, list) or not all(isinstance(i, dict) for i in instances):
+                raise ValueError("Instances must be a JSON list of objects")
+            result = service.place_family(
+                args.id, args.revision, args.family_id, instances, args.replace
+            )
+        elif command == "link-family":
+            result = service.link_family(args.id, args.revision, args.family_id, args.element_ids)
+        elif command == "update-family-instances":
+            result = service.update_family_instances(
+                args.id, args.revision, args.family_id, args.element, args.dry_run
+            )
+        elif command == "validate-element":
+            from tetragon.library import validate_element
+
+            element = json.loads(args.file.read_text())
+            if not isinstance(element, dict):
+                raise ValueError("An element must be a JSON object")
+            errors = validate_element(element)
+            result = {"valid": not errors, "errors": errors}
+        elif command == "apply":
+            result = apply_batch(service, args.id, args.revision, json.loads(args.file.read_text()))
+        elif command == "list":
+            result = service.workspace.list()
+        elif command == "create":
+            result = service.create(args.id, args.name, args.address).model_dump(mode="json")
+        elif command == "inspect":
+            result = service.inspect(args.id)
+        elif command == "project":
+            # As engine.build hands it to the worker, so a live model matches a build.
+            project = service.workspace.load(args.id)
+            result = Project.model_validate(project.model_dump()).model_dump(mode="json")
+        elif command == "sources":
+            result = service.inspect_sources(args.id)
+        elif command == "measure-reference":
+            result = service.measure_reference(
+                args.id, args.reference_id, json.loads(args.file.read_text())
+            )
+        elif command == "import-skraafoto-preview":
+            result = service.import_skraafoto_preview(
+                args.id, args.revision, args.catalogue_reference_id, args.item_id
+            )
+        elif command in ("validate", "load"):
+            project = Project.model_validate_json(args.file.read_text())
+            result = {
+                "valid": True,
+                "id": project.id,
+                "element_count": len(project.elements),
+                "warnings": project.quality_notes(),
+            }
+            if command == "load":
+                result = service.workspace.save(project, args.revision).model_dump(mode="json")
+        elif command == "restore":
+            result = service.restore(args.id, args.from_revision, args.revision).model_dump(
+                mode="json"
+            )
+        elif command == "build":
+            result = service.build(args.id, args.formats)
+        elif command == "render":
+            result = service.render(
+                args.id,
+                args.build_id,
+                {
+                    k: getattr(args, k)
+                    for k in (
+                        "view",
+                        "context",
+                        "width",
+                        "height",
+                        "samples",
+                        "asset_pack",
+                        "environment_rotation_deg",
+                        "environment_strength",
+                        "exposure",
+                        "tone_mapping",
+                        "terrain_elevation_m",
+                        "balcony_staging",
+                        "photoreal",
+                        "film_grain",
+                        "aerial_haze",
+                        "white_balance_kelvin",
+                        "camera_azimuth_deg",
+                        "camera_height_m",
+                    )
+                },
+            )
+        elif command == "audit":
+            result = service.audit_build(
+                args.id,
+                build_id=args.build_id,
+                scan_storey=args.storey,
+                reuse_previous=not args.no_reuse,
+                jobs=args.jobs,
+                include_rooms=args.rooms,
+            )
+        elif command == "site-reference":
+            result = service.prepare_site_reference(args.id, fetch_live=args.fetch_live)
+        elif command == "import-render-assets":
+            from tetragon.render_assets import import_pack
+
+            result = import_pack(service.workspace, json.loads(args.file.read_text()))
+        elif command == "reference":
+            result = service.workspace.import_reference(
+                args.id, args.file, args.kind, expected_revision=args.revision
+            ).model_dump(mode="json")
+        elif command == "address":
+            result = service.data.search_address(args.prefix, args.limit)
+        elif command == "bind-address":
+            result = service.bind_address(args.id, args.dar_id, args.revision)
+        elif command == "bbr":
+            result = service.data.building(args.bbr_id)
+        elif command == "skraafoto":
+            result = service.data.skraafoto(args.bbox, args.limit, args.collection)
+        elif command == "site":
+            result = service.site(args.dar_id, args.radius)
+        elif command == "skraafoto-view":
+            result = service.skraafoto_view(
+                args.collection,
+                args.item_id,
+                args.easting,
+                args.northing,
+                args.height,
+                args.size_m,
+                args.max_px,
+            )
+        elif command == "outline-project":
+            result = service.outline_project(
+                args.dar_id,
+                args.project_id,
+                args.name,
+                args.storeys,
+                args.storey_height_mm,
+                args.wall_mm,
+            )
+        elif command == "configure-key":
+            if args.from_file:
+                if (
+                    args.from_file.is_symlink()
+                    or not args.from_file.is_file()
+                    or stat.S_IMODE(args.from_file.stat().st_mode) & 0o077
+                    or args.from_file.stat().st_size > 16384
+                ):
+                    raise ValueError(
+                        "Key input must be a private regular file (0600), at most 16 KiB"
+                    )
+            elif not sys.stdin.isatty():
+                raise ValueError(
+                    "A terminal is required for hidden input; use a secure prompt file with --from-file"
+                )
+            value = (
+                args.from_file.read_text().strip()
+                if args.from_file
+                else getpass.getpass(f"{args.provider} key (hidden): ").strip()
+            )
+            if not value or "\n" in value or "\r" in value:
+                raise ValueError("Key must be a nonempty single line")
+            directory = settings.credentials_dir
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd, path = tempfile.mkstemp(dir=directory)
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write(value)
+                os.replace(path, directory / (args.provider + ".key"))
+            finally:
+                Path(path).unlink(missing_ok=True)
+            result = {"provider": args.provider, "configured": True, "permissions": "0600"}
+        elif command == "mcp-config":
+            env = {"TETRAGON_WORKSPACE": str(settings.workspace.resolve())}
+            if settings.find_freecad():
+                env["TETRAGON_FREECAD_PYTHON"] = str(settings.find_freecad())
+            if settings.source_roots:
+                env["TETRAGON_SOURCE_ROOTS"] = os.pathsep.join(
+                    str(p.resolve()) for p in settings.source_roots
+                )
+            result = {
+                "mcpServers": {
+                    "tetragon": {
+                        "command": sys.executable,
+                        "args": ["-m", "tetragon.server"],
+                        "env": env,
+                    }
+                }
+            }
+        print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        return 0
+    except Exception as exc:
+        print(
+            json.dumps({"error": str(exc), "type": type(exc).__name__}, ensure_ascii=False),
+            file=sys.stderr,
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

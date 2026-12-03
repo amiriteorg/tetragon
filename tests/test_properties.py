@@ -1,0 +1,162 @@
+import json
+import subprocess
+import sys
+
+import pytest
+
+from tetragon import properties
+from tetragon.library import family_schema
+from tetragon.models import Project
+from tetragon.storage import Workspace
+
+
+@pytest.fixture
+def records(project_data):
+    window = project_data["elements"][1]
+    project_data["elements"] += [
+        dict(window, id="window2", offset_mm=3000, name="W2"),
+        dict(window, id="wide", offset_mm=4300, width_mm=1400),
+        {
+            "kind": "wall",
+            "id": "cross",
+            "storey": "ground",
+            "start": [3000, -2000],
+            "end": [3000, 0],
+            "height_mm": 3000,
+            "thickness_mm": 200,
+            "trim_by": ["wall"],
+        },
+    ]
+    return Project.model_validate(project_data).model_dump(mode="json")
+
+
+def schemas():
+    return {kind: family_schema(kind) for kind in ("wall", "window", "door")}
+
+
+def rows(groups):
+    return {row["key"]: (group, row) for group, members in groups for row in members}
+
+
+def test_palette_shows_instance_values_in_revits_groups(records):
+    elements = records["elements"]
+    window = next(e for e in elements if e["id"] == "window")
+    groups = properties.palette(
+        [window], schemas(), records["storeys"], {"window": {"volume_m3": 0.2}}
+    )
+    assert [g for g, _ in groups] == ["Constraints", "Dimensions", "Identity Data"]
+    found = rows(groups)
+    assert found["sill_mm"][1]["label"] == "Sill Height" and found["sill_mm"][1]["value"] == 900
+    assert found["head_height"][1]["value"] == 2400 and found["head_height"][1]["editable"]
+    assert found["storey"][1]["label"] == "Level" and not found["storey"][1]["editable"]
+    assert found["host"][1]["value"] == "wall" and not found["host"][1]["editable"]
+    assert found["name"][0] == "Identity Data" and found["name"][1]["label"] == "Mark"
+    assert found["id"][1]["value"] == "window" and found["volume"][1]["value"] == 0.2
+    # Width and height are the type's, as in Revit: they are in Type Properties.
+    assert "width_mm" not in found
+    wall = next(e for e in elements if e["id"] == "wall")
+    found = rows(properties.palette([wall], schemas(), records["storeys"]))
+    assert found["storey"][1]["label"] == "Base Constraint" and found["storey"][1]["editable"]
+    assert found["height_mm"][1]["label"] == "Unconnected Height"
+    assert found["start"][1]["editable"] and found["base_mm"][1]["label"] == "Base Offset"
+
+
+def test_palette_marks_mixed_values_and_shows_only_shared_rows_for_mixed_kinds(records):
+    elements = records["elements"]
+    windows = [e for e in elements if e["kind"] == "window"]
+    found = rows(properties.palette(windows, schemas(), records["storeys"]))
+    assert found["sill_mm"][1]["value"] == 900 and not found["sill_mm"][1]["mixed"]
+    assert found["offset_mm"][1]["mixed"] and found["offset_mm"][1]["value"] is None
+    assert found["name"][1]["mixed"]
+    assert "id" not in found
+    assert properties.category(windows) == "Windows (3)"
+    mixed = properties.palette(elements, schemas(), records["storeys"])
+    assert set(rows(mixed)) == {"storey", "name"}
+    assert properties.category(elements) == "Common (5)"
+
+
+def test_edits_set_values_and_head_height_moves_the_sill(records):
+    window = next(e for e in records["elements"] if e["id"] == "window")
+    (moved,) = properties.edited([window], properties.HEAD_HEIGHT, 2200)
+    assert moved["sill_mm"] == 700 and moved["height_mm"] == window["height_mm"]
+    (named,) = properties.edited([window], "name", "W1")
+    assert named["name"] == "W1" and window["name"] != "W1"
+
+
+def test_types_are_listed_and_switched_keeping_each_instances_own_values(records):
+    elements = records["elements"]
+    assert properties.project_types(elements, "window") == [
+        ("1200 x 1500 mm", "window", 2),
+        ("1400 x 1500 mm", "wide", 1),
+    ]
+    (switched,) = properties.switched(elements, ["wide"], "window")
+    assert switched["width_mm"] == 1200 and switched["offset_mm"] == 4300
+    rows_ = rows(properties.type_rows(switched, schemas()["window"]))
+    assert rows_["width_mm"][1]["label"] == "Width" and "offset_mm" not in rows_
+    assert properties.with_type(elements, ["window", "window2"], {"width_mm": 1000}) == [
+        dict(e, width_mm=1000) for e in elements if e["id"] in ("window", "window2")
+    ]
+
+
+def test_deleting_a_wall_takes_its_openings_and_its_trims(records):
+    remove, changed = properties.deletion(records["elements"], ["wall"])
+    assert remove == ["wall", "window", "window2", "wide"]
+    assert [(e["id"], e["trim_by"]) for e in changed] == [("cross", [])]
+
+
+def test_cli_lists_every_schema_and_restores_a_revision(tmp_path, project):
+    ws = Workspace(tmp_path)
+    ws.save(project)
+    saved = ws.save(project.model_copy(update={"name": "Renamed"}), 0)
+
+    def cli(*args):
+        done = subprocess.run(
+            [sys.executable, "-m", "tetragon.cli", "--workspace", str(tmp_path), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(done.stdout)
+
+    every = cli("family-schema")
+    assert set(every) >= {"wall", "window", "door", "slab", "roof"}
+    assert every["window"] == cli("family-schema", "window")
+    restored = cli("restore", "test", "0", "--revision", str(saved.revision))
+    assert restored["name"] == "Test building" and restored["revision"] == saved.revision + 1
+
+
+def test_a_whole_stair_shows_revits_stair_properties():
+    from tetragon import placing
+    from tetragon.models import Slab
+    from tetragon.stair_details import closed_stair_flight_parts
+
+    levels = [
+        {"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000},
+        {"id": "loft", "name": "Loft", "elevation_mm": 3000, "height_mm": 3000},
+    ]
+    project = {"storeys": levels, "elements": []}
+    layout = placing.stair_layout(project, "ground", (1000, 500), [(1000, 2740), (-2000, 3230)])
+    parts = []
+    for run in layout["runs"]:
+        run = dict(run)
+        parts += closed_stair_flight_parts(
+            run.pop("prefix"), run.pop("storey"), run.pop("origin_mm"), {}, **run
+        )
+    parts += [Slab.model_validate(s).model_dump(mode="json") for s in layout["landings"]]
+    other = {"kind": "wall", "id": "w", "storey": "ground"}
+    everything = parts + [other]
+    assert properties.whole_stair(parts, everything) == "stair_1"
+    assert properties.whole_stair(parts[:3], everything) is None  # not all of it
+    assert properties.whole_stair(parts + [other], everything) is None
+    rows = {row["label"]: row["value"] for _, group in properties.stair_palette(parts, levels)
+            for row in group}  # fmt: skip
+    assert rows["Base Level"] == "Ground" and rows["Top Level"] == "Loft"
+    assert rows["Actual Number of Risers"] == 17 and rows["Actual Riser Height"] == 176.5
+    assert rows["Actual Tread Depth"] == 280 and rows["Actual Run Width"] == 980
+    assert (rows["Runs"], rows["Landings"], rows["Desired Stair Height"]) == (2, 1, 3000)
+    # A stair element shows the same.
+    stair = placing.stair_record(layout)
+    assert properties.is_stair([stair], [stair, other]) and not properties.is_stair([other], [])
+    same = {row["label"]: row["value"] for _, group in properties.stair_palette([stair], levels)
+            for row in group}  # fmt: skip
+    assert same == rows

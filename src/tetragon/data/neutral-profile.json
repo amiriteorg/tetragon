@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "tetragon-neutral",
+  "name": "Tetragon",
+  "booklet": {
+    "company": "",
+    "author": "Tetragon",
+    "colors": {
+      "panel": "#17212b",
+      "accent": "#6aa8ff",
+      "cover_fade": "#17212b",
+      "cover_rule": "#33465a",
+      "cover_note": "#c4cdd7",
+      "cover_arc": "#22364b",
+      "hero_fade": "#1c2a39",
+      "hero_fade_max": 0.85,
+      "hero_rule": "#40546a",
+      "hero_soft": "#d7dfe8"
+    },
+    "font": {
+      "family": null,
+      "directory": null
+    },
+    "logos": {
+      "light": null,
+      "dark": null
+    },
+    "text": {
+      "kicker": "PROPOSAL FOR NEW BALCONIES",
+      "kicker_minimal": "BALCONY PROPOSAL",
+      "case_number": "CASE NO.",
+      "date": "DATE",
+      "scope": "SCOPE",
+      "scope_value": "{count} balconies",
+      "revision": "REVISION",
+      "storeys": "STOREYS",
+      "storeys_value": "{count} storeys",
+      "company": "COMPANY",
+      "prepared_by": "PREPARED BY",
+      "prepared_by_value": "Tetragon",
+      "basis": "BASIS",
+      "sales_person": "SALES",
+      "contact": "CONTACT",
+      "phone": "PHONE",
+      "visual_only": "Visualisation · not surveyed",
+      "party_lines": "Red dash-dot lines: dwelling and stairwell separations. Provisional markings.",
+      "render_captions": {
+        "garden": "Balconies facing the garden",
+        "garden_street": "Balconies facing the street",
+        "detail": "Balconies, materials and outdoor space",
+        "street": "Street facade",
+        "axonometric": "The building as a whole"
+      },
+      "status": "Illustrative study",
+      "note": "Illustrative study. Not surveyed; not for construction.",
+      "document_title": "{title} - sales proposal"
+    }
+  },
+  "sales_views": {
+    "wall_color": "#e2d0a0",
+    "roof_color": "#c17c54",
+    "joinery_color": "#43473d",
+    "glass_color": "#c2c7b6",
+    "accent_color": "#0070ff"
+  }
+}

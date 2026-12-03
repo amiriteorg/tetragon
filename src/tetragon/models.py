@@ -1,0 +1,1129 @@
+"""Version 1 public project contract. Model lengths are millimetres; angles are degrees."""
+
+from __future__ import annotations
+
+import math
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+# Plain Python, shared with Studio's profile editor; re-exported for existing importers.
+from tetragon.geometry2d import validate_polygon  # noqa: F401
+
+ID = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")]
+Positive = Annotated[float, Field(gt=0, le=1_000_000)]
+Coordinate = Annotated[float, Field(ge=-1_000_000, le=1_000_000)]
+Point2 = tuple[Coordinate, Coordinate]
+Point3 = tuple[Coordinate, Coordinate, Coordinate]
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, validate_default=True)
+
+
+class Evidence(Model):
+    status: Literal["measured", "documented", "estimated", "design"] = "design"
+    source_ids: list[ID] = Field(default_factory=list, max_length=100)
+    note: str = Field(default="", max_length=2000)
+    uncertainty_mm: Annotated[float, Field(ge=0)] | None = None
+
+    @model_validator(mode="after")
+    def require_source(self):
+        if self.status in ("measured", "documented") and not self.source_ids:
+            raise ValueError("Measured/documented geometry requires at least one source")
+        return self
+
+
+class Calibration(Model):
+    """Two image/paper points and a known real distance. Coordinates must share one unit."""
+
+    start: Point2
+    end: Point2
+    distance_mm: Positive
+    unit: Literal["pixel", "pdf_point"] = "pixel"
+    page: Annotated[int, Field(ge=1)] = 1
+    note: str = ""
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if math.dist(self.start, self.end) < 1e-6:
+            raise ValueError("Calibration points must be distinct")
+        return self
+
+    @property
+    def mm_per_unit(self) -> float:
+        return self.distance_mm / math.dist(self.start, self.end)
+
+
+class Reference(Model):
+    id: ID
+    name: str
+    kind: Literal["plan", "image", "regulation", "survey", "api"]
+    relative_path: str
+    sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    captured_at: str
+    note: str = ""
+    calibration: Calibration | None = None
+
+
+class Site(Model):
+    address: str = ""
+    crs: Literal["EPSG:25832"] = "EPSG:25832"
+    # Global coordinates stay separate from local CAD coordinates to preserve OCC precision.
+    origin_easting_m: float | None = None
+    origin_northing_m: float | None = None
+    origin_elevation_m: float = 0
+    north_angle_deg: float = 0
+    vertical_datum: Literal["unknown", "DVR90", "local"] = "unknown"
+    dar_id: str | None = None
+    bbr_id: str | None = None
+    parcel_id: str | None = None
+
+    @model_validator(mode="after")
+    def paired(self):
+        if (self.origin_easting_m is None) != (self.origin_northing_m is None):
+            raise ValueError("Easting and northing must be specified together")
+        return self
+
+
+class Storey(Model):
+    id: ID
+    name: str
+    elevation_mm: Coordinate
+    height_mm: Positive
+    finished_floor_offset_mm: Coordinate = 0
+    clear_height_mm: Positive | None = None
+    parameter_evidence: dict[str, Evidence] = Field(default_factory=dict, max_length=20)
+
+    @model_validator(mode="after")
+    def evidence_fields(self):
+        if set(self.parameter_evidence) - {
+            "elevation_mm",
+            "height_mm",
+            "finished_floor_offset_mm",
+            "clear_height_mm",
+        }:
+            raise ValueError("Unknown storey evidence parameter")
+        return self
+
+
+class ElementBase(Model):
+    id: ID
+    name: str = ""
+    storey: ID
+    material: str = "Unspecified"
+    # Illustrative display swatch; never a certified material specification.
+    display_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
+    evidence: Evidence = Field(default_factory=Evidence)
+    family: ID | None = None
+    # The revision of the saved (custom) family this instance follows: its type parameters are
+    # that revision's, and a value that differs is the instance's own override. Left out when
+    # unset, so records without the link serialise exactly as before.
+    family_revision: Annotated[int, Field(ge=0)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    product: ProductReference | None = None
+    parameter_evidence: dict[str, Evidence] = Field(default_factory=dict, max_length=100)
+
+    @model_validator(mode="after")
+    def evidence_fields(self):
+        if set(self.parameter_evidence) - type(self).model_fields.keys():
+            raise ValueError("Unknown element evidence parameter")
+        if self.family_revision is not None and self.family is None:
+            raise ValueError("A family revision needs its family")
+        return self
+
+
+class ProductReference(Model):
+    manufacturer: str = Field(max_length=100)
+    series: str = Field(max_length=200)
+    status: Literal["reference", "concept"] = "concept"
+    urls: list[str] = Field(default_factory=list, max_length=10)
+    published_dimensions: dict[str, float] = Field(default_factory=dict)
+    note: str = Field(default="", max_length=2000)
+
+    @model_validator(mode="after")
+    def links(self):
+        from urllib.parse import urlsplit
+
+        for url in self.urls:
+            parsed = urlsplit(url)
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username:
+                raise ValueError("Product references must be HTTPS URLs without credentials")
+        if not all(math.isfinite(v) for v in self.published_dimensions.values()):
+            raise ValueError("Published dimensions must be finite")
+        return self
+
+
+class Layer(Model):
+    material: str
+    thickness_mm: Positive
+
+
+class Wall(ElementBase):
+    kind: Literal["wall"] = "wall"
+    start: Point2
+    end: Point2
+    height_mm: Positive
+    thickness_mm: Positive = 300
+    base_mm: Coordinate = 0
+    layers: list[Layer] = Field(default_factory=list, max_length=20)
+    role: Literal["unspecified", "exterior", "interior"] = "unspecified"
+    grid_angle_deg: float = 0
+    party_wall: bool = False
+    adjacent_property: str = Field(default="", max_length=120)
+    # Explicit solid ownership at roof/wall and trim junctions; empty preserves v1 geometry.
+    trim_by: list[ID] = Field(default_factory=list, max_length=100)
+    # Roofs (roof or sweep elements) whose underside caps the wall: everything above it is
+    # removed, so a loft partition or knee wall follows the slope. Empty keeps the flat top.
+    cap_by: list[ID] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def geometry(self):
+        if math.dist(self.start, self.end) < 1:
+            raise ValueError("Wall baseline must be at least 1 mm")
+        if self.layers and abs(sum(x.thickness_mm for x in self.layers) - self.thickness_mm) > 0.01:
+            raise ValueError("Wall layer thicknesses must sum to thickness_mm")
+        return self
+
+
+class HeadArch(Model):
+    """A brick head (stik) over an opening: a segmental band on the host wall's exterior face.
+
+    The intrados springs at the head at both jambs with `rise_mm` at mid-span (0 is a flat
+    arch) and runs `extension_mm` past each jamb; the ends are cut radially. The band is
+    `height_mm` deep (228 is one brick on end), set `depth_mm` into the wall and `proud_mm`
+    out from its face.
+    """
+
+    rise_mm: Annotated[float, Field(ge=0, le=1000)] = 0
+    height_mm: Annotated[float, Field(gt=0, le=600)] = 228
+    extension_mm: Annotated[float, Field(ge=0, le=1000)] = 0
+    proud_mm: Annotated[float, Field(ge=0, le=100)] = 0
+    depth_mm: Annotated[float, Field(gt=0, le=1000)] = 108
+    material: str = Field(default="Brick head arch (stik)", max_length=80)
+    display_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
+
+
+class Opening(ElementBase):
+    host: ID
+    offset_mm: Annotated[float, Field(ge=0)]
+    sill_mm: Annotated[float, Field(ge=0)] = 0
+    width_mm: Positive
+    height_mm: Positive
+    depth_mm: Positive = 100
+    frame_mm: Positive = 60
+    recess_mm: Annotated[float, Field(ge=0, le=10000)] | None = None
+    head_arch: HeadArch | None = None
+
+    @model_validator(mode="after")
+    def frame_fits(self):
+        if 2 * self.frame_mm >= min(self.width_mm, self.height_mm):
+            raise ValueError("Frame must leave a positive opening")
+        if self.head_arch:
+            from tetragon.opening_layout import head_arch_geometry
+
+            head_arch_geometry(self.model_dump())
+        return self
+
+
+class ExternalSill(Model):
+    projection_mm: Annotated[float, Field(gt=0, le=500)] = 70
+    thickness_mm: Annotated[float, Field(gt=0, le=200)] = 35
+    slope_deg: Annotated[float, Field(ge=0, le=30)] = 7
+    side_overhang_mm: Annotated[float, Field(ge=0, le=300)] = 25
+    embed_mm: Annotated[float, Field(ge=1, le=200)] = 30
+    # A brick material (rulleskifte, brick on edge) takes the brick role and courses.
+    material: str = Field(default="", max_length=80)
+    display_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
+
+
+class GlazingBars(Model):
+    """Applied sprosser on both glass faces; positions within clear glazing, 0–1."""
+
+    vertical: list[Annotated[float, Field(gt=0, lt=1)]] = Field(default_factory=list, max_length=16)
+    horizontal: list[Annotated[float, Field(gt=0, lt=1)]] = Field(default_factory=list, max_length=16)
+    width_mm: Annotated[float, Field(ge=1, le=100)] = 24
+    depth_mm: Annotated[float, Field(ge=1, le=50)] = 8
+
+    @model_validator(mode="after")
+    def ordered(self):
+        for positions in (self.vertical, self.horizontal):
+            if any(b <= a for a, b in zip(positions, positions[1:], strict=False)):
+                raise ValueError("Glazing bar positions must be strictly increasing")
+        return self
+
+
+class PaneOverride(Model):
+    """Zero-based column left-to-right, row bottom-to-top; null clears global bars."""
+
+    column: Annotated[int, Field(ge=0, le=11)]
+    row: Annotated[int, Field(ge=0, le=11)]
+    glazing_bars: GlazingBars | None = None
+
+
+class Window(Opening):
+    kind: Literal["window"] = "window"
+    sill_mm: Annotated[float, Field(ge=0)] = 900
+    columns: Annotated[int, Field(ge=1, le=12)] = 2
+    rows: Annotated[int, Field(ge=1, le=12)] = 2
+    mullion_mm: Positive = 40
+    glass_mm: Positive = 24
+    sill_projection_mm: Annotated[float, Field(ge=0, le=1000)] = 40
+    sash_mm: Annotated[float, Field(ge=0, le=200)] = 0
+    row_ratios: list[Positive] | None = Field(default=None, max_length=12)
+    column_ratios: list[Positive] | None = Field(default=None, max_length=12)
+    glazing_bars: GlazingBars | None = None
+    pane_overrides: list[PaneOverride] = Field(default_factory=list, max_length=144)
+    external_sill: ExternalSill | None = None
+
+    @model_validator(mode="after")
+    def panes_fit(self):
+        if self.sash_mm and self.depth_mm <= 4:
+            raise ValueError("Sash frame depth must exceed 4 mm")
+        if self.glass_mm > self.depth_mm:
+            raise ValueError("Glass cannot be deeper than the frame")
+        if self.width_mm - 2 * self.frame_mm - (self.columns - 1) * self.mullion_mm <= 0:
+            raise ValueError("Mullions leave no glazing width")
+        if self.height_mm - 2 * self.frame_mm - (self.rows - 1) * self.mullion_mm <= 0:
+            raise ValueError("Transoms leave no glazing height")
+        from tetragon.opening_layout import validate_opening_layout
+
+        validate_opening_layout(self.model_dump())
+        return self
+
+
+class Door(Opening):
+    kind: Literal["door"] = "door"
+    leaf_mm: Positive = 45
+    panels: Annotated[int, Field(ge=1, le=8)] = 3
+    panel_recess_mm: Annotated[float, Field(ge=0, le=20)] = 8
+    door_type: Literal["panel", "glazed"] = "panel"
+    leaves: Annotated[int, Field(ge=1, le=2)] = 1
+    leaf_frame_mm: Positive = 60
+    glass_mm: Positive = 24
+    bottom_panel_mm: Annotated[float, Field(ge=0, le=1500)] = 0
+    transom_height_mm: Annotated[float, Field(ge=0, le=1000)] = 0
+    # Width includes the fixed panel's own frame, inside the outer door frame.
+    sidelight_width_mm: Annotated[float, Field(ge=0, le=2000)] = 0
+    sidelight_side: Literal["left", "right"] = "right"
+    hinge: Literal["left", "right"] = "left"
+    swing: Literal["in", "out"] = "in"
+    arch_rise_mm: Annotated[float, Field(ge=0, le=2000)] = 0
+    leaf_ratios: list[Positive] | None = Field(default=None, max_length=2)
+    meeting_gap_mm: Annotated[float, Field(ge=0, le=20)] = 0
+    glazing_bars: GlazingBars | None = None
+    transom_glazing_bars: GlazingBars | None = None
+
+    @model_validator(mode="after")
+    def leaf_fits(self):
+        if self.arch_rise_mm and (
+            self.door_type != "glazed"
+            or self.leaves != 1
+            or self.sidelight_width_mm
+            or self.arch_rise_mm > self.width_mm / 2
+            or self.transom_height_mm <= self.arch_rise_mm + self.leaf_frame_mm
+        ):
+            raise ValueError(
+                "Arched heads require a single glazed leaf and a transom above the spring line"
+            )
+        if self.sidelight_width_mm and (
+            self.door_type != "glazed" or self.sidelight_width_mm <= 2 * self.leaf_frame_mm
+        ):
+            raise ValueError("A sidelight requires a glazed door and positive glazing clearance")
+        if self.transom_height_mm and (
+            self.door_type != "glazed" or self.transom_height_mm <= 2 * self.leaf_frame_mm
+        ):
+            raise ValueError("A transom requires a glazed door and positive glazing clearance")
+        if self.leaf_mm > self.depth_mm or self.panel_recess_mm * 2 >= self.leaf_mm:
+            raise ValueError("Invalid door leaf/recess depth")
+        if self.door_type == "glazed" and (
+            (self.width_mm - 2 * self.frame_mm - self.sidelight_width_mm) / self.leaves
+            <= 2 * self.leaf_frame_mm
+            or self.height_mm - self.frame_mm - self.transom_height_mm
+            <= 2 * self.leaf_frame_mm + self.bottom_panel_mm
+            or self.glass_mm > self.leaf_mm
+        ):
+            raise ValueError("Glazed door leaf framing leaves no glass or is too shallow")
+        from tetragon.opening_layout import validate_opening_layout
+
+        validate_opening_layout(self.model_dump())
+        return self
+
+
+class Slab(ElementBase):
+    trim_by: list[ID] = Field(default_factory=list, max_length=100)
+    kind: Literal["slab"] = "slab"
+    outline: list[Point2] = Field(min_length=3, max_length=500)
+    thickness_mm: Positive = 200
+    base_mm: Coordinate = 0
+    layers: list[Layer] = Field(default_factory=list, max_length=20)
+    openings: list[list[Point2]] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def geometry(self):
+        validate_polygon(self.outline)
+        from tetragon.geometry2d import validate_holes
+
+        validate_holes(self.outline, self.openings)
+        if (
+            self.layers
+            and abs(sum(layer.thickness_mm for layer in self.layers) - self.thickness_mm) > 0.01
+        ):
+            raise ValueError("Slab layers must sum to thickness_mm, ordered bottom to top")
+        return self
+
+
+class Roof(ElementBase):
+    """A gable, hip, mono-pitch or flat roof on a rectangular footprint, rotated about origin."""
+
+    kind: Literal["roof"] = "roof"
+    trim_by: list[ID] = Field(default_factory=list, max_length=100)
+    origin: Point2 = (0, 0)
+    length_mm: Positive
+    width_mm: Positive
+    eaves_mm: Coordinate
+    pitch_deg: Annotated[float, Field(ge=0, lt=80)] = 35
+    roof_type: Literal["gable", "hip", "mono", "flat"] = "gable"
+    thickness_mm: Positive = 200
+    overhang_mm: Annotated[float, Field(ge=0, le=5000)] = 400
+    rotation_deg: float = 0
+
+    @model_validator(mode="after")
+    def flat_pitch(self):
+        if self.roof_type == "flat" and self.pitch_deg != 0:
+            raise ValueError("A flat roof requires pitch_deg=0")
+        if self.roof_type == "hip" and self.pitch_deg <= 0:
+            raise ValueError("A hip roof requires a positive pitch")
+        return self
+
+
+class GutterOutlet(Model):
+    offset_mm: Positive
+    diameter_mm: Positive
+
+
+class Sweep(ElementBase):
+    """Closed 2D profile swept along a horizontal or 3D polyline; profile x is left, y up."""
+
+    kind: Literal["sweep", "cornice", "gutter"] = "sweep"
+    path: list[Point3] = Field(min_length=2, max_length=500)
+    profile: list[Point2] = Field(min_length=3, max_length=500)
+    profile_voids: list[list[Point2]] = Field(default_factory=list, max_length=20)
+    gutter_outlets: list[GutterOutlet] = Field(default_factory=list, max_length=100)
+    trim_by: list[ID] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def geometry(self):
+        validate_polygon(self.profile)
+        from tetragon.geometry2d import validate_holes
+
+        validate_holes(self.profile, self.profile_voids)
+        for a, b in zip(self.path, self.path[1:], strict=False):
+            if math.dist(a, b) < 1:
+                raise ValueError("Sweep segments must be at least 1 mm")
+        if self.gutter_outlets:
+            if (
+                self.kind != "gutter"
+                or len(self.path) != 2
+                or abs(self.path[0][2] - self.path[1][2]) > 1e-6
+            ):
+                raise ValueError("Outlets require a straight, horizontal gutter")
+            length = math.dist(*self.path)
+            width = max(p[0] for p in self.profile) - min(p[0] for p in self.profile)
+            for i, outlet in enumerate(self.gutter_outlets):
+                radius = outlet.diameter_mm / 2
+                if not radius < outlet.offset_mm < length - radius or outlet.diameter_mm >= width:
+                    raise ValueError("Gutter outlet must fit within gutter length and width")
+                if any(
+                    abs(outlet.offset_mm - other.offset_mm) <= radius + other.diameter_mm / 2
+                    for other in self.gutter_outlets[:i]
+                ):
+                    raise ValueError("Gutter outlets must not overlap")
+        return self
+
+
+class RailingOpening(Model):
+    edge: Literal["left", "front", "right"] = "front"
+    offset_mm: Annotated[float, Field(ge=0)]
+    width_mm: Positive
+
+
+class Balcony(ElementBase):
+    """Local X runs along the facade, +Y projects outwards; origin is the rear-left deck corner."""
+
+    kind: Literal["balcony"] = "balcony"
+    origin: Point2 = (0, 0)
+    base_mm: Coordinate = 0
+    rotation_deg: float = 0
+    width_mm: Annotated[float, Field(ge=600, le=10000)] = 3000
+    projection_mm: Annotated[float, Field(ge=400, le=4000)] = 1500
+    frame_height_mm: Annotated[float, Field(ge=80, le=400)] = 160
+    frame_width_mm: Annotated[float, Field(ge=40, le=150)] = 70
+    steel_mm: Annotated[float, Field(ge=3, le=15)] = 6
+    deck_mm: Annotated[float, Field(ge=15, le=100)] = 25
+    board_mm: Annotated[float, Field(ge=60, le=250)] = 120
+    board_gap_mm: Annotated[float, Field(ge=0, le=15)] = 6
+    railing_height_mm: Annotated[float, Field(ge=600, le=1600)] = 1100
+    railing_style: Literal["frederiksberg", "norrebro", "vesterbro", "osterbro"] = "frederiksberg"
+    max_clear_gap_mm: Annotated[float, Field(ge=30, le=120)] = 90
+    deck_material: str = "Cumaru hardwood"
+    # "steel": a frame (channels, or a UPE) with the deck boards in it. "concrete": one solid
+    # slab frame_height_mm thick over the whole outline, its top the deck and deck_material its
+    # concrete; the railing (material) stands on it, with no frame, boards or soffit.
+    construction: Literal["steel", "concrete"] = "steel"
+    # Zero keeps existing projects open underneath. Enabled plates are white iBOND.
+    soffit_mm: Annotated[float, Field(ge=0, le=10)] = 0
+    soffit_fall_percent: Annotated[float, Field(ge=0, le=5)] = 0
+    continuous_railing: bool = False
+    railing_openings: list[RailingOpening] = Field(default_factory=list, max_length=10)
+    # Zero keeps the steel top rail alone. A hardwood handrail (håndliste, e.g. cumaru) sits on
+    # top of the railing within railing_height_mm and takes the deck material in renders.
+    handrail_width_mm: Annotated[float, Field(ge=0, le=120)] = 0
+    handrail_height_mm: Annotated[float, Field(ge=20, le=80)] = 45
+    # Zero keeps the side square. A splayed side moves along the facade by splay_mm over
+    # splay_depth_mm from the facade (0 = the whole projection), then runs straight to the front:
+    # outward (positive) to follow an angled wall, inward (negative) to cut the balcony back along
+    # a line such as a neighbouring wall's face extended.
+    left_splay_mm: Annotated[float, Field(ge=-3000, le=3000)] = 0
+    left_splay_depth_mm: Annotated[float, Field(ge=0, le=4000)] = 0
+    right_splay_mm: Annotated[float, Field(ge=-3000, le=3000)] = 0
+    right_splay_depth_mm: Annotated[float, Field(ge=0, le=4000)] = 0
+    # Depth from the facade where the splay begins; the side runs square up to it.
+    left_splay_start_mm: Annotated[float, Field(ge=0, le=4000)] = 0
+    right_splay_start_mm: Annotated[float, Field(ge=0, le=4000)] = 0
+    # False leaves a side without railing where a wall closes it (e.g. a splay along a wall).
+    left_railing: bool = True
+    right_railing: bool = True
+    # On a side without railing, the front run continues past the deck edge by this much to
+    # end against the wall (e.g. where the wall stands back from the deck's edge).
+    left_railing_reach_mm: Annotated[float, Field(ge=0, le=300)] = 0
+    right_railing_reach_mm: Annotated[float, Field(ge=0, le=300)] = 0
+    # Frederiksberg detail: square balusters, post size, and a gap between the steel top rail
+    # and the handrail that the posts bridge. Defaults keep the existing railing.
+    baluster_profile: Literal["round", "square"] = "round"
+    post_mm: Annotated[float, Field(ge=12, le=80)] = 40
+    handrail_gap_mm: Annotated[float, Field(ge=0, le=250)] = 0
+    # Balcony product detail. Every default keeps the simplified build above.
+    # "upe160" is a true UPE 160 (160 × 70, web 5.5, parallel flanges 9.5, root radius 12),
+    # mitred at every corner. The rear member is cut down by the deck's thickness so the
+    # innermost board, fitted to the masonry, runs to the facade with no steel edge along the wall.
+    frame_profile: Literal["channel", "upe160"] = "channel"
+    # Underside of the lower flat (Frederiksberg, Vesterbro), or the foot of the balusters of
+    # the other styles with posts, above the deck.
+    bottom_rail_mm: Annotated[float, Field(ge=0, le=200)] = 80
+    # Rounded top edges of the hardwood handrail; zero keeps them square.
+    handrail_radius_mm: Annotated[float, Field(ge=0, le=20)] = 0
+    # Fixing to the facade; "none" models none. Tension rods (trækstænger) run from lugs at the
+    # frame's front corners to wall plates, a long one about a storey up and a short one at
+    # railing height (tension_rod_rise_mm, 0 = 2400 or railing height - 150). "cantilever"
+    # (indspænding) is concealed in the masonry; "bracket" (hyldeknægt) puts a knee bracket
+    # under each end. A splayed or walled side gets no rod or bracket.
+    mounting: Literal["none", "long_tension_rod", "short_tension_rod", "cantilever", "bracket"] = (
+        "none"
+    )
+    tension_rod_rise_mm: Annotated[float, Field(ge=0, le=4000)] = 0
+    # Privacy screen (indbliksværn), a glass panel 10 mm outside everything on its side: from
+    # 10 mm off the facade to the front edge, the frame's underside to screen_height_mm above
+    # the deck.
+    screen_side: Literal["none", "left", "right", "both"] = "none"
+    screen_height_mm: Annotated[float, Field(ge=1000, le=2500)] = 1800
+    screen_material: str = (
+        "Frosted laminated safety glass privacy screen (indbliksskærm, matteret glas)"
+    )
+
+    @model_validator(mode="after")
+    def fit(self):
+        if 2 * self.steel_mm >= min(self.frame_width_mm, self.frame_height_mm):
+            raise ValueError("Balcony steel thickness leaves no channel opening")
+        if self.deck_mm + 2 * self.steel_mm >= self.frame_height_mm:
+            raise ValueError("Balcony deck must fit in the frame")
+        if 2 * self.frame_width_mm >= min(self.width_mm, self.projection_mm):
+            raise ValueError("Balcony frame leaves no deck")
+        if self.soffit_mm:
+            rise = (self.projection_mm - 2 * self.frame_width_mm) * self.soffit_fall_percent / 100
+            vertical = self.soffit_mm * math.hypot(1, self.soffit_fall_percent / 100)
+            if rise + vertical + self.deck_mm >= self.frame_height_mm:
+                raise ValueError("Soffit fall and thickness must clear the underside of the deck")
+        if 0 < self.handrail_width_mm < 30:
+            raise ValueError("Balcony handrail must be at least 30 mm wide")
+        for side in ("left", "right"):
+            depth = getattr(self, side + "_splay_depth_mm")
+            if depth > self.projection_mm:
+                raise ValueError("A balcony splay cannot run deeper than the projection")
+            if getattr(self, side + "_splay_start_mm") >= (depth or self.projection_mm):
+                raise ValueError("A balcony splay must start before it ends")
+            if getattr(self, side + "_splay_mm") and any(
+                o.edge == side for o in self.railing_openings
+            ):
+                raise ValueError("Railing openings are not supported on a splayed side")
+        for side in ("left", "right"):
+            if not getattr(self, side + "_railing") and any(
+                o.edge == side for o in self.railing_openings
+            ):
+                raise ValueError("A side without railing cannot have railing openings")
+            if getattr(self, side + "_railing_reach_mm") and getattr(self, side + "_railing"):
+                raise ValueError("Railing reach applies only to a side without railing")
+        if self.width_mm + self.left_splay_mm + self.right_splay_mm < 600:
+            raise ValueError("Cutting a balcony back must leave a front edge of at least 600 mm")
+        if self.construction == "concrete":
+            if self.frame_profile != "channel" or self.soffit_mm or self.handrail_width_mm:
+                raise ValueError(
+                    "A concrete balcony is one slab: no UPE frame, soffit or hardwood handrail"
+                )
+            if "concrete" not in self.deck_material.lower():
+                raise ValueError("A concrete balcony's deck_material names its concrete")
+        if self.baluster_profile == "square" and self.railing_style != "frederiksberg":
+            raise ValueError("Square balusters apply to the Frederiksberg railing")
+        if self.handrail_gap_mm and (not self.handrail_width_mm or self.continuous_railing):
+            raise ValueError("A handrail gap needs a handrail and posts to carry it")
+        if self.continuous_railing and self.railing_style not in ("norrebro", "osterbro"):
+            raise ValueError(
+                "Continuous railing currently supports the Nørrebro and Østerbro layouts only"
+            )
+        if self.frame_profile == "upe160" and (self.frame_height_mm, self.frame_width_mm) != (
+            160,
+            70,
+        ):
+            raise ValueError(
+                "A UPE 160 frame is 160 × 70 mm; use frame_profile 'channel' for other sizes"
+            )
+        if self.handrail_radius_mm and (
+            not self.handrail_width_mm
+            or self.handrail_radius_mm >= min(self.handrail_width_mm / 2, self.handrail_height_mm)
+        ):
+            raise ValueError("A handrail radius needs a handrail larger than twice the radius")
+        if self.tension_rod_rise_mm and not self.mounting.endswith("tension_rod"):
+            raise ValueError("A tension-rod rise needs tension-rod mounting")
+        if 0 < self.tension_rod_rise_mm < 500:
+            raise ValueError("Tension rods must rise at least 500 mm above the deck")
+        if self.screen_side != "none":
+            from tetragon.render_mesh import balcony_fixings, screen_sides
+
+            sides = screen_sides(self.model_dump())
+            if any(getattr(self, side + "_splay_mm") for side in sides):
+                raise ValueError("A privacy screen needs a square (unsplayed) side")
+            if not all(getattr(self, side + "_railing") for side in sides):
+                raise ValueError("A privacy screen stands outside a side with railing")
+            for fixing in balcony_fixings(self.model_dump()):
+                if fixing["side"] in sides and "rod" in fixing:
+                    if fixing["wall_plate"][4] < self.screen_height_mm + 10:
+                        raise ValueError(
+                            "A tension rod's wall plate must stand at least 10 mm above the "
+                            "privacy screen on its side"
+                        )
+        for edge in ("left", "front", "right"):
+            length = (self.width_mm if edge == "front" else self.projection_mm) - 40
+            end = 0
+            for opening in sorted(
+                (o for o in self.railing_openings if o.edge == edge), key=lambda o: o.offset_mm
+            ):
+                if opening.offset_mm < end or opening.offset_mm + opening.width_mm > length:
+                    raise ValueError("Railing openings must fit their edge without overlapping")
+                if 0 < opening.offset_mm - end < 80:
+                    raise ValueError("Retained railing segments must be at least 80 mm")
+                end = opening.offset_mm + opening.width_mm
+            if 0 < length - end < 80:
+                raise ValueError("Retained railing segments must be at least 80 mm")
+        return self
+
+
+class StairRun(Model):
+    """One straight run: its origin the left corner of its first riser, climbing its local +y
+    (rotation_deg turns local +x from the plan's +x), from base_mm above its storey."""
+
+    origin: Point2
+    rotation_deg: float = 0
+    risers: Annotated[int, Field(ge=2, le=30)]
+    base_mm: Coordinate = 0
+
+
+class StairLanding(Model):
+    outline: list[Point2] = Field(min_length=3, max_length=20)
+    top_mm: Coordinate
+
+    @model_validator(mode="after")
+    def shape(self):
+        validate_polygon(self.outline)
+        return self
+
+
+class Stair(ElementBase):
+    """A stair of straight closed timber runs joined by landings, as Revit's Stair is drawn
+    run by run. Each run climbs riser_mm per riser with goings of going_mm; landing n joins
+    run n to run n + 1 at the top of run n. Built from treads, risers and side stringers
+    (tetragon.stair_details.stair_parts): design geometry, not a structural or regulatory
+    stair design."""
+
+    kind: Literal["stair"] = "stair"
+    material: str = "Timber stair - design"
+    width_mm: Annotated[float, Field(ge=600, le=1800)] = 980
+    going_mm: Annotated[float, Field(ge=220, le=360)] = 280
+    riser_mm: Annotated[float, Field(ge=100, le=220)]
+    runs: list[StairRun] = Field(min_length=1, max_length=10)
+    landings: list[StairLanding] = Field(default_factory=list, max_length=9)
+    landing_thickness_mm: Annotated[float, Field(ge=50, le=400)] = 150
+
+    @model_validator(mode="after")
+    def flights(self):
+        if len(self.landings) != len(self.runs) - 1:
+            raise ValueError("A stair has one landing between each two of its runs")
+        top = self.runs[0].base_mm
+        for number, run in enumerate(self.runs):
+            if abs(run.base_mm - top) > 1:
+                raise ValueError(f"Stair run {number + 1} must start where the one before ends")
+            top = run.base_mm + run.risers * self.riser_mm
+            if number < len(self.landings) and abs(self.landings[number].top_mm - top) > 1:
+                raise ValueError(f"Stair landing {number + 1} must be at the top of its run")
+        return self
+
+
+Element = Annotated[
+    Wall | Window | Door | Slab | Roof | Sweep | Balcony | Stair, Field(discriminator="kind")
+]
+
+
+class Room(Model):
+    id: ID
+    name: str = Field(min_length=1, max_length=80)
+    storey: ID
+    outline: list[Point2] = Field(min_length=3, max_length=100)
+    label_position: Point2 | None = None
+    # Opt-in, never guessed from the name: presentation plans fill a stair well with a light
+    # dotted stair hatch where no stair flight (a stair, or a sweep on its storey) is modelled
+    # inside it.
+    stair_well: bool = False
+
+    @model_validator(mode="after")
+    def boundary(self):
+        validate_polygon(self.outline)
+        return self
+
+
+class DrawingAnnotation(Model):
+    id: ID
+    kind: Literal["note", "street", "address", "party_line", "dimension", "level", "section_marker"]
+    text: str = Field(default="", max_length=160)
+    space: Literal["model", "paper"] = "model"
+    points: list[Point3] = Field(min_length=1, max_length=100)
+    offset_mm: Point2 = (0, 0)
+    rotation_deg: Annotated[float, Field(ge=-360, le=360)] = 0
+    font_mm: Annotated[float, Field(ge=1.5, le=8)] = 3
+    evidence: Evidence = Field(default_factory=Evidence)
+    boundary_type: Literal["party_wall", "parcel"] = "party_wall"
+    host_wall_id: ID | None = None
+    approximate: bool = False
+    # A dimension's label when its text is longer than its line: "auto" centres it, or puts
+    # it past the line's end when much longer; "centre" always centres it (a balcony width);
+    # "beside" stands it across the line beside its middle (a short balcony depth).
+    label_position: Literal["auto", "centre", "beside"] = "auto"
+
+    @model_validator(mode="after")
+    def geometry(self):
+        if self.approximate and self.kind != "dimension":
+            raise ValueError("Approximate labels apply only to dimensions")
+        if self.label_position != "auto" and self.kind != "dimension":
+            raise ValueError("Label positions apply only to dimensions")
+        if self.kind in ("party_line", "dimension", "section_marker"):
+            if len(self.points) < 2 or any(
+                math.dist(a, b) < 1e-6 for a, b in zip(self.points, self.points[1:], strict=False)
+            ):
+                raise ValueError("Line annotations need distinct consecutive points")
+        if self.kind == "dimension" and (self.space != "model" or len(self.points) != 2):
+            raise ValueError(
+                "Dimensions require two model points; never label paper distance as building distance"
+            )
+        if self.kind == "level" and self.space != "model":
+            raise ValueError("Level markers require a model elevation")
+        if self.kind in ("note", "street", "address") and not self.text.strip():
+            raise ValueError("Text annotation cannot be empty")
+        return self
+
+
+class SheetPresentation(Model):
+    """Illustrative surface treatment, never a material specification or survey assertion."""
+
+    wall_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] = "#d9c89e"
+    roof_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] = "#ba704d"
+    joinery_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] = "#51473b"
+    glass_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] = "#c6d3d1"
+    accent_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] = "#0070ff"
+    surface_patterns: bool = True
+    show_dimensions: bool = False
+    show_opening_tags: bool = False
+    show_levels: bool = False
+    floor_patterns: bool = False
+    show_scale_bar: bool = False
+    glazing_shading: bool = False
+    # False: brick walls and brick arches take wall_color, not their elements' display_color (a
+    # render tint), e.g. light house-style sales elevations over weathered-brick renders.
+    element_wall_colors: bool = True
+
+
+class SourceOverlay(Model):
+    """Registered PNG from the project's hashed references, using its pixel calibration."""
+
+    reference_id: ID
+    pixel_origin: Point2
+    model_origin_mm: Point2 = (0, 0)
+    crop_px: tuple[int, int, int, int]
+    model_opacity: Annotated[float, Field(ge=0, le=1)] = 0.2
+
+    @model_validator(mode="after")
+    def crop(self):
+        x0, y0, x1, y1 = self.crop_px
+        if min(x0, y0) < 0 or x1 <= x0 or y1 <= y0:
+            raise ValueError("Crop must be a positive rectangle in source pixels")
+        return self
+
+
+class Drawing(Model):
+    id: ID
+    title: str
+    kind: Literal["plan", "site", "section", "elevation", "axonometric"]
+    axis: Literal["x", "y", "z"]
+    position_mm: Coordinate = 0
+    direction: Literal[-1, 1] = 1
+    scale: Annotated[int, Field(ge=1, le=1000)] = 100
+    detail: Literal["outline", "architectural"] = "outline"
+    paper: Literal["A4", "A3", "A2", "A1"] = "A3"
+    presentation: SheetPresentation | None = None
+    element_ids: list[ID] | None = Field(default=None, min_length=1, max_length=10000)
+    sheet_number: str = Field(default="", max_length=30)
+    revision_label: str = Field(default="", max_length=20)
+    issue_date: str = Field(default="", max_length=30)
+    drawn_by: str = Field(default="", max_length=60)
+    status: str = Field(default="Study / verify dimensions", max_length=100)
+    annotations: list[DrawingAnnotation] = Field(default_factory=list, max_length=500)
+    show_sill_heights: bool = False
+    source_overlay: SourceOverlay | None = None
+    show_rooms: bool = True
+    # False keeps room names but omits their "≈ m²" areas, e.g. on visual sales sheets.
+    show_room_areas: bool = True
+    show_balcony_dimensions: bool = False
+    # Elevations: a Ca. width under each balcony ("each"), or one per column of balconies of
+    # one width, in a row under the facade ("column").
+    balcony_dimension_layout: Literal["each", "column"] = "each"
+    plan_mode: Literal["cut", "roof"] = "cut"
+
+    @model_validator(mode="after")
+    def orientation(self):
+        if self.plan_mode == "roof" and (
+            self.kind != "plan"
+            or self.detail != "architectural"
+            or self.source_overlay
+            or self.show_balcony_dimensions
+        ):
+            raise ValueError(
+                "Roof projection requires an architectural plan without a floor overlay or balcony dimensions"
+            )
+        if self.show_balcony_dimensions and self.detail != "architectural":
+            raise ValueError("Balcony dimensions require architectural detail")
+        if self.source_overlay and (self.kind != "plan" or self.detail != "architectural"):
+            raise ValueError("Source overlays require an architectural floor plan")
+        if len({a.id for a in self.annotations}) != len(self.annotations):
+            raise ValueError("Duplicate annotation IDs")
+        if self.annotations and self.detail != "architectural":
+            raise ValueError("Annotations require architectural detail")
+        if self.detail == "outline" and self.paper != "A3":
+            raise ValueError("Non-A3 sheets require architectural detail")
+        if (self.presentation or self.kind == "axonometric") and self.detail != "architectural":
+            raise ValueError("Presentation and axonometric views require architectural detail")
+        if self.kind == "axonometric" and (self.axis != "z" or not self.presentation):
+            raise ValueError("Axonometric views require axis z and a presentation style")
+        if self.kind in ("plan", "site") and self.axis != "z":
+            raise ValueError("Plan drawings use axis z")
+        if self.kind == "site" and self.detail != "architectural":
+            raise ValueError("Site plans require architectural detail")
+        if (
+            any(a.kind == "party_line" and a.boundary_type == "parcel" for a in self.annotations)
+            and self.kind != "site"
+        ):
+            raise ValueError("Cadastral parcel boundaries belong only on site plans")
+        if self.kind in ("section", "elevation") and self.axis == "z":
+            raise ValueError("Sections/elevations use axis x or y")
+        return self
+
+
+PAPER_MM = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594)}
+
+
+class SheetView(Model):
+    """A view on a sheet: its drawing, centred at (x_mm, y_mm) on the paper, from its top left."""
+
+    drawing: ID
+    x_mm: Annotated[float, Field(ge=0)]
+    y_mm: Annotated[float, Field(ge=0)]
+
+
+class Sheet(Model):
+    """A sheet of several views, as Revit places views on a sheet: each view's drawing, cropped
+    to what it draws, at its place on the paper, under the sheet's title block. Each view's
+    own sheet is drawn as before; this is a page of its own (tetragon.sheet_composition)."""
+
+    id: ID
+    number: str = Field(min_length=1, max_length=30)
+    name: str = Field(min_length=1, max_length=100)
+    paper: Literal["A4", "A3", "A2", "A1"] = "A3"
+    views: list[SheetView] = Field(min_length=1, max_length=12)
+    revision_label: str = Field(default="", max_length=20)
+    issue_date: str = Field(default="", max_length=30)
+
+    @model_validator(mode="after")
+    def placed(self):
+        if len({v.drawing for v in self.views}) != len(self.views):
+            raise ValueError(f"Sheet {self.number} places a view twice")
+        width, height = PAPER_MM[self.paper]
+        if any(v.x_mm > width or v.y_mm > height for v in self.views):
+            raise ValueError(f"Sheet {self.number} places a view off its {self.paper} paper")
+        return self
+
+
+class Grid(Model):
+    """A grid line, as Revit's Grid: a named datum line in plan, on every level. Plans draw it
+    from its start to its end with its bubble (head) beyond the end, and sections and
+    elevations draw it where it crosses them (tetragon.grids)."""
+
+    id: ID
+    name: str = Field(min_length=1, max_length=10)
+    start: Point2
+    end: Point2
+
+    @model_validator(mode="after")
+    def line(self):
+        if math.dist(self.start, self.end) < 100:
+            raise ValueError(f"Grid {self.name} needs its ends at least 100 mm apart")
+        return self
+
+
+class RoomSeparator(Model):
+    """A room separation line, as Revit's Room Separator: a line in a level's plan that bounds
+    rooms where no wall does, as between an open kitchen and its living room. It builds
+    nothing; rooms and the room audit take it as a boundary (tetragon.room_audit), and working
+    plans draw it as a thin line."""
+
+    id: ID
+    storey: ID
+    start: Point2
+    end: Point2
+
+    @model_validator(mode="after")
+    def line(self):
+        if math.dist(self.start, self.end) < 10:
+            raise ValueError(f"Room separator {self.id} needs its ends at least 10 mm apart")
+        return self
+
+
+class Project(Model):
+    schema_version: Literal[1] = 1
+    id: ID
+    name: str = Field(min_length=1, max_length=200)
+    revision: Annotated[int, Field(ge=0)] = 0
+    units: Literal["mm"] = "mm"
+    site: Site = Field(default_factory=Site)
+    storeys: list[Storey] = Field(default_factory=list, max_length=200)
+    elements: list[Element] = Field(default_factory=list, max_length=10000)
+    references: list[Reference] = Field(default_factory=list, max_length=1000)
+    drawings: list[Drawing] = Field(default_factory=list, max_length=100)
+    rooms: list[Room] = Field(default_factory=list, max_length=1000)
+    notes: str = Field(default="", max_length=10000)
+    # Sheets of several views. Left out when there are none, so projects without them read and
+    # write exactly as before.
+    sheets: list[Sheet] = Field(default_factory=list, max_length=100, exclude_if=lambda v: not v)
+    # Grid lines, likewise left out when there are none.
+    grids: list[Grid] = Field(default_factory=list, max_length=200, exclude_if=lambda v: not v)
+    # Room separation lines, likewise.
+    room_separators: list[RoomSeparator] = Field(
+        default_factory=list, max_length=2000, exclude_if=lambda v: not v
+    )
+
+    @model_validator(mode="after")
+    def relationships(self):
+        collections = [self.storeys, self.elements, self.references, self.drawings, self.rooms]
+        for collection in [*collections, self.sheets, self.grids, self.room_separators]:
+            ids = [x.id for x in collection]
+            if len(set(ids)) != len(ids):
+                raise ValueError("Duplicate IDs in project collection")
+        names = [g.name for g in self.grids]
+        if len(set(names)) != len(names):
+            raise ValueError("Grid names must be unique")
+        drawings = {d.id for d in self.drawings}
+        numbers = [d.sheet_number for d in self.drawings if d.sheet_number]
+        for sheet in self.sheets:
+            missing = {v.drawing for v in sheet.views} - drawings
+            if missing:
+                raise ValueError(f"Sheet {sheet.number} places unknown views: {sorted(missing)}")
+            numbers.append(sheet.number)
+        if len(set(numbers)) != len(numbers):
+            raise ValueError("Sheet numbers must be unique")
+        storeys = {x.id: x for x in self.storeys}
+        elements = {x.id: x for x in self.elements}
+        references = {x.id: x for x in self.references}
+        from graphlib import CycleError, TopologicalSorter
+
+        dependencies = {}
+        for element in self.elements:
+            cutters = getattr(element, "trim_by", [])
+            if len(cutters) != len(set(cutters)):
+                raise ValueError(f"{element.id}: duplicate trimming element")
+            if set(cutters) - elements.keys():
+                raise ValueError(f"{element.id}: unknown trimming element")
+            dependencies[element.id] = set(cutters)
+            caps = getattr(element, "cap_by", [])
+            if len(caps) != len(set(caps)):
+                raise ValueError(f"{element.id}: duplicate capping element")
+            if set(caps) - elements.keys():
+                raise ValueError(f"{element.id}: unknown capping element")
+            if any(elements[c].kind not in ("roof", "sweep") for c in caps):
+                raise ValueError(f"{element.id}: a wall is capped only by a roof or sweep")
+            dependencies[element.id] |= set(caps)
+        # Walls also depend on their openings in the native document.
+        for element in self.elements:
+            if isinstance(element, Opening) and element.host in dependencies:
+                dependencies[element.host].add(element.id)
+        try:
+            tuple(TopologicalSorter(dependencies).static_order())
+        except CycleError:
+            raise ValueError("Element trimming creates a dependency cycle") from None
+        for drawing in self.drawings:
+            if drawing.source_overlay:
+                ref = references.get(drawing.source_overlay.reference_id)
+                if not ref or not ref.calibration or ref.calibration.unit != "pixel":
+                    raise ValueError("Source overlay requires a reference calibrated in pixels")
+            if drawing.element_ids and set(drawing.element_ids) - elements.keys():
+                raise ValueError(f"{drawing.id}: unknown selected element IDs")
+            for a in drawing.annotations:
+                if a.kind == "party_line" and a.boundary_type == "party_wall":
+                    wall = elements.get(a.host_wall_id)
+                    if not isinstance(wall, Wall) or not wall.party_wall:
+                        raise ValueError(
+                            "Party-wall lines require a host explicitly identified as a separating wall or adjoining gable/brandmur"
+                        )
+                    if a.space != "model":
+                        raise ValueError(
+                            "Party-wall lines must use model coordinates on their host"
+                        )
+                    from tetragon.layout import point_distance
+
+                    if any(
+                        point_distance(p[:2], wall.start, wall.end) > wall.thickness_mm / 2 + 1e-6
+                        for p in a.points
+                    ):
+                        raise ValueError("Party-wall annotation lies off its host wall")
+        sources = {x.id for x in self.references}
+        evidences = [e for s in self.storeys for e in s.parameter_evidence.values()]
+        evidences += [e for element in self.elements for e in element.parameter_evidence.values()]
+        evidences += [a.evidence for d in self.drawings for a in d.annotations]
+        if any(set(e.source_ids) - sources for e in evidences):
+            raise ValueError("Unknown parameter/annotation evidence source")
+        openings: dict[str, list[Opening]] = {}
+        for room in self.rooms:
+            if room.storey not in storeys:
+                raise ValueError(f"{room.id}: unknown storey")
+        for separator in self.room_separators:
+            if separator.storey not in storeys:
+                raise ValueError(f"{separator.id}: unknown storey {separator.storey}")
+        for element in self.elements:
+            if element.storey not in storeys:
+                raise ValueError(f"{element.id}: unknown storey {element.storey}")
+            if set(element.evidence.source_ids) - sources:
+                raise ValueError(f"{element.id}: unknown evidence source")
+            if isinstance(element, Opening):
+                host = elements.get(element.host)
+                if not isinstance(host, Wall) or host.storey != element.storey:
+                    raise ValueError(
+                        f"{element.id}: opening must reference a wall on the same storey"
+                    )
+                if element.offset_mm + element.width_mm > math.dist(host.start, host.end) + 1e-6:
+                    raise ValueError(f"{element.id}: opening extends past wall end")
+                if element.sill_mm + element.height_mm > host.height_mm + 1e-6:
+                    raise ValueError(f"{element.id}: opening extends above wall")
+                if (
+                    element.recess_mm is not None
+                    and element.recess_mm + element.depth_mm > host.thickness_mm
+                ):
+                    raise ValueError(f"{element.id}: frame extends beyond host thickness")
+                if element.head_arch:
+                    from tetragon.layout import point_distance
+                    from tetragon.opening_layout import head_arch_geometry
+
+                    x0, x1, z0, z1 = head_arch_geometry(element.model_dump())["bounds"]
+                    length = math.dist(host.start, host.end)
+                    bottom = storeys[host.storey].elevation_mm + host.base_mm
+                    for end, past in ((host.start, x0 < -1e-6), (host.end, x1 > length + 1e-6)):
+                        # Past an end, the arch must meet a wall whose centre line passes
+                        # through it, at the arch's height: the build trims the arch there and
+                        # refuses what it cannot carry (freecad_native.head_arch_shape). Past a
+                        # free end it would stand in the air.
+                        if past and not any(
+                            isinstance(w, Wall)
+                            and w.id != host.id
+                            and w.storey in storeys
+                            and point_distance(end, w.start, w.end) < 1e-6
+                            and storeys[w.storey].elevation_mm + w.base_mm < bottom + z1
+                            and storeys[w.storey].elevation_mm + w.base_mm + w.height_mm
+                            > bottom + z0
+                            for w in self.elements
+                        ):
+                            raise ValueError(f"{element.id}: head arch extends past wall end")
+                    if z1 > host.height_mm + 1e-6:
+                        raise ValueError(f"{element.id}: head arch extends above wall")
+                    if element.head_arch.depth_mm > host.thickness_mm:
+                        raise ValueError(f"{element.id}: head arch is deeper than its host")
+
+                def extent(opening):
+                    # The opening and, above it, the box around its head arch.
+                    boxes = [
+                        (
+                            opening.offset_mm,
+                            opening.offset_mm + opening.width_mm,
+                            opening.sill_mm,
+                            opening.sill_mm + opening.height_mm,
+                        )
+                    ]
+                    if opening.head_arch:
+                        from tetragon.opening_layout import head_arch_geometry
+
+                        boxes.append(head_arch_geometry(opening.model_dump())["bounds"])
+                    return boxes
+
+                for other in openings.setdefault(host.id, []):
+                    if (
+                        element.offset_mm < other.offset_mm + other.width_mm
+                        and other.offset_mm < element.offset_mm + element.width_mm
+                        and element.sill_mm < other.sill_mm + other.height_mm
+                        and other.sill_mm < element.sill_mm + element.height_mm
+                    ):
+                        raise ValueError(f"Overlapping openings: {element.id} and {other.id}")
+                    for a, b, archer, clear in (
+                        (extent(element)[1:], extent(other), element, other),
+                        (extent(other)[1:], extent(element), other, element),
+                    ):
+                        if any(
+                            p0 < q1 and q0 < p1 and r0 < s1 and s0 < r1
+                            for p0, p1, r0, r1 in a
+                            for q0, q1, s0, s1 in b
+                        ):
+                            raise ValueError(f"The head arch of {archer.id} overlaps {clear.id}")
+                openings[host.id].append(element)
+        return self
+
+    def quality_notes(self) -> list[str]:
+        notes = []
+        estimates = [x.id for x in self.elements if x.evidence.status == "estimated"]
+        if estimates:
+            notes.append(f"{len(estimates)} elements use estimated geometry; not survey verified")
+        if self.site.origin_easting_m is None:
+            notes.append("Local coordinates only: site origin has not been georeferenced")
+        if self.site.vertical_datum == "unknown":
+            notes.append("Vertical datum is unknown")
+        if not self.elements:
+            notes.append("No building geometry yet")
+        if any(
+            isinstance(e, Balcony) and e.mounting not in ("none", "cantilever")
+            for e in self.elements
+        ):
+            from tetragon.balcony_documentation import fixing_conflicts
+
+            notes += fixing_conflicts(self.model_dump(mode="json"))
+        return notes

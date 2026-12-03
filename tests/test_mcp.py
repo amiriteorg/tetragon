@@ -1,0 +1,385 @@
+import json
+import os
+import sys
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+async def test_opening_schedule_and_additive_schema_over_stdio(tmp_path, project_data):
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "tetragon.server"],
+        env={**os.environ, "TETRAGON_WORKSPACE": str(tmp_path)},
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await client.initialize()
+        assert "get_opening_schedule" in {t.name for t in (await client.list_tools()).tools}
+        schema = await client.read_resource("tetragon://schema/project-v1")
+        definitions = json.loads(schema.contents[0].text)["$defs"]
+        assert "column_ratios" in definitions["Window"]["properties"]
+        assert "leaf_ratios" not in definitions["Door"]["required"]
+        assert definitions["Door"]["properties"]["meeting_gap_mm"]["default"] == 0
+        assert definitions["GlazingBars"]["properties"]["vertical"]["maxItems"] == 16
+        await client.call_tool("create_project", {"project_id": "joinery", "name": "Joinery"})
+        project_data["elements"][1].update(
+            columns=2, rows=1, column_ratios=[1, 2], sash_mm=20,
+            glazing_bars={"horizontal": [.5]},
+        )
+        applied = await client.call_tool("apply_building_changes", {
+            "project_id": "joinery", "expected_revision": 0,
+            "storeys": project_data["storeys"], "elements": project_data["elements"],
+        })
+        assert not applied.isError
+        result = await client.call_tool("get_opening_schedule", {"project_id": "joinery"})
+        assert not result.isError
+        schedule = json.loads("".join(c.text for c in result.content if hasattr(c, "text")))
+        assert schedule["revision"] == 1
+        item = schedule["openings"][0]
+        assert item["column_clear_widths_mm"] == [1040/3, 2080/3]
+        assert item["panes"][1]["glazing_bars"]["horizontal"] == [.5]
+        # Invalid bar clearance is atomic: the project and schedule stay at r1.
+        project_data["elements"][1]["glazing_bars"] = {"vertical": [.001]}
+        bad = await client.call_tool("apply_building_changes", {
+            "project_id": "joinery", "expected_revision": 1,
+            "elements": project_data["elements"],
+        })
+        assert bad.isError
+        unchanged = await client.call_tool("get_opening_schedule", {"project_id": "joinery"})
+        assert unchanged.content == result.content
+
+
+async def test_stdio_client_handshake_and_mutation(tmp_path):
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "tetragon.server"],
+        env={**os.environ, "TETRAGON_WORKSPACE": str(tmp_path)},
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        result = await client.initialize()
+        assert result.serverInfo.name == "Tetragon"
+        tools = await client.list_tools()
+        assert {"build_project", "fit_facade_band", "inspect_room_boundaries"} <= {
+            t.name for t in tools.tools
+        }
+        created = await client.call_tool(
+            "create_project", {"project_id": "mcp_test", "name": "MCP test"}
+        )
+        assert not created.isError
+        inspected = await client.call_tool("inspect_project", {"project_id": "mcp_test"})
+        text = "\n".join(c.text for c in inspected.content if hasattr(c, "text"))
+        assert json.loads(text)["project"]["revision"] == 0
+        bad = await client.call_tool("create_project", {"project_id": "../escape", "name": "No"})
+        assert bad.isError
+        applied = await client.call_tool(
+            "apply_building_changes",
+            {
+                "project_id": "mcp_test",
+                "expected_revision": 0,
+                "storeys": [{"id": "f", "name": "Floor", "elevation_mm": 0, "height_mm": 3000}],
+                "elements": [
+                    {
+                        "id": "wall",
+                        "kind": "wall",
+                        "storey": "f",
+                        "start": [0, 0],
+                        "end": [6000, 0],
+                        "height_mm": 3000,
+                        "thickness_mm": 480,
+                    },
+                    {
+                        "id": "band",
+                        "kind": "cornice",
+                        "storey": "f",
+                        "path": [[6000, -250, 0], [0, -250, 0]],
+                        "profile": [[0, 0], [60, 0], [60, 65], [0, 65]],
+                    },
+                ],
+            },
+        )
+        assert not applied.isError
+        fitted = await client.call_tool(
+            "fit_facade_band",
+            {
+                "project_id": "mcp_test",
+                "expected_revision": 1,
+                "band_id": "band",
+                "host_wall_id": "wall",
+                "side": "right",
+            },
+        )
+        assert not fitted.isError
+        payload = json.loads("".join(c.text for c in fitted.content if hasattr(c, "text")))
+        assert payload["revision"] == 2
+        assert payload["elements"][1]["path"] == [[6000, -240, 0], [0, -240, 0]]
+        stale = await client.call_tool(
+            "fit_facade_band",
+            {
+                "project_id": "mcp_test",
+                "expected_revision": 1,
+                "band_id": "band",
+                "host_wall_id": "wall",
+                "side": "right",
+            },
+        )
+        assert stale.isError
+        audit = await client.call_tool("inspect_room_boundaries", {"project_id": "mcp_test"})
+        payload = json.loads("".join(c.text for c in audit.content if hasattr(c, "text")))
+        assert payload["room_audit"] is None and not payload["is_current_revision"]
+        proposed = await client.call_tool(
+            "propose_closed_stair_flight",
+            {
+                "prefix": "main",
+                "storey": "f",
+                "origin_mm": [0, 0, 0],
+                "evidence": {"status": "design"},
+            },
+        )
+        assert not proposed.isError
+        payload = json.loads("".join(c.text for c in proposed.content if hasattr(c, "text")))
+        assert len(payload["elements"]) == 20
+        assert payload["elements"][0]["outline"][2] == [980, 298]
+        resources = await client.list_resources()
+        assert any(str(r.uri) == "tetragon://schema/project-v1" for r in resources.resources)
+
+
+async def test_studio_site_tools_mirror_the_cli_without_key_arguments(tmp_path):
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "tetragon.server"],
+        env={**os.environ, "TETRAGON_WORKSPACE": str(tmp_path)},
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await client.initialize()
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        expected = {
+            "site_overview": {"dar_id", "radius_m"},
+            "view_skraafoto": {
+                "collection", "item_id", "easting", "northing", "height_m", "size_m", "max_px",
+            },
+            "create_project_from_outline": {
+                "dar_id", "project_id", "name", "storeys", "storey_height_mm", "wall_mm",
+            },
+        }  # fmt: skip
+        for name, arguments in expected.items():
+            schema = tools[name].inputSchema
+            assert set(schema["properties"]) == arguments
+            assert not any("key" in a or "token" in a for a in schema["properties"])
+            assert tools[name].description
+        assert set(tools["view_skraafoto"].inputSchema["required"]) == {
+            "collection", "item_id", "easting", "northing",
+        }  # fmt: skip
+        bad = await client.call_tool(
+            "view_skraafoto",
+            {"collection": "skraafotos2025", "item_id": "../x", "easting": 1, "northing": 2},
+        )
+        assert bad.isError
+
+
+async def test_family_library_tools_place_and_update_over_stdio(tmp_path):
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "tetragon.server"],
+        env={**os.environ, "TETRAGON_WORKSPACE": str(tmp_path)},
+    )
+
+    def payload(result):
+        assert not result.isError, result.content
+        return json.loads("".join(c.text for c in result.content if hasattr(c, "text")))
+
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await client.initialize()
+        names = {t.name for t in (await client.list_tools()).tools}
+        assert {
+            "get_family", "get_family_schema", "check_family_instance", "family_history",
+            "restore_family_revision", "save_family_from_element", "place_family_instances",
+            "link_family_instances", "update_family_instances", "get_family_usage",
+            "find_repeated_elements",
+        } <= names  # fmt: skip
+        await client.call_tool("create_project", {"project_id": "lib", "name": "Library"})
+        payload(await client.call_tool("apply_building_changes", {
+            "project_id": "lib", "expected_revision": 0,
+            "storeys": [{"id": "f", "name": "Floor", "elevation_mm": 0, "height_mm": 3000}],
+            "elements": [{"id": "wall", "kind": "wall", "storey": "f", "start": [0, 0],
+                          "end": [6000, 0], "height_mm": 3000, "thickness_mm": 360}],
+        }))  # fmt: skip
+        family = {"id": "white", "name": "White casement", "kind": "window",
+                  "extends": "danish-casement", "parameters": {"display_color": "#ffffff"}}  # fmt: skip
+        saved = payload(await client.call_tool("save_family", {"family": family}))
+        assert saved["revision"] == 0 and saved["extends"] == "danish-casement"
+        placed = payload(await client.call_tool("place_family_instances", {
+            "project_id": "lib", "expected_revision": 1, "family_id": "white",
+            "instances": [{"id": "w1", "storey": "f", "host": "wall", "centre_mm": 3000,
+                           "sill_mm": 900}],
+        }))  # fmt: skip
+        assert placed["revision"] == 2 and placed["elements"][0]["offset_mm"] == 2406
+        family["parameters"]["frame_mm"] = 70
+        payload(await client.call_tool("save_family", {"family": family, "expected_revision": 0}))
+        updated = payload(await client.call_tool("update_family_instances", {
+            "project_id": "lib", "expected_revision": 2, "family_id": "white",
+        }))  # fmt: skip
+        assert updated["applied"] and updated["instances"][0]["updated"] == ["frame_mm"]
+        got = payload(await client.call_tool("get_family", {"family_id": "white"}))
+        assert got["usage"]["current"] == 1 and got["parameters"]["width_mm"] == 1188
+        checked = payload(await client.call_tool("check_family_instance", {
+            "element": {"kind": "window", "width_mm": 1000, "height_mm": 1200, "frame_mm": 600},
+        }))  # fmt: skip
+        assert not checked["valid"]
+        bad = await client.call_tool("place_family_instances", {
+            "project_id": "lib", "expected_revision": 2, "family_id": "white",
+            "instances": [{"id": "w2", "storey": "f", "host": "wall", "centre_mm": 100}],
+        })  # fmt: skip
+        assert bad.isError  # a stale revision is refused
+
+
+async def test_architectural_detail_and_qa_tools_over_stdio(tmp_path):
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "tetragon.server"],
+        env={**os.environ, "TETRAGON_WORKSPACE": str(tmp_path)},
+    )
+
+    def payload(result):
+        assert not result.isError, result.content
+        return json.loads("".join(c.text for c in result.content if hasattr(c, "text")))
+
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await client.initialize()
+        names = {t.name for t in (await client.list_tools()).tools}
+        assert {
+            "list_profile_generators",
+            "generate_sweep_profile",
+            "add_facade_mouldings",
+            "add_window_hoods",
+            "add_entrance_portals",
+            "add_roof_furniture",
+            "audit_build_geometry",
+            "prepare_site_reference",
+        } <= names
+
+        gens = payload(await client.call_tool("list_profile_generators", {}))
+        assert {"classical-cornice", "stringcourse", "water-table", "window-hood", "firewall-coping"} <= set(gens)
+        prof = payload(
+            await client.call_tool(
+                "generate_sweep_profile",
+                {"name": "classical-cornice", "parameters": {"height_mm": 220, "projection_mm": 180}},
+            )
+        )
+        assert prof["metrics"]["height_mm"] == 220 and prof["metrics"]["width_mm"] == 180
+
+        payload(await client.call_tool("create_project", {"project_id": "arch", "name": "Arch"}))
+        payload(
+            await client.call_tool(
+                "apply_building_changes",
+                {
+                    "project_id": "arch",
+                    "expected_revision": 0,
+                    "storeys": [{"id": "f0", "name": "Stue", "elevation_mm": 0, "height_mm": 3200}],
+                    "elements": [
+                        {
+                            "id": "w_s",
+                            "kind": "wall",
+                            "storey": "f0",
+                            "start": [0, 0],
+                            "end": [10000, 0],
+                            "height_mm": 3200,
+                            "thickness_mm": 400,
+                        },
+                        {
+                            "id": "win1",
+                            "kind": "window",
+                            "storey": "f0",
+                            "host": "w_s",
+                            "offset_mm": 1500,
+                            "width_mm": 1100,
+                            "sill_mm": 900,
+                            "height_mm": 1500,
+                        },
+                        {
+                            "id": "door1",
+                            "kind": "door",
+                            "storey": "f0",
+                            "host": "w_s",
+                            "offset_mm": 5000,
+                            "width_mm": 1200,
+                            "sill_mm": 220,
+                            "height_mm": 2200,
+                        },
+                    ],
+                },
+            )
+        )
+        moulded = payload(
+            await client.call_tool(
+                "add_facade_mouldings",
+                {
+                    "project_id": "arch",
+                    "expected_revision": 1,
+                    "prefix": "corn_u",
+                    "storey": "f0",
+                    "z_mm": 2950,
+                    "profile_name": "classical-cornice",
+                    "perimeter_xy": [[0, 4000], [0, 0], [10000, 0], [10000, 4000]],
+                },
+            )
+        )
+        assert moulded["revision"] == 2
+        hooded = payload(
+            await client.call_tool(
+                "add_window_hoods",
+                {
+                    "project_id": "arch",
+                    "expected_revision": 2,
+                    "opening_ids": ["win1"],
+                    "side": "right",
+                },
+            )
+        )
+        assert hooded["revision"] == 3
+        portaled = payload(
+            await client.call_tool(
+                "add_entrance_portals",
+                {
+                    "project_id": "arch",
+                    "expected_revision": 3,
+                    "door_ids": ["door1"],
+                    "side": "right",
+                },
+            )
+        )
+        assert portaled["project"]["revision"] == 4 and "w_s" in portaled["clear_zones"]
+        gut = payload(
+            await client.call_tool(
+                "add_roof_furniture",
+                {
+                    "project_id": "arch",
+                    "expected_revision": 4,
+                    "kind": "gutter",
+                    "params": {
+                        "gutter_id": "g_s",
+                        "storey": "f0",
+                        "wall_start_xy": [10000, -200],
+                        "wall_end_xy": [0, -200],
+                        "eave_z_mm": 3500,
+                        "pitch_deg": 40,
+                        "overhang_mm": 300,
+                    },
+                },
+            )
+        )
+        assert gut["revision"] == 5
+        drained = payload(
+            await client.call_tool(
+                "connect_gutter_downpipes",
+                {
+                    "project_id": "arch",
+                    "expected_revision": 5,
+                    "gutter_id": "g_s",
+                    "offsets_mm": [1000],
+                    "terrain_mm": 0,
+                    "setback_mm": -320,
+                    "add_fittings": True,
+                },
+            )
+        )
+        assert drained["revision"] == 6
+        assert any(e["id"].startswith("dboot_") for e in drained["elements"])

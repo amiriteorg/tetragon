@@ -1,0 +1,177 @@
+{
+  "id": "summer-weathered-v1",
+  "environment": "3061c00a16ecae748e84fd6c44c04804f539c118bb66325db858bad87b11bf88.hdr",
+  "materials": {
+    "brick": {
+      "albedo": "e85463dd8190a771b75afbd0218a45edd730da22b022bf754db6836efc05401f.jpg",
+      "normal": "0de0a87780c90d69b973b6ac53e0569afccb44374d3bf07f06fef7a09d513a9d.jpg",
+      "roughness": "99b40684c6958e40eb1c20165d2f825d68bd0214e6804c5b2cff1070b5128f4b.jpg",
+      "displacement": "bb13598d4efa3f480d4f2bc28c35427f2aa9a7e9476c2787a0913bf9ce93f3cf.jpg",
+      "repeat_m": [
+        1.2,
+        1.133
+      ],
+      "bump_m": 0.003
+    },
+    "tile": {
+      "albedo": "6a95a3d95a8d8b96f02caf9639f5ceaa814d0faae96f351d1e594b4d4feeb6d7.jpg",
+      "normal": "95136d3c44c314838f3b62961986b64cdacfb54b6646302b1dab671eaefa5cca.jpg",
+      "roughness": "97ce152c2023b9847e5134bdd555fc0c1f77f24034cf53bd71a810a03fb352b7.jpg",
+      "displacement": "04d25367f9af5e0e5a86e8dd845533fc28b862dd2768d255408c421884d9f152.jpg",
+      "repeat_m": [
+        1.5,
+        1.5
+      ],
+      "bump_m": 0.004
+    },
+    "paving": {
+      "albedo": "db442503d7ef87bae77faaa650a85343778ccc1087fae7bc2328401e6bdeb52e.jpg",
+      "normal": "b5434d4f528f824708c9600285cf0cf73ab7902d638ff1bc1bff7bff5379a81a.jpg",
+      "roughness": "977bb279848d02cbb4bb56770685a2824a665642d5e77573e8dd70b55d4eb1af.jpg",
+      "displacement": "27ff757d8ae82b0cd67a75dbbac0b82991c6d6eef73f45639362728d2fd01579.jpg",
+      "repeat_m": [
+        1.68,
+        1.12
+      ],
+      "bump_m": 0.003
+    },
+    "plaster": {
+      "albedo": "f8fd4a4263dc257060f34021bd537d968cc04b38b332f29ddd516f1fdd5ec201.jpg",
+      "normal": "25a501bd78e1b55d62bebe2f9fd5ff77ed796a66e092b2efbd5339e4bee15f0a.jpg",
+      "roughness": "8c7ecda523877e06f3f0e67cd7cefe4cf999972d9ef46d1ddc28cf3a16a8c35d.jpg",
+      "displacement": "52b39d855eb9d3323ba99ec43b466746c5f015f48ab22526663b6aca03e174ee.jpg",
+      "repeat_m": [
+        1.5,
+        1.5
+      ],
+      "bump_m": 0.0008
+    },
+    "concrete": {
+      "albedo": "5d0fa0b107b1fe6513701d3e2606cce25da4f0f1c4290dc063cd2c8f88196039.jpg",
+      "normal": "c02be4797ae113e83899981986eefc0b4e6baa64b41a723bd26e639547603ba7.jpg",
+      "roughness": "03283a3f9f4ae9de7b4040265648126a7562b52e73bc2ed712f965192afd095c.jpg",
+      "displacement": "e16f1af5b64386c984d22fe5b8d1fe790dba4ac380fafd87e5fb017dac72d3d4.jpg",
+      "repeat_m": [
+        1.0,
+        1.0
+      ],
+      "bump_m": 0.001
+    },
+    "deck": {
+      "albedo": "9041a872e0125064e94433117491b97f69488d94e375bb0265084fb93b11ef59.jpg",
+      "normal": "0d61c141daf97e3294cd52306f5ea852afe2325e0d8f5e34a794611bcbc27618.jpg",
+      "roughness": "fde99c4f1db3bcd138d7bac857b63d512bff9e08a4926045e99c081692d3a53f.jpg",
+      "displacement": "90e5dde6db087b9572c21aef71cdc6f572204b463d160ba90c2c56525f1f1613.jpg",
+      "repeat_m": [
+        1.0,
+        1.0
+      ],
+      "bump_m": 0.0004
+    }
+  },
+  "attribution": "Poly Haven CC0 (https://polyhaven.com/license): kloofendal_48d_partly_cloudy_puresky HDRI (Greg Zaal, sky edits Jarod Guest; https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky); floor_klinkers_04 brick (Rob Tuytel; https://polyhaven.com/a/floor_klinkers_04), yellow-grey clinker bricks with dark recessed joints standing in for weathered Copenhagen yellow brick, 17 courses x 5 bricks per 1.2 m tile mapped to 1.2 x 1.133 m (66.7 mm courses); grey_roof_tiles_02 natural slate (Rob Tuytel; https://polyhaven.com/a/grey_roof_tiles_02), native 1.5 m; plaster_grey_04 lime/cement render (Rob Tuytel; https://polyhaven.com/a/plaster_grey_04), native 1.5 m; grey_plaster_03 cement render for the plinth (Rob Tuytel; https://polyhaven.com/a/grey_plaster_03), native 1.0 m; teak_veneer wood standing in for cumaru deck and handrail (Jenelle van Heerden; https://polyhaven.com/a/teak_veneer), native 1.0 m. ambientCG CC0 (https://docs.ambientcg.com/license/): PavingStones038 concrete pavers (https://ambientcg.com/view?id=PavingStones038), 8 x 8 units per tile mapped to 1.68 x 1.12 m (about 210 x 140 mm pavers). 2K JPG maps (4K HDR), downloaded 2026-11-21 through the public Poly Haven API and the ambientCG zip, MD5-checked against the API and unmodified. Illustrative surfaces and sky, not site evidence or manufacturer finishes; repeats approximate Danish brick and paver modules.",
+  "license": "CC0 1.0 (Poly Haven, https://polyhaven.com/license; ambientCG, https://docs.ambientcg.com/license/)",
+  "files": {
+    "3061c00a16ecae748e84fd6c44c04804f539c118bb66325db858bad87b11bf88.hdr": {
+      "sha256": "3061c00a16ecae748e84fd6c44c04804f539c118bb66325db858bad87b11bf88",
+      "bytes": 20674857
+    },
+    "e85463dd8190a771b75afbd0218a45edd730da22b022bf754db6836efc05401f.jpg": {
+      "sha256": "e85463dd8190a771b75afbd0218a45edd730da22b022bf754db6836efc05401f",
+      "bytes": 2839065
+    },
+    "0de0a87780c90d69b973b6ac53e0569afccb44374d3bf07f06fef7a09d513a9d.jpg": {
+      "sha256": "0de0a87780c90d69b973b6ac53e0569afccb44374d3bf07f06fef7a09d513a9d",
+      "bytes": 2526480
+    },
+    "99b40684c6958e40eb1c20165d2f825d68bd0214e6804c5b2cff1070b5128f4b.jpg": {
+      "sha256": "99b40684c6958e40eb1c20165d2f825d68bd0214e6804c5b2cff1070b5128f4b",
+      "bytes": 2418681
+    },
+    "bb13598d4efa3f480d4f2bc28c35427f2aa9a7e9476c2787a0913bf9ce93f3cf.jpg": {
+      "sha256": "bb13598d4efa3f480d4f2bc28c35427f2aa9a7e9476c2787a0913bf9ce93f3cf",
+      "bytes": 527434
+    },
+    "6a95a3d95a8d8b96f02caf9639f5ceaa814d0faae96f351d1e594b4d4feeb6d7.jpg": {
+      "sha256": "6a95a3d95a8d8b96f02caf9639f5ceaa814d0faae96f351d1e594b4d4feeb6d7",
+      "bytes": 1530646
+    },
+    "95136d3c44c314838f3b62961986b64cdacfb54b6646302b1dab671eaefa5cca.jpg": {
+      "sha256": "95136d3c44c314838f3b62961986b64cdacfb54b6646302b1dab671eaefa5cca",
+      "bytes": 2553079
+    },
+    "97ce152c2023b9847e5134bdd555fc0c1f77f24034cf53bd71a810a03fb352b7.jpg": {
+      "sha256": "97ce152c2023b9847e5134bdd555fc0c1f77f24034cf53bd71a810a03fb352b7",
+      "bytes": 1410010
+    },
+    "04d25367f9af5e0e5a86e8dd845533fc28b862dd2768d255408c421884d9f152.jpg": {
+      "sha256": "04d25367f9af5e0e5a86e8dd845533fc28b862dd2768d255408c421884d9f152",
+      "bytes": 398755
+    },
+    "db442503d7ef87bae77faaa650a85343778ccc1087fae7bc2328401e6bdeb52e.jpg": {
+      "sha256": "db442503d7ef87bae77faaa650a85343778ccc1087fae7bc2328401e6bdeb52e",
+      "bytes": 5364367
+    },
+    "b5434d4f528f824708c9600285cf0cf73ab7902d638ff1bc1bff7bff5379a81a.jpg": {
+      "sha256": "b5434d4f528f824708c9600285cf0cf73ab7902d638ff1bc1bff7bff5379a81a",
+      "bytes": 8699102
+    },
+    "977bb279848d02cbb4bb56770685a2824a665642d5e77573e8dd70b55d4eb1af.jpg": {
+      "sha256": "977bb279848d02cbb4bb56770685a2824a665642d5e77573e8dd70b55d4eb1af",
+      "bytes": 2571600
+    },
+    "27ff757d8ae82b0cd67a75dbbac0b82991c6d6eef73f45639362728d2fd01579.jpg": {
+      "sha256": "27ff757d8ae82b0cd67a75dbbac0b82991c6d6eef73f45639362728d2fd01579",
+      "bytes": 1404748
+    },
+    "f8fd4a4263dc257060f34021bd537d968cc04b38b332f29ddd516f1fdd5ec201.jpg": {
+      "sha256": "f8fd4a4263dc257060f34021bd537d968cc04b38b332f29ddd516f1fdd5ec201",
+      "bytes": 1987693
+    },
+    "25a501bd78e1b55d62bebe2f9fd5ff77ed796a66e092b2efbd5339e4bee15f0a.jpg": {
+      "sha256": "25a501bd78e1b55d62bebe2f9fd5ff77ed796a66e092b2efbd5339e4bee15f0a",
+      "bytes": 3886433
+    },
+    "8c7ecda523877e06f3f0e67cd7cefe4cf999972d9ef46d1ddc28cf3a16a8c35d.jpg": {
+      "sha256": "8c7ecda523877e06f3f0e67cd7cefe4cf999972d9ef46d1ddc28cf3a16a8c35d",
+      "bytes": 1616488
+    },
+    "52b39d855eb9d3323ba99ec43b466746c5f015f48ab22526663b6aca03e174ee.jpg": {
+      "sha256": "52b39d855eb9d3323ba99ec43b466746c5f015f48ab22526663b6aca03e174ee",
+      "bytes": 674691
+    },
+    "5d0fa0b107b1fe6513701d3e2606cce25da4f0f1c4290dc063cd2c8f88196039.jpg": {
+      "sha256": "5d0fa0b107b1fe6513701d3e2606cce25da4f0f1c4290dc063cd2c8f88196039",
+      "bytes": 2284426
+    },
+    "c02be4797ae113e83899981986eefc0b4e6baa64b41a723bd26e639547603ba7.jpg": {
+      "sha256": "c02be4797ae113e83899981986eefc0b4e6baa64b41a723bd26e639547603ba7",
+      "bytes": 2572971
+    },
+    "03283a3f9f4ae9de7b4040265648126a7562b52e73bc2ed712f965192afd095c.jpg": {
+      "sha256": "03283a3f9f4ae9de7b4040265648126a7562b52e73bc2ed712f965192afd095c",
+      "bytes": 1926962
+    },
+    "e16f1af5b64386c984d22fe5b8d1fe790dba4ac380fafd87e5fb017dac72d3d4.jpg": {
+      "sha256": "e16f1af5b64386c984d22fe5b8d1fe790dba4ac380fafd87e5fb017dac72d3d4",
+      "bytes": 436745
+    },
+    "9041a872e0125064e94433117491b97f69488d94e375bb0265084fb93b11ef59.jpg": {
+      "sha256": "9041a872e0125064e94433117491b97f69488d94e375bb0265084fb93b11ef59",
+      "bytes": 2547317
+    },
+    "0d61c141daf97e3294cd52306f5ea852afe2325e0d8f5e34a794611bcbc27618.jpg": {
+      "sha256": "0d61c141daf97e3294cd52306f5ea852afe2325e0d8f5e34a794611bcbc27618",
+      "bytes": 1947991
+    },
+    "fde99c4f1db3bcd138d7bac857b63d512bff9e08a4926045e99c081692d3a53f.jpg": {
+      "sha256": "fde99c4f1db3bcd138d7bac857b63d512bff9e08a4926045e99c081692d3a53f",
+      "bytes": 3122446
+    },
+    "90e5dde6db087b9572c21aef71cdc6f572204b463d160ba90c2c56525f1f1613.jpg": {
+      "sha256": "90e5dde6db087b9572c21aef71cdc6f572204b463d160ba90c2c56525f1f1613",
+      "bytes": 507736
+    }
+  },
+  "schema_version": 1
+}

@@ -1,0 +1,766 @@
+{
+  "schema_version": 1,
+  "id": "danish-joinery-showcase",
+  "name": "Tetragon · danske vinduer og døre",
+  "revision": 0,
+  "units": "mm",
+  "site": {
+    "address": "",
+    "crs": "EPSG:25832",
+    "origin_easting_m": null,
+    "origin_northing_m": null,
+    "origin_elevation_m": 0.0,
+    "north_angle_deg": 0.0,
+    "vertical_datum": "unknown",
+    "dar_id": null,
+    "bbr_id": null,
+    "parcel_id": null
+  },
+  "storeys": [
+    {
+      "id": "display",
+      "name": "Eksempelniveau",
+      "elevation_mm": 0.0,
+      "height_mm": 3000.0,
+      "finished_floor_offset_mm": 0.0,
+      "clear_height_mm": null,
+      "parameter_evidence": {}
+    }
+  ],
+  "elements": [
+    {
+      "id": "windows_1",
+      "name": "1 fag · småsprosset",
+      "storey": "display",
+      "material": "Painted timber / insulated glass",
+      "display_color": "#e8e9e5",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "Generic editable concept; confirm dimensions and construction against the building and supplier.",
+        "uncertainty_mm": null
+      },
+      "family": "dk-one-fag-small-pane",
+      "product": null,
+      "parameter_evidence": {},
+      "host": "wall_windows",
+      "offset_mm": 600.0,
+      "sill_mm": 800.0,
+      "width_mm": 788.0,
+      "height_mm": 1688.0,
+      "depth_mm": 115.0,
+      "frame_mm": 55.0,
+      "recess_mm": 80.0,
+      "kind": "window",
+      "columns": 1,
+      "rows": 1,
+      "mullion_mm": 50.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 0.0,
+      "sash_mm": 25.0,
+      "row_ratios": null,
+      "column_ratios": null,
+      "glazing_bars": {
+        "vertical": [
+          0.5
+        ],
+        "horizontal": [
+          0.3333333333333333,
+          0.6666666666666666
+        ],
+        "width_mm": 24.0,
+        "depth_mm": 8.0
+      },
+      "pane_overrides": [],
+      "external_sill": null
+    },
+    {
+      "id": "windows_2",
+      "name": "2 fag · småsprosset",
+      "storey": "display",
+      "material": "Painted timber / insulated glass",
+      "display_color": "#e8e9e5",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "Generic editable concept; confirm dimensions and construction against the building and supplier.",
+        "uncertainty_mm": null
+      },
+      "family": "dk-two-fag-small-pane",
+      "product": null,
+      "parameter_evidence": {},
+      "host": "wall_windows",
+      "offset_mm": 1988.0,
+      "sill_mm": 800.0,
+      "width_mm": 1188.0,
+      "height_mm": 1688.0,
+      "depth_mm": 115.0,
+      "frame_mm": 55.0,
+      "recess_mm": 80.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 1,
+      "mullion_mm": 50.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 0.0,
+      "sash_mm": 25.0,
+      "row_ratios": null,
+      "column_ratios": null,
+      "glazing_bars": {
+        "vertical": [],
+        "horizontal": [
+          0.3333333333333333,
+          0.6666666666666666
+        ],
+        "width_mm": 24.0,
+        "depth_mm": 8.0
+      },
+      "pane_overrides": [],
+      "external_sill": null
+    },
+    {
+      "id": "windows_3",
+      "name": "3 fag · 1:2:1",
+      "storey": "display",
+      "material": "Painted timber / insulated glass",
+      "display_color": "#e8e9e5",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "Generic editable concept; confirm dimensions and construction against the building and supplier.",
+        "uncertainty_mm": null
+      },
+      "family": "dk-three-fag-asymmetric",
+      "product": null,
+      "parameter_evidence": {},
+      "host": "wall_windows",
+      "offset_mm": 3776.0,
+      "sill_mm": 800.0,
+      "width_mm": 2088.0,
+      "height_mm": 1688.0,
+      "depth_mm": 115.0,
+      "frame_mm": 55.0,
+      "recess_mm": 80.0,
+      "kind": "window",
+      "columns": 3,
+      "rows": 1,
+      "mullion_mm": 50.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 0.0,
+      "sash_mm": 25.0,
+      "row_ratios": null,
+      "column_ratios": [
+        1.0,
+        2.0,
+        1.0
+      ],
+      "glazing_bars": null,
+      "pane_overrides": [],
+      "external_sill": null
+    },
+    {
+      "id": "windows_4",
+      "name": "Dannebrog · nedre sprosser",
+      "storey": "display",
+      "material": "Painted timber / insulated glass",
+      "display_color": "#e8e9e5",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "Generic editable concept; confirm dimensions and construction against the building and supplier.",
+        "uncertainty_mm": null
+      },
+      "family": "dk-dannebrog-lower-sprosser",
+      "product": null,
+      "parameter_evidence": {},
+      "host": "wall_windows",
+      "offset_mm": 6464.0,
+      "sill_mm": 800.0,
+      "width_mm": 1188.0,
+      "height_mm": 1688.0,
+      "depth_mm": 115.0,
+      "frame_mm": 55.0,
+      "recess_mm": 80.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 50.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 0.0,
+      "sash_mm": 25.0,
+      "row_ratios": [
+        2.0,
+        1.0
+      ],
+      "column_ratios": null,
+      "glazing_bars": null,
+      "pane_overrides": [
+        {
+          "column": 0,
+          "row": 0,
+          "glazing_bars": {
+            "vertical": [],
+            "horizontal": [
+              0.5
+            ],
+            "width_mm": 24.0,
+            "depth_mm": 8.0
+          }
+        },
+        {
+          "column": 1,
+          "row": 0,
+          "glazing_bars": {
+            "vertical": [],
+            "horizontal": [
+              0.5
+            ],
+            "width_mm": 24.0,
+            "depth_mm": 8.0
+          }
+        }
+      ],
+      "external_sill": null
+    },
+    {
+      "id": "wall_windows",
+      "name": "",
+      "storey": "display",
+      "material": "Rendered masonry",
+      "display_color": "#e8e6e1",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": null,
+      "product": null,
+      "parameter_evidence": {},
+      "kind": "wall",
+      "start": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        8252.0,
+        0.0
+      ],
+      "height_mm": 3000.0,
+      "thickness_mm": 480.0,
+      "base_mm": 0.0,
+      "layers": [],
+      "role": "exterior",
+      "grid_angle_deg": 0.0,
+      "party_wall": false,
+      "adjacent_property": "",
+      "trim_by": []
+    },
+    {
+      "id": "doors_1",
+      "name": "Glasdør · 2:1 + overlys",
+      "storey": "display",
+      "material": "Painted timber",
+      "display_color": "#e8e9e5",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "Generic editable concept; confirm dimensions and construction against the building and supplier.",
+        "uncertainty_mm": null
+      },
+      "family": "dk-unequal-glazed-door",
+      "product": null,
+      "parameter_evidence": {},
+      "host": "wall_doors",
+      "offset_mm": 600.0,
+      "sill_mm": 0.0,
+      "width_mm": 1600.0,
+      "height_mm": 2400.0,
+      "depth_mm": 115.0,
+      "frame_mm": 55.0,
+      "recess_mm": 80.0,
+      "kind": "door",
+      "leaf_mm": 60.0,
+      "panels": 3,
+      "panel_recess_mm": 8.0,
+      "door_type": "glazed",
+      "leaves": 2,
+      "leaf_frame_mm": 55.0,
+      "glass_mm": 24.0,
+      "bottom_panel_mm": 200.0,
+      "transom_height_mm": 380.0,
+      "sidelight_width_mm": 0.0,
+      "sidelight_side": "right",
+      "hinge": "left",
+      "swing": "out",
+      "arch_rise_mm": 0.0,
+      "leaf_ratios": [
+        2.0,
+        1.0
+      ],
+      "meeting_gap_mm": 3.0,
+      "glazing_bars": {
+        "vertical": [],
+        "horizontal": [
+          0.5
+        ],
+        "width_mm": 24.0,
+        "depth_mm": 8.0
+      },
+      "transom_glazing_bars": null
+    },
+    {
+      "id": "doors_2",
+      "name": "Fyldningsdør · 1:1",
+      "storey": "display",
+      "material": "Painted timber",
+      "display_color": "#e8e9e5",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "Generic editable concept; confirm dimensions and construction against the building and supplier.",
+        "uncertainty_mm": null
+      },
+      "family": "dk-double-panel-door",
+      "product": null,
+      "parameter_evidence": {},
+      "host": "wall_doors",
+      "offset_mm": 2800.0,
+      "sill_mm": 0.0,
+      "width_mm": 1600.0,
+      "height_mm": 2400.0,
+      "depth_mm": 115.0,
+      "frame_mm": 55.0,
+      "recess_mm": 80.0,
+      "kind": "door",
+      "leaf_mm": 60.0,
+      "panels": 3,
+      "panel_recess_mm": 8.0,
+      "door_type": "panel",
+      "leaves": 2,
+      "leaf_frame_mm": 60.0,
+      "glass_mm": 24.0,
+      "bottom_panel_mm": 0.0,
+      "transom_height_mm": 0.0,
+      "sidelight_width_mm": 0.0,
+      "sidelight_side": "right",
+      "hinge": "left",
+      "swing": "out",
+      "arch_rise_mm": 0.0,
+      "leaf_ratios": null,
+      "meeting_gap_mm": 3.0,
+      "glazing_bars": null,
+      "transom_glazing_bars": null
+    },
+    {
+      "id": "doors_3",
+      "name": "Fyldningsdør · 2:1",
+      "storey": "display",
+      "material": "Painted timber",
+      "display_color": "#e8e9e5",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "Generic editable concept; confirm dimensions and construction against the building and supplier.",
+        "uncertainty_mm": null
+      },
+      "family": "dk-unequal-panel-door",
+      "product": null,
+      "parameter_evidence": {},
+      "host": "wall_doors",
+      "offset_mm": 5000.0,
+      "sill_mm": 0.0,
+      "width_mm": 1600.0,
+      "height_mm": 2400.0,
+      "depth_mm": 115.0,
+      "frame_mm": 55.0,
+      "recess_mm": 80.0,
+      "kind": "door",
+      "leaf_mm": 60.0,
+      "panels": 3,
+      "panel_recess_mm": 8.0,
+      "door_type": "panel",
+      "leaves": 2,
+      "leaf_frame_mm": 60.0,
+      "glass_mm": 24.0,
+      "bottom_panel_mm": 0.0,
+      "transom_height_mm": 0.0,
+      "sidelight_width_mm": 0.0,
+      "sidelight_side": "right",
+      "hinge": "left",
+      "swing": "out",
+      "arch_rise_mm": 0.0,
+      "leaf_ratios": [
+        2.0,
+        1.0
+      ],
+      "meeting_gap_mm": 3.0,
+      "glazing_bars": null,
+      "transom_glazing_bars": null
+    },
+    {
+      "id": "wall_doors",
+      "name": "",
+      "storey": "display",
+      "material": "Rendered masonry",
+      "display_color": "#e8e6e1",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": null,
+      "product": null,
+      "parameter_evidence": {},
+      "kind": "wall",
+      "start": [
+        0.0,
+        5000.0
+      ],
+      "end": [
+        7200.0,
+        5000.0
+      ],
+      "height_mm": 3000.0,
+      "thickness_mm": 480.0,
+      "base_mm": 0.0,
+      "layers": [],
+      "role": "exterior",
+      "grid_angle_deg": 0.0,
+      "party_wall": false,
+      "adjacent_property": "",
+      "trim_by": []
+    }
+  ],
+  "references": [],
+  "drawings": [
+    {
+      "id": "windows_facade",
+      "title": "Vinduer",
+      "kind": "elevation",
+      "axis": "y",
+      "position_mm": 0.0,
+      "direction": -1,
+      "scale": 25,
+      "detail": "architectural",
+      "paper": "A3",
+      "presentation": {
+        "wall_color": "#efefec",
+        "roof_color": "#ba704d",
+        "joinery_color": "#ededeb",
+        "glass_color": "#d4e0e2",
+        "accent_color": "#183e34",
+        "surface_patterns": false,
+        "show_dimensions": false,
+        "show_opening_tags": false,
+        "show_levels": false,
+        "floor_patterns": false,
+        "show_scale_bar": true,
+        "glazing_shading": false
+      },
+      "element_ids": [
+        "wall_windows",
+        "windows_1",
+        "windows_2",
+        "windows_3",
+        "windows_4"
+      ],
+      "sheet_number": "J-01",
+      "revision_label": "",
+      "issue_date": "",
+      "drawn_by": "Tetragon",
+      "status": "Generiske koncepter · ikke opmålt",
+      "annotations": [
+        {
+          "id": "label_windows_1",
+          "kind": "note",
+          "text": "1 fag · småsprosset",
+          "space": "model",
+          "points": [
+            [
+              994.0,
+              0.0,
+              -220.0
+            ]
+          ],
+          "offset_mm": [
+            0.0,
+            0.0
+          ],
+          "rotation_deg": 0.0,
+          "font_mm": 3.0,
+          "evidence": {
+            "status": "design",
+            "source_ids": [],
+            "note": "",
+            "uncertainty_mm": null
+          },
+          "boundary_type": "party_wall",
+          "host_wall_id": null,
+          "approximate": false
+        },
+        {
+          "id": "label_windows_2",
+          "kind": "note",
+          "text": "2 fag · småsprosset",
+          "space": "model",
+          "points": [
+            [
+              2582.0,
+              0.0,
+              -220.0
+            ]
+          ],
+          "offset_mm": [
+            0.0,
+            0.0
+          ],
+          "rotation_deg": 0.0,
+          "font_mm": 3.0,
+          "evidence": {
+            "status": "design",
+            "source_ids": [],
+            "note": "",
+            "uncertainty_mm": null
+          },
+          "boundary_type": "party_wall",
+          "host_wall_id": null,
+          "approximate": false
+        },
+        {
+          "id": "label_windows_3",
+          "kind": "note",
+          "text": "3 fag · 1:2:1",
+          "space": "model",
+          "points": [
+            [
+              4820.0,
+              0.0,
+              -220.0
+            ]
+          ],
+          "offset_mm": [
+            0.0,
+            0.0
+          ],
+          "rotation_deg": 0.0,
+          "font_mm": 3.0,
+          "evidence": {
+            "status": "design",
+            "source_ids": [],
+            "note": "",
+            "uncertainty_mm": null
+          },
+          "boundary_type": "party_wall",
+          "host_wall_id": null,
+          "approximate": false
+        },
+        {
+          "id": "label_windows_4",
+          "kind": "note",
+          "text": "Dannebrog · nedre sprosser",
+          "space": "model",
+          "points": [
+            [
+              7058.0,
+              0.0,
+              -220.0
+            ]
+          ],
+          "offset_mm": [
+            0.0,
+            0.0
+          ],
+          "rotation_deg": 0.0,
+          "font_mm": 3.0,
+          "evidence": {
+            "status": "design",
+            "source_ids": [],
+            "note": "",
+            "uncertainty_mm": null
+          },
+          "boundary_type": "party_wall",
+          "host_wall_id": null,
+          "approximate": false
+        }
+      ],
+      "show_sill_heights": false,
+      "source_overlay": null,
+      "show_rooms": true,
+      "show_balcony_dimensions": false,
+      "plan_mode": "cut"
+    },
+    {
+      "id": "doors_facade",
+      "title": "Døre",
+      "kind": "elevation",
+      "axis": "y",
+      "position_mm": 0.0,
+      "direction": -1,
+      "scale": 25,
+      "detail": "architectural",
+      "paper": "A3",
+      "presentation": {
+        "wall_color": "#efefec",
+        "roof_color": "#ba704d",
+        "joinery_color": "#ededeb",
+        "glass_color": "#d4e0e2",
+        "accent_color": "#183e34",
+        "surface_patterns": false,
+        "show_dimensions": false,
+        "show_opening_tags": false,
+        "show_levels": false,
+        "floor_patterns": false,
+        "show_scale_bar": true,
+        "glazing_shading": false
+      },
+      "element_ids": [
+        "wall_doors",
+        "doors_1",
+        "doors_2",
+        "doors_3"
+      ],
+      "sheet_number": "J-02",
+      "revision_label": "",
+      "issue_date": "",
+      "drawn_by": "Tetragon",
+      "status": "Generiske koncepter · ikke opmålt",
+      "annotations": [
+        {
+          "id": "label_doors_1",
+          "kind": "note",
+          "text": "Glasdør · 2:1 + overlys",
+          "space": "model",
+          "points": [
+            [
+              1400.0,
+              5000.0,
+              -220.0
+            ]
+          ],
+          "offset_mm": [
+            0.0,
+            0.0
+          ],
+          "rotation_deg": 0.0,
+          "font_mm": 3.0,
+          "evidence": {
+            "status": "design",
+            "source_ids": [],
+            "note": "",
+            "uncertainty_mm": null
+          },
+          "boundary_type": "party_wall",
+          "host_wall_id": null,
+          "approximate": false
+        },
+        {
+          "id": "label_doors_2",
+          "kind": "note",
+          "text": "Fyldningsdør · 1:1",
+          "space": "model",
+          "points": [
+            [
+              3600.0,
+              5000.0,
+              -220.0
+            ]
+          ],
+          "offset_mm": [
+            0.0,
+            0.0
+          ],
+          "rotation_deg": 0.0,
+          "font_mm": 3.0,
+          "evidence": {
+            "status": "design",
+            "source_ids": [],
+            "note": "",
+            "uncertainty_mm": null
+          },
+          "boundary_type": "party_wall",
+          "host_wall_id": null,
+          "approximate": false
+        },
+        {
+          "id": "label_doors_3",
+          "kind": "note",
+          "text": "Fyldningsdør · 2:1",
+          "space": "model",
+          "points": [
+            [
+              5800.0,
+              5000.0,
+              -220.0
+            ]
+          ],
+          "offset_mm": [
+            0.0,
+            0.0
+          ],
+          "rotation_deg": 0.0,
+          "font_mm": 3.0,
+          "evidence": {
+            "status": "design",
+            "source_ids": [],
+            "note": "",
+            "uncertainty_mm": null
+          },
+          "boundary_type": "party_wall",
+          "host_wall_id": null,
+          "approximate": false
+        }
+      ],
+      "show_sill_heights": false,
+      "source_overlay": null,
+      "show_rooms": true,
+      "show_balcony_dimensions": false,
+      "plan_mode": "cut"
+    },
+    {
+      "id": "doors_plan",
+      "title": "Døre · udadgående",
+      "kind": "plan",
+      "axis": "z",
+      "position_mm": 1100.0,
+      "direction": 1,
+      "scale": 25,
+      "detail": "architectural",
+      "paper": "A3",
+      "presentation": {
+        "wall_color": "#efefec",
+        "roof_color": "#ba704d",
+        "joinery_color": "#ededeb",
+        "glass_color": "#d4e0e2",
+        "accent_color": "#183e34",
+        "surface_patterns": false,
+        "show_dimensions": false,
+        "show_opening_tags": false,
+        "show_levels": false,
+        "floor_patterns": false,
+        "show_scale_bar": true,
+        "glazing_shading": false
+      },
+      "element_ids": [
+        "wall_doors",
+        "doors_1",
+        "doors_2",
+        "doors_3"
+      ],
+      "sheet_number": "J-03",
+      "revision_label": "",
+      "issue_date": "",
+      "drawn_by": "Tetragon",
+      "status": "Generiske koncepter · ikke opmålt",
+      "annotations": [],
+      "show_sill_heights": false,
+      "source_overlay": null,
+      "show_rooms": true,
+      "show_balcony_dimensions": false,
+      "plan_mode": "cut"
+    }
+  ],
+  "rooms": [],
+  "notes": "Synthetic generic joinery study. Applied bars are not true divided lights. No supplier performance, hardware, survey or regulatory compliance is established."
+}

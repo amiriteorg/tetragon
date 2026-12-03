@@ -1,0 +1,88 @@
+{
+  "id": "example-street-v2",
+  "environment": "3061c00a16ecae748e84fd6c44c04804f539c118bb66325db858bad87b11bf88.hdr",
+  "materials": {
+    "brick": {
+      "albedo": "32a7e059d324cd2c9835aa73544761ec0872f21c2652a3f43c894bee2d7cfe1d.png",
+      "normal": null,
+      "roughness": "e93c631dcdcaf7ab0b39fef967ebde90050d1255d5988c95c2ed740cf5361b34.jpg",
+      "displacement": "6dea2965a7c3db6dfe064a2ab69c8c973e489cf0338c90cac17c47016c5c6fd9.jpg",
+      "repeat_m": [
+        1.28,
+        1.65
+      ],
+      "bump_m": 0.0006
+    },
+    "tile": {
+      "albedo": "106703271ee3d530f9d7b513d75140986897b8a8677704ad01042be3a12952d9.png",
+      "normal": null,
+      "roughness": "9adefb1ca17b517c0b4b59be91636b96ba34a2f5e3c8d622f7dfee963faa3e41.png",
+      "displacement": "21b50ce3616aaf5a6e6fc2b3e55e7660df9b2b67b421b6775ff770d751625538.jpg",
+      "repeat_m": [
+        2.4,
+        2.4
+      ],
+      "bump_m": 0.004
+    },
+    "deck": {
+      "albedo": "dc572a16d860d56f03ae7b2df6fbf684adda4a5eee784733069d784a7dfe1a9c.jpg",
+      "normal": "5be866a2ca4e92b3197f66421a8dcfd1917db11b3d75371f847b53994cbe0b22.jpg",
+      "roughness": "fbb2f854bc773fde6c0eb37a07b8403f94ac15c74c3e9298a8605a813ed9cf85.jpg",
+      "displacement": "64897c80d1437630477c05b07769a5e3ca6d06fa293e84269218d07a71d0c5f3.jpg",
+      "repeat_m": [
+        1.0,
+        1.0
+      ],
+      "bump_m": 0.0004
+    }
+  },
+  "attribution": "Poly Haven CC0: kloofendal_48d_partly_cloudy_puresky HDRI (Greg Zaal, sky edits Jarod Guest; https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky); cherry_veneer deck and handrail wood (Jenelle van Heerden; https://polyhaven.com/a/cherry_veneer), standing in for cumaru. Brick and slate maps reused unchanged from pack example-photo-qa-p04-v2: Poly Haven CC0: sunflowers_puresky HDRI; yellow_brick, weathered_planks, leafy_grass surfaces. Sources: https://polyhaven.com/a/sunflowers_puresky and corresponding material pages. License: https://polyhaven.com/license. Illustrative environment and surfaces, not site evidence. Grass albedo colour-graded toward summer green for this illustrative study; original CC0 map retained. Slate maps procedurally authored for the pack; illustrative, not a product or surveyed roof. Photo QA variant: muted buff masonry, darker mortar and reduced normal relief; illustrative grading guided by supplied IMG_0419/0426, not a calibrated colour or site scan. Repeat 1.28 × 1.65 m approximates nominal Danish brick modules in the source tile (about 25 courses at 66 mm); units not surveyed. P04 derivative supersedes previous brick colour grading: original photographic albedo with neutral mortar separation, no displacement-to-colour compositing; reduced bump, no extra normal map. Slate receives seeded fine tonal and roughness variation. Physical repeats retained. Material colours and ageing remain illustrative; no calibrated match claimed.",
+  "license": "CC0 1.0 (Poly Haven, https://polyhaven.com/license); procedural slate maps authored for the pack",
+  "files": {
+    "3061c00a16ecae748e84fd6c44c04804f539c118bb66325db858bad87b11bf88.hdr": {
+      "sha256": "3061c00a16ecae748e84fd6c44c04804f539c118bb66325db858bad87b11bf88",
+      "bytes": 20674857
+    },
+    "32a7e059d324cd2c9835aa73544761ec0872f21c2652a3f43c894bee2d7cfe1d.png": {
+      "sha256": "32a7e059d324cd2c9835aa73544761ec0872f21c2652a3f43c894bee2d7cfe1d",
+      "bytes": 6158763
+    },
+    "e93c631dcdcaf7ab0b39fef967ebde90050d1255d5988c95c2ed740cf5361b34.jpg": {
+      "sha256": "e93c631dcdcaf7ab0b39fef967ebde90050d1255d5988c95c2ed740cf5361b34",
+      "bytes": 3823266
+    },
+    "6dea2965a7c3db6dfe064a2ab69c8c973e489cf0338c90cac17c47016c5c6fd9.jpg": {
+      "sha256": "6dea2965a7c3db6dfe064a2ab69c8c973e489cf0338c90cac17c47016c5c6fd9",
+      "bytes": 1141084
+    },
+    "106703271ee3d530f9d7b513d75140986897b8a8677704ad01042be3a12952d9.png": {
+      "sha256": "106703271ee3d530f9d7b513d75140986897b8a8677704ad01042be3a12952d9",
+      "bytes": 1676250
+    },
+    "9adefb1ca17b517c0b4b59be91636b96ba34a2f5e3c8d622f7dfee963faa3e41.png": {
+      "sha256": "9adefb1ca17b517c0b4b59be91636b96ba34a2f5e3c8d622f7dfee963faa3e41",
+      "bytes": 776587
+    },
+    "21b50ce3616aaf5a6e6fc2b3e55e7660df9b2b67b421b6775ff770d751625538.jpg": {
+      "sha256": "21b50ce3616aaf5a6e6fc2b3e55e7660df9b2b67b421b6775ff770d751625538",
+      "bytes": 105257
+    },
+    "dc572a16d860d56f03ae7b2df6fbf684adda4a5eee784733069d784a7dfe1a9c.jpg": {
+      "sha256": "dc572a16d860d56f03ae7b2df6fbf684adda4a5eee784733069d784a7dfe1a9c",
+      "bytes": 2068772
+    },
+    "5be866a2ca4e92b3197f66421a8dcfd1917db11b3d75371f847b53994cbe0b22.jpg": {
+      "sha256": "5be866a2ca4e92b3197f66421a8dcfd1917db11b3d75371f847b53994cbe0b22",
+      "bytes": 1407708
+    },
+    "fbb2f854bc773fde6c0eb37a07b8403f94ac15c74c3e9298a8605a813ed9cf85.jpg": {
+      "sha256": "fbb2f854bc773fde6c0eb37a07b8403f94ac15c74c3e9298a8605a813ed9cf85",
+      "bytes": 2100868
+    },
+    "64897c80d1437630477c05b07769a5e3ca6d06fa293e84269218d07a71d0c5f3.jpg": {
+      "sha256": "64897c80d1437630477c05b07769a5e3ca6d06fa293e84269218d07a71d0c5f3",
+      "bytes": 379778
+    }
+  },
+  "schema_version": 1
+}

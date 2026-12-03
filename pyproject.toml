@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tetragon-freecad"
+version = "0.1.0"
+description = "Precise, source-aware BIM modeling for FreeCAD, with MCP tools and Danish site data."
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "mcp>=1.20,<2",
+    "pydantic>=2.12,<3",
+    "httpx>=0.28,<1",
+    "pillow>=12.2,<14",
+]
+
+[project.scripts]
+tetragon = "tetragon.cli:main"
+tetragon-mcp = "tetragon.server:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.14,<1", "pip-audit>=2.9,<3"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tetragon"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["freecad: executes real FreeCAD; requires TETRAGON_FREECAD_PYTHON"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+# FreeCAD's modules are third-party on every system. On a case-insensitive disk (macOS) the
+# checkout's freecad/ folder would make `FreeCAD` first-party, and Linux would sort differently.
+known-third-party = ["FreeCAD", "FreeCADGui"]
+

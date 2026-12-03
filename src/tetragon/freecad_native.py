@@ -1,0 +1,2124 @@
+"""FreeCAD-side geometry. Standard library only; safe to import in FreeCAD's bundled Python.
+
+Each element is an Arch Component with persistent parameters and a recompute proxy. The public
+project must be validated by tetragon.models before this module is invoked by the worker.
+"""
+
+import contextlib
+import importlib
+import json
+import math
+
+
+def bootstrap():
+    import sys
+    from pathlib import Path
+
+    resources = Path(sys.executable).resolve().parent.parent
+    if (resources / "lib" / "FreeCAD.so").exists():
+        sys.path.insert(0, str(resources / "lib"))
+    import FreeCAD as App
+
+    home = Path(App.getHomePath())
+    for root in (home / "Mod", resources / "Mod"):
+        if root.exists():
+            sys.path.append(str(root))
+            sys.path.extend(str(p) for p in root.iterdir() if p.is_dir())
+    return App
+
+
+_SERIAL = {"state": None}  # None: not yet; True: nothing more to do; False: cannot be done
+
+
+def serial_booleans():
+    """Run OpenCASCADE's parallel algorithms (booleans, meshing) on the calling thread only,
+    where OCC's thread pool can crash when a child process exits.
+
+    OCC before 8.0 waits for its pool's workers with Standard_Condition::Wait(), which calls
+    pthread_cond_wait once rather than in a loop, so a spurious wakeup ends the wait (OCC 8.0
+    rewrote it on std::condition_variable with a predicate). On macOS a signal handled on a
+    waiting thread is one: Qt handles SIGCHLD whenever a child process exits, and Tetragon's
+    builds and live edits are child processes. A boolean then carries on while a worker is still
+    in its last step, and the worker crashes on freed data. With no workers nothing waits. Only
+    macOS is switched: that is where the crash is shown.
+
+    Call it before starting a child, while no boolean runs: OCC's Init() throws (and through
+    ctypes that aborts) if another thread starts a parallel job between the in-use check and it.
+    Returns True when there is nothing more to do (switched, or not needed: another platform,
+    OCC 8 or later, outside FreeCAD), False when it is needed but not done: a boolean is running
+    (call again later), or it cannot be done here, which it reports once on FreeCAD's console."""
+    if _SERIAL["state"] is not None:
+        return _SERIAL["state"]
+    import ctypes
+    import sys
+
+    try:
+        import FreeCAD as App
+        import Part
+    except ImportError:
+        _SERIAL["state"] = True
+        return True
+    if sys.platform != "darwin" or int(Part.OCC_VERSION.split(".")[0]) >= 8:
+        _SERIAL["state"] = True
+        return True
+    try:
+        # Symbols of the images already loaded: FreeCAD's own OCC, never a second copy.
+        loaded = ctypes.CDLL(None)
+        default_pool = loaded["_ZN14OSD_ThreadPool11DefaultPoolEi"]  # DefaultPool(int)
+        in_use = loaded["_ZN14OSD_ThreadPool7IsInUseEv"]  # IsInUse()
+        init = loaded["_ZN14OSD_ThreadPool4InitEi"]  # Init(int)
+    except (OSError, AttributeError) as exc:
+        _SERIAL["state"] = False
+        App.Console.PrintWarning(
+            f"Tetragon: OCC {Part.OCC_VERSION}'s thread pool cannot be made serial ({exc}); "
+            "booleans may crash when a child process exits.\n"
+        )
+        return False
+    default_pool.restype, default_pool.argtypes = ctypes.c_void_p, [ctypes.c_int]
+    in_use.restype, in_use.argtypes = ctypes.c_bool, [ctypes.c_void_p]
+    init.restype, init.argtypes = None, [ctypes.c_void_p, ctypes.c_int]
+    # DefaultPool returns a reference to the pool's handle, whose first field is the pool.
+    pool = ctypes.c_void_p.from_address(default_pool(-1)).value
+    if in_use(pool):
+        return False  # a boolean is running; the next call tries again
+    init(pool, 1)  # the calling thread and no workers
+    _SERIAL["state"] = True
+    return True
+
+
+def vector(p):
+    import FreeCAD as App
+
+    return App.Vector(*p)
+
+
+def prism(points, direction):
+    import Part
+
+    vertices = [vector(p) for p in points]
+    return Part.Face(Part.makePolygon(vertices + vertices[:1])).extrude(vector(direction))
+
+
+def wall_transform(wall, elevation):
+    import FreeCAD as App
+
+    dx, dy = wall["end"][0] - wall["start"][0], wall["end"][1] - wall["start"][1]
+    return App.Placement(
+        vector((*wall["start"], elevation + wall["base_mm"])),
+        App.Rotation(vector((0, 0, 1)), math.degrees(math.atan2(dy, dx))),
+    )
+
+
+def moved(shape, placement):
+    import Part
+
+    # FeaturePython assignment adopts the object's top-level Placement. Keep the
+    # transform on a child of an identity compound so it survives assignment.
+    # transformGeometry converts planes to splines and gives conservative boolean
+    # bounds that can include the opening cutter's extra clearance.
+    child = shape.copy()
+    child.Placement = placement.multiply(child.Placement)
+    return Part.makeCompound([child])
+
+
+def arched_solid(width, height, rise, inset, bottom, depth):
+    """A round-headed opening's outline, `inset` in from its outer edge, from `bottom` up,
+    extruded `depth` through the wall centred on y = 0; wall-local x across (0 to `width`), z
+    up. The outer circle rises `rise` over its spring line to the crown at `height`."""
+    import Part
+
+    # Concentric circular heads preserve true frame thickness; no faceted
+    # silhouette or rectangular glass hidden behind an ornamental arch.
+    radius = width * width / (8 * rise) + rise / 2
+    r, half = radius - inset, width / 2 - inset
+    spring = height - radius + math.sqrt(r * r - half * half) if r >= half > 0 else None
+    if spring is None or bottom >= spring:
+        raise ValueError("Arch framing leaves no valid opening")
+    y = -depth / 2
+    a, b = vector((inset, y, bottom)), vector((width - inset, y, bottom))
+    c, d = vector((width - inset, y, spring)), vector((inset, y, spring))
+    arc = Part.Arc(c, vector((width / 2, y, height - inset)), d).toShape()
+    wire = Part.Wire([Part.makeLine(a, b), Part.makeLine(b, c), arc, Part.makeLine(d, a)])
+    return Part.Face(wire).extrude(vector((0, depth, 0)))
+
+
+def opening_cutter(spec, wall, elevation, joined=None):
+    import Part
+
+    if spec.get("arch_rise_mm"):
+        # An arched door's opening follows its head, leaving the wall whole beside the crown.
+        w, h, rise = spec["width_mm"], spec["height_mm"], spec["arch_rise_mm"]
+        shape = arched_solid(w, h, rise, 0, 0, wall["thickness_mm"] + 2)
+        shape.translate(vector((spec["offset_mm"], 0, spec["sill_mm"])))
+    else:
+        shape = Part.makeBox(
+            spec["width_mm"],
+            wall["thickness_mm"] + 2,
+            spec["height_mm"],
+            vector((spec["offset_mm"], -wall["thickness_mm"] / 2 - 1, spec["sill_mm"])),
+        )
+    main = moved(shape, wall_transform(wall, elevation))
+    # The wall gives up a pocket for the head arch and the sill's bearing.
+    extra = [head_arch_shape(spec, wall, elevation, joined)] if spec.get("head_arch") else []
+    if spec.get("external_sill"):
+        extra.append(external_sill_shape(spec, wall, elevation))
+    return Part.makeCompound([main, *extra]) if extra else main
+
+
+def head_arch_shape(spec, wall, elevation, joined=None):
+    """The opening's head arch (stik): a segmental band on the host wall's exterior face (local
+    -y), `proud_mm` out from it and `depth_mm` into it; see `head_arch_geometry`.
+
+    `joined` holds the walls met at the host's ends as (spec, elevation) pairs (see
+    `head_arch_neighbours`). Where the band runs into one of them it is trimmed to that wall's
+    solid, as a stik dies into a corner. Refused: a trim that would cut the arch over the
+    opening, between its jambs, and an arch left standing past its host's end, in the air.
+    None, as in documents saved before corner trimming, keeps the whole band.
+    """
+    import Part
+
+    from tetragon.opening_layout import head_arch_geometry
+
+    arch = spec["head_arch"]
+    shape = head_arch_geometry(spec)
+    front = -wall["thickness_mm"] / 2 - arch["proud_mm"]
+    depth = arch["proud_mm"] + arch["depth_mm"]
+    x0, x1, z0, z1 = shape["bounds"]
+    if shape["centre"] is None:
+        band = Part.makeBox(x1 - x0, depth, z1 - z0, vector((x0, front, z0)))
+    else:
+        (cx, cz), (inner, outer), (left, right) = shape["centre"], shape["radii"], shape["angles"]
+
+        def point(radius, angle):
+            return vector((cx + radius * math.cos(angle), front, cz + radius * math.sin(angle)))
+
+        top = math.pi / 2
+        wire = Part.Wire(
+            [
+                Part.Arc(point(inner, right), point(inner, top), point(inner, left)).toShape(),
+                Part.makeLine(point(inner, left), point(outer, left)),
+                Part.Arc(point(outer, left), point(outer, top), point(outer, right)).toShape(),
+                Part.makeLine(point(outer, right), point(inner, right)),
+            ]
+        )
+        band = Part.Face(wire).extrude(vector((0, depth, 0)))
+    band = moved(band, wall_transform(wall, elevation))
+    corner = [(o, z) for o, z in joined or () if touches(wall, o)]
+    if not corner:
+        return band
+    walls, half = [(wall, elevation), *joined], wall["thickness_mm"] / 2
+
+    def local_box(xa, xb, ya, yb):
+        box = Part.makeBox(xb - xa, yb - ya, z1 - z0 + 2, vector((xa, ya, z0 - 1)))
+        return moved(box, wall_transform(wall, elevation))
+
+    span = local_box(spec["offset_mm"], spec["offset_mm"] + spec["width_mm"], front - 1, half + 1)
+    trimmed = band
+    for other, z in corner:
+        # The neighbour's own solid, as wall_shape builds it: its envelope less those of the
+        # walls at the corner that take precedence over it.
+        tool = wall_envelope(other, z, walls)
+        if not tool.BoundBox.intersect(trimmed.BoundBox):
+            continue
+        for rival, rz in [(wall, elevation), *corner]:
+            if rival["id"] != other["id"] and wall_priority(rival) < wall_priority(other):
+                cut = wall_envelope(rival, rz, walls)
+                if tool.BoundBox.intersect(cut.BoundBox):
+                    tool = tool.cut(cut)
+        overlap = trimmed.common(tool)
+        if overlap.Volume <= 1e-6:
+            continue
+        if overlap.common(span).Volume > 1:
+            raise ValueError(
+                f"{spec['id']}: head arch collides with {other['id']} over the opening"
+            )
+        trimmed = trimmed.cut(tool)
+    # What is left in the wall must lie in its host: past the host's end, beyond what the
+    # corner wall takes, it would stand in the air.
+    inside = trimmed.common(local_box(x0 - 1, x1 + 1, -half, half + 1))
+    if inside.cut(wall_envelope(wall, elevation, walls)).Volume > 1:
+        raise ValueError(f"{spec['id']}: head arch runs past the end of {wall['id']}")
+    if trimmed is band:
+        return band
+    solids = [s for s in trimmed.Solids if s.Volume > 1]
+    if len(solids) != 1:
+        raise ValueError(f"{spec['id']}: the corners split its head arch")
+    return Part.makeCompound(solids)
+
+
+def external_sill_shape(spec, wall, elevation):
+    """Sloped projecting sill, with explicit side overhang and wall bearing pocket."""
+    detail = spec["external_sill"]
+    front = -wall["thickness_mm"] / 2
+    recess = spec.get("recess_mm")
+    frame_front = -spec["depth_mm"] / 2 if recess is None else front + recess
+    outer, inner = front - detail["projection_mm"], frame_front + detail["embed_mm"]
+    drop = (inner - outer) * math.tan(math.radians(detail["slope_deg"]))
+    z, t = spec["sill_mm"], detail["thickness_mm"]
+    x = spec["offset_mm"] - detail["side_overhang_mm"]
+    shape = prism(
+        [(x, outer, z - drop), (x, inner, z), (x, inner, z - t), (x, outer, z - drop - t)],
+        (spec["width_mm"] + 2 * detail["side_overhang_mm"], 0, 0),
+    )
+    return moved(shape, wall_transform(wall, elevation))
+
+
+def wall_priority(spec):
+    # Exterior envelopes own T/cross junctions; equal roles have stable ownership.
+    return (
+        {"exterior": 0, "unspecified": 1, "interior": 2}[spec.get("role", "unspecified")],
+        -math.dist(spec["start"], spec["end"]),
+        spec["id"],
+    )
+
+
+def wall_footprint(spec, neighbours, lower, upper):
+    """Layer footprint with a common miter plane at simple two-wall corners."""
+    length = math.dist(spec["start"], spec["end"])
+    ux, uy = ((spec["end"][i] - spec["start"][i]) / length for i in range(2))
+    half = spec["thickness_mm"] / 2
+    caps = []
+    for endpoint, x in (("start", 0), ("end", length)):
+        p = spec[endpoint]
+        touching = []
+        for other in neighbours:
+            ox, oy = other["start"]
+            dx, dy = other["end"][0] - ox, other["end"][1] - oy
+            t = max(0, min(1, ((p[0] - ox) * dx + (p[1] - oy) * dy) / (dx * dx + dy * dy)))
+            if math.dist(p, (ox + t * dx, oy + t * dy)) < 1e-6:
+                touching.append(other)
+        cap = [x, x]
+        if len(touching) == 1 and touching[0].get("role") == spec.get("role"):
+            other = touching[0]
+            other_end = next((k for k in ("start", "end") if math.dist(p, other[k]) < 1e-6), None)
+            if other_end:
+                ol = math.dist(other["start"], other["end"])
+                vx, vy = ((other["end"][i] - other["start"][i]) / ol for i in range(2))
+                cross = ux * vy - uy * vx
+                if abs(cross) > 1e-8:
+                    reverse = -1 if endpoint == other_end else 1
+                    cap = []
+                    for side in (-1, 1):
+                        # Intersection of corresponding outside/inside offset lines.
+                        a = (p[0] - uy * half * side, p[1] + ux * half * side)
+                        b = (
+                            p[0] - vy * other["thickness_mm"] / 2 * side * reverse,
+                            p[1] + vx * other["thickness_mm"] / 2 * side * reverse,
+                        )
+                        along = ((b[0] - a[0]) * vy - (b[1] - a[1]) * vx) / cross
+                        if abs(along) > min(
+                            length / 2, ol / 2, 4 * max(half, other["thickness_mm"] / 2)
+                        ):
+                            raise ValueError(
+                                f"Wall corner {spec['id']}/{other['id']} needs an explicit acute-junction detail"
+                            )
+                        cap.append(x + along)
+        caps.append([cap[0] + (y + half) / (2 * half) * (cap[1] - cap[0]) for y in (lower, upper)])
+    if min(caps[1][i] - caps[0][i] for i in range(2)) <= 1e-6:
+        raise ValueError(f"Wall {spec['id']} is too short for its joined corners")
+    return [
+        (caps[0][0], lower, 0),
+        (caps[1][0], lower, 0),
+        (caps[1][1], upper, 0),
+        (caps[0][1], upper, 0),
+    ]
+
+
+def touches(spec, other):
+    """Whether the other wall's centre line passes through one of this wall's end points.
+
+    Only such walls can change a wall's footprint (see wall_footprint).
+    """
+    ox, oy = other["start"]
+    dx, dy = other["end"][0] - ox, other["end"][1] - oy
+    length2 = dx * dx + dy * dy
+    for p in (spec["start"], spec["end"]):
+        t = max(0, min(1, ((p[0] - ox) * dx + (p[1] - oy) * dy) / length2))
+        if math.dist(p, (ox + t * dx, oy + t * dy)) < 1e-6:
+            return True
+    return False
+
+
+# The recompute whose element parameters are held fixed, if one is running (see fixed_parameters).
+_fixed = None
+
+
+class BoxGrid:
+    """Plan boxes (x0, y0, x1, y1) entered in every cell of a coarse grid that they overlap.
+
+    `near` returns a superset of the boxes that overlap or touch a query box, never fewer, so
+    callers keep their exact tests and only skip the pairs that cannot pass them.
+    """
+
+    # A box over more cells than this is near every query instead.
+    LARGE = 4096
+
+    def __init__(self, boxes, cell=2000.0):
+        self.cell, self.cells, self.large, self.count = cell, {}, [], len(boxes)
+        for index, box in enumerate(boxes):
+            keys = self.keys(box)
+            if keys is None:
+                self.large.append(index)
+            for key in keys or ():
+                self.cells.setdefault(key, []).append(index)
+
+    def keys(self, box):
+        x0, y0, x1, y1 = (math.floor(v / self.cell) for v in box)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > self.LARGE:
+            return None
+        return [(i, j) for i in range(x0, x1 + 1) for j in range(y0, y1 + 1)]
+
+    def near(self, box):
+        """Indices of the boxes that may overlap `box`, in the order they were given."""
+        keys = self.keys(box)
+        if keys is None:
+            return list(range(self.count))
+        found = set(self.large)
+        for key in keys:
+            found.update(self.cells.get(key, ()))
+        return sorted(found)
+
+
+def line_box(spec, pad):
+    """A wall's centre line's plan box, `pad` larger on every side."""
+    xs, ys = (spec["start"][0], spec["end"][0]), (spec["start"][1], spec["end"][1])
+    return (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+
+
+def touching(spec, walls):
+    """The (spec, elevation) pairs in `walls`, other than `spec`'s own, that touch it (see
+    touches), in their order. The walls of a recompute with fixed parameters are looked up in
+    its grid (see FixedParameters.touching)."""
+    if _fixed is not None and walls is _fixed.walls:
+        return _fixed.touching(spec)
+    return [(o, z) for o, z in walls if o["id"] != spec["id"] and touches(spec, o)]
+
+
+def head_arch_neighbours(spec, elevation, walls):
+    """The walls that can trim a head arch in this wall (see head_arch_shape), as [spec,
+    elevation] pairs from `walls`: those joined at its ends (see touches), and those joined to
+    them, so the corner walls' envelopes come out as built. Walls clear of its height are left
+    out."""
+    bottom = elevation + spec["base_mm"]
+    level = [
+        (o, z)
+        for o, z in walls
+        if o["id"] != spec["id"]
+        and z + o["base_mm"] < bottom + spec["height_mm"] - 1e-6
+        and z + o["base_mm"] + o["height_mm"] > bottom + 1e-6
+    ]
+    corner = [o for o, _ in level if touches(spec, o)]
+    return [[o, z] for o, z in level if o in corner or any(touches(c, o) for c in corner)]
+
+
+def envelope_reach(spec, elevation, pad):
+    """Conservative box around a wall envelope, including its mitred end caps."""
+    xs, ys = (spec["start"][0], spec["end"][0]), (spec["start"][1], spec["end"][1])
+    bottom = elevation + spec["base_mm"]
+    return (
+        min(xs) - pad,
+        min(ys) - pad,
+        bottom - 1,
+        max(xs) + pad,
+        max(ys) + pad,
+        bottom + spec["height_mm"] + 1,
+    )
+
+
+def wall_envelope(spec, elevation, neighbours, lower=None, upper=None):
+    """Uncut wall/layer, split in height so unequal-height joins stay local."""
+    bottom = elevation + spec["base_mm"]
+    top = bottom + spec["height_mm"]
+    # Distant walls cannot change the footprint, so they add no height slices.
+    spans = [
+        (o, z + o["base_mm"], z + o["base_mm"] + o["height_mm"])
+        for o, z in touching(spec, neighbours)
+    ]
+    stops = sorted({bottom, top} | {z for _, lo, hi in spans for z in (lo, hi) if bottom < z < top})
+    lower = -spec["thickness_mm"] / 2 if lower is None else lower
+    upper = spec["thickness_mm"] / 2 if upper is None else upper
+    shapes = []
+    for lo, hi in zip(stops, stops[1:], strict=False):
+        active = [o for o, a, b in spans if a < hi - 1e-6 and b > lo + 1e-6]
+        footprint = wall_footprint(spec, active, lower, upper)
+        shapes.append(
+            moved(prism(footprint, (0, 0, hi - lo)), wall_transform(spec, lo - spec["base_mm"]))
+        )
+    return shapes[0].multiFuse(shapes[1:]).removeSplitter() if len(shapes) > 1 else shapes[0]
+
+
+def wall_shape(spec, elevation, openings, neighbours=(), arch_neighbours=None):
+    """`arch_neighbours` gives each opening's walls that trim its head arch (see
+    head_arch_shape), None for an untrimmed one."""
+    import Part
+
+    layers = spec["layers"] or [{"thickness_mm": spec["thickness_mm"]}]
+    if abs(sum(layer["thickness_mm"] for layer in layers) - spec["thickness_mm"]) > 0.01:
+        raise ValueError(
+            "Edit layer thicknesses with the project schema before changing total thickness"
+        )
+    y = -spec["thickness_mm"] / 2
+    shapes = []
+    cutters = [
+        opening_cutter(o, spec, elevation, joined)
+        for o, joined in zip(openings, arch_neighbours or [None] * len(openings), strict=True)
+    ]
+    envelope = wall_envelope(spec, elevation, neighbours)
+    # Mitre caps reach at most four half-thicknesses of the thicker wall at a corner.
+    pad = 2.5 * max(o["thickness_mm"] for o, _ in neighbours) if neighbours else 0
+    own = envelope_reach(spec, elevation, pad)
+    near = neighbours
+    if _fixed is not None and neighbours is _fixed.walls:
+        near = _fixed.reaching(own)
+    for other, z in near:
+        if other["id"] != spec["id"] and wall_priority(other) < wall_priority(spec):
+            reach = envelope_reach(other, z, pad)
+            if any(reach[i] > own[i + 3] or own[i] > reach[i + 3] for i in range(3)):
+                continue  # The boxes cannot meet, so the exact test below would fail too.
+            cut = wall_envelope(other, z, neighbours)
+            if envelope.BoundBox.intersect(cut.BoundBox):
+                cutters.append(cut)
+    for layer in layers:
+        shape = wall_envelope(spec, elevation, neighbours, y, y + layer["thickness_mm"])
+        for cutter in cutters:
+            shape = shape.cut(cutter)
+        shapes.append(shape.removeSplitter())
+        y += layer["thickness_mm"]
+    return Part.makeCompound(shapes) if len(shapes) > 1 else shapes[0]
+
+
+def opening_shape(spec, wall, elevation, joined=None):
+    import Part
+
+    from tetragon.opening_layout import (
+        door_columns,
+        door_transoms,
+        validate_opening_layout,
+        window_panes,
+    )
+
+    validate_opening_layout(spec)
+    w, h, d, f = (spec[k] for k in ("width_mm", "height_mm", "depth_mm", "frame_mm"))
+
+    def box(a, b, c, x, y, z):
+        return Part.makeBox(a, b, c, vector((x, y, z)))
+
+    def applied_bars(pattern, x, z, width, height):
+        if not pattern:
+            return []
+        bw, bd = pattern.get("width_mm", 24), pattern.get("depth_mm", 8)
+        bars = []
+        for y in (-spec["glass_mm"] / 2 - bd, spec["glass_mm"] / 2):
+            for position in pattern.get("vertical", []):
+                bars.append(box(bw, bd, height, x + position * width - bw / 2, y, z))
+            for position in pattern.get("horizontal", []):
+                bars.append(box(width, bd, bw, x, y, z + position * height - bw / 2))
+        return bars
+
+    def with_bars(ring, bars):
+        # Join only the corresponding frame/ring. Keep glass as one separate solid
+        # so downstream colour/material classification retains its stable order.
+        return ring.multiFuse(bars).removeSplitter() if bars else ring
+
+    # Wall-local x across, y through wall, z up. Frame is centred in wall thickness.
+    parts = [
+        box(f, d, h, 0, -d / 2, 0),
+        box(f, d, h, w - f, -d / 2, 0),
+        box(w - 2 * f, d, f, f, -d / 2, h - f),
+    ]
+    glazing = []
+    if spec["kind"] == "window":
+        parts.append(box(w - 2 * f, d, f, f, -d / 2, 0))
+        m = spec["mullion_mm"]
+        panes = window_panes(spec)
+        for pane in panes:
+            x, z = pane["x_mm"], pane["z_mm"]
+            if pane["column"] and pane["row"] == 0:
+                parts.append(box(m, d, h - 2 * f, x - m, -d / 2, f))
+            if pane["row"] and pane["column"] == 0:
+                parts.append(box(w - 2 * f, d, m, f, -d / 2, z - m))
+        for pane in panes:
+            pw, ph = pane["width_mm"], pane["height_mm"]
+            x, z = pane["x_mm"], pane["z_mm"]
+            sash = spec.get("sash_mm", 0)
+            bars = applied_bars(pane["glazing_bars"], x + sash, z + sash,
+                                pw - 2*sash, ph - 2*sash)
+            if sash:
+                outer = box(pw, d - 4, ph, x, -d / 2 + 2, z)
+                inner = box(pw - 2*sash, d, ph - 2*sash, x + sash, -d / 2, z + sash)
+                glazing.append(with_bars(outer.cut(inner), bars))
+            else:
+                parts.extend(bars)
+            glazing.append(box(pw - 2*sash, spec["glass_mm"], ph - 2*sash,
+                               x + sash, -spec["glass_mm"] / 2, z + sash))
+        if spec["sill_projection_mm"] and not spec.get("external_sill"):
+            # The sill stays within the cut's vertical bounds; projects toward wall-local -y.
+            parts.append(
+                box(
+                    w, d + spec["sill_projection_mm"], 20, 0, -d / 2 - spec["sill_projection_mm"], 0
+                )
+            )
+    elif spec.get("door_type", "panel") == "glazed":
+        lf, bottom, ld = spec["leaf_frame_mm"], spec["bottom_panel_mm"], spec["leaf_mm"]
+        transom = spec.get("transom_height_mm", 0)
+        leaf_h = h - f - transom
+        columns = [(c["x_mm"], c["width_mm"]) for c in door_columns(spec)]
+        for x, leaf_w in columns:
+            leaf = box(leaf_w, ld, leaf_h, x, -ld / 2, 0)
+            cut = box(
+                leaf_w - 2 * lf, ld + 2, leaf_h - 2 * lf - bottom, x + lf, -ld / 2 - 1, lf + bottom
+            )
+            glazing.append(with_bars(leaf.cut(cut), applied_bars(
+                spec.get("glazing_bars"), x + lf, lf + bottom,
+                leaf_w - 2*lf, leaf_h - 2*lf - bottom)))
+            glazing.append(
+                box(
+                    leaf_w - 2 * lf,
+                    spec["glass_mm"],
+                    leaf_h - 2 * lf - bottom,
+                    x + lf,
+                    -spec["glass_mm"] / 2,
+                    lf + bottom,
+                )
+            )
+        if transom:
+            for column in door_transoms(spec):
+                x, leaf_w = column["x_mm"], column["width_mm"]
+                frame = box(leaf_w, ld, transom, x, -ld / 2, leaf_h)
+                cut = box(
+                    leaf_w - 2 * lf, ld + 2, transom - 2 * lf, x + lf, -ld / 2 - 1, leaf_h + lf
+                )
+                glazing.extend(
+                    [
+                        with_bars(frame.cut(cut), applied_bars(
+                            spec.get("transom_glazing_bars"), x + lf, leaf_h + lf,
+                            leaf_w - 2*lf, transom - 2*lf)),
+                        box(
+                            leaf_w - 2 * lf,
+                            spec["glass_mm"],
+                            transom - 2 * lf,
+                            x + lf,
+                            -spec["glass_mm"] / 2,
+                            leaf_h + lf,
+                        ),
+                    ]
+                )
+    else:
+        n = spec["panels"]
+        ph = (h - f - (n + 1) * f) / n
+        for column in door_columns(spec):
+            x, width = column["x_mm"], column["width_mm"]
+            leaf = box(width, spec["leaf_mm"], h - f, x, -spec["leaf_mm"] / 2, 0)
+            pw = width - 2*f
+            if spec["panel_recess_mm"]:
+                for i in range(n):
+                    for y in (-spec["leaf_mm"] / 2, spec["leaf_mm"] / 2 - spec["panel_recess_mm"]):
+                        leaf = leaf.cut(box(pw, spec["panel_recess_mm"], ph,
+                                            x + f, y, f + i * (ph + f)))
+            # Keep legacy single-leaf geometry. New doubles retain two individual
+            # leaves and a modeled meeting gap, with no joinery/glass ambiguity.
+            (glazing if spec.get("leaves", 1) == 2 else parts).append(leaf)
+    # Crossing muntins and the projecting sill overlap the frame. Union the joinery
+    # before reporting quantities; keep each glazing pane as a separate solid.
+    frame = parts[0].multiFuse(parts[1:]).removeSplitter()
+    rise = spec.get("arch_rise_mm", 0)
+    if rise:
+        if (
+            spec.get("leaves") != 1
+            or spec.get("sidelight_width_mm")
+            or spec.get("door_type") != "glazed"
+            or rise > w / 2
+            or spec.get("transom_height_mm", 0) <= rise + spec["leaf_frame_mm"]
+        ):
+            raise ValueError(
+                "Arched heads require a single glazed leaf and a transom above the spring line"
+            )
+
+        def arched(inset, bottom, depth):
+            return arched_solid(w, h, rise, inset, bottom, depth)
+
+        frame = (
+            arched(0, 0, spec["depth_mm"]).cut(arched(f, -1, spec["depth_mm"] + 2)).removeSplitter()
+        )
+        transom_base = h - f - spec["transom_height_mm"]
+        lf = spec["leaf_frame_mm"]
+        transom = arched(f, transom_base, spec["leaf_mm"])
+        glass_cut = arched(f + lf, transom_base + lf, spec["leaf_mm"] + 2)
+        glazing[-2:] = [
+            transom.cut(glass_cut).removeSplitter(),
+            arched(f + lf, transom_base + lf, spec["glass_mm"]),
+        ]
+    shape = Part.makeCompound([frame] + glazing) if glazing else frame
+    import FreeCAD as App
+
+    inset = spec.get("recess_mm")
+    y = 0 if inset is None else -wall["thickness_mm"] / 2 + inset + d / 2
+    local = App.Placement(vector((spec["offset_mm"], y, spec["sill_mm"])), App.Rotation())
+    result = moved(shape, wall_transform(wall, elevation).multiply(local))
+    # Trailing solids, in this order: the head arch, then the external sill (see opening_parts).
+    if spec.get("head_arch"):
+        result = Part.makeCompound([result, head_arch_shape(spec, wall, elevation, joined)])
+    if spec.get("external_sill"):
+        result = Part.makeCompound([result, external_sill_shape(spec, wall, elevation)])
+    return result
+
+
+def roof_shape(spec, elevation):
+    import FreeCAD as App
+
+    length, w, o = spec["length_mm"], spec["width_mm"], spec["overhang_mm"]
+    pitch = math.radians(spec["pitch_deg"])
+    t = spec["thickness_mm"] / math.cos(pitch)
+    if spec["roof_type"] == "hip":
+        # Intersect orthogonal pitched envelopes to form four continuous slopes.
+        # Subtract a vertically offset copy: all slopes retain true normal thickness.
+        edge = -o * math.tan(pitch)
+        base = edge - t - 1
+        cross_y = [
+            (-o, edge),
+            (w / 2, w / 2 * math.tan(pitch)),
+            (w + o, edge),
+            (w + o, base),
+            (-o, base),
+        ]
+        cross_x = [
+            (-o, edge),
+            (length / 2, length / 2 * math.tan(pitch)),
+            (length + o, edge),
+            (length + o, base),
+            (-o, base),
+        ]
+        along = prism([(-o, y, z) for y, z in cross_y], (length + 2 * o, 0, 0))
+        across = prism([(x, -o, z) for x, z in cross_x], (0, w + 2 * o, 0))
+        outer = along.common(across).removeSplitter()
+        inner = outer.copy()
+        inner.translate(vector((0, 0, -t)))
+        shape = outer.cut(inner).removeSplitter()
+        return moved(
+            shape,
+            App.Placement(
+                vector((*spec["origin"], elevation + spec["eaves_mm"])),
+                App.Rotation(vector((0, 0, 1)), spec["rotation_deg"]),
+            ),
+        )
+    if spec["roof_type"] == "flat":
+        top = [(-o, 0), (w + o, 0)]
+    elif spec["roof_type"] == "mono":
+        top = [(-o, -o * math.tan(pitch)), (w + o, (w + o) * math.tan(pitch))]
+    else:
+        top = [
+            (-o, -o * math.tan(pitch)),
+            (w / 2, w / 2 * math.tan(pitch)),
+            (w + o, -o * math.tan(pitch)),
+        ]
+    # Two roof slopes meet as a single closed cross-section; thickness is perpendicular.
+    profile = top + [(y, z - t) for y, z in reversed(top)]
+    shape = prism([(-o, y, z) for y, z in profile], (length + 2 * o, 0, 0))
+    return moved(
+        shape,
+        App.Placement(
+            vector((*spec["origin"], elevation + spec["eaves_mm"])),
+            App.Rotation(vector((0, 0, 1)), spec["rotation_deg"]),
+        ),
+    )
+
+
+def stair_shape(spec, elevation):
+    """A stair's solid: its runs' treads, risers and stringers and its landings, the parts
+    tetragon.stair_details.stair_parts gives, each solid of one compound."""
+    import Part
+
+    from tetragon.stair_details import stair_parts
+
+    shapes = []
+    for part in stair_parts(spec):
+        if part["kind"] == "slab":
+            z = elevation + part["base_mm"]
+            shapes.append(
+                prism([(x, y, z) for x, y in part["outline"]], (0, 0, part["thickness_mm"]))
+            )
+        else:
+            shapes.append(sweep_shape(part, elevation))
+    return Part.makeCompound(shapes)
+
+
+def sweep_shape(spec, elevation):
+    import Part
+
+    pts = [vector((p[0], p[1], p[2] + elevation)) for p in spec["path"]]
+    tangent = pts[1] - pts[0]
+    tangent.normalize()
+    up = vector((0, 0, 1))
+    if abs(tangent.dot(up)) > 0.99:
+        up = vector((0, 1, 0))
+    left = up.cross(tangent)
+    left.normalize()
+    vertical = tangent.cross(left)
+    path = Part.Wire(Part.makePolygon(pts).Edges)
+
+    horizontal = max(p.z for p in pts) - min(p.z for p in pts) < 1e-3
+    # Crisp 45° architectural corner miters (RightCorner=1) for horizontal cornices;
+    # smooth RoundCorner=2 for pipes, bends, and general 3D sweeps.
+    transition = 1 if spec.get("kind") == "cornice" and horizontal and len(pts) >= 3 else 2
+
+    def swept(profile):
+        points = [pts[0] + left * x + vertical * y for x, y in profile]
+        wire = Part.Wire(Part.makePolygon(points + points[:1]).Edges)
+        return path.makePipeShell([wire], True, False, transition)
+
+    shape = swept(spec["profile"])
+    for hole in spec.get("profile_voids", []):
+        shape = shape.cut(swept(hole))
+    for outlet in spec.get("gutter_outlets", []):
+        centre = pts[0] + tangent * outlet["offset_mm"]
+        z0 = min(p[1] for p in spec["profile"]) - 1
+        height = max(p[1] for p in spec["profile"]) - z0 + 1
+        cutter = Part.makeCylinder(
+            outlet["diameter_mm"] / 2, height, vector((centre.x, centre.y, centre.z + z0))
+        )
+        shape = shape.cut(cutter)
+    return shape.removeSplitter()
+
+
+# UPE 160 (EN 10365): height, flange width, web, flange thickness, root radius (mm).
+UPE160 = (160, 70, 5.5, 9.5, 12)
+
+
+def upe_ring(points, height, width, web, flange, radius):
+    """A channel ring round a clockwise outline: web outside, parallel flanges with root radii
+    inside, each member mitred where it meets the next."""
+    import Part
+
+    from tetragon.render_mesh import line_meet
+
+    edges = []
+    for a, b in zip(points, points[1:] + points[:1], strict=True):
+        length = math.dist(a, b)
+        u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+        edges.append((a, length, u, (u[1], -u[0])))  # inward is to the right
+
+    def inner(i):  # the inner corner at vertex i, where edges i - 1 and i meet
+        (a0, _, u0, n0), (a1, _, u1, n1) = edges[i - 1], edges[i]
+        return line_meet(
+            (a0[0] + n0[0] * width, a0[1] + n0[1] * width),
+            u0,
+            (a1[0] + n1[0] * width, a1[1] + n1[1] * width),
+            u1,
+        )
+
+    corners = [inner(i) for i in range(len(edges))]
+    reach = 2 * width + max(math.dist(p, q) for p, q in zip(points, corners, strict=True))
+    h, r = height, radius
+    members = []
+    for i, (a, length, u, n) in enumerate(edges):
+        start = (a[0] - u[0] * reach, a[1] - u[1] * reach)
+
+        def at(s, z, start=start, n=n):  # s inward from the web's outer face
+            return vector((start[0] + n[0] * s, start[1] + n[1] * s, z))
+
+        def line(p, q):
+            return Part.LineSegment(at(*p), at(*q)).toShape()
+
+        def arc(p, centre, q, angle):
+            mid = (centre[0] + r * math.cos(angle), centre[1] + r * math.sin(angle))
+            return Part.Arc(at(*p), at(*mid), at(*q)).toShape()
+
+        section = Part.Wire(
+            [
+                line((0, -h), (width, -h)),
+                line((width, -h), (width, -h + flange)),
+                line((width, -h + flange), (web + r, -h + flange)),
+                arc((web + r, -h + flange), (web + r, -h + flange + r), (web, -h + flange + r), 1.25 * math.pi),
+                line((web, -h + flange + r), (web, -flange - r)),
+                arc((web, -flange - r), (web + r, -flange - r), (web + r, -flange), 0.75 * math.pi),
+                line((web + r, -flange), (width, -flange)),
+                line((width, -flange), (width, 0)),
+                line((width, 0), (0, 0)),
+                line((0, 0), (0, -h)),
+            ]
+        )  # fmt: skip
+        run = length + 2 * reach
+        bar = Part.Face(section).extrude(vector((u[0] * run, u[1] * run, 0)))
+        j = (i + 1) % len(edges)
+        mitre = [(x, y, -h - 1) for x, y in (a, edges[j][0], corners[j], corners[i])]
+        members.append(bar.common(prism(mitre, (0, 0, h + 2))))
+    return members[0].multiFuse(members[1:]).removeSplitter()
+
+
+def balcony_shape(spec, elevation):
+    """Channels, individual deck boards, posts, rails and evenly spaced balusters; the optional
+    fixings (rods, brackets) and privacy screens follow, and the soffit comes last. A concrete
+    balcony's slab takes the place of the channels and boards."""
+    import FreeCAD as App
+    import Part
+
+    from tetragon.profiles import handrail as handrail_profile
+    from tetragon.render_mesh import (
+        balcony_fixings,
+        balcony_outline,
+        line_meet,
+        railing_members,
+        railing_segments,
+        screen_panels,
+    )
+
+    w, p, h, fw, t = (
+        spec[k]
+        for k in ("width_mm", "projection_mm", "frame_height_mm", "frame_width_mm", "steel_mm")
+    )
+    points, _ = balcony_outline(spec)
+    splayed = bool(spec.get("left_splay_mm") or spec.get("right_splay_mm"))
+    concrete = spec.get("construction", "steel") == "concrete"
+    upe = not concrete and spec.get("frame_profile", "channel") == "upe160"
+    available, gap = p - 2 * fw, spec["board_gap_mm"]
+    count = math.ceil((available + gap) / (spec["board_mm"] + gap))
+    board = (available - (count - 1) * gap) / count
+
+    def plate(inset, z, height):
+        face = Part.Face(Part.makePolygon([vector((x, y, z)) for x, y in points + points[:1]]))
+        if inset:
+            face = face.makeOffset2D(-inset, 2)  # intersection joins keep sharp corners
+        return face.extrude(vector((0, 0, height)))
+
+    def block(box):
+        x0, x1, y0, y1, z0, z1 = box
+        return Part.makeBox(x1 - x0, y1 - y0, z1 - z0, vector((x0, y0, z0)))
+
+    if concrete:
+        # One slab over the whole outline, splayed or square; its top is the deck (z 0).
+        parts = [plate(0, -h, h)]
+    elif splayed:
+        # A channel ring mitred at every corner of the splayed outline: web on the outside,
+        # flanges top and bottom. Boards and soffit are clipped to the clear opening.
+        if upe:
+            parts = [upe_ring(points, *UPE160)]
+        else:
+            channel = plate(0, -h, h).cut(plate(fw, -h, h))
+            channel = channel.cut(plate(t, -h + t, h - 2 * t).cut(plate(fw, -h + t, h - 2 * t)))
+            parts = [channel.removeSplitter()]
+        deck = plate(fw, -spec["deck_mm"], spec["deck_mm"])
+        xs = [x for x, _ in points]
+        for i in range(count):
+            row = Part.makeBox(
+                max(xs) - min(xs) + 2,
+                board,
+                spec["deck_mm"],
+                vector((min(xs) - 1, fw + i * (board + gap), -spec["deck_mm"])),
+            )
+            parts.append(row.common(deck).Solids[0])
+    else:
+        if upe:
+            parts = [upe_ring(points, *UPE160)]
+        else:
+            profile = [
+                [0, -h], [fw, -h], [fw, -h + t], [t, -h + t], [t, -t], [fw, -t], [fw, 0], [0, 0]
+            ]  # fmt: skip
+            outline = [(0, 0), (w, 0), (w, p), (0, p)]
+            channels = [
+                sweep_shape({"path": [(*a, 0), (*b, 0)], "profile": profile}, 0)
+                for a, b in zip(outline, outline[1:] + outline[:1], strict=True)
+            ]
+            parts = [channels[0].multiFuse(channels[1:]).removeSplitter()]
+        for i in range(count):
+            parts.append(
+                Part.makeBox(
+                    w - 2 * fw,
+                    board,
+                    spec["deck_mm"],
+                    vector((fw, fw + i * (board + gap), -spec["deck_mm"])),
+                )
+            )
+    if upe:
+        # The innermost board is fitted to the masonry: it runs over the rear member, cut down
+        # by the deck's thickness, to the facade, so no steel edge shows along the wall.
+        xs = [x for x, _ in points]
+        strip = Part.makeBox(
+            max(xs) - min(xs) + 2,
+            fw + 1,
+            spec["deck_mm"] + 1,
+            vector((min(xs) - 1, -1, -spec["deck_mm"])),
+        )
+        parts[0] = parts[0].cut(strip).removeSplitter()
+        parts.append(plate(0, -spec["deck_mm"], spec["deck_mm"]).common(strip).Solids[0])
+
+    height = spec["railing_height_mm"]
+    continuous = spec.get("continuous_railing", False)
+    members = railing_members(spec)
+    post = members["post"]
+    posts = set()
+    segments = railing_segments(spec)
+    hw, hh = spec.get("handrail_width_mm", 0), spec.get("handrail_height_mm", 45)
+    if hw:
+        # Handrails directly after the boards (render_mesh.material_role), one per railing run,
+        # mitred where runs meet at any angle and square at free ends and openings.
+        def edge(i, side):
+            (a, b) = segments[i]
+            length = math.dist(a, b)
+            u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+            n = (-u[1] * side * hw / 2, u[0] * side * hw / 2)
+            return (a[0] + n[0], a[1] + n[1]), u
+
+        def joined(i, j):
+            return (
+                0 <= j < len(segments)
+                and math.dist(segments[min(i, j)][1], segments[max(i, j)][0]) < 1e-6
+            )
+
+        for i, (a, b) in enumerate(segments):
+            ends = {}
+            for side in (1, -1):
+                start, u = edge(i, side)
+                length = math.dist(a, b)
+                ends[side] = (
+                    line_meet(*edge(i - 1, side), start, u) if joined(i, i - 1) else start,
+                    line_meet(start, u, *edge(i + 1, side))
+                    if joined(i, i + 1)
+                    else (start[0] + u[0] * length, start[1] + u[1] * length),
+                )
+            z = height - hh
+            corners = [ends[1][0], ends[1][1], ends[-1][1], ends[-1][0]]
+            rail_solid = prism([(x, y, z) for x, y in corners], (0, 0, hh))
+            radius = spec.get("handrail_radius_mm", 0)
+            if radius:
+                # The rounded section (profiles.handrail), run past both mitres and trimmed.
+                length = math.dist(a, b)
+                u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+                start = (a[0] - u[0] * 2 * hw, a[1] - u[1] * 2 * hw)
+                section = [
+                    vector((start[0] - u[1] * sx, start[1] + u[0] * sx, z + sy))
+                    for sx, sy in handrail_profile(hw, hh, radius_mm=radius, segments=6)
+                ]
+                run = length + 4 * hw
+                bar = Part.Face(Part.makePolygon(section + section[:1])).extrude(
+                    vector((u[0] * run, u[1] * run, 0))
+                )
+                rail_solid = rail_solid.common(bar).Solids[0]
+            parts.append(rail_solid)
+        height -= hh  # posts stop under the handrail
+    post_top = height
+    height -= spec.get("handrail_gap_mm", 0)  # the steel top rail and balusters stop here
+
+    def rail(a, b, normal_width, vertical_height, z):
+        length = math.dist(a, b)
+        shape = Part.makeBox(
+            length, normal_width, vertical_height, vector((0, -normal_width / 2, z))
+        )
+        return moved(
+            shape,
+            App.Placement(
+                vector((*a, 0)),
+                App.Rotation(vector((0, 0, 1)), math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))),
+            ),
+        )
+
+    def direction(i):
+        (a, b) = segments[i]
+        length = math.dist(a, b)
+        return ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+
+    def mitred(shape, i, bay, bays):
+        """With the UPE product detail, trim a flat where its run meets the next one, along the
+        corner's bisector; the simplified railing lets the two flats overlap there."""
+        for j, at in ((i - 1, 0), (i + 1, 1)):
+            if bay != at * (bays - 1) or not 0 <= j < len(segments):
+                continue
+            corner = segments[i][at]
+            if math.dist(corner, segments[j][1 - at]) > 1e-6:
+                continue  # a free end or an opening
+            (ui, uj), keep = (direction(i), direction(j)), (1 - 2 * at)
+            m = (ui[0] - uj[0], ui[1] - uj[1]) if at == 0 else (uj[0] - ui[0], uj[1] - ui[1])
+            size = math.hypot(*m)
+            if size < 1e-9:
+                continue  # runs in line
+            m = (m[0] / size * 1000, m[1] / size * 1000)
+            n = (-m[1], m[0])
+            if n[0] * ui[0] * keep + n[1] * ui[1] * keep > 0:
+                n = (-n[0], -n[1])  # away from the run
+            beyond = [
+                (corner[0] + m[0], corner[1] + m[1]),
+                (corner[0] - m[0], corner[1] - m[1]),
+                (corner[0] - m[0] + n[0], corner[1] - m[1] + n[1]),
+                (corner[0] + m[0] + n[0], corner[1] + m[1] + n[1]),
+            ]
+            shape = shape.cut(prism([(x, y, -h - 10) for x, y in beyond], (0, 0, h + 3000)))
+        return shape
+
+    for index, (a, b) in enumerate(segments):
+        length = math.dist(a, b)
+        ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        bays = 1 if continuous else math.ceil(length / 1200)
+        for bay in range(bays):
+            start = (a[0] + ux * length * bay / bays, a[1] + uy * length * bay / bays)
+            end = (a[0] + ux * length * (bay + 1) / bays, a[1] + uy * length * (bay + 1) / bays)
+            posts.update((start, end))
+            # Posts stay square to the axes; with the UPE product detail, flats and balusters on
+            # an oblique run start past the post's corner, not at its half width.
+            half = post / 2 * ((abs(ux) + abs(uy)) if upe else 1)
+            sa = (start[0] + ux * half, start[1] + uy * half)
+            sb = (end[0] - ux * half, end[1] - uy * half)
+            top_w, top_h = members["top"]
+            flats = [rail(sa, sb, top_w, top_h, height - top_h)]
+            bottom_z = members["bottom_z"]
+            if members["bottom"]:
+                flats.append(rail(sa, sb, *members["bottom"], bottom_z))
+                bottom_z += members["bottom"][1]
+            parts += [mitred(f, index, bay, bays) for f in flats] if upe else flats
+            clear = math.dist(sa, sb)
+            shape, width, depth = members["baluster"]
+            n = max(
+                1,
+                math.ceil((clear - spec["max_clear_gap_mm"]) / (width + spec["max_clear_gap_mm"])),
+            )
+            spacing = (clear - n * width) / (n + 1)
+            for i in range(n):
+                along = spacing + width / 2 + i * (width + spacing)
+                x, y = sa[0] + ux * along, sa[1] + uy * along
+                bh = height - top_h - bottom_z
+                if shape == "round":
+                    parts.append(Part.makeCylinder(width / 2, bh, vector((x, y, bottom_z))))
+                else:
+                    bar = Part.makeBox(width, depth, bh, vector((-width / 2, -depth / 2, bottom_z)))
+                    parts.append(
+                        moved(
+                            bar,
+                            App.Placement(
+                                vector((x, y, 0)),
+                                App.Rotation(vector((0, 0, 1)), math.degrees(math.atan2(uy, ux))),
+                            ),
+                        )
+                    )
+    if post:
+        for x, y in sorted(posts):
+            parts.append(
+                Part.makeBox(post, post, post_top, vector((x - post / 2, y - post / 2, 0)))
+            )
+    for fixing in balcony_fixings(spec):
+        if "rod" in fixing:
+            lug, wall_lug = block(fixing["lug"]), block(fixing["wall_lug"])
+            a, b, diameter = fixing["rod"]
+            axis = vector(b) - vector(a)
+            rod = Part.makeCylinder(diameter / 2, axis.Length, vector(a), axis)
+            parts += [lug, block(fixing["wall_plate"]), wall_lug]
+            parts.append(rod.cut(lug).cut(wall_lug).Solids[0])  # trimmed into its lugs
+        else:
+            leg = block(fixing["leg"])
+            a, b, size = fixing["strut"]
+            length = math.hypot(b[1] - a[1], b[2] - a[2])
+            ny, nz = -(b[2] - a[2]) / length * size / 2, (b[1] - a[1]) / length * size / 2
+            band = [(a[1] + ny, a[2] + nz), (b[1] + ny, b[2] + nz), (b[1] - ny, b[2] - nz)]
+            band.append((a[1] - ny, a[2] - nz))
+            strut = prism([(a[0] - size / 2, y, z) for y, z in band], (size, 0, 0))
+            above = block((-1000, w + 1000, -1000, p + 1000, -h, 0))  # the frame's underside
+            parts += [block(fixing["wall_plate"]), leg, strut.cut(leg).cut(above).Solids[0]]
+    panels = screen_panels(spec)
+    parts += [block(clamp) for panel in panels for clamp in panel["clamps"]]
+    parts += [block(panel["glass"]) for panel in panels]  # the last solids before the soffit
+    thickness = spec.get("soffit_mm", 0)
+    fall = spec.get("soffit_fall_percent", 0)
+    if (
+        not math.isfinite(thickness)
+        or not math.isfinite(fall)
+        or not 0 <= thickness <= 10
+        or not 0 <= fall <= 5
+    ):
+        raise ValueError("Soffit thickness must be 0–10 mm and fall 0–5%")
+    if thickness:
+        # Lower front edge flush to frame underside; rear rises inside the clear opening.
+        # Vertical extrusion accounts for slope, preserving true plate-normal thickness.
+        slope = fall / 100
+        rise = (p - 2 * fw) * slope
+        vertical = thickness * math.hypot(1, slope)
+        if rise + vertical + spec["deck_mm"] >= h:
+            raise ValueError("Soffit fall and thickness must clear the underside of the deck")
+        opening = [(fw, fw), (w - fw, fw), (w - fw, p - fw), (fw, p - fw)]
+        if splayed:  # the clear opening: bottom face of the inset prism
+            bottom = min(plate(fw, 0, 1).Faces, key=lambda f: f.CenterOfMass.z)
+            opening = [(v.X, v.Y) for v in bottom.OuterWire.OrderedVertexes]
+        parts.append(
+            prism(
+                [(x, y, -h + rise * (p - fw - y) / (p - 2 * fw)) for x, y in opening],
+                (0, 0, vertical),
+            )
+        )
+    return moved(
+        Part.makeCompound(parts),
+        App.Placement(
+            vector((*spec["origin"], elevation + spec["base_mm"])),
+            App.Rotation(vector((0, 0, 1)), spec["rotation_deg"]),
+        ),
+    )
+
+
+DIMENSIONS = {
+    "arch_rise_mm": "ArchRise",
+    "sidelight_width_mm": "SidelightWidth",
+    "soffit_mm": "SoffitThickness",
+    "soffit_fall_percent": "SoffitFallPercent",
+    "transom_height_mm": "TransomHeight",
+    "projection_mm": "Projection",
+    "railing_height_mm": "RailingHeight",
+    "sash_mm": "Sash",
+    "width_mm": "Width",
+    "height_mm": "Height",
+    "thickness_mm": "Thickness",
+    "depth_mm": "Depth",
+    "offset_mm": "Offset",
+    "sill_mm": "Sill",
+    "frame_mm": "Frame",
+    "length_mm": "Length",
+    "eaves_mm": "Eaves",
+    "overhang_mm": "Overhang",
+    "pitch_deg": "Pitch",
+}
+
+
+# This module is loaded only in FreeCAD. Keep Arch's IFC/property lifecycle intact.
+bootstrap()
+ArchComponent = importlib.import_module("ArchComponent")
+
+
+class ElementProxy(ArchComponent.Component):
+    """Arch-compatible feature proxy. Stored specs remain data, never Python expressions."""
+
+    def __init__(self, obj, spec, elevation):
+        self._ready = False
+        super().__init__(obj)
+        obj.Proxy = self
+        self.Type = {"wall": "Wall", "window": "Window", "door": "Window"}.get(
+            spec["kind"], "Component"
+        )
+        self.set_properties(obj, spec, elevation)
+        self._ready = True
+
+    def onChanged(self, obj, prop):
+        super().onChanged(obj, prop)
+        if not getattr(self, "_ready", False) or prop not in {
+            *DIMENSIONS.values(),
+            "Specification",
+            "StoreyElevation",
+        }:
+            return
+        spec = self.current_spec(obj)
+        if spec["kind"] in ("window", "door") and prop == "Specification":
+            # Adding or removing a head arch changes the walls that trim it.
+            refresh_head_arch_neighbours(obj.Document)
+        if spec["kind"] != "wall":
+            return
+        # Shape calculation reads parameters, never neighbour Shapes: no circular
+        # document links or dependence on FreeCAD's recompute order.
+        for other in obj.Document.Objects:
+            if (
+                other is not obj
+                and isinstance(getattr(other, "Proxy", None), ElementProxy)
+                and getattr(other.Proxy, "_ready", False)
+            ):
+                if other.Proxy.current_spec(other)["kind"] == "wall":
+                    other.touch()
+        for opening in obj.Openings:
+            opening.HostSpecification = json.dumps(spec)
+            opening.StoreyElevation = obj.StoreyElevation
+            opening.touch()
+        # The head arches at this wall's corners: its own, and those of the walls it joins.
+        refresh_head_arch_neighbours(obj.Document)
+
+    def set_properties(self, obj, spec, elevation):
+        obj.addProperty("App::PropertyString", "TetragonId", "Tetragon")
+        obj.TetragonId = spec["id"]
+        obj.addProperty("App::PropertyString", "Specification", "Tetragon")
+        obj.Specification = json.dumps(spec)
+        obj.addProperty("App::PropertyString", "SourceEvidence", "Tetragon")
+        obj.SourceEvidence = json.dumps(spec["evidence"])
+        obj.addProperty("App::PropertyString", "ProductReference", "Tetragon")
+        obj.ProductReference = json.dumps(spec.get("product"))
+        obj.setEditorMode("ProductReference", 1)
+        obj.addProperty("App::PropertyString", "MaterialName", "Tetragon")
+        obj.MaterialName = spec["material"]
+        obj.addProperty("App::PropertyDistance", "StoreyElevation", "Tetragon")
+        obj.StoreyElevation = elevation
+        obj.addProperty("App::PropertyLinkList", "Openings", "Tetragon")
+        obj.addProperty("App::PropertyLinkList", "TrimBy", "Tetragon")
+        obj.setEditorMode("TrimBy", 1)
+        obj.addProperty("App::PropertyLinkList", "CapBy", "Tetragon")
+        obj.setEditorMode("CapBy", 1)
+        obj.addProperty("App::PropertyString", "HostSpecification", "Tetragon")
+        # An opening's head arch is trimmed by these walls at its host's corners, as
+        # [spec, elevation] pairs; empty without an arch (see refresh_head_arch_neighbours).
+        obj.addProperty("App::PropertyString", "HostNeighbours", "Tetragon")
+        write_dimensions(obj, spec)
+        for name in [
+            "TetragonId",
+            "Specification",
+            "SourceEvidence",
+            "StoreyElevation",
+            "HostSpecification",
+            "HostNeighbours",
+        ]:
+            obj.setEditorMode(name, 1)
+        ifc = {
+            "wall": "Wall",
+            "window": "Window",
+            "door": "Door",
+            "slab": "Slab",
+            "roof": "Roof",
+            "gutter": "Flow Segment",
+            "cornice": "Building Element Proxy",
+            "sweep": "Building Element Proxy",
+            "balcony": "Building Element Proxy",
+            "stair": "Stair",
+        }
+        obj.IfcType = ifc[spec["kind"]]
+
+    def update(self, obj, spec, elevation):
+        """Write a changed spec onto this element, as set_properties writes a new one. Its own
+        change handling is held off: sync_document follows the elements joined to it."""
+        self._ready = False
+        try:
+            obj.Specification = json.dumps(spec)
+            obj.SourceEvidence = json.dumps(spec["evidence"])
+            obj.ProductReference = json.dumps(spec.get("product"))
+            obj.MaterialName = spec["material"]
+            obj.StoreyElevation = elevation
+            write_dimensions(obj, spec)
+            obj.Label = spec["name"] or spec["id"]
+        finally:
+            self._ready = True
+
+    def current_spec(self, obj):
+        spec = json.loads(obj.Specification)
+        for key, name in DIMENSIONS.items():
+            if key in spec:
+                value = getattr(obj, name)
+                spec[key] = value if key.endswith("percent") else value.Value
+        return spec
+
+    def execute(self, obj):
+
+        spec = self.current_spec(obj)
+        if _fixed is not None and _fixed.name == obj.Document.Name:
+            _fixed.executed.append(spec["id"])
+        elevation = obj.StoreyElevation.Value
+        kind = spec["kind"]
+        if kind == "wall":
+            # Opening links keep this cut in sync with editable opening dimensions.
+            opens = [o.Proxy.current_spec(o) for o in obj.Openings]
+            neighbours = document_walls(obj.Document)
+            # Each head arch's pocket is trimmed exactly as the opening trims its arch.
+            arches = [stored_head_arch_neighbours(o) for o in obj.Openings]
+            obj.Shape = wall_shape(spec, elevation, opens, neighbours, arches)
+        elif kind in ("window", "door"):
+            obj.Shape = opening_shape(
+                spec, json.loads(obj.HostSpecification), elevation, stored_head_arch_neighbours(obj)
+            )
+        elif kind == "slab":
+            import Part
+
+            layers = spec.get("layers") or [{"thickness_mm": spec["thickness_mm"]}]
+            if abs(sum(layer["thickness_mm"] for layer in layers) - spec["thickness_mm"]) > 0.01:
+                raise ValueError("Slab layer thicknesses must match the total")
+            z, shapes = elevation + spec["base_mm"], []
+            for layer in layers:
+                shape = prism(
+                    [(x, y, z) for x, y in spec["outline"]], (0, 0, layer["thickness_mm"])
+                )
+                for hole in spec.get("openings", []):
+                    shape = shape.cut(
+                        prism([(x, y, z - 1) for x, y in hole], (0, 0, layer["thickness_mm"] + 2))
+                    )
+                shapes.append(shape.removeSplitter())
+                z += layer["thickness_mm"]
+            obj.Shape = Part.makeCompound(shapes) if len(shapes) > 1 else shapes[0]
+        elif kind == "roof":
+            obj.Shape = roof_shape(spec, elevation)
+        elif kind == "balcony":
+            obj.Shape = balcony_shape(spec, elevation)
+        elif kind == "stair":
+            obj.Shape = stair_shape(spec, elevation)
+        else:
+            obj.Shape = sweep_shape(spec, elevation)
+        # Explicit document links keep junction cuts live when a cutter changes.
+        # Older FCStd files have no TrimBy property and retain their old geometry.
+        for cutter in getattr(obj, "TrimBy", []):
+            if cutter.Shape.isNull() or not sound(cutter):
+                raise ValueError(f"Invalid trimming shape: {cutter.TetragonId}")
+            if obj.Shape.BoundBox.intersect(cutter.Shape.BoundBox):
+                obj.Shape = obj.Shape.cut(cutter.Shape).removeSplitter()
+        if getattr(obj, "TrimBy", []) and (obj.Shape.isNull() or obj.Shape.Volume <= 0):
+            raise ValueError(f"Trimming removed the entire element: {spec['id']}")
+        # Older FCStd files have no CapBy property.
+        caps = []
+        for cap in getattr(obj, "CapBy", []):
+            if cap.Shape.isNull() or not sound(cap):
+                raise ValueError(f"Invalid capping shape: {cap.TetragonId}")
+            caps.append(cap.Shape)
+        if caps:
+            obj.Shape = capped_shape(obj.Shape, caps)
+            if obj.Shape.isNull() or obj.Shape.Volume <= 0:
+                raise ValueError(f"Capping removed the entire element: {spec['id']}")
+
+    def onDocumentRestored(self, obj):
+        self._ready = False
+        super().onDocumentRestored(obj)
+        self.Type = {"wall": "Wall", "window": "Window", "door": "Window"}.get(
+            json.loads(obj.Specification)["kind"], "Component"
+        )
+        self._ready = True
+
+    def dumps(self):
+        return {"Type": self.Type}
+
+    def loads(self, state):
+        self._ready = False
+        self.Type = state.get("Type", "Component") if state else "Component"
+
+
+def write_dimensions(obj, spec):
+    """The spec's dimensions as editable properties; current_spec reads them back."""
+    for key, name in DIMENSIONS.items():
+        if key in spec:
+            if name not in obj.PropertiesList:
+                obj.addProperty(
+                    "App::PropertyAngle"
+                    if key.endswith("deg")
+                    else "App::PropertyFloat"
+                    if key.endswith("percent")
+                    else "App::PropertyLength",
+                    name,
+                    "Parameters",
+                )
+            setattr(obj, name, spec[key])
+
+
+def document_walls(doc):
+    """The document's ready walls as (spec, elevation) pairs, in document order."""
+    if _fixed is not None and _fixed.name == doc.Name:
+        return _fixed.walls
+    return [
+        (other.Proxy.current_spec(other), other.StoreyElevation.Value)
+        for other in doc.Objects
+        if isinstance(getattr(other, "Proxy", None), ElementProxy)
+        and getattr(other.Proxy, "_ready", False)
+        and json.loads(other.Specification)["kind"] == "wall"
+    ]
+
+
+def sound(obj):
+    """Whether an element's Shape is valid; asked once per element in a fixed recompute, where
+    each Shape is final before any element that trims or caps with it executes."""
+    if _fixed is None or _fixed.name != obj.Document.Name:
+        return obj.Shape.isValid()
+    if obj.Name not in _fixed.valid:
+        _fixed.valid[obj.Name] = obj.Shape.isValid()
+    return _fixed.valid[obj.Name]
+
+
+class FixedParameters:
+    """One recompute of a document in which no element's parameters change, only its Shape.
+
+    ElementProxy.execute writes nothing else, so while build_document recomputes, every wall
+    sees the same neighbour list. It is read from the document once instead of once per wall,
+    and the walls that may touch a wall's ends (see touches), or whose envelopes may reach it
+    (see wall_shape), are found through grids of their boxes instead of by testing every pair.
+    """
+
+    def __init__(self, name, walls):
+        self.name, self.walls = name, walls
+        self.valid = {}
+        # The ids of the elements this recompute executes, in order.
+        self.executed = []
+        self._touching = {}
+        self.lines = BoxGrid([line_box(o, 1.0) for o, _ in self.walls])
+        pad = 2.5 * max(o["thickness_mm"] for o, _ in self.walls) if self.walls else 0
+        reach = [envelope_reach(o, z, pad) for o, z in self.walls]
+        self.reach = BoxGrid([(r[0], r[1], r[3], r[4]) for r in reach])
+
+    def touching(self, spec):
+        key = (spec["id"], *spec["start"], *spec["end"])
+        if key not in self._touching:
+            near = set()
+            for p in (spec["start"], spec["end"]):
+                near.update(self.lines.near((p[0], p[1], p[0], p[1])))
+            self._touching[key] = [
+                self.walls[i]
+                for i in sorted(near)
+                if self.walls[i][0]["id"] != spec["id"] and touches(spec, self.walls[i][0])
+            ]
+        return self._touching[key]
+
+    def reaching(self, own):
+        """The walls whose envelope_reach box, with wall_shape's pad, may meet `own`."""
+        return [self.walls[i] for i in self.reach.near((own[0], own[1], own[3], own[4]))]
+
+
+@contextlib.contextmanager
+def fixed_parameters(doc):
+    """Recompute `doc` inside this block only while no element's parameters can change."""
+    global _fixed
+    _fixed = FixedParameters(doc.Name, document_walls(doc))
+    try:
+        yield
+    finally:
+        _fixed = None
+
+
+def stored_head_arch_neighbours(obj):
+    """An opening's walls that trim its head arch. None for documents saved before corner
+    trimming, which have no HostNeighbours and keep their whole arches."""
+    value = getattr(obj, "HostNeighbours", "")
+    return json.loads(value) if value else None
+
+
+def refresh_head_arch_neighbours(doc):
+    """Keep each head arch's HostNeighbours in step with the walls' current parameters."""
+    elements = [
+        o
+        for o in doc.Objects
+        if isinstance(getattr(o, "Proxy", None), ElementProxy) and getattr(o.Proxy, "_ready", False)
+    ]
+    walls = [
+        (o.Proxy.current_spec(o), o.StoreyElevation.Value)
+        for o in elements
+        if json.loads(o.Specification)["kind"] == "wall"
+    ]
+    for o in elements:
+        spec = json.loads(o.Specification)
+        if spec["kind"] not in ("window", "door") or not hasattr(o, "HostNeighbours"):
+            continue
+        value = ""
+        if spec.get("head_arch"):
+            host = json.loads(o.HostSpecification)
+            value = json.dumps(head_arch_neighbours(host, o.StoreyElevation.Value, walls))
+        if o.HostNeighbours != value:
+            o.HostNeighbours = value
+
+
+def point_above_roofs(shape, caps, slack=1.0):
+    """A vertex of a capped wall that rises over its roofs, or None.
+
+    Compared with the highest roof alone, a wall could stand through a lower part of its roof
+    unnoticed: one building's partitions stood up to 134 mm through the roof at the middle wing's
+    ridge. Each vertex is tested against the roofs straight above it: none there (past an
+    eave, or in a crack between facets), or the highest roof surface there below it. A line
+    grazing a roof's edge can miss it, so four lines 0.5 mm aside are tried as well.
+    """
+    import Part
+
+    top = max(cap.BoundBox.ZMax for cap in caps)
+    low = min(shape.BoundBox.ZMin, *(cap.BoundBox.ZMin for cap in caps)) - 1
+    for vertex in shape.Vertexes:
+        p = vertex.Point
+        if p.z > top + slack:
+            return p
+        for dx, dy in ((0, 0), (0.5, 0), (-0.5, 0), (0, 0.5), (0, -0.5)):
+            line = Part.makeLine(
+                vector((p.x + dx, p.y + dy, low)), vector((p.x + dx, p.y + dy, top + 1))
+            )
+            heights = [v.Point.z for cap in caps for v in line.section(cap).Vertexes]
+            if heights and max(heights) >= p.z - slack:
+                break
+        else:
+            return p
+    return None
+
+
+def capped_shape(shape, caps):
+    """`shape` with everything above its capping roofs removed (`Wall.cap_by`).
+
+    The region above a roof is the roof itself plus each of its downward- and upward-facing
+    faces swept up past the wall's top: the top faces of adjacent facets meet exactly at hips
+    and valleys, where their trimmed undersides leave a sliver of plan uncovered. The tools are
+    cut one at a time, undersides first. Fused into one region instead, FreeCAD returned an
+    invalid or silently empty region where many facets meet (an angled wing): walls failed
+    validation, or stood on inside the roof. Where two tools only touch (facets at a ridge), a
+    one-at-a-time cut can leave the wall's zero-thickness slice in their shared plane standing
+    as a fin; then the fused region is tried, and kept only if the wall it leaves is valid,
+    below the roofs' top and clear of the roofs.
+    """
+    top, roofs = shape.BoundBox.ZMax, max(cap.BoundBox.ZMax for cap in caps)
+    undersides, others = [], []
+    for cap in caps:
+        others.extend(cap.Solids)
+        for face in cap.Faces:
+            u0, u1, v0, v1 = face.ParameterRange
+            normal = face.normalAt((u0 + u1) / 2, (v0 + v1) / 2)
+            if abs(normal.z) > 1e-6:
+                prism = face.extrude(vector((0, 0, top - face.BoundBox.ZMin + 1000)))
+                (undersides if normal.z < 0 else others).append(prism)
+    tools = undersides + others
+
+    def tidy(result):
+        split = result.removeSplitter()
+        return split if split.isValid() else result
+
+    def sound(result):
+        return not result.isNull() and result.isValid() and result.BoundBox.ZMax <= roofs + 1
+
+    result = shape
+    for tool in tools:
+        if result.BoundBox.intersect(tool.BoundBox):
+            result = result.cut(tool)
+    result = tidy(result)
+    if sound(result) or len(tools) < 2:
+        return result
+    region = tidy(tools[0].multiFuse(tools[1:]))
+    if region.isValid():
+        fused = tidy(shape.cut(region))
+        if sound(fused) and fused.Volume > 0 and all(fused.common(c).Volume < 1 for c in caps):
+            return fused
+    # The build then names the wall: invalid, or standing above its capping roofs.
+    return result
+
+
+def add_element(doc, spec, elevation, floor):
+    """A new element object on its storey's floor, not yet linked to the elements it joins."""
+    import FreeCAD as App
+
+    obj = doc.addObject("PartDesign::FeaturePython", "Tg_" + spec["id"])
+    ElementProxy(obj, spec, elevation)
+    obj.Label = spec["name"] or spec["id"]
+    floor.addObject(obj)
+    if App.GuiUp:
+        import ArchComponent
+
+        ArchComponent.ViewProviderComponent(obj.ViewObject)
+    return obj
+
+
+def link_element(objects, spec):
+    """Link an element to the elements that trim and cap it."""
+    obj = objects[spec["id"]]
+    obj.TrimBy = [objects[id] for id in spec.get("trim_by", [])]
+    obj.CapBy = [objects[id] for id in spec.get("cap_by", [])]
+
+
+def build_document(project):
+    import Arch
+    import FreeCAD as App
+
+    doc = App.newDocument("Tetragon_" + project["id"])
+    doc.Label = project["name"]
+    try:
+        site = Arch.makeSite(name=project["name"] + " — site")
+        building = Arch.makeBuilding(name=project["name"])
+        site.Group = [building]
+        site.addProperty("App::PropertyString", "TetragonGeoreference", "Tetragon")
+        site.TetragonGeoreference = json.dumps(project["site"])
+        building.addProperty("App::PropertyString", "TetragonProject", "Tetragon")
+        building.TetragonProject = json.dumps(project)
+        floors = {}
+        for s in project["storeys"]:
+            floor = Arch.makeFloor(name=s["name"])
+            # Geometry is stored in document-local coordinates. Metadata avoids double translation.
+            floor.addProperty("App::PropertyDistance", "TetragonElevation", "Tetragon")
+            floor.TetragonElevation = s["elevation_mm"]
+            floor.addProperty("App::PropertyString", "TetragonStoreyId", "Tetragon")
+            floor.TetragonStoreyId = "storey_" + s["id"]
+            floors[s["id"]] = floor
+        building.Group = list(floors.values())
+        levels = {s["id"]: s["elevation_mm"] for s in project["storeys"]}
+        specs = {e["id"]: e for e in project["elements"]}
+        objects = {}
+        for spec in project["elements"]:
+            objects[spec["id"]] = add_element(
+                doc, spec, levels[spec["storey"]], floors[spec["storey"]]
+            )
+        for spec in project["elements"]:
+            link_element(objects, spec)
+            if spec["kind"] in ("window", "door"):
+                obj = objects[spec["id"]]
+                obj.HostSpecification = json.dumps(specs[spec["host"]])
+                host = objects[spec["host"]]
+                host.Openings = host.Openings + [obj]
+        refresh_head_arch_neighbours(doc)
+        with fixed_parameters(doc):
+            doc.recompute()
+        # Where no listed roof lies over part of a capped wall, the wall keeps its full height
+        # there: a fin that passes the validity and clash checks. Refuse it, naming the wall.
+        for spec in project["elements"]:
+            caps = [objects[id].Shape for id in spec.get("cap_by", [])]
+            shape = objects[spec["id"]].Shape
+            if caps and not shape.isNull():
+                above = point_above_roofs(shape, caps)
+                if above:
+                    raise ValueError(
+                        f"Wall {spec['id']} stands above its capping roofs at "
+                        f"({above.x:.0f}, {above.y:.0f}, {above.z:.0f}): a roof over it is "
+                        "missing from cap_by, or the roofs leave a gap"
+                    )
+        # A head arch is cut into its host wall only, and trimmed where it meets a wall joined
+        # at a corner (head_arch_shape). It must stay clear of balconies, bands, pipes and the
+        # other walls: refuse a clash, naming both elements.
+        for spec in project["elements"]:
+            if spec["kind"] not in ("window", "door") or not spec.get("head_arch"):
+                continue
+            joined = stored_head_arch_neighbours(objects[spec["id"]])
+            arch = head_arch_shape(spec, specs[spec["host"]], levels[spec["storey"]], joined)
+            for other in project["elements"]:
+                if other["id"] in (spec["id"], spec["host"]) or other["kind"] not in (
+                    "balcony",
+                    "cornice",
+                    "gutter",
+                    "sweep",
+                    "wall",
+                ):
+                    continue
+                shape = objects[other["id"]].Shape
+                if (
+                    not shape.isNull()
+                    and arch.BoundBox.intersect(shape.BoundBox)
+                    and arch.common(shape).Volume > 1
+                ):
+                    raise ValueError(f"{spec['id']}: head arch collides with {other['id']}")
+        report = inspect_objects(objects)
+        if not report["valid"]:
+            raise ValueError(
+                "FreeCAD geometry validation failed: " + ", ".join(report["invalid_elements"])
+            )
+        report["wall_joins"] = inspect_wall_joins(objects)
+        if not report["wall_joins"]["valid"]:
+            raise ValueError(
+                "Wall join validation failed: " + json.dumps(report["wall_joins"]["issues"])
+            )
+        if App.GuiUp:
+            import FreeCADGui as Gui
+
+            for obj in objects.values():
+                style_object(obj)
+            Gui.activeDocument().activeView().viewAxonometric()
+            Gui.activeDocument().activeView().fitAll()
+        return doc, objects, report
+    except Exception:
+        App.closeDocument(doc.Name)
+        raise
+
+
+def open_live_model(path):
+    """Open a built model for a live session: its elements only.
+
+    A build's sheets draw every element, so they would draw again on opening and after every
+    change; they keep their saved content while the model opens, and are then removed. The
+    build's own files keep them.
+    """
+    import FreeCAD as App
+
+    from tetragon import native_sheets
+
+    native_sheets.HELD["sheets"] = True
+    try:
+        doc = App.openDocument(str(path))
+        sheets = [o.Name for o in doc.Objects if o.TypeId.startswith("TechDraw::")]
+        for name in sheets:
+            if doc.getObject(name) is not None:
+                doc.removeObject(name)
+    finally:
+        native_sheets.HELD["sheets"] = False
+    return doc
+
+
+def live_ready(doc):
+    """Why a model can't follow its project element by element, or None. Models built before
+    trims, caps and head-arch corners were stored can't."""
+    try:
+        _, _, elements = model_parts(doc)
+    except StopIteration:
+        return "it is not a Tetragon building model"
+    for obj in elements.values():
+        if not all(hasattr(obj, p) for p in ("TrimBy", "CapBy", "HostNeighbours")):
+            return "it was built by an older Tetragon"
+    return None
+
+
+def model_parts(doc):
+    """A model's building, its floors by storey id and its elements by id."""
+    building = next(o for o in doc.Objects if hasattr(o, "TetragonProject"))
+    floors = {
+        o.TetragonStoreyId.removeprefix("storey_"): o
+        for o in doc.Objects
+        if hasattr(o, "TetragonStoreyId")
+    }
+    elements = {
+        o.TetragonId: o for o in doc.Objects if isinstance(getattr(o, "Proxy", None), ElementProxy)
+    }
+    return building, floors, elements
+
+
+def walls_following(seeds, walls):
+    """The ids of the walls in `walls` whose shape may change with the walls in `seeds`.
+
+    Both are (spec, elevation) pairs; `seeds` hold the changed walls as they were and as they
+    are. A wall's footprint follows the walls through its end points (see touches), and its
+    shape loses the envelopes of nearby walls that own their junctions (see wall_shape), and
+    those envelopes follow their own walls at their ends. So the walls kept are those whose
+    envelope may meet a seed's, or the envelope of a wall at a seed's ends.
+    """
+    if not seeds:
+        return set()
+    pad = 2.5 * max(o["thickness_mm"] for o, _ in [*walls, *seeds])
+    near = list(seeds)
+    lines = BoxGrid([line_box(o, 1.0) for o, _ in walls])
+    for spec, _ in seeds:
+        box = line_box(spec, 1.0)
+        for i in lines.near(box):
+            other = walls[i][0]
+            if touches(other, spec) or touches(spec, other):
+                near.append(walls[i])
+    reach = [envelope_reach(o, z, pad) for o, z in walls]
+    grid = BoxGrid([(r[0], r[1], r[3], r[4]) for r in reach])
+    found = set()
+    for o, z in near:
+        own = envelope_reach(o, z, pad)
+        for i in grid.near((own[0], own[1], own[3], own[4])):
+            if all(reach[i][k] <= own[k + 3] and own[k] <= reach[i][k + 3] for k in range(3)):
+                found.add(walls[i][0]["id"])
+    return found
+
+
+def sync_document(doc, project):
+    """Bring a model made by build_document up to `project`, element by element.
+
+    Elements added, removed or changed since the project stored in the model are created,
+    deleted or rewritten; then only they, the walls whose shape may follow a changed wall (see
+    walls_following) and the elements FreeCAD finds depending on those are recomputed. The
+    result matches build_document(project). The model's problems are reported, not raised:
+    the build stays the gate. When the storeys themselves change, nothing is touched and the
+    report names why the model must be built again.
+    """
+    import time
+
+    import FreeCAD as App
+
+    from tetragon.live import project_changes
+
+    started = time.monotonic()
+    building, floors, objects = model_parts(doc)
+    old = json.loads(building.TetragonProject)
+    changes = project_changes(old, project)
+    if changes["rebuild"]:
+        return {"revision": project.get("revision"), "rebuild": changes["rebuild"]}
+    specs = {e["id"]: e for e in project["elements"]}
+    levels = {s["id"]: s["elevation_mm"] for s in project["storeys"]}
+    old_specs = {e["id"]: e for e in old["elements"]}
+    old_levels = {s["id"]: s["elevation_mm"] for s in old["storeys"]}
+    # Elements deleted from the model by hand come back; objects added by hand are left alone.
+    lost = {id for id in old_specs if id not in objects}
+    if lost:
+        for key in ("removed", "changed"):
+            changes[key] = [id for id in changes[key] if id not in lost]
+        back = set(changes["added"]) | lost
+        changes["added"] = [id for id in specs if id in back]
+    seeds = [
+        (old_specs[id], old_levels[old_specs[id]["storey"]])
+        for id in changes["removed"] + changes["changed"]
+        if old_specs[id]["kind"] == "wall" and id not in lost
+    ] + [
+        (specs[id], levels[specs[id]["storey"]])
+        for id in changes["added"] + changes["changed"]
+        if specs[id]["kind"] == "wall"
+    ]
+    # Records, not parameters: writing them must not recompute a compound of every element
+    # (BIM's BuildingPart and Site).
+    for storey in project["storeys"]:
+        floor = floors[storey["id"]]
+        if floor.Label != storey["name"]:
+            floor.Label = storey["name"]
+        if floor.TetragonElevation.Value != storey["elevation_mm"]:
+            floor.setPropertyStatus("TetragonElevation", "NoRecompute")
+            floor.TetragonElevation = storey["elevation_mm"]
+    site = next((o for o in doc.Objects if hasattr(o, "TetragonGeoreference")), None)
+    if site is not None and json.loads(site.TetragonGeoreference) != project["site"]:
+        site.setPropertyStatus("TetragonGeoreference", "NoRecompute")
+        site.TetragonGeoreference = json.dumps(project["site"])
+
+    for id in changes["removed"]:
+        obj = objects.pop(id)
+        for other in objects.values():
+            for prop in ("TrimBy", "CapBy", "Openings"):
+                links = getattr(other, prop, [])
+                if obj in links:
+                    setattr(other, prop, [o for o in links if o is not obj])
+        for floor in floors.values():
+            if obj in floor.Group:
+                floor.removeObject(obj)
+        doc.removeObject(obj.Name)
+    for id in changes["changed"]:
+        obj, spec = objects[id], specs[id]
+        obj.Proxy.update(obj, spec, levels[spec["storey"]])
+        before = old_specs[id]["storey"]
+        if spec["storey"] != before:
+            floors[before].removeObject(obj)
+            floors[spec["storey"]].addObject(obj)
+    for id in changes["added"]:
+        spec = specs[id]
+        objects[id] = add_element(doc, spec, levels[spec["storey"]], floors[spec["storey"]])
+    written = set(changes["changed"]) | set(changes["added"])
+    for id in written:
+        link_element(objects, specs[id])
+    hosted = {}
+    for spec in project["elements"]:
+        if spec["kind"] in ("window", "door"):
+            hosted.setdefault(spec["host"], []).append(objects[spec["id"]])
+            if spec["id"] in written or spec["host"] in written:
+                value = json.dumps(specs[spec["host"]])
+                obj = objects[spec["id"]]
+                if obj.HostSpecification != value:
+                    obj.HostSpecification = value
+    for id, obj in objects.items():
+        if specs[id]["kind"] == "wall" and list(obj.Openings) != hosted.get(id, []):
+            obj.Openings = hosted.get(id, [])
+    refresh_head_arch_neighbours(doc)
+    walls = [
+        (specs[id], levels[specs[id]["storey"]]) for id in objects if specs[id]["kind"] == "wall"
+    ]
+    for id in walls_following(seeds, walls) - written:
+        objects[id].touch()
+    stored = json.dumps(project)
+    if building.TetragonProject != stored:
+        building.setPropertyStatus("TetragonProject", "NoRecompute")
+        building.TetragonProject = stored
+    # Only the elements: the touched ones and the elements depending on them (a window's host
+    # wall, a wall trimmed by a changed one). BIM's floors and building are compounds of every
+    # element, which a live model never uses: recomputing them took 12 of a window edit's
+    # 12.8 s in a 1,440-element model. They keep their last shape, untouched.
+    elements = set(objects.values())
+    touched = [o for o in objects.values() if "Touched" in o.State]
+    targets = set(touched)
+    for obj in touched:
+        targets.update(o for o in obj.InListRecursive if o in elements)
+    with fixed_parameters(doc):
+        if targets:
+            doc.recompute(list(targets))
+        executed = list(dict.fromkeys(_fixed.executed))
+    for container in [building, *floors.values()]:
+        container.purgeTouched()
+    issues = []
+    for id in executed:
+        obj = objects[id]
+        shape = obj.Shape
+        if (
+            "Invalid" in obj.State
+            or shape.isNull()
+            or not shape.Solids
+            or shape.Volume <= 0
+            or not shape.isValid()
+        ):
+            issues.append({"id": id, "problem": "invalid geometry"})
+    if App.GuiUp:
+        for id in written:
+            style_object(objects[id])
+    return {
+        "revision": project.get("revision"),
+        "rebuild": None,
+        "added": changes["added"],
+        "removed": changes["removed"],
+        "changed": changes["changed"],
+        "restored": sorted(lost & specs.keys()),
+        "recomputed": executed,
+        "issues": issues,
+        "element_count": len(objects),
+        "seconds": round(time.monotonic() - started, 3),
+    }
+
+
+def inspect_objects(objects):
+    rows = []
+    invalid = []
+    for id, obj in objects.items():
+        shape = obj.Shape
+        valid = (
+            not shape.isNull()
+            and shape.isValid()
+            and bool(shape.Solids)
+            and shape.Volume > 0
+            and "Invalid" not in obj.State
+        )
+        if not valid:
+            invalid.append(id)
+        bb = shape.BoundBox
+        rows.append(
+            {
+                "id": id,
+                "kind": json.loads(obj.Specification)["kind"],
+                "ifc_type": obj.IfcType,
+                "material": obj.MaterialName,
+                "valid": valid,
+                "volume_m3": shape.Volume / 1e9,
+                "surface_area_m2": shape.Area / 1e6,
+                "solids": len(shape.Solids),
+                "bounds_mm": [bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax],
+            }
+        )
+    return {
+        "valid": not invalid,
+        "invalid_elements": invalid,
+        "elements": rows,
+        "element_count": len(rows),
+    }
+
+
+def style_object(obj):
+    """Consistent CAD materials and restrained edges; no texture or survey claim."""
+    from tetragon.render_mesh import material_role, opening_parts, own_colour
+
+    spec = json.loads(obj.Specification)
+    kind = spec["kind"]
+    palette = {
+        "wall": (0.84, 0.81, 0.72),
+        "window": (0.32, 0.43, 0.47),
+        "door": (0.35, 0.39, 0.39),
+        "slab": (0.77, 0.77, 0.74),
+        "roof": (0.39, 0.31, 0.27),
+        "cornice": (0.90, 0.88, 0.82),
+        "gutter": (0.39, 0.43, 0.44),
+        "balcony": (0.23, 0.27, 0.28),
+        "stair": (0.62, 0.47, 0.32),
+    }
+    color = (
+        (0.88, 0.87, 0.82)
+        if kind == "wall" and spec.get("role") == "interior"
+        else palette.get(kind, (0.65, 0.65, 0.65))
+    )
+    material = spec.get("material", "").lower()
+    named_material = any(
+        name in material
+        for name in (
+            "zinc",
+            "slate",
+            "timber",
+            "wood",
+            "glass",
+            "concrete",
+            "plaster",
+            "rendered",
+            "masonry",
+            "steel",
+        )
+    )
+    role_colors = {
+        "zinc": (0.48, 0.50, 0.52),
+        "tile": (0.29, 0.31, 0.32),
+        "glass": (0.67, 0.80, 0.83),
+        "frosted": (0.85, 0.91, 0.96),
+        "deck": (0.46, 0.30, 0.17),
+        "soffit": (1.0, 1.0, 1.0),
+        "concrete": (0.64, 0.65, 0.63),
+        "plaster": (0.88, 0.87, 0.82),
+        "brick": palette["wall"],
+        "metal": palette["balcony"],
+    }
+    solids, colors = obj.Shape.Solids, []
+    for index, solid in enumerate(solids):
+        role = material_role(spec, index, len(solids))
+        sill, arch = opening_parts(spec, len(solids))
+        shade = color
+        if named_material or own_colour(spec, role):
+            shade = role_colors.get(role, color)
+        if index in (sill, arch):
+            own = spec["external_sill" if index == sill else "head_arch"].get("display_color")
+            shade = (
+                tuple(int(own[i : i + 2], 16) / 255 for i in (1, 3, 5))
+                if own
+                else (0.38, 0.41, 0.40)
+                if index == sill
+                else role_colors[role]
+            )
+        elif spec.get("display_color") and not own_colour(spec, role):
+            shade = tuple(int(spec["display_color"][i : i + 2], 16) / 255 for i in (1, 3, 5))
+        colors.extend([shade] * len(solid.Faces))
+    obj.ViewObject.ShapeColor = colors[0] if colors else color
+    obj.ViewObject.LineColor = (0.24, 0.27, 0.28)
+    obj.ViewObject.LineWidth = 1.0
+    if len(colors) == len(obj.Shape.Faces):
+        obj.ViewObject.DiffuseColor = colors
+
+
+def inspect_wall_joins(objects):
+    """Audit actual solids for double-counted material and disconnected supported ends."""
+    walls = [
+        (id, obj, obj.Proxy.current_spec(obj))
+        for id, obj in objects.items()
+        if json.loads(obj.Specification)["kind"] == "wall"
+    ]
+    issues, contacts, distances = [], [], {}
+    maximum_overlap = 0.0
+    supported_ends = 0
+    shapes = {id: obj.Shape for id, obj, _ in walls}
+    boxes = [shapes[id].BoundBox for id, _, _ in walls]
+    bottoms = [obj.StoreyElevation.Value + spec["base_mm"] for _, obj, spec in walls]
+
+    def separated(a, b, pad=1.0):
+        # Boxes more than a millimetre apart cannot touch or overlap; skip the exact query.
+        return (
+            a.XMin - pad > b.XMax
+            or b.XMin - pad > a.XMax
+            or a.YMin - pad > b.YMax
+            or b.YMin - pad > a.YMax
+            or a.ZMin - pad > b.ZMax
+            or b.ZMin - pad > a.ZMax
+        )
+
+    def distance_between(a, b):
+        key = frozenset((a, b))
+        if key not in distances:
+            distances[key] = shapes[a].distToShape(shapes[b])[0]
+        return distances[key]
+
+    # Only walls whose boxes come within a millimetre in plan are tested pairwise.
+    grid = BoxGrid([(b.XMin - 1, b.YMin - 1, b.XMax + 1, b.YMax + 1) for b in boxes])
+    for i, (id, _obj, _spec) in enumerate(walls):
+        box = boxes[i]
+        for j in grid.near((box.XMin - 1, box.YMin - 1, box.XMax + 1, box.YMax + 1)):
+            if j <= i or separated(box, boxes[j]):
+                continue
+            other_id = walls[j][0]
+            distance = distance_between(id, other_id)
+            if distance <= 1e-5:
+                contacts.append([id, other_id])
+            if box.intersect(boxes[j]):
+                volume = max(0.0, shapes[id].common(shapes[other_id]).Volume)
+                maximum_overlap = max(maximum_overlap, volume)
+                if volume > 1.0:
+                    issues.append(
+                        {"code": "wall_overlap", "elements": [id, other_id], "volume_mm3": volume}
+                    )
+    # An end point can only bear on a wall whose centre line's box, widened by half its
+    # thickness, holds it.
+    bands = BoxGrid([line_box(spec, spec["thickness_mm"] / 2 + 1) for _, _, spec in walls])
+    for i, (id, _obj, spec) in enumerate(walls):
+        bottom = bottoms[i]
+        for endpoint in ("start", "end"):
+            p = spec[endpoint]
+            candidates = []
+            for j in bands.near((p[0], p[1], p[0], p[1])):
+                other_id, _other, other_spec = walls[j]
+                lo = bottoms[j]
+                if (
+                    id == other_id
+                    or min(bottom + spec["height_mm"], lo + other_spec["height_mm"])
+                    - max(bottom, lo)
+                    <= 1e-6
+                ):
+                    continue
+                dx, dy = (other_spec["end"][k] - other_spec["start"][k] for k in range(2))
+                ox, oy = other_spec["start"]
+                length = math.hypot(dx, dy)
+                along = ((p[0] - ox) * dx + (p[1] - oy) * dy) / length
+                normal = abs((p[0] - ox) * dy - (p[1] - oy) * dx) / length
+                if (
+                    -1e-6 <= along <= length + 1e-6
+                    and normal <= other_spec["thickness_mm"] / 2 + 1e-6
+                ):
+                    candidates.append(other_id)
+            if candidates:
+                supported_ends += 1
+                gap = min(distance_between(id, other) for other in candidates)
+                if gap > 1e-5:
+                    issues.append(
+                        {"code": "join_gap", "element": id, "endpoint": endpoint, "gap_mm": gap}
+                    )
+    return {
+        "valid": not issues,
+        "walls": len(walls),
+        "contacts": contacts,
+        "supported_endpoints": supported_ends,
+        "max_overlap_mm3": maximum_overlap,
+        "issues": issues,
+    }

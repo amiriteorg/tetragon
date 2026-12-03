@@ -1,0 +1,167 @@
+import json
+import subprocess
+import sys
+
+import pytest
+
+from tetragon.models import Project
+from tetragon.storage import Workspace
+
+
+@pytest.fixture
+def data(project_data):
+    project_data["drawings"] = [
+        {"id": "plan", "title": "Ground plan", "kind": "plan", "axis": "z", "position_mm": 1200,
+         "detail": "architectural", "sheet_number": "A-101"},
+        {"id": "south", "title": "South", "kind": "elevation", "axis": "y", "direction": -1},
+    ]  # fmt: skip
+    return project_data
+
+
+def sheet(**extra):
+    return {"id": "s1", "number": "A-201", "name": "Plan and elevation",
+            "views": [{"drawing": "plan", "x_mm": 110, "y_mm": 120},
+                      {"drawing": "south", "x_mm": 310, "y_mm": 120}], **extra}  # fmt: skip
+
+
+def test_projects_without_sheets_read_and_write_as_before(data):
+    dumped = Project.model_validate(data).model_dump(mode="json")
+    assert "sheets" not in dumped  # unchanged files for every project without them
+    with_sheet = Project.model_validate(dict(data, sheets=[sheet()])).model_dump(mode="json")
+    assert with_sheet["sheets"][0]["views"][1] == {"drawing": "south", "x_mm": 310, "y_mm": 120}
+    assert with_sheet["sheets"][0]["paper"] == "A3"
+
+
+def test_a_sheet_places_known_views_once_on_its_paper_under_its_own_number(data):
+    def refused(match, **changes):
+        with pytest.raises(ValueError, match=match):
+            Project.model_validate(dict(data, sheets=[sheet(**changes)]))
+
+    refused("unknown views", views=[{"drawing": "roof", "x_mm": 100, "y_mm": 100}])
+    refused("places a view twice", views=[{"drawing": "plan", "x_mm": 100, "y_mm": 100}] * 2)
+    refused("off its A3", views=[{"drawing": "plan", "x_mm": 500, "y_mm": 100}])
+    refused("unique", number="A-101")  # the plan's own sheet has it
+    Project.model_validate(dict(data, sheets=[sheet(paper="A2", views=[
+        {"drawing": "plan", "x_mm": 500, "y_mm": 300}])]))  # fmt: skip
+
+
+def test_apply_takes_sheets_and_removes_them(tmp_path, data):
+    saved = Workspace(tmp_path).save(Project.model_validate(data))
+    batch = tmp_path / "batch.json"
+
+    def apply(content, revision):
+        batch.write_text(json.dumps(content))
+        done = subprocess.run(
+            [sys.executable, "-m", "tetragon.cli", "--workspace", str(tmp_path), "apply", "test",
+             str(batch), "--revision", str(revision)], capture_output=True, text=True,
+        )  # fmt: skip
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)
+
+    placed = apply({"sheets": [sheet()]}, saved.revision)
+    assert [s["number"] for s in placed["sheets"]] == ["A-201"]
+    moved = apply({"sheets": [sheet(views=[{"drawing": "plan", "x_mm": 200, "y_mm": 140}])]},
+                  placed["revision"])  # fmt: skip
+    assert moved["sheets"][0]["views"] == [{"drawing": "plan", "x_mm": 200, "y_mm": 140}]
+    gone = apply({"remove_sheets": ["s1"]}, moved["revision"])
+    assert "sheets" not in gone
+
+
+def test_a_views_content_leaves_its_own_border_and_title_block_behind():
+    from tetragon.sheet_composition import content
+
+    architectural = (
+        '<svg><defs><pattern id="masonry"/></defs><style>text{fill:#23333b}</style>'
+        '<rect width="420" height="297" fill="white"/><rect x="10" y="10" width="400" '
+        'height="277" fill="none" stroke="#24343b" stroke-width=".25"/>'
+        '<path class="cut" d="M1 1"/>\n<path d="M10 254H410 M295 254V287"/><text>Title</text></svg>'
+    )
+    head, body = content(architectural, {"title": "Plan", "detail": "architectural"})
+    assert body == '<path class="cut" d="M1 1"/>\n' and "masonry" in head and "<style>" in head
+    presentation = ('<svg><rect width="420" height="297" fill="white"/><g class="room"/>'
+                    '<g class="presentation-frame"><text>Title</text></g></svg>')  # fmt: skip
+    _, body = content(presentation, {"title": "P", "detail": "architectural",
+                                     "presentation": {"accent_color": "#0070ff"}})
+    assert body == '<g class="room"/>'
+    outline = ('<svg><g fill="none" stroke="#24343b" stroke-width="0.25"><rect x="10" y="10"/>'
+               '<path d="M10 252H410 M300 252V287"/></g><g transform="t">x</g>'
+               '<g font-family="sans-serif" fill="#24343b"><text x="210">6810 mm overall</text>'
+               '<text>TETRAGON</text></g></svg>')  # fmt: skip
+    _, body = content(outline, {"title": "South"})
+    assert body == '<g transform="t">x</g><text x="210">6810 mm overall</text>'
+    with pytest.raises(ValueError, match="can't be placed"):
+        content("<svg/>", {"title": "Odd", "detail": "architectural"})
+
+
+def test_views_of_different_styles_keep_their_own_styles_and_ids_on_one_sheet():
+    from tetragon.sheet_composition import scoped
+
+    head, body = scoped(
+        '<defs><pattern id="masonry"/></defs><style>text{fill:red}.dimension,.level{x:1}</style>',
+        '<rect fill="url(#masonry)"/><use href="#masonry"/>',
+        "v2",
+    )
+    assert '<pattern id="v2-masonry"/>' in head
+    assert "<style>.v2 text{fill:red}.v2 .dimension,.v2 .level{x:1}</style>" in head
+    assert body == '<rect fill="url(#v2-masonry)"/><use href="#v2-masonry"/>'
+
+
+def test_a_sheet_places_its_views_ink_centred_with_titles_and_a_title_block():
+    from tetragon.sheet_composition import compose, default_places, placed
+
+    assert default_places("A3", 2) == [(110, 127.5), (310, 127.5)]  # above the title block
+    drawings = {
+        "plan": {"id": "plan", "title": "Ground plan", "detail": "architectural", "scale": 100},
+        "south": {"id": "south", "title": "South", "scale": 50},
+    }
+    svgs = {
+        "plan": ('<svg><rect x="10" y="10" width="400" height="277" fill="none" '
+                 'stroke="#24343b" stroke-width=".25"/><path class="cut"/>'
+                 '<path d="M10 254H410 M295 254V287"/></svg>'),
+        "south": ('<svg><path d="M10 252H410 M300 252V287"/></g><g class="facade"/>'
+                  '<g font-family="sans-serif" fill="#24343b"></g></svg>'),
+    }  # fmt: skip
+    boxes = {"plan": (100, 50, 120, 80), "south": (150, 100, 60, 40)}
+    sheet = {"id": "s1", "number": "A-201", "name": "Plans", "paper": "A3",
+             "views": [{"drawing": "plan", "x_mm": 110, "y_mm": 120},
+                       {"drawing": "south", "x_mm": 310, "y_mm": 120}]}  # fmt: skip
+    assert placed(sheet, boxes) == {"plan": (50, 80, 120, 80), "south": (280, 100, 60, 40)}
+    svg = compose(sheet, drawings, svgs, boxes, {"name": "House", "revision": 7})
+    # Each view moves so its ink box's corner lands on its rectangle's.
+    assert '<g class="v1" data-drawing="plan" transform="translate(-50.000,30.000)">' in svg
+    assert '<g class="v2" data-drawing="south" transform="translate(130.000,0.000)">' in svg
+    assert ">1  Ground plan</text>" in svg and ">1 : 50</text>" in svg
+    assert ">A-201</text>" in svg and "model rev. 7" in svg and "SHEET · 2 views" in svg
+    from xml.etree import ElementTree
+
+    ElementTree.fromstring(svg)  # well formed
+
+
+def test_a_new_sheet_takes_the_next_number_and_places_its_views_side_by_side(data):
+    from tetragon import placing
+
+    project = Project.model_validate(dict(data, sheets=[sheet()])).model_dump(mode="json")
+    assert placing.next_sheet_number(project) == "A-202"  # after A-101 and A-201
+    made = placing.new_sheet(project, ["plan", "south"], "A-202", " Elevations ")
+    assert made["id"] == "sheet_1" and made["name"] == "Elevations"
+    assert [(v["x_mm"], v["y_mm"]) for v in made["views"]] == [(110, 127.5), (310, 127.5)]
+    Project.model_validate(dict(project, sheets=[*project["sheets"], made]))
+    with pytest.raises(ValueError, match="Choose the views"):
+        placing.new_sheet(project, [], "A-203", "Empty")
+
+
+def test_a_plans_orientation_mark_is_the_sheets_not_each_views():
+    from tetragon.sheet_composition import compose, content
+
+    plan = {"id": "plan", "title": "Ground plan", "detail": "architectural", "kind": "plan"}
+    svg = ('<svg><rect x="10" y="10" width="400" height="277" fill="none" stroke="#24343b" '
+           'stroke-width=".25"/><path class="cut"/><path d="M393,38 v-17 l-2,4 m2,-4 l2,4" '
+           'stroke="#26343b" fill="none"/><text x="393.000" y="42.000">local Y</text>'
+           '<path d="M10 254H410 M295 254V287"/></svg>')  # fmt: skip
+    _, body = content(svg, plan)
+    assert body == '<path class="cut"/>'
+    sheet = {"id": "s", "number": "A-301", "name": "Plans", "paper": "A2",
+             "views": [{"drawing": "plan", "x_mm": 200, "y_mm": 150}]}  # fmt: skip
+    composed = compose(sheet, {"plan": plan}, {"plan": svg}, {"plan": (10, 10, 50, 50)},
+                       {"name": "House"})  # fmt: skip
+    assert composed.count("local Y") == 1 and 'd="M567,38 v-17' in composed  # A2's corner

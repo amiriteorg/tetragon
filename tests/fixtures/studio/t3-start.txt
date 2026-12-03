@@ -1,0 +1,6 @@
+[04:33:14.583] WARN (#29): Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name. {
+  divergent: [
+    '80:ScheduledTaskThreadMode (unknown to this build)'
+  ]
+}
+{"threadId":"aef3bea0-4950-45dd-8aa9-f89d57574575","runId":"run:thread:aef3bea0-4950-45dd-8aa9-f89d57574575:ordinal:1","status":"completed","reply":"The project has 4 exterior walls.","error":null}

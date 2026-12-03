@@ -1,0 +1,723 @@
+{
+  "schema_version": 1,
+  "id": "family-showcase",
+  "name": "Tetragon · walls, joinery and balconies",
+  "revision": 0,
+  "units": "mm",
+  "site": {
+    "address": "",
+    "crs": "EPSG:25832",
+    "origin_easting_m": null,
+    "origin_northing_m": null,
+    "origin_elevation_m": 0.0,
+    "north_angle_deg": 0.0,
+    "vertical_datum": "unknown",
+    "dar_id": null,
+    "bbr_id": null,
+    "parcel_id": null
+  },
+  "storeys": [
+    {
+      "id": "first",
+      "name": "Display level",
+      "elevation_mm": 3000.0,
+      "height_mm": 3000.0
+    }
+  ],
+  "elements": [
+    {
+      "id": "wall_360",
+      "name": "360 mm masonry",
+      "storey": "first",
+      "material": "Masonry — layer construction to verify",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "masonry-360",
+      "product": null,
+      "kind": "wall",
+      "start": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        5500.0,
+        0.0
+      ],
+      "height_mm": 3000.0,
+      "thickness_mm": 360.0,
+      "base_mm": 0.0,
+      "layers": [],
+      "role": "exterior",
+      "grid_angle_deg": 0.0
+    },
+    {
+      "id": "window_0",
+      "name": "",
+      "storey": "first",
+      "material": "Timber / PUR / aluminium / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "idealcombi-futura-plus-window",
+      "product": {
+        "manufacturer": "IdealCombi",
+        "series": "Futura+",
+        "status": "reference",
+        "urls": [
+          "https://idealcombi.dk/vinduer-erhverv/produkter/futura-plus/"
+        ],
+        "published_dimensions": {
+          "combined_sightline_mm": 53.0
+        },
+        "note": "Published 53 mm sightline. Frame/sash split, depth, glass and overall size are editable modeling assumptions; simplified sections."
+      },
+      "host": "wall_360",
+      "offset_mm": 500.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1488.0,
+      "depth_mm": 150.0,
+      "frame_mm": 38.0,
+      "recess_mm": 80.0,
+      "kind": "window",
+      "columns": 1,
+      "rows": 1,
+      "mullion_mm": 53.0,
+      "glass_mm": 36.0,
+      "sill_projection_mm": 40.0,
+      "sash_mm": 15.0,
+      "row_ratios": null
+    },
+    {
+      "id": "door_0",
+      "name": "",
+      "storey": "first",
+      "material": "Timber / PUR / aluminium / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "idealcombi-frame-ic-balcony-door",
+      "product": {
+        "manufacturer": "IdealCombi",
+        "series": "Frame IC balcony door",
+        "status": "reference",
+        "urls": [
+          "https://idealcombi.dk/vinduer-erhverv/produkter/frame-ic/"
+        ],
+        "published_dimensions": {},
+        "note": "Product/material reference. All modeled section and order dimensions require supplier confirmation."
+      },
+      "host": "wall_360",
+      "offset_mm": 3200.0,
+      "sill_mm": 0.0,
+      "width_mm": 1490.0,
+      "height_mm": 2190.0,
+      "depth_mm": 150.0,
+      "frame_mm": 55.0,
+      "recess_mm": 80.0,
+      "kind": "door",
+      "leaf_mm": 60.0,
+      "panels": 3,
+      "panel_recess_mm": 8.0,
+      "door_type": "glazed",
+      "leaves": 2,
+      "leaf_frame_mm": 55.0,
+      "glass_mm": 36.0,
+      "bottom_panel_mm": 250.0,
+      "hinge": "left",
+      "swing": "out"
+    },
+    {
+      "id": "balcony_0",
+      "name": "Frederiksberg inspired balcony",
+      "storey": "first",
+      "material": "Hot-dip galvanized steel",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-steel-balcony-frederiksberg",
+      "product": {
+        "manufacturer": "Danish steel balcony",
+        "series": "Frederiksberg",
+        "status": "reference",
+        "urls": [],
+        "published_dimensions": {
+          "frame_height_mm": 160.0,
+          "baluster_diameter_mm": 12.0
+        },
+        "note": "Inspired geometry, not an official supplier fabrication model. Published baluster/rail/frame heights; platform size, channel gauge/flange, deck, posts, gaps and all connections remain design assumptions. Anchorage/load capacity not designed."
+      },
+      "kind": "balcony",
+      "origin": [
+        5000.0,
+        -180.0
+      ],
+      "base_mm": 0.0,
+      "rotation_deg": 180.0,
+      "width_mm": 3000.0,
+      "projection_mm": 1500.0,
+      "frame_height_mm": 160.0,
+      "frame_width_mm": 70.0,
+      "steel_mm": 6.0,
+      "deck_mm": 25.0,
+      "board_mm": 120.0,
+      "board_gap_mm": 6.0,
+      "railing_height_mm": 1100.0,
+      "railing_style": "frederiksberg",
+      "max_clear_gap_mm": 90.0,
+      "deck_material": "Cumaru hardwood"
+    },
+    {
+      "id": "wall_480",
+      "name": "480 mm masonry",
+      "storey": "first",
+      "material": "Masonry — layer construction to verify",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "masonry-480",
+      "product": null,
+      "kind": "wall",
+      "start": [
+        6500.0,
+        0.0
+      ],
+      "end": [
+        12000.0,
+        0.0
+      ],
+      "height_mm": 3000.0,
+      "thickness_mm": 480.0,
+      "base_mm": 0.0,
+      "layers": [],
+      "role": "exterior",
+      "grid_angle_deg": 0.0
+    },
+    {
+      "id": "window_1",
+      "name": "",
+      "storey": "first",
+      "material": "Timber / aluminium / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "unikfunkis-tap48-window",
+      "product": {
+        "manufacturer": "UnikFunkis",
+        "series": "TAP48 Dannebrog layout",
+        "status": "reference",
+        "urls": [
+          "https://unikfunkis.dk/materialer-til-vinduer/tap-48-model/",
+          "https://unikfunkis.dk/snittegninger/vinduer-trae-alu-tap-48/"
+        ],
+        "published_dimensions": {
+          "available_frame_depth_1_mm": 128.0,
+          "available_frame_depth_2_mm": 140.0,
+          "available_frame_depth_3_mm": 170.0
+        },
+        "note": "Uses the published 128 mm depth option. Sightlines, glazing and order size are assumptions; Dannebrog row split is a design choice."
+      },
+      "host": "wall_480",
+      "offset_mm": 500.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1688.0,
+      "depth_mm": 128.0,
+      "frame_mm": 42.0,
+      "recess_mm": 80.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 64.0,
+      "glass_mm": 36.0,
+      "sill_projection_mm": 40.0,
+      "sash_mm": 22.0,
+      "row_ratios": [
+        0.65,
+        0.35
+      ]
+    },
+    {
+      "id": "door_1",
+      "name": "",
+      "storey": "first",
+      "material": "Timber / aluminium / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "unikfunkis-tap48-balcony-door",
+      "product": {
+        "manufacturer": "UnikFunkis",
+        "series": "TAP48 terrace door",
+        "status": "reference",
+        "urls": [
+          "https://unikfunkis.dk/snittegninger/terrassedoere-trae-alu-tap-48/"
+        ],
+        "published_dimensions": {},
+        "note": "Simplified terrace-door concept linked to current manufacturer sections. Confirm exact selected section and order dimensions."
+      },
+      "host": "wall_480",
+      "offset_mm": 3200.0,
+      "sill_mm": 0.0,
+      "width_mm": 1490.0,
+      "height_mm": 2190.0,
+      "depth_mm": 128.0,
+      "frame_mm": 55.0,
+      "recess_mm": 80.0,
+      "kind": "door",
+      "leaf_mm": 60.0,
+      "panels": 3,
+      "panel_recess_mm": 8.0,
+      "door_type": "glazed",
+      "leaves": 2,
+      "leaf_frame_mm": 55.0,
+      "glass_mm": 36.0,
+      "bottom_panel_mm": 200.0,
+      "hinge": "left",
+      "swing": "out"
+    },
+    {
+      "id": "balcony_1",
+      "name": "Norrebro inspired balcony",
+      "storey": "first",
+      "material": "Hot-dip galvanized steel",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-steel-balcony-norrebro",
+      "product": {
+        "manufacturer": "Danish steel balcony",
+        "series": "Norrebro",
+        "status": "reference",
+        "urls": [],
+        "published_dimensions": {
+          "frame_height_mm": 160.0,
+          "baluster_width_mm": 30.0,
+          "baluster_thickness_mm": 6.0
+        },
+        "note": "Inspired geometry, not an official supplier fabrication model. Published baluster/rail/frame heights; platform size, channel gauge/flange, deck, posts, gaps and all connections remain design assumptions. Anchorage/load capacity not designed."
+      },
+      "kind": "balcony",
+      "origin": [
+        11500.0,
+        -240.0
+      ],
+      "base_mm": 0.0,
+      "rotation_deg": 180.0,
+      "width_mm": 3000.0,
+      "projection_mm": 1500.0,
+      "frame_height_mm": 160.0,
+      "frame_width_mm": 70.0,
+      "steel_mm": 6.0,
+      "deck_mm": 25.0,
+      "board_mm": 120.0,
+      "board_gap_mm": 6.0,
+      "railing_height_mm": 1100.0,
+      "railing_style": "norrebro",
+      "max_clear_gap_mm": 90.0,
+      "deck_material": "Cumaru hardwood"
+    },
+    {
+      "id": "wall_600",
+      "name": "600 mm masonry",
+      "storey": "first",
+      "material": "Masonry — layer construction to verify",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "masonry-600",
+      "product": null,
+      "kind": "wall",
+      "start": [
+        13000.0,
+        0.0
+      ],
+      "end": [
+        18500.0,
+        0.0
+      ],
+      "height_mm": 3000.0,
+      "thickness_mm": 600.0,
+      "base_mm": 0.0,
+      "layers": [],
+      "role": "exterior",
+      "grid_angle_deg": 0.0
+    },
+    {
+      "id": "window_2",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "vrogum-timber-window-concept",
+      "product": {
+        "manufacturer": "Vrögum",
+        "series": "Timber window concept",
+        "status": "concept",
+        "urls": [
+          "https://www.vrogum.dk/"
+        ],
+        "published_dimensions": {},
+        "note": "Manufacturer site returned HTTP 403 during research. No Vrögum profile dimensions verified; all dimensions are concept parameters."
+      },
+      "host": "wall_600",
+      "offset_mm": 500.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1688.0,
+      "depth_mm": 115.0,
+      "frame_mm": 42.0,
+      "recess_mm": 80.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 60.0,
+      "glass_mm": 24.0,
+      "sill_projection_mm": 40.0,
+      "sash_mm": 22.0,
+      "row_ratios": [
+        0.65,
+        0.35
+      ]
+    },
+    {
+      "id": "door_2",
+      "name": "",
+      "storey": "first",
+      "material": "Painted timber / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "vrogum-balcony-door-concept",
+      "product": {
+        "manufacturer": "Vrögum",
+        "series": "Glazed balcony door concept",
+        "status": "concept",
+        "urls": [
+          "https://www.vrogum.dk/"
+        ],
+        "published_dimensions": {},
+        "note": "A Danish balcony maker identifies Vrögum as a supplier. No factory section was retrieved; these are editable concept dimensions."
+      },
+      "host": "wall_600",
+      "offset_mm": 3200.0,
+      "sill_mm": 0.0,
+      "width_mm": 1490.0,
+      "height_mm": 2190.0,
+      "depth_mm": 115.0,
+      "frame_mm": 55.0,
+      "recess_mm": 80.0,
+      "kind": "door",
+      "leaf_mm": 55.0,
+      "panels": 3,
+      "panel_recess_mm": 8.0,
+      "door_type": "glazed",
+      "leaves": 2,
+      "leaf_frame_mm": 60.0,
+      "glass_mm": 24.0,
+      "bottom_panel_mm": 300.0,
+      "hinge": "left",
+      "swing": "out"
+    },
+    {
+      "id": "balcony_2",
+      "name": "Vesterbro inspired balcony",
+      "storey": "first",
+      "material": "Hot-dip galvanized steel",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-steel-balcony-vesterbro",
+      "product": {
+        "manufacturer": "Danish steel balcony",
+        "series": "Vesterbro",
+        "status": "reference",
+        "urls": [],
+        "published_dimensions": {
+          "frame_height_mm": 160.0,
+          "baluster_width_mm": 30.0,
+          "baluster_thickness_mm": 6.0
+        },
+        "note": "Inspired geometry, not an official supplier fabrication model. Published baluster/rail/frame heights; platform size, channel gauge/flange, deck, posts, gaps and all connections remain design assumptions. Anchorage/load capacity not designed."
+      },
+      "kind": "balcony",
+      "origin": [
+        18000.0,
+        -300.0
+      ],
+      "base_mm": 0.0,
+      "rotation_deg": 180.0,
+      "width_mm": 3000.0,
+      "projection_mm": 1500.0,
+      "frame_height_mm": 160.0,
+      "frame_width_mm": 70.0,
+      "steel_mm": 6.0,
+      "deck_mm": 25.0,
+      "board_mm": 120.0,
+      "board_gap_mm": 6.0,
+      "railing_height_mm": 1100.0,
+      "railing_style": "vesterbro",
+      "max_clear_gap_mm": 90.0,
+      "deck_material": "Cumaru hardwood"
+    },
+    {
+      "id": "wall_700",
+      "name": "700 mm masonry",
+      "storey": "first",
+      "material": "Masonry — layer construction to verify",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "masonry-700",
+      "product": null,
+      "kind": "wall",
+      "start": [
+        19500.0,
+        0.0
+      ],
+      "end": [
+        25000.0,
+        0.0
+      ],
+      "height_mm": 3000.0,
+      "thickness_mm": 700.0,
+      "base_mm": 0.0,
+      "layers": [],
+      "role": "exterior",
+      "grid_angle_deg": 0.0
+    },
+    {
+      "id": "window_3",
+      "name": "",
+      "storey": "first",
+      "material": "Timber / aluminium / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "unikfunkis-tap48-window",
+      "product": {
+        "manufacturer": "UnikFunkis",
+        "series": "TAP48 Dannebrog layout",
+        "status": "reference",
+        "urls": [
+          "https://unikfunkis.dk/materialer-til-vinduer/tap-48-model/",
+          "https://unikfunkis.dk/snittegninger/vinduer-trae-alu-tap-48/"
+        ],
+        "published_dimensions": {
+          "available_frame_depth_1_mm": 128.0,
+          "available_frame_depth_2_mm": 140.0,
+          "available_frame_depth_3_mm": 170.0
+        },
+        "note": "Uses the published 128 mm depth option. Sightlines, glazing and order size are assumptions; Dannebrog row split is a design choice."
+      },
+      "host": "wall_700",
+      "offset_mm": 500.0,
+      "sill_mm": 900.0,
+      "width_mm": 1188.0,
+      "height_mm": 1688.0,
+      "depth_mm": 128.0,
+      "frame_mm": 42.0,
+      "recess_mm": 80.0,
+      "kind": "window",
+      "columns": 2,
+      "rows": 2,
+      "mullion_mm": 64.0,
+      "glass_mm": 36.0,
+      "sill_projection_mm": 40.0,
+      "sash_mm": 22.0,
+      "row_ratios": [
+        0.65,
+        0.35
+      ]
+    },
+    {
+      "id": "door_3",
+      "name": "",
+      "storey": "first",
+      "material": "Timber / PUR / aluminium / insulated glass",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "idealcombi-frame-ic-balcony-door",
+      "product": {
+        "manufacturer": "IdealCombi",
+        "series": "Frame IC balcony door",
+        "status": "reference",
+        "urls": [
+          "https://idealcombi.dk/vinduer-erhverv/produkter/frame-ic/"
+        ],
+        "published_dimensions": {},
+        "note": "Product/material reference. All modeled section and order dimensions require supplier confirmation."
+      },
+      "host": "wall_700",
+      "offset_mm": 3200.0,
+      "sill_mm": 0.0,
+      "width_mm": 1490.0,
+      "height_mm": 2190.0,
+      "depth_mm": 150.0,
+      "frame_mm": 55.0,
+      "recess_mm": 80.0,
+      "kind": "door",
+      "leaf_mm": 60.0,
+      "panels": 3,
+      "panel_recess_mm": 8.0,
+      "door_type": "glazed",
+      "leaves": 2,
+      "leaf_frame_mm": 55.0,
+      "glass_mm": 36.0,
+      "bottom_panel_mm": 250.0,
+      "hinge": "left",
+      "swing": "out"
+    },
+    {
+      "id": "balcony_3",
+      "name": "Osterbro inspired balcony",
+      "storey": "first",
+      "material": "Hot-dip galvanized steel",
+      "evidence": {
+        "status": "design",
+        "source_ids": [],
+        "note": "",
+        "uncertainty_mm": null
+      },
+      "family": "danish-steel-balcony-osterbro",
+      "product": {
+        "manufacturer": "Danish steel balcony",
+        "series": "Osterbro",
+        "status": "reference",
+        "urls": [],
+        "published_dimensions": {
+          "frame_height_mm": 160.0,
+          "baluster_width_mm": 30.0,
+          "baluster_thickness_mm": 6.0
+        },
+        "note": "Inspired geometry, not an official supplier fabrication model. Published baluster/rail/frame heights; platform size, channel gauge/flange, deck, posts, gaps and all connections remain design assumptions. Anchorage/load capacity not designed."
+      },
+      "kind": "balcony",
+      "origin": [
+        24500.0,
+        -350.0
+      ],
+      "base_mm": 0.0,
+      "rotation_deg": 180.0,
+      "width_mm": 3000.0,
+      "projection_mm": 1500.0,
+      "frame_height_mm": 160.0,
+      "frame_width_mm": 70.0,
+      "steel_mm": 6.0,
+      "deck_mm": 25.0,
+      "board_mm": 120.0,
+      "board_gap_mm": 6.0,
+      "railing_height_mm": 1100.0,
+      "railing_style": "osterbro",
+      "max_clear_gap_mm": 90.0,
+      "deck_material": "Cumaru hardwood"
+    }
+  ],
+  "references": [],
+  "drawings": [
+    {
+      "id": "frederiksberg_detail",
+      "title": "Frederiksberg-inspired balcony / IdealCombi · detail",
+      "kind": "elevation",
+      "axis": "y",
+      "position_mm": 0.0,
+      "direction": -1,
+      "scale": 20,
+      "detail": "architectural",
+      "paper": "A3",
+      "element_ids": [
+        "wall_360",
+        "window_0",
+        "door_0",
+        "balcony_0"
+      ]
+    },
+    {
+      "id": "showcase_plan",
+      "title": "Family plan · 360 / 480 / 600 / 700 mm",
+      "kind": "plan",
+      "axis": "z",
+      "position_mm": 4200.0,
+      "direction": 1,
+      "scale": 50,
+      "detail": "architectural",
+      "paper": "A1",
+      "element_ids": null
+    },
+    {
+      "id": "showcase_facade",
+      "title": "Joinery and four inspired balcony styles",
+      "kind": "elevation",
+      "axis": "y",
+      "position_mm": 0.0,
+      "direction": -1,
+      "scale": 50,
+      "detail": "architectural",
+      "paper": "A1",
+      "element_ids": null
+    },
+    {
+      "id": "showcase_section",
+      "title": "Balcony / facade section",
+      "kind": "section",
+      "axis": "x",
+      "position_mm": 3500.0,
+      "direction": 1,
+      "scale": 50,
+      "detail": "architectural",
+      "paper": "A3",
+      "element_ids": null
+    }
+  ],
+  "rooms": [],
+  "notes": "Synthetic family showcase. Manufacturer references identify published facts separately from assumed order/section dimensions. Balcony anchorage, loads and fabrication details are not engineered."
+}

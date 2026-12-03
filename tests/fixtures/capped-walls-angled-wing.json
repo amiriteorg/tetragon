@@ -1,0 +1,591 @@
+{
+ "note": "An angled wing: loft partition f5_part_w5b under roofs C and Ae, with the neighbouring partitions and roofs it needs to fail (local mm, geometry only). Fusing all cap tools into one region gave FreeCAD 1.1.4 an invalid result for f5_part_w5b; removing any one element made it pass.",
+ "storey": {
+  "id": "f5",
+  "name": "Tagetage",
+  "elevation_mm": 13684.0,
+  "height_mm": 4400.0
+ },
+ "elements": [
+  {
+   "kind": "sweep",
+   "id": "f5_roof_C",
+   "storey": "f5",
+   "path": [
+    [
+     0.0,
+     -300.0,
+     100.0
+    ],
+    [
+     0.0,
+     -144.4365,
+     -55.5635
+    ]
+   ],
+   "profile": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     -466.5,
+     0.0
+    ],
+    [
+     -466.5,
+     3864.671
+    ],
+    [
+     -2416.5,
+     3864.671
+    ],
+    [
+     -2416.5,
+     0.0
+    ],
+    [
+     -4367.3,
+     0.0
+    ],
+    [
+     -4367.3,
+     4399.064
+    ],
+    [
+     -6353.4,
+     4399.064
+    ],
+    [
+     -6353.4,
+     0.0
+    ],
+    [
+     -8250.8,
+     0.0
+    ],
+    [
+     -8250.8,
+     3864.671
+    ],
+    [
+     -10200.8,
+     3864.671
+    ],
+    [
+     -10200.8,
+     0.0
+    ],
+    [
+     -12396.2,
+     0.0
+    ],
+    [
+     -15846.25,
+     4879.108
+    ],
+    [
+     -19296.3,
+     0.0
+    ],
+    [
+     -21772.9,
+     0.0
+    ],
+    [
+     -21772.9,
+     3864.671
+    ],
+    [
+     -23597.8,
+     3864.671
+    ],
+    [
+     -23597.8,
+     424.264
+    ],
+    [
+     -24998.1,
+     424.264
+    ],
+    [
+     -24998.1,
+     3864.671
+    ],
+    [
+     -26822.9,
+     3864.671
+    ],
+    [
+     -26822.9,
+     0.0
+    ],
+    [
+     -29620.9,
+     0.0
+    ],
+    [
+     -29620.9,
+     4399.064
+    ],
+    [
+     -31276.0,
+     4399.064
+    ],
+    [
+     -31276.0,
+     13.534
+    ],
+    [
+     -31553.7,
+     424.264
+    ],
+    [
+     -35308.431,
+     5977.669
+    ],
+    [
+     0.0,
+     5977.669
+    ]
+   ]
+  },
+  {
+   "kind": "sweep",
+   "id": "f5_roof_S",
+   "storey": "f5",
+   "path": [
+    [
+     0.0,
+     8153.7,
+     100.0
+    ],
+    [
+     0.0,
+     7998.1365,
+     -55.5635
+    ]
+   ],
+   "profile": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     5977.669
+    ],
+    [
+     35308.431,
+     5977.669
+    ],
+    [
+     37599.939,
+     0.0
+    ]
+   ],
+   "trim_by": [
+    "f5_roof_C"
+   ]
+  },
+  {
+   "kind": "sweep",
+   "id": "f5_roof_Ae",
+   "storey": "f5",
+   "path": [
+    [
+     32069.9987,
+     -5276.8596,
+     100.0
+    ],
+    [
+     32215.8589,
+     -5253.3211,
+     -63.0054
+    ]
+   ],
+   "profile": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     -39.401,
+     6270.768
+    ],
+    [
+     8570.224,
+     6293.904
+    ],
+    [
+     5291.716,
+     446.709
+    ],
+    [
+     5041.248,
+     0.0
+    ],
+    [
+     3119.595,
+     0.0
+    ],
+    [
+     3119.595,
+     4089.931
+    ],
+    [
+     397.193,
+     4089.931
+    ],
+    [
+     397.193,
+     446.709
+    ],
+    [
+     269.595,
+     446.709
+    ],
+    [
+     269.595,
+     0.0
+    ]
+   ],
+   "trim_by": [
+    "f5_roof_C",
+    "f5_roof_S"
+   ]
+  },
+  {
+   "kind": "sweep",
+   "id": "f5_roof_Aw",
+   "storey": "f5",
+   "path": [
+    [
+     39622.8125,
+     6510.0416,
+     100.0
+    ],
+    [
+     39476.8598,
+     6487.0842,
+     -63.0054
+    ]
+   ],
+   "profile": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1881.435,
+     6293.904
+    ],
+    [
+     10491.06,
+     6270.768
+    ],
+    [
+     10511.958,
+     0.0
+    ]
+   ],
+   "trim_by": [
+    "f5_roof_Ae",
+    "f5_roof_S",
+    "f5_roof_C"
+   ]
+  },
+  {
+   "kind": "sweep",
+   "id": "f5_roof_Me",
+   "storey": "f5",
+   "path": [
+    [
+     15846.25,
+     -5675.9,
+     3550.05
+    ],
+    [
+     16001.8135,
+     -5675.9,
+     3394.4865
+    ]
+   ],
+   "profile": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     8825.95,
+     0.0
+    ],
+    [
+     5375.9,
+     -4879.108
+    ],
+    [
+     0.0,
+     -4879.108
+    ]
+   ],
+   "trim_by": [
+    "f5_roof_C"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_v15",
+   "storey": "f5",
+   "start": [
+    15499.2,
+    2984.5
+   ],
+   "end": [
+    15499.2,
+    3503.5
+   ],
+   "height_mm": 3792.0,
+   "thickness_mm": 149.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_Me",
+    "f5_roof_C",
+    "f5_roof_S"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_v16",
+   "storey": "f5",
+   "start": [
+    15387.1,
+    -3336.9
+   ],
+   "end": [
+    15387.1,
+    -1713.8
+   ],
+   "height_mm": 3049.0,
+   "thickness_mm": 139.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_Me"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_v17",
+   "storey": "f5",
+   "start": [
+    14783.8,
+    4095.0
+   ],
+   "end": [
+    14783.8,
+    7666.2
+   ],
+   "height_mm": 4048.0,
+   "thickness_mm": 214.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_C",
+    "f5_roof_S"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_v18",
+   "storey": "f5",
+   "start": [
+    12744.3,
+    688.7
+   ],
+   "end": [
+    12744.3,
+    4255.2
+   ],
+   "height_mm": 4192.0,
+   "thickness_mm": 149.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_Me",
+    "f5_roof_C",
+    "f5_roof_S"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_v20",
+   "storey": "f5",
+   "start": [
+    8168.7,
+    187.5
+   ],
+   "end": [
+    8168.7,
+    4244.5
+   ],
+   "height_mm": 4199.0,
+   "thickness_mm": 139.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_C",
+    "f5_roof_S"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_v21",
+   "storey": "f5",
+   "start": [
+    7362.5,
+    3417.0
+   ],
+   "end": [
+    7362.5,
+    4244.5
+   ],
+   "height_mm": 4208.0,
+   "thickness_mm": 149.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_C",
+    "f5_roof_S"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_v23",
+   "storey": "f5",
+   "start": [
+    6273.4,
+    2815.608064590967
+   ],
+   "end": [
+    6273.4,
+    3417.0
+   ],
+   "height_mm": 3706.0,
+   "thickness_mm": 214.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_C",
+    "f5_roof_S"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_v24",
+   "storey": "f5",
+   "start": [
+    4447.4,
+    2815.608064590967
+   ],
+   "end": [
+    4447.4,
+    3417.0
+   ],
+   "height_mm": 3706.0,
+   "thickness_mm": 214.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_C",
+    "f5_roof_S"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_v26",
+   "storey": "f5",
+   "start": [
+    3368.9,
+    3417.0
+   ],
+   "end": [
+    3368.9,
+    4244.5
+   ],
+   "height_mm": 4208.0,
+   "thickness_mm": 149.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_C",
+    "f5_roof_S"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_v27",
+   "storey": "f5",
+   "start": [
+    2541.4,
+    187.5
+   ],
+   "end": [
+    2541.4,
+    4244.5
+   ],
+   "height_mm": 4199.0,
+   "thickness_mm": 139.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_C",
+    "f5_roof_S"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_w5",
+   "storey": "f5",
+   "start": [
+    39555.7,
+    3600.0
+   ],
+   "end": [
+    33736.8,
+    2680.2
+   ],
+   "height_mm": 4215.0,
+   "thickness_mm": 139.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_Aw",
+    "f5_roof_Ae",
+    "f5_roof_C"
+   ]
+  },
+  {
+   "kind": "wall",
+   "id": "f5_part_w5b",
+   "storey": "f5",
+   "start": [
+    33736.8,
+    2680.2
+   ],
+   "end": [
+    33091.3,
+    2680.2
+   ],
+   "height_mm": 3044.0,
+   "thickness_mm": 149.0,
+   "base_mm": 0.0,
+   "role": "interior",
+   "cap_by": [
+    "f5_roof_C",
+    "f5_roof_Ae"
+   ]
+  }
+ ]
+}

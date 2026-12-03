@@ -1,0 +1,291 @@
+{
+  "schema_version": 1,
+  "id": "summer-pbr-v1",
+  "license": "CC0-1.0",
+  "attribution": "Poly Haven CC0: sunflowers_puresky HDRI; yellow_brick, clay_roof_tiles_02, weathered_planks, grass_ground surfaces. Sources: https://polyhaven.com/a/sunflowers_puresky and corresponding material pages. License: https://polyhaven.com/license. Illustrative environment and surfaces, not site evidence.",
+  "environment": {
+    "sha256": "d5bd90316896c6f9619f19752590f1ccac7b7190032aea28b808ccdbbc3b590e",
+    "bytes": 21248671,
+    "source": {
+      "type": "polyhaven",
+      "asset": "sunflowers_puresky",
+      "map": "hdri",
+      "resolution": "4k",
+      "format": "hdr",
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/sunflowers_puresky_4k.hdr",
+      "md5": "7ca3349587930ac40b2eb7720e093839"
+    },
+    "license": "CC0-1.0",
+    "attribution": "Sunflowers (Pure Sky) by Jarod Guest (sky edits), Sergej Majboroda (original), Poly Haven, https://polyhaven.com/a/sunflowers_puresky"
+  },
+  "materials": {
+    "brick": {
+      "albedo": {
+        "sha256": "cf61bcbf52e51542e62356b7c6e466d787e55b1e651e476faba0c7a792065c91",
+        "bytes": 4509927,
+        "source": {
+          "type": "polyhaven",
+          "asset": "yellow_brick",
+          "map": "Diffuse",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/yellow_brick/yellow_brick_diff_2k.jpg",
+          "md5": "dc5dc6b837290f1844bbf0e4be3d714d"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Yellow Brick by Rob Tuytel, Poly Haven, https://polyhaven.com/a/yellow_brick"
+      },
+      "normal": {
+        "sha256": "c62b8c8c01e569236f792fc282099265274ea435e6980c190cfcdaa969efc48b",
+        "bytes": 6522734,
+        "source": {
+          "type": "polyhaven",
+          "asset": "yellow_brick",
+          "map": "nor_gl",
+          "resolution": "2k",
+          "format": "png",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/yellow_brick/yellow_brick_nor_gl_2k.png",
+          "md5": "3a7a030a95acc74d02c292d4cd61c210"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Yellow Brick by Rob Tuytel, Poly Haven, https://polyhaven.com/a/yellow_brick"
+      },
+      "roughness": {
+        "sha256": "e93c631dcdcaf7ab0b39fef967ebde90050d1255d5988c95c2ed740cf5361b34",
+        "bytes": 3823266,
+        "source": {
+          "type": "polyhaven",
+          "asset": "yellow_brick",
+          "map": "Rough",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/yellow_brick/yellow_brick_rough_2k.jpg",
+          "md5": "5c78dc1ae34f52764d8286210733cf9d"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Yellow Brick by Rob Tuytel, Poly Haven, https://polyhaven.com/a/yellow_brick"
+      },
+      "displacement": {
+        "sha256": "6dea2965a7c3db6dfe064a2ab69c8c973e489cf0338c90cac17c47016c5c6fd9",
+        "bytes": 1141084,
+        "source": {
+          "type": "polyhaven",
+          "asset": "yellow_brick",
+          "map": "Displacement",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/yellow_brick/yellow_brick_disp_2k.jpg",
+          "md5": "357ce0b380fb5978b04036b248a8d66f"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Yellow Brick by Rob Tuytel, Poly Haven, https://polyhaven.com/a/yellow_brick"
+      },
+      "repeat_m": [
+        2.0,
+        2.0
+      ],
+      "bump_m": 0.003
+    },
+    "tile": {
+      "albedo": {
+        "sha256": "570e1878985993bf81433d785b4fa2d4ab9f6d32447706193089b11ff0851731",
+        "bytes": 3459427,
+        "source": {
+          "type": "polyhaven",
+          "asset": "clay_roof_tiles_02",
+          "map": "Diffuse",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/clay_roof_tiles_02/clay_roof_tiles_02_diff_2k.jpg",
+          "md5": "0a1350644116c58a19908b22f569bf8e"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Clay Roof Tiles 02 by Amal Kumar, Poly Haven, https://polyhaven.com/a/clay_roof_tiles_02"
+      },
+      "normal": {
+        "sha256": "49109d12e60213e6f89b5beb5f32305a5d4ad26a774cc482fb52795b3806ef49",
+        "bytes": 22043810,
+        "source": {
+          "type": "polyhaven",
+          "asset": "clay_roof_tiles_02",
+          "map": "nor_gl",
+          "resolution": "2k",
+          "format": "png",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/clay_roof_tiles_02/clay_roof_tiles_02_nor_gl_2k.png",
+          "md5": "f2a6f9fb82462e7276b0e7d26d224175"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Clay Roof Tiles 02 by Amal Kumar, Poly Haven, https://polyhaven.com/a/clay_roof_tiles_02"
+      },
+      "roughness": {
+        "sha256": "a70d571203b80f763a6bcd4463330d8e2a5480ee6e29b559d1a05f1a61d5a81e",
+        "bytes": 1392056,
+        "source": {
+          "type": "polyhaven",
+          "asset": "clay_roof_tiles_02",
+          "map": "Rough",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/clay_roof_tiles_02/clay_roof_tiles_02_rough_2k.jpg",
+          "md5": "a6d3dfd7f495213fa7cf6620f4982422"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Clay Roof Tiles 02 by Amal Kumar, Poly Haven, https://polyhaven.com/a/clay_roof_tiles_02"
+      },
+      "displacement": {
+        "sha256": "9e289eef96763ea7f7034cb3d1997adf7f84c692dd76edbaf9512aaf35fce3b0",
+        "bytes": 1011709,
+        "source": {
+          "type": "polyhaven",
+          "asset": "clay_roof_tiles_02",
+          "map": "Displacement",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/clay_roof_tiles_02/clay_roof_tiles_02_disp_2k.jpg",
+          "md5": "8efa4576ee01440378d1394b3569a16e"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Clay Roof Tiles 02 by Amal Kumar, Poly Haven, https://polyhaven.com/a/clay_roof_tiles_02"
+      },
+      "repeat_m": [
+        2.5,
+        2.5
+      ],
+      "bump_m": 0.015
+    },
+    "deck": {
+      "albedo": {
+        "sha256": "e763f1257acdfdbb31764c9ec9d480fd4efa5cc008f8b63d73a916d53d938942",
+        "bytes": 2385451,
+        "source": {
+          "type": "polyhaven",
+          "asset": "weathered_planks",
+          "map": "Diffuse",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/weathered_planks/weathered_planks_diff_2k.jpg",
+          "md5": "dd5f91445812117d216ed962c2607b7d"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Weathered Planks by Dario Barresi (processing), Dimitrios Savva (photography), Poly Haven, https://polyhaven.com/a/weathered_planks"
+      },
+      "normal": {
+        "sha256": "8ae4f3c4f250464b43f0d446790bcc3b97e8edf4ee43a6c7f7c0613710da3721",
+        "bytes": 22124504,
+        "source": {
+          "type": "polyhaven",
+          "asset": "weathered_planks",
+          "map": "nor_gl",
+          "resolution": "2k",
+          "format": "png",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/weathered_planks/weathered_planks_nor_gl_2k.png",
+          "md5": "5b4ae946415acdc63c523311a1dbe2a4"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Weathered Planks by Dario Barresi (processing), Dimitrios Savva (photography), Poly Haven, https://polyhaven.com/a/weathered_planks"
+      },
+      "roughness": {
+        "sha256": "964c154545e1ac4e1cb4b2ba60960a1effa2c56c31a2c300bf78fcc499b17c52",
+        "bytes": 989704,
+        "source": {
+          "type": "polyhaven",
+          "asset": "weathered_planks",
+          "map": "Rough",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/weathered_planks/weathered_planks_rough_2k.jpg",
+          "md5": "8aa6ccbfa605d3d91fae804a7a441db5"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Weathered Planks by Dario Barresi (processing), Dimitrios Savva (photography), Poly Haven, https://polyhaven.com/a/weathered_planks"
+      },
+      "displacement": {
+        "sha256": "cab181de40a1d0c6ed1877bc068557e5eb671121f1ae2edbf5f18481f1652e3e",
+        "bytes": 656603,
+        "source": {
+          "type": "polyhaven",
+          "asset": "weathered_planks",
+          "map": "Displacement",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/weathered_planks/weathered_planks_disp_2k.jpg",
+          "md5": "6a887e9cd1e90dc294f5762ebb8e789b"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Weathered Planks by Dario Barresi (processing), Dimitrios Savva (photography), Poly Haven, https://polyhaven.com/a/weathered_planks"
+      },
+      "repeat_m": [
+        2.0,
+        2.0
+      ],
+      "bump_m": 0.002
+    },
+    "grass": {
+      "albedo": {
+        "sha256": "4272bddc71a7fa659d1deeb13a9df8c42e68a5ac8cde7523187e4a081e028258",
+        "bytes": 3787330,
+        "source": {
+          "type": "polyhaven",
+          "asset": "grass_ground",
+          "map": "Diffuse",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/grass_ground/grass_ground_diff_2k.jpg",
+          "md5": "fd97f2402677e6686b2d9159fc3a4256"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Grass Ground by Charlotte Baglioni, Poly Haven, https://polyhaven.com/a/grass_ground"
+      },
+      "normal": {
+        "sha256": "d215b1ef91e7fddaef060064b3a9219551bdec51c64a14deed8aa7ce0e68d012",
+        "bytes": 24557731,
+        "source": {
+          "type": "polyhaven",
+          "asset": "grass_ground",
+          "map": "nor_gl",
+          "resolution": "2k",
+          "format": "png",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/grass_ground/grass_ground_nor_gl_2k.png",
+          "md5": "5792932be9f2695195f5f38dd14046d8"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Grass Ground by Charlotte Baglioni, Poly Haven, https://polyhaven.com/a/grass_ground"
+      },
+      "roughness": {
+        "sha256": "afaed95537e894b8054db38c81712a6d9504b05b560274526621d91d5a95fbe7",
+        "bytes": 1525000,
+        "source": {
+          "type": "polyhaven",
+          "asset": "grass_ground",
+          "map": "Rough",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/grass_ground/grass_ground_rough_2k.jpg",
+          "md5": "0685285b42a7110ce0876f676a2f79c2"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Grass Ground by Charlotte Baglioni, Poly Haven, https://polyhaven.com/a/grass_ground"
+      },
+      "displacement": {
+        "sha256": "7871dd774df740647f16341196f60b6680c69f8073046ae9129f4a319685f2db",
+        "bytes": 2667246,
+        "source": {
+          "type": "polyhaven",
+          "asset": "grass_ground",
+          "map": "Displacement",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/grass_ground/grass_ground_disp_2k.jpg",
+          "md5": "4e924088734d7e63ad0badeb821b184d"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Grass Ground by Charlotte Baglioni, Poly Haven, https://polyhaven.com/a/grass_ground"
+      },
+      "repeat_m": [
+        2.509999990463257,
+        2.509999990463257
+      ],
+      "bump_m": 0.008
+    }
+  }
+}

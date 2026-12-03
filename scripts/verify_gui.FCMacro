@@ -1,0 +1,126 @@
+"""Native GUI QA in a separate process. Set TETRAGON_QA_BUILD_REPORT and TETRAGON_QA_OUTPUT."""
+
+import json
+import os
+import traceback
+from pathlib import Path
+
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui
+
+import FreeCAD as App
+
+output = Path(os.environ["TETRAGON_QA_OUTPUT"])
+output.mkdir(parents=True, exist_ok=True)
+report = json.loads(Path(os.environ["TETRAGON_QA_BUILD_REPORT"]).read_text())
+opened = None
+
+
+def finish(result):
+    (output / "result.json").write_text(json.dumps(result, indent=2))
+    if opened is not None and opened.Name in App.listDocuments():
+        App.closeDocument(opened.Name)
+    QtCore.QTimer.singleShot(0, QtCore.QCoreApplication.quit)
+
+
+def capture():
+    try:
+        elements = [obj for obj in opened.Objects if hasattr(obj, "TetragonId")]
+        invalid = [obj.Name for obj in opened.Objects if "Invalid" in obj.State]
+        missing = [
+            obj.Name
+            for obj in opened.Objects
+            if not obj.TypeId.startswith("TechDraw::")
+            and isinstance(obj.ViewObject.Proxy, (int, type(None)))
+        ]
+        commands = [name for name in Gui.listCommands() if name.startswith("Tetragon_")]
+        assert len(elements) == report["element_count"]
+        assert not invalid and not missing, (invalid, missing)
+        assert all(obj.ViewObject.Visibility for obj in elements)
+        assert len(commands) == 5
+        (output / "view-state.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "name": o.Name,
+                        "visible": o.ViewObject.Visibility,
+                        "display_mode": getattr(o.ViewObject, "DisplayMode", None),
+                        "modes": o.ViewObject.listDisplayModes(),
+                    }
+                    for o in opened.Objects
+                ],
+                indent=2,
+            )
+        )
+        for expected in report["elements"]:
+            obj = next(item for item in elements if item.TetragonId == expected["id"])
+            bounds = obj.Shape.BoundBox
+            actual = [bounds.XMin, bounds.YMin, bounds.ZMin, bounds.XMax, bounds.YMax, bounds.ZMax]
+            assert all(
+                abs(a - b) < 1e-5 for a, b in zip(actual, expected["bounds_mm"], strict=True)
+            )
+        Gui.activeDocument().activeView().viewAxonometric()
+        Gui.activeDocument().activeView().fitAll()
+        Gui.activeDocument().activeView().saveImage(str(output / "model.png"), 1600, 1000, "White")
+        picture = QtGui.QImage(str(output / "model.png"))
+        samples = [
+            picture.pixel(x, y) & 0xFFFFFF for x in range(0, 1600, 8) for y in range(0, 1000, 8)
+        ]
+        occupied = sum(color != 0xFFFFFF for color in samples) / len(samples)
+        assert len(set(samples)) > 1 and 0.01 < occupied < 0.95, (
+            "Native viewport image is blank or has no discernible geometry"
+        )
+        result = {
+            "ok": True,
+            "workbench": Gui.activeWorkbench().name(),
+            "commands": commands,
+            "elements": len(elements),
+            "invalid": invalid,
+            "missing_view_providers": missing,
+            "build_id": report["build_id"],
+        }
+        if report.get("sheets"):
+            for sheet in report["sheets"]:
+                page = opened.getObject(sheet["page_object"])
+                view = opened.getObject(sheet["view_object"])
+                assert view in page.Views and page in view.InList
+                assert "TechDraw" in page.ViewObject.TypeId
+                assert "TechDraw" in view.ViewObject.TypeId
+                assert view.Symbol and view.SourceObjects
+            result["native_sheets"] = len(report["sheets"])
+            page = opened.getObject(report["sheets"][0]["page_object"])
+            Gui.activeDocument().getObject(page.Name).show()
+            QtCore.QTimer.singleShot(1000, lambda: capture_sheet(result, page))
+        else:
+            finish(result)
+    except Exception:
+        finish({"ok": False, "error": traceback.format_exc()})
+
+
+def capture_sheet(result, page):
+    try:
+        import TechDrawGui
+
+        TechDrawGui.exportPageAsSvg(page, str(output / "native-sheet.svg"))
+        Gui.runCommand("Std_ViewFitAll", 0)
+        Gui.updateGui()
+        Gui.getMainWindow().grab().save(str(output / "native-sheet.png"))
+        assert (output / "native-sheet.svg").stat().st_size > 1000
+        result["native_sheet_export"] = True
+        finish(result)
+    except Exception:
+        finish({"ok": False, "error": traceback.format_exc()})
+
+
+def check():
+    global opened
+    try:
+        Gui.activateWorkbench("TetragonWorkbench")
+        opened = App.openDocument(str(Path(report["directory"]) / "building.FCStd"))
+        opened.recompute()
+        QtCore.QTimer.singleShot(500, capture)
+    except Exception:
+        finish({"ok": False, "error": traceback.format_exc()})
+
+
+QtCore.QTimer.singleShot(1500, check)

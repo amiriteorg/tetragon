@@ -1,0 +1,34 @@
+# The checks in docs/verification.md that need neither FreeCAD nor Blender. The native tests
+# (TETRAGON_FREECAD_PYTHON) and the GUI checks run on a machine with FreeCAD and Blender.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv sync --python 3.11 --locked
+      - name: Lint
+        run: uv run ruff check src tests scripts freecad
+      - name: Unit and service
+        run: uv run pytest -q
+      - name: Sales scripts
+        run: uv run --with reportlab==5.1.0 --with pymupdf==2.1 pytest -q scripts/tests
+      - name: Dependencies
+        run: uv run pip-audit

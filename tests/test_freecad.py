@@ -1,0 +1,5666 @@
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from xml.etree import ElementTree
+
+import pytest
+
+from tetragon.config import Settings
+from tetragon.engine import build
+from tetragon.models import Project
+from tetragon.storage import Workspace
+
+pytestmark = pytest.mark.freecad
+
+
+def test_danish_joinery_native_unequal_panes_bars_and_panel_leaves(settings):
+    runtime_check(settings, r'''
+from tetragon.freecad_native import bootstrap, opening_shape
+from tetragon.render_mesh import material_role
+App=bootstrap()
+wall=dict(start=[0,0],end=[6000,0],thickness_mm=480,base_mm=0)
+base=dict(id='w',kind='window',width_mm=1360,height_mm=1600,depth_mm=100,
+ frame_mm=60,columns=2,rows=1,mullion_mm=40,glass_mm=24,sash_mm=20,
+ sill_projection_mm=0,offset_mm=0,sill_mm=0,column_ratios=[1,2],
+ glazing_bars=dict(vertical=[.5],horizontal=[.5],width_mm=24,depth_mm=8))
+shape=opening_shape(base,wall,0)
+assert shape.isValid() and len(shape.Solids)==5
+assert abs(shape.Solids[2].BoundBox.XLength-360)<1e-6, 'Unequal fag widths ignored'
+assert abs(shape.Solids[4].BoundBox.XLength-760)<1e-6
+plain=opening_shape({**base,'glazing_bars':None},wall,0)
+expected=2*8*24*(360+1440-24)
+assert abs(shape.Solids[1].Volume-plain.Solids[1].Volume-expected)<1e-5, 'Applied bars absent or double counted'
+for i,a in enumerate(shape.Solids):
+ assert a.isValid()
+ assert material_role(base,i,5)==('glass' if i in (2,4) else 'joinery')
+ for b in shape.Solids[i+1:]:
+  assert a.common(b).Volume<1e-5, 'Joinery and glass intersect'
+# Without a sash, bars belong to the main frame and never become glass.
+no_sash=opening_shape({**base,'sash_mm':0},wall,0)
+assert no_sash.isValid() and len(no_sash.Solids)==3
+assert all(material_role({**base,'sash_mm':0},i,3)=='glass' for i in (1,2))
+door=dict(id='d',kind='door',width_mm=1600,height_mm=2400,depth_mm=100,
+ frame_mm=60,leaf_mm=45,panels=3,panel_recess_mm=8,door_type='panel',
+ leaves=2,leaf_ratios=[2,1],meeting_gap_mm=3,offset_mm=0,sill_mm=0)
+double=opening_shape(door,wall,0)
+assert double.isValid() and len(double.Solids)==3, 'Panel leaves fused or missing'
+left,right=double.Solids[1:]
+assert abs(left.BoundBox.XLength/right.BoundBox.XLength-2)<1e-6
+assert abs(right.BoundBox.XMin-left.BoundBox.XMax-3)<1e-6
+assert all(material_role(door,i,3)=='joinery' for i in range(3))
+for i,a in enumerate(double.Solids):
+ for b in double.Solids[i+1:]: assert a.common(b).Volume<1e-5
+''')
+
+
+def test_legacy_joinery_geometry_contract(settings):
+    runtime_check(settings, r'''
+import json,sys
+from tetragon.freecad_native import bootstrap,opening_shape
+bootstrap()
+from pathlib import Path
+expected=json.loads(Path(sys.argv[1]).read_text())
+specs=json.loads(Path(sys.argv[2]).read_text())
+wall=dict(start=[0,0],end=[6000,0],thickness_mm=480,base_mm=0)
+for spec in specs:
+ shape=opening_shape(spec,wall,0); golden=expected[spec['family']]
+ assert shape.isValid()
+ assert len(shape.Solids)==len(golden['solids']), spec['family']
+ assert abs(shape.Volume-golden['volume_mm3'])<1e-3, spec['family']
+ for solid,g in zip(shape.Solids,golden['solids']):
+  assert abs(solid.Volume-g['volume_mm3'])<1e-3
+  b=solid.BoundBox
+  assert all(abs(a-c)<1e-6 for a,c in zip([b.XMin,b.YMin,b.ZMin,b.XMax,b.YMax,b.ZMax],g['bounds_mm']))
+''', Path(__file__).parent/'fixtures/legacy-joinery-geometry.json',
+        Path(__file__).parent/'fixtures/legacy-joinery-specs.json')
+
+
+@pytest.mark.parametrize("rotation", [0, 37, 90])
+def test_unequal_door_plan_live_resize_and_native_restore(settings, tmp_path, rotation):
+    import json
+    import math
+
+    from tetragon.models import Door
+
+    angle = math.radians(rotation)
+    d = Door(id="door", storey="ground", host="wall", offset_mm=800,
+             width_mm=2000, height_mm=2400, door_type="glazed", leaves=2,
+             leaf_ratios=[2, 1], meeting_gap_mm=3, sidelight_width_mm=400,
+             sidelight_side="left", transom_height_mm=400, swing="out",
+             glazing_bars={"horizontal": [.5]},
+             transom_glazing_bars={"vertical": [.5]})
+    project = Project.model_validate(dict(
+        id="joinery", name="Joinery regression",
+        storeys=[dict(id="ground", name="Ground", elevation_mm=0, height_mm=3000)],
+        elements=[dict(id="wall", kind="wall", storey="ground", role="exterior",
+                       start=[200, 300], end=[200+6000*math.cos(angle), 300+6000*math.sin(angle)],
+                       thickness_mm=480, height_mm=3000), d.model_dump()],
+        drawings=[dict(id="plan", title="Unequal leaves", kind="plan", axis="z",
+                       position_mm=1200, paper="A1", scale=20, detail="architectural")],
+    ))
+    runtime_check(settings, r'''
+import json,sys,math,re
+from pathlib import Path
+from xml.etree import ElementTree as ET
+from tetragon.freecad_native import bootstrap,build_document
+from tetragon.native_sheets import create_pages
+from tetragon.opening_layout import door_columns
+App=bootstrap()
+project=json.loads(sys.argv[1]);out=Path(sys.argv[2])
+doc,objects,report=build_document(project)
+pages=create_pages(doc,objects,project,out)
+door,wall=objects['door'],objects['wall']
+def check(door,view):
+ assert door.Shape.isValid() and len(door.Shape.Solids)==13
+ assert door.Shape.common(wall.Shape).Volume<1e-4
+ spec=door.Proxy.current_spec(door)
+ leaves=[c for c in door_columns(spec) if c['role']=='leaf']
+ paths=[e for e in ET.fromstring(view.Symbol).iter() if e.get('class')=='door-swing']
+ assert len(paths)==2, 'Fixed sidelight must never swing'
+ for column,path in zip(leaves,paths):
+  nums=[float(x) for x in re.findall(r'-?\d+(?:\.\d+)?',path.get('d'))]
+  assert abs(math.dist(nums[-4:-2],nums[-2:])-column['width_mm']/20)<.02
+  # Each opening tip lies outward of the host, regardless of rotation.
+  ux=math.cos(float(sys.argv[3]));uy=math.sin(float(sys.argv[3]))
+  delta=[nums[-2]-nums[-4],nums[-1]-nums[-3]]
+  assert delta[0]*uy+delta[1]*ux>0
+ # Transom frames meet over the operating gap, with no slit or overlap.
+ spec['offset_mm']=0;spec['sill_mm']=0
+ from tetragon.freecad_native import opening_shape
+ flat=opening_shape(spec,dict(start=[0,0],end=[6000,0],thickness_mm=480,base_mm=0),0)
+ assert abs(flat.Solids[9].BoundBox.XMax-flat.Solids[11].BoundBox.XMin)<1e-6
+ for i,a in enumerate(flat.Solids):
+  for b in flat.Solids[i+1:]: assert a.common(b).Volume<1e-5
+check(door,pages[0][2])
+door.Width=2300;doc.recompute()
+check(door,pages[0][2])
+volume=door.Shape.Volume
+filename=out/'joinery.FCStd';doc.saveAs(str(filename));App.closeDocument(doc.Name)
+doc=App.openDocument(str(filename));doc.recompute()
+objects={o.TetragonId:o for o in doc.Objects if hasattr(o,'TetragonId')}
+door,wall=objects['door'],objects['wall']
+view=doc.getObject('View_plan');check(door,view)
+assert abs(door.Shape.Volume-volume)<1e-3
+App.closeDocument(doc.Name)
+''', json.dumps(project.model_dump(mode="json")), tmp_path, angle)
+
+
+def runtime_check(settings, code, *args):
+    env = {
+        key: value for key, value in os.environ.items() if key in {"HOME", "PATH", "TMPDIR", "LANG"}
+    }
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    result = subprocess.run(
+        [str(settings.freecad_python), "-c", code, *map(str, args)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
+@pytest.mark.parametrize("architectural", [False, True])
+def test_projection_rotation_preserves_analytic_surfaces(settings, architectural):
+    runtime_check(
+        settings,
+        """
+import sys
+from types import SimpleNamespace
+from collections import Counter
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+import Part,TechDraw
+from tetragon.drawings import drawing_svg
+source=Part.makeCompound([Part.makeBox(100,200,300),Part.makeCylinder(15,250)])
+before=([tuple(v.Point) for v in source.Vertexes], source.Volume)
+types=Counter(type(f.Surface).__name__ for f in source.Faces)
+original=TechDraw.projectToSVG
+def checked(shape,*args):
+ assert Counter(type(f.Surface).__name__ for f in shape.Faces)==types, 'Rigid projection converted analytic surfaces to splines'
+ assert abs(shape.Volume-source.Volume)<1e-5
+ return original(shape,*args)
+TechDraw.projectToSVG=checked
+for axis in ['x','y']:
+ for sign in [-1,1]:
+  drawing=dict(id='elevation',title='Elevation',kind='elevation',axis=axis,direction=sign,
+    position_mm=0,scale=10,paper='A3',detail='architectural' if sys.argv[1]=='True' else 'basic')
+  project=dict(name='Test',revision=0,elements=[dict(id='shape',kind='sweep',storey='ground')],
+    storeys=[dict(id='ground',name='Ground',elevation_mm=0,height_mm=3000)])
+  svg=drawing_svg({'shape':SimpleNamespace(Shape=source)},drawing,'Test',project)
+  assert '<path' in svg
+  if drawing['detail']=='basic':
+   # The title block's corner: the sheet number once the view is on one.
+   assert '>TETRAGON</text>' in svg
+   numbered=drawing_svg({'shape':SimpleNamespace(Shape=source)},dict(drawing,sheet_number='A-102'),'Test',project)
+   assert '>A-102</text>' in numbered and '>TETRAGON</text>' not in numbered
+assert ([tuple(v.Point) for v in source.Vertexes], source.Volume)==before, 'Projection mutated the source geometry'
+""",
+        str(architectural),
+    )
+
+
+def test_three_fag_door_native_panels_and_live_width(settings, project_data):
+    import json
+
+    from tetragon.models import Door
+
+    door = Door(
+        id="three_fag",
+        storey="ground",
+        host="wall",
+        offset_mm=3000,
+        width_mm=1800,
+        height_mm=2450,
+        door_type="glazed",
+        leaves=2,
+        transom_height_mm=420,
+        sidelight_width_mm=560,
+        sidelight_side="right",
+    )
+    project_data["elements"].append(door.model_dump(mode="json"))
+    project_data["drawings"] = [
+        dict(
+            id="fag_plan",
+            title="Fag plan",
+            kind="plan",
+            axis="z",
+            position_mm=1200,
+            detail="architectural",
+            paper="A3",
+            scale=20,
+        )
+    ]
+    project = Project.model_validate(project_data)
+    runtime_check(
+        settings,
+        r"""
+import sys,json,math,re
+from xml.etree import ElementTree as ET
+from tetragon.freecad_native import build_document,bootstrap,opening_shape
+from tetragon.drawings import drawing_svg
+App=bootstrap()
+project=json.loads(sys.argv[1])
+doc,objects,report=build_document(project)
+door=objects['three_fag'];wall=objects['wall']
+assert door.Shape.isValid() and len(door.Shape.Solids)==13
+assert door.Shape.common(wall.Shape).Volume<1
+assert door.SidelightWidth.Value==560
+solids=door.Shape.Solids
+assert solids[6].BoundBox.XMax>solids[4].BoundBox.XMax
+assert abs(solids[6].BoundBox.XLength-440)<1e-6
+assert all(solids[i].BoundBox.YLength==24 for i in range(2,13,2))
+svg=ET.fromstring(drawing_svg(objects,project['drawings'][0],project['name'],project))
+arcs=[n for n in svg.iter() if n.get('class')=='door-swing' and n.get('data-element')=='three_fag']
+assert len(arcs)==2
+for arc in arcs:
+    nums=[float(v) for v in re.findall(r'-?\d+(?:\.\d+)?',arc.get('d'))]
+    assert abs(math.dist(nums[-4:-2],nums[-2:])-560/20)<0.01
+door.SidelightWidth=600;doc.recompute()
+assert abs(door.Shape.Solids[6].BoundBox.XLength-480)<1e-6
+assert abs(door.Shape.BoundBox.XLength-1800)<1e-6
+assert door.Shape.common(wall.Shape).Volume<1
+spec=door.Proxy.current_spec(door);spec['sidelight_side']='left'
+left=opening_shape(spec,wall.Proxy.current_spec(wall),0)
+assert abs(left.Solids[2].BoundBox.XLength-480)<1e-6
+assert left.Solids[2].BoundBox.XMin<left.Solids[4].BoundBox.XMin
+App.closeDocument(doc.Name)
+""",
+        json.dumps(project.model_dump(mode="json")),
+    )
+
+
+def test_hip_roof_has_four_slopes_and_constant_normal_thickness(settings):
+    import json
+
+    from tetragon.models import Roof
+
+    spec = Roof(
+        id="hip",
+        storey="ground",
+        length_mm=4000,
+        width_mm=3000,
+        eaves_mm=3200,
+        pitch_deg=45,
+        thickness_mm=100,
+        overhang_mm=0,
+        roof_type="hip",
+    ).model_dump(mode="json")
+    runtime_check(
+        settings,
+        """
+import json,sys,math
+from tetragon.freecad_native import bootstrap,roof_shape,vector
+App=bootstrap();spec=json.loads(sys.argv[1]);shape=roof_shape(spec,0)
+assert shape.isValid() and len(shape.Solids)==1
+assert abs(shape.BoundBox.ZMax-4700)<1e-6
+assert abs(shape.BoundBox.ZMin-(3200-100*math.sqrt(2)))<1e-6
+for x,y,rise in [(300,1500,300),(3700,1500,300),(2000,300,300),(2000,2700,300)]:
+ assert shape.isInside(vector((x,y,3200+rise-50)),1e-6,True)
+ assert not shape.isInside(vector((x,y,3200+rise+1)),1e-6,True)
+ assert not shape.isInside(vector((x,y,3200+rise-145)),1e-6,True)
+volume=shape.Volume
+spec.update(length_mm=3000,width_mm=4000,rotation_deg=90)
+other=roof_shape(spec,0)
+assert other.isValid() and abs(other.Volume-volume)<1e-3
+App.closeDocument(App.ActiveDocument.Name) if App.ActiveDocument else None
+""",
+        json.dumps(spec),
+    )
+
+
+def test_detailed_stair_levels_supports_and_flush_balcony_transition(settings):
+    runtime_check(
+        settings,
+        """
+import json,sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap, sweep_shape, balcony_shape
+from tetragon.stair_details import balcony_stair_parts
+App=bootstrap()
+parts=balcony_stair_parts('ground_stair_0','ground',[1000,-3200,-900],{'status':'design'})
+shapes={p['id'].removeprefix('ground_stair_0_'):sweep_shape(p,900) for p in parts}
+for name,shape in shapes.items():
+ assert shape.isValid() and shape.Volume>0, name
+ assert shape.BoundBox.ZMin>=-1e-5, (name,shape.BoundBox.ZMin)
+for i in range(5):
+ front=shapes[f'tread_{i}']; rear=shapes[f'tread_{i}_rear']; riser=shapes[f'riser_{i}']
+ for tread in (front,rear):
+  assert abs(tread.BoundBox.ZMax-(i+1)*150)<1e-6
+  assert abs(tread.BoundBox.ZLength-30)<1e-6
+  for side in ('left','right'):
+   assert tread.distToShape(shapes[f'{side}_tread_bearing_{i}'])[0]<1e-5
+ assert abs(front.BoundBox.YMin-(-3200+i*280-25))<1e-6
+ assert abs(rear.BoundBox.YMin-front.BoundBox.YMax-4)<1e-6
+ assert abs(riser.BoundBox.ZMin-i*150)<1e-6
+ for name,tread in shapes.items():
+  if name.startswith('tread_'):
+   assert tread.common(riser).Volume<1e-5
+assert abs(shapes['top_nosing'].BoundBox.ZMax-900)<1e-6
+p=json.loads(Path(sys.argv[1]).read_text())
+spec=next(e for e in p['elements'] if e['id']=='ground_balcony_0')
+balcony=balcony_shape(spec,900)
+assert shapes['top_nosing'].distToShape(balcony)[0]<1e-5
+assert shapes['top_nosing'].common(balcony).Volume<1e-5
+for side in ('left','right'):
+ assert shapes[side+'_handrail'].distToShape(balcony)[0]<1e-5
+for spec in p['elements']:
+ if spec['id'].startswith('ground_balcony_0_joist_'):
+  joist=sweep_shape(spec,900)
+  assert joist.isValid()
+  assert joist.distToShape(balcony)[0]<1e-5
+  assert joist.common(balcony).Volume<1e-4
+""",
+        Path("examples/presentation-study.json").resolve(),
+    )
+
+
+def test_transom_solids_and_live_balcony_dimensions(settings, project_data):
+    from tetragon.balcony_documentation import detail_views
+
+    project_data["elements"].extend(
+        [
+            dict(
+                kind="door",
+                id="balcony_door",
+                storey="ground",
+                host="wall",
+                offset_mm=3000,
+                width_mm=1400,
+                height_mm=2300,
+                door_type="glazed",
+                leaves=2,
+                transom_height_mm=300,
+                swing="out",
+                glass_mm=8,
+            ),
+            dict(
+                kind="balcony",
+                id="balcony",
+                storey="ground",
+                origin=[0, -500],
+                rotation_deg=180,
+                width_mm=3600,
+                projection_mm=1500,
+                railing_openings=[dict(edge="front", offset_mm=260, width_mm=940)],
+            ),
+        ]
+    )
+
+    project = Project.model_validate(project_data)
+    project = Project.model_validate(
+        {**project.model_dump(), "drawings": detail_views(project, "balcony")}
+    )
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg", "mesh"])
+    directory = Path(result["directory"])
+    runtime_check(
+        settings,
+        """
+import sys,json
+from pathlib import Path
+from tetragon.freecad_native import bootstrap
+App=bootstrap(); doc=App.openDocument(sys.argv[1]); doc.recompute()
+door=doc.getObject('Tg_balcony_door'); wall=doc.getObject('Tg_wall')
+assert door.TransomHeight.Value == 300
+assert door.Shape.isValid() and len(door.Shape.Solids)==9
+assert abs(door.Shape.BoundBox.ZMax-2300)<1e-6
+assert door.Shape.common(wall.Shape).Volume<1
+solids=door.Shape.Solids
+for index in [2,4,6,8]:
+    assert solids[index].BoundBox.YLength<15
+assert solids[6].BoundBox.ZMin>1900 and solids[8].BoundBox.ZMin>1900
+door.TransomHeight=350; doc.recompute()
+assert abs(door.Shape.BoundBox.ZMax-2300)<1e-6
+assert door.Shape.Solids[6].BoundBox.ZMin < solids[6].BoundBox.ZMin
+balcony=doc.getObject('Tg_balcony'); view=doc.getObject('View_bal_balcony_front')
+assert '>Ca. 3600<' in view.Symbol and '>Ca. 1100<' in view.Symbol and '>Ca. 900<' in view.Symbol
+balcony.Width=3800; balcony.RailingHeight=1200; doc.recompute()
+assert '>Ca. 3800<' in view.Symbol and '>Ca. 1200<' in view.Symbol and '>Ca. 900<' in view.Symbol
+assert '>Ca. 3600<' not in view.Symbol and '>Ca. 1100<' not in view.Symbol
+assert not [o.Name for o in doc.Objects if 'Invalid' in o.State]
+doc.saveAs(sys.argv[2]); App.closeDocument(doc.Name)
+doc=App.openDocument(sys.argv[2]); doc.recompute()
+assert doc.getObject('Tg_balcony_door').TransomHeight.Value==350
+assert '>Ca. 3800<' in doc.getObject('View_bal_balcony_front').Symbol
+mesh=json.loads(Path(sys.argv[3]).read_text())
+balcony_meta=mesh['balconies'][0]
+assert balcony_meta['id']=='balcony' and balcony_meta['origin_m']==[0,-0.5]
+assert balcony_meta['width_m']==3.6 and balcony_meta['projection_m']==1.5
+assert balcony_meta['rotation_deg']==180 and balcony_meta['deck_elevation_m']==0
+glass=next(m for m in mesh['meshes'] if m['element_id']=='balcony_door' and m['role']=='glass')
+assert max(v[2] for v in glass['vertices'])>2.1
+App.closeDocument(doc.Name)
+""",
+        directory / "building.FCStd",
+        settings.workspace / "edited.FCStd",
+        directory / "render-mesh.json",
+    )
+
+
+def test_study_masonry_and_cornices_meet_roof_without_gaps_or_overlap(settings):
+    runtime_check(
+        settings,
+        """
+import json,sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap()
+import Part
+p=json.loads(Path(sys.argv[1]).read_text())
+detail=next(d for d in p['drawings'] if d['id']=='eaves_detail')
+ids={'first_south','first_north','first_east','first_west','first_roof'}
+p['elements']=[e for e in p['elements'] if e['id'] in ids or e['kind']=='cornice' or (e['kind']=='sweep' and 'Masonry' in e['material'])]
+p['drawings']=[];p['rooms']=[]
+doc,objects,report=build_document(p)
+roof=objects['first_roof'].Shape
+# Both eaves faces must be plumb, not normal to the pitched surface.
+eaves=[f for f in roof.Faces if f.BoundBox.YLength<1e-5 and abs(f.CenterOfMass.y+540)<1e-5 or f.BoundBox.YLength<1e-5 and abs(f.CenterOfMass.y-10540)<1e-5]
+assert len(eaves)==2
+for face in eaves:
+    assert abs(face.normalAt(0,0).z)<1e-8
+    assert face.BoundBox.ZLength>150
+cornices=[objects[e['id']].Shape for e in p['elements'] if e['kind']=='cornice']
+for cornice in cornices:
+    assert cornice.common(roof).Volume<1, 'Cornice intersects roofing'
+    assert cornice.distToShape(roof)[0]<1e-5, 'Cornice floats below roof'
+masonry=[objects[e['id']].Shape for e in p['elements'] if e['kind']=='wall' or 'Masonry' in e['material']]
+def underside(x,y):
+    ray=Part.makeLine(App.Vector(x,y,5000),App.Vector(x,y,12000))
+    hits=roof.section(ray).Vertexes
+    assert hits
+    return min(v.Point.z for v in hits)
+# Sample both faces and centre of every wall head, avoiding corner ownership seams.
+points=[(x,y) for x in (3000,12000,21000) for y in (-220,0,220,9780,10000,10220)]
+points += [(x,y) for x in (-220,0,220,23780,24000,24220) for y in (2000,5000,8000)]
+for x,y in points:
+    z=underside(x,y)
+    assert any(s.isInside(App.Vector(x,y,z-.05),1e-6,True) for s in masonry), ('Wall head gap',x,y,z)
+    assert roof.isInside(App.Vector(x,y,z+.05),1e-6,True)
+for a in masonry:
+    assert a.common(roof).Volume<1
+for i,a in enumerate(masonry):
+    for b in masonry[i+1:]: assert a.common(b).Volume<1, 'Masonry closure overlap'
+from tetragon.architectural_drawings import sheet
+from xml.etree import ElementTree
+svg=sheet({id:objects[id] for id in detail['element_ids']},detail,p)
+cuts=ElementTree.fromstring(svg).findall('.//{http://www.w3.org/2000/svg}path[@class="cut"]')
+assert len(cuts)==2
+assert all(c.attrib['fill']!='white' for c in cuts), 'Masonry roof details drawn as voids'
+App.closeDocument(doc.Name)
+""",
+        Path("examples/presentation-study.json").resolve(),
+    )
+
+
+def test_study_downpipes_connect_to_gutter_and_reach_terrain(settings):
+    runtime_check(
+        settings,
+        """
+import json,sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap()
+p=json.loads(Path(sys.argv[1]).read_text())
+p['elements']=[e for e in p['elements'] if e['kind'] in ('gutter','cornice','roof') or 'downpipe' in e['id'] or e['id'].startswith('drain_')]
+p['drawings']=[];p['rooms']=[]
+doc,objects,report=build_document(p)
+roof=objects['first_roof'].Shape
+for e in p['elements']:
+    if e['kind']=='gutter': assert objects[e['id']].Shape.common(roof).Volume<1, 'Gutter intersects roof'
+pipes=[e for e in p['elements'] if e['kind']=='sweep']
+assert len(pipes)==4
+for e in pipes:
+    shape=objects[e['id']].Shape
+    assert abs(shape.BoundBox.ZMin)<1e-5, 'Downpipe stops above terrain'
+    assert shape.isValid() and len(shape.Solids)==1
+    assert shape.common(roof).Volume<1, 'Downpipe intersects roof'
+    for cornice in [objects[e['id']].Shape for e in p['elements'] if e['kind']=='cornice']:
+        assert shape.common(cornice).Volume<1, 'Downpipe intersects cornice'
+    gutter=objects['first_gutter_'+('south' if 'south' in e['id'] else 'north')].Shape
+    assert shape.distToShape(gutter)[0]<1e-5, 'Downpipe disconnected from gutter'
+    # A clear bore must continue through the gutter floor and down the pipe.
+    top=e['path'][0]; bottom=e['path'][-1]
+    elevation=next(s['elevation_mm'] for s in p['storeys'] if s['id']==e['storey'])
+    for dz in range(-5,100,5):
+        q=App.Vector(top[0],top[1],gutter.BoundBox.ZMin+dz)
+        assert not gutter.isInside(q,1e-6,True), 'Blocked gutter outlet'
+    q=App.Vector(bottom[0],bottom[1],bottom[2]+elevation+100)
+    assert not shape.isInside(q,1e-6,True), 'Solid rod instead of hollow downpipe'
+App.closeDocument(doc.Name)
+""",
+        Path("examples/presentation-study.json").resolve(),
+    )
+
+
+def test_hollow_rainwater_ifc_volume_uses_millimetre_tessellation(settings):
+    runtime_check(
+        settings,
+        """
+import json,sys,math,uuid
+from pathlib import Path
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap()
+from tetragon.ifc_export import export_ifc
+import ifcopenshell,ifcopenshell.geom,ifcopenshell.validate
+p=json.loads(Path(sys.argv[1]).read_text())
+p['elements']=[e for e in p['elements'] if e['id']=='drain_first_gutter_south_0'];p['drawings']=[];p['rooms']=[]
+doc,objects,report=build_document(p)
+export_ifc(doc,objects,p,Path(sys.argv[2]))
+f=ifcopenshell.open(sys.argv[2]);log=ifcopenshell.validate.json_logger();ifcopenshell.validate.validate(f,log)
+assert not log.statements,log.statements
+spec=p['elements'][0]
+guid=ifcopenshell.guid.compress(uuid.uuid5(uuid.NAMESPACE_URL,f"tetragon:{p['id']}:{spec['id']}").hex)
+opts=ifcopenshell.geom.settings();opts.set('use-world-coords',True)
+shape=ifcopenshell.geom.create_shape(opts,f.by_guid(guid));raw=shape.geometry.verts;tri=shape.geometry.faces
+points=[App.Vector(*raw[i:i+3]) for i in range(0,len(raw),3)]
+origin=points[0];points=[v-origin for v in points]
+volume=abs(math.fsum(points[tri[i]].dot(points[tri[i+1]].cross(points[tri[i+2]]))/6 for i in range(0,len(tri),3)))
+assert abs(volume-objects[spec['id']].Shape.Volume/1e9)<1e-7, 'IFC hollow pipe volume differs'
+App.closeDocument(doc.Name)
+""",
+        Path("examples/presentation-study.json").resolve(),
+        settings.workspace / "pipe.ifc",
+    )
+
+
+@pytest.fixture
+def settings(tmp_path):
+    executable = os.environ.get("TETRAGON_FREECAD_PYTHON")
+    if not executable:
+        pytest.skip("Real FreeCAD runtime not configured")
+    return Settings(workspace=tmp_path, freecad_python=Path(executable))
+
+
+def test_real_wall_cut_and_exports(settings, project_data):
+    project_data["drawings"] = [
+        {"id": "plan", "title": "Plan", "kind": "plan", "axis": "z", "position_mm": 1200}
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project)
+    assert result["valid"]
+    wall = next(e for e in result["elements"] if e["id"] == "wall")
+    # 6 m × .3 m × 3 m, minus a real 1.2 × .3 × 1.5 m through-opening.
+    assert wall["volume_m3"] == pytest.approx(4.86, abs=1e-8)
+    assert wall["bounds_mm"] == pytest.approx([0, -150, 0, 6000, 150, 3000])
+    output = Path(result["directory"])
+    svg = ElementTree.parse(output / "plan.svg")
+    assert svg.getroot().attrib["width"].endswith("mm")
+    assert len(svg.findall(".//{http://www.w3.org/2000/svg}path")) > 4
+    assert (output / "building.FCStd").read_bytes().startswith(b"PK")
+    assert "ISO-10303-21" in (output / "building.step").read_text()
+
+
+def test_entire_example(settings):
+    path = Path(__file__).resolve().parents[1] / "examples/courtyard-house.json"
+    project = Project.model_validate_json(path.read_text())
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project)
+    assert result["valid"] and result["element_count"] == len(project.elements)
+    assert {e["kind"] for e in result["elements"]} == {
+        "wall",
+        "window",
+        "door",
+        "slab",
+        "roof",
+        "cornice",
+        "gutter",
+    }
+    assert all(e["volume_m3"] > 0 for e in result["elements"])
+    roof = next(e for e in result["elements"] if e["id"] == "roof")
+    upper_window = next(e for e in result["elements"] if e["id"] == "first_south_window_0")
+    assert roof["bounds_mm"][2] > 5400
+    assert upper_window["bounds_mm"][2] == pytest.approx(3900)
+    assert len(result["exports"]) == 5
+    for name in ["ground_plan.svg", "section_a.svg", "south_elevation.svg"]:
+        ElementTree.parse(Path(result["directory"]) / name)
+
+
+def test_ifc_semantic_export(settings, project):
+    project.site.origin_easting_m = 729000
+    project.site.origin_northing_m = 6171888
+    project.site.north_angle_deg = 30
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["ifc"])
+    text = (Path(result["directory"]) / "building.ifc").read_text()
+    assert "IFCWALL(" in text
+    assert "IFCWINDOW(" in text
+    assert "IFCBUILDINGSTOREY(" in text
+    assert "IFCRELVOIDSELEMENT(" in text
+    assert "IFCRELFILLSELEMENT(" in text
+    assert "Tetragon_Evidence" in text
+    runtime_check(
+        settings,
+        """
+import sys, math, uuid
+from tetragon.freecad_native import bootstrap
+bootstrap()
+import ifcopenshell, ifcopenshell.geom, ifcopenshell.validate
+from ifcopenshell.util.unit import calculate_unit_scale
+model = ifcopenshell.open(sys.argv[1])
+logger = ifcopenshell.validate.json_logger()
+ifcopenshell.validate.validate(model, logger)
+assert not logger.statements, logger.statements
+assert calculate_unit_scale(model) == 1.0
+assert len(model.by_type('IfcBuildingStorey')) == 1
+wall = model.by_type('IfcWall')[0]
+window = model.by_type('IfcWindow')[0]
+assert wall.GlobalId == ifcopenshell.guid.compress(uuid.uuid5(uuid.NAMESPACE_URL, 'tetragon:test:wall').hex)
+assert window.OverallWidth == 1.2 and window.OverallHeight == 1.5
+assert window.FillsVoids[0].RelatingOpeningElement.VoidsElements[0].RelatingBuildingElement == wall
+conversion = model.by_type('IfcMapConversion')[0]
+assert conversion.Eastings == 729000 and conversion.Northings == 6171888
+assert abs(conversion.XAxisOrdinate - 0.5) < 1e-9
+geom_settings = ifcopenshell.geom.settings()
+geom_settings.set('use-world-coords', True)
+shape = ifcopenshell.geom.create_shape(geom_settings, wall)
+geometry = shape.geometry
+vertices = geometry.verts
+assert abs(min(vertices[0::3])) < 1e-6 and abs(max(vertices[0::3]) - 6) < 1e-6
+assert abs(min(vertices[1::3]) + .15) < 1e-6 and abs(max(vertices[1::3]) - .15) < 1e-6
+assert abs(min(vertices[2::3])) < 1e-6 and abs(max(vertices[2::3]) - 3) < 1e-6
+# Independently integrate the exported triangle mesh: the window void removes .54 m³.
+volume = 0.0
+faces = geometry.faces
+for i in range(0, len(faces), 3):
+    a, b, c = [vertices[3*j:3*j+3] for j in faces[i:i+3]]
+    volume += (a[0]*(b[1]*c[2]-b[2]*c[1]) + a[1]*(b[2]*c[0]-b[0]*c[2]) + a[2]*(b[0]*c[1]-b[1]*c[0]))/6
+assert abs(abs(volume) - 4.86) < 1e-6, volume
+""",
+        Path(result["directory"]) / "building.ifc",
+    )
+
+
+def test_saved_model_reopens_and_updates_host_cut(settings, project):
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd"])
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+doc = App.openDocument(sys.argv[1])
+window, wall = doc.getObject('Tg_window'), doc.getObject('Tg_wall')
+assert hasattr(window.Proxy, 'current_spec')
+assert abs(window.Shape.BoundBox.XMin - 1000) < 1e-6
+window.Width = 1400
+doc.recompute()
+assert 'Invalid' not in window.State and 'Invalid' not in wall.State
+assert abs(window.Shape.BoundBox.XLength - 1400) < 1e-6
+assert abs(wall.Shape.Volume / 1e9 - 4.77) < 1e-6
+doc.saveAs(sys.argv[2])
+App.closeDocument(doc.Name)
+doc = App.openDocument(sys.argv[2])
+doc.recompute()
+assert abs(doc.getObject('Tg_window').Width.Value - 1400) < 1e-6
+assert abs(doc.getObject('Tg_wall').Shape.Volume / 1e9 - 4.77) < 1e-6
+App.closeDocument(doc.Name)
+""",
+        Path(result["directory"]) / "building.FCStd",
+        settings.workspace / "edited.FCStd",
+    )
+
+
+def test_window_volume_does_not_double_count_frame_intersections(settings, project):
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd"])
+    window = next(e for e in result["elements"] if e["kind"] == "window")
+    width, height, depth, frame, mullion, glass = 1200, 1500, 100, 60, 40, 24
+    inner_w, inner_h = width - 2 * frame, height - 2 * frame
+    glazing_area = (inner_w - mullion) * (inner_h - mullion)
+    frame_volume = (width * height - glazing_area) * depth
+    glass_volume = glazing_area * glass
+    sill_projection_volume = width * 40 * 20
+    assert window["volume_m3"] == pytest.approx(
+        (frame_volume + glass_volume + sill_projection_volume) / 1e9, abs=1e-8
+    )
+
+
+def test_rotated_opening_respects_host_offset_and_storey(settings, project_data):
+    project_data["storeys"][0]["elevation_mm"] = 3000
+    project_data["elements"][0].update(start=[5000, 1000], end=[5000, 7000])
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd"])
+    window = next(e for e in result["elements"] if e["id"] == "window")
+    assert window["bounds_mm"] == pytest.approx([4950, 2000, 3900, 5090, 3200, 5400], abs=1e-5)
+
+
+def test_requested_families_and_architectural_sheets(settings):
+    path = Path(__file__).resolve().parents[1] / "examples/family-showcase.json"
+    project = Project.model_validate_json(path.read_text())
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg", "ifc"])
+    assert result["valid"]
+    for thickness in (360, 480, 600, 700):
+        wall = next(e for e in result["elements"] if e["id"] == f"wall_{thickness}")
+        assert wall["bounds_mm"][4] - wall["bounds_mm"][1] == pytest.approx(thickness)
+    balcony = next(e for e in result["elements"] if e["id"] == "balcony_0")
+    assert balcony["bounds_mm"][2] == pytest.approx(2840)
+    assert balcony["bounds_mm"][5] == pytest.approx(4100)
+    assert balcony["solids"] > 50
+    svg = (Path(result["directory"]) / "showcase_plan.svg").read_text()
+    assert 'class="door-swing"' in svg and 'id="masonry"' in svg
+    assert 'width="841mm"' in svg
+    assert "W01" in svg
+    root = ElementTree.fromstring(svg)
+    swings = [
+        p for p in root.iter("{http://www.w3.org/2000/svg}path") if p.get("class") == "door-swing"
+    ]
+    assert len(swings) == 8
+    for swing in swings:
+        points = re.findall(r"(-?[\d.]+),(-?[\d.]+)", swing.attrib["d"])
+        # All showcase hosts face local -Y: outward swings go down on the paper.
+        assert float(points[-1][1]) > float(points[0][1])
+    detail = ElementTree.parse(Path(result["directory"]) / "frederiksberg_detail.svg").getroot()
+    bars = [
+        re.fullmatch(r"M([\d.]+) ([\d.]+)h([\d.]+)", p.get("d", ""))
+        for p in detail.iter("{http://www.w3.org/2000/svg}path")
+    ]
+    bars = [m for m in bars if m]
+    assert len(bars) == 1
+    assert float(bars[0][1]) + float(bars[0][3]) <= 410
+    ifc = (Path(result["directory"]) / "building.ifc").read_text()
+    assert "ProductReference" in ifc and "Balcony assembly" in ifc
+
+
+def test_l_and_t_wall_joins_have_no_overlap_or_gap(settings):
+    project = Project.model_validate(
+        {
+            "id": "joins",
+            "name": "Wall join regression",
+            "storeys": [{"id": "g", "name": "Ground", "elevation_mm": 0, "height_mm": 3000}],
+            "elements": [
+                {
+                    "id": "south",
+                    "kind": "wall",
+                    "storey": "g",
+                    "start": [0, 0],
+                    "end": [6000, 0],
+                    "height_mm": 3000,
+                    "thickness_mm": 480,
+                    "role": "exterior",
+                },
+                {
+                    "id": "east",
+                    "kind": "wall",
+                    "storey": "g",
+                    "start": [6000, 0],
+                    "end": [6000, 4000],
+                    "height_mm": 3000,
+                    "thickness_mm": 360,
+                    "role": "exterior",
+                },
+                {
+                    "id": "partition",
+                    "kind": "wall",
+                    "storey": "g",
+                    "start": [3000, 0],
+                    "end": [3000, 3000],
+                    "height_mm": 3000,
+                    "thickness_mm": 120,
+                    "role": "interior",
+                },
+            ],
+        }
+    )
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd"])
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App=bootstrap(); doc=App.openDocument(sys.argv[1]); doc.recompute()
+south,east,partition=[doc.getObject('Tg_'+name) for name in ('south','east','partition')]
+assert south.Shape.common(east.Shape).Volume < 1, 'L join overlaps'
+assert south.Shape.common(partition.Shape).Volume < 1, 'T join overlaps'
+assert south.Shape.distToShape(east.Shape)[0] < 1e-6
+assert south.Shape.distToShape(partition.Shape)[0] < 1e-6
+assert abs(partition.Shape.BoundBox.YMin - 240) < 1e-6
+# The convex outside quadrant must also be filled, not just the overlap removed.
+assert south.Shape.isInside(App.Vector(6100,-100,1500),1e-6,True) or east.Shape.isInside(App.Vector(6100,-100,1500),1e-6,True)
+assert abs(south.Shape.Volume + east.Shape.Volume - (6000*480+4000*360)*3000) < 1
+south.Thickness=600; doc.recompute()
+assert abs(partition.Shape.BoundBox.YMin - 300) < 1e-6
+assert south.Shape.common(east.Shape).Volume < 1
+App.closeDocument(doc.Name)
+""",
+        Path(result["directory"]) / "building.FCStd",
+    )
+
+
+def test_oblique_reversed_layered_and_unequal_height_joins(settings):
+    runtime_check(
+        settings,
+        """
+import math
+from tetragon.freecad_native import wall_shape, bootstrap
+App=bootstrap()
+for angle in (45, 90, 125):
+    for reverse in (False, True):
+        end=[6000+4000*math.cos(math.radians(angle)),4000*math.sin(math.radians(angle))]
+        a=dict(id='a',kind='wall',start=[0,0],end=[6000,0],thickness_mm=480,height_mm=3000,base_mm=0,role='exterior',layers=[dict(thickness_mm=180),dict(thickness_mm=300)])
+        b=dict(id='b',kind='wall',start=end if reverse else [6000,0],end=[6000,0] if reverse else end,thickness_mm=360,height_mm=2400,base_mm=0,role='exterior',layers=[])
+        neighbours=[(a,0),(b,0)]
+        sa,sb=[wall_shape(w,0,[],neighbours) for w in (a,b)]
+        assert sa.isValid() and sb.isValid()
+        assert sa.common(sb).Volume < 1,(angle,reverse)
+        assert sa.distToShape(sb)[0] < 1e-6
+        # Above the shorter wall, the tall wall retains its original square end.
+        assert sa.isInside(App.Vector(5990,-230,2700),1e-6,True)
+        assert not sa.isInside(App.Vector(6050,-230,2700),1e-6,True)
+        # Each wall's layers must partition its volume without overlap.
+        solids=sa.Solids
+        for i,solid in enumerate(solids):
+            assert all(solid.common(other).Volume < 1 for other in solids[i+1:])
+# Crossing walls have deterministic ownership, independent of input ordering.
+c=dict(a,id='c',start=[3000,-2000],end=[3000,2000],thickness_mm=120,layers=[],role='interior')
+first=wall_shape(c,0,[],[(a,0),(c,0)])
+second=wall_shape(c,0,[],[(c,0),(a,0)])
+assert abs(first.Volume-(4000-480)*120*3000)<1
+assert abs(first.Volume-second.Volume)<1
+assert first.common(wall_shape(a,0,[],[(a,0),(c,0)])).Volume < 1
+""",
+    )
+
+
+def test_linked_native_sheets_pdf_layers_and_external_sill(settings, project_data):
+    project_data["elements"][0]["party_wall"] = True
+    project_data["elements"][1]["external_sill"] = {
+        "projection_mm": 80,
+        "thickness_mm": 40,
+        "slope_deg": 8,
+        "side_overhang_mm": 25,
+        "embed_mm": 30,
+    }
+    project_data["elements"].append(
+        {
+            "kind": "slab",
+            "id": "floor",
+            "storey": "ground",
+            "outline": [[0, -150], [6000, -150], [6000, 3000], [0, 3000]],
+            "thickness_mm": 200,
+            "base_mm": -200,
+            "layers": [
+                {"material": "Structure", "thickness_mm": 170},
+                {"material": "Finish", "thickness_mm": 30},
+            ],
+        }
+    )
+    project_data["drawings"] = [
+        {
+            "id": "plan",
+            "title": "Plan",
+            "kind": "plan",
+            "axis": "z",
+            "position_mm": 1200,
+            "scale": 50,
+            "detail": "architectural",
+            "sheet_number": "A-101",
+            "show_sill_heights": True,
+            "annotations": [
+                {
+                    "id": "boundary",
+                    "kind": "party_line",
+                    "boundary_type": "party_wall",
+                    "host_wall_id": "wall",
+                    "points": [[0, 0, 1200], [6000, 0, 1200]],
+                    "text": "Party-wall reference",
+                },
+                {
+                    "id": "street",
+                    "kind": "street",
+                    "space": "paper",
+                    "points": [[20, 22, 0]],
+                    "text": "Eksempelvej 12A",
+                },
+            ],
+        },
+        {
+            "id": "facade",
+            "title": "Facade",
+            "kind": "elevation",
+            "axis": "y",
+            "direction": -1,
+            "scale": 50,
+            "detail": "architectural",
+            "sheet_number": "A-201",
+        },
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg", "pdf", "ifc"])
+    directory = Path(result["directory"])
+    assert len(result["sheets"]) == 2
+    svg = (directory / "plan.svg").read_text()
+    assert 'stroke-dasharray="8 2 1 2"' in svg
+    assert "Party-wall reference [provisional]" in svg
+    assert "BK 900*" in svg and "Eksempelvej 12A" in svg
+    assert 'class="material-hatch"' in svg
+    for name in ("plan.pdf", "facade.pdf", "drawing-set.pdf"):
+        data = (directory / name).read_bytes()
+        assert data.startswith(b"%PDF-") and len(data) > 10000
+    portable = settings.workspace / "portable.FCStd"
+    shutil.copyfile(directory / "building.FCStd", portable)
+    runtime_check(
+        settings,
+        """
+import sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap
+App=bootstrap();doc=App.openDocument(sys.argv[1]);doc.recompute()
+page,view=doc.getObject('Sheet_plan'),doc.getObject('View_plan')
+assert view in page.Views and page in view.InList
+assert Path(page.Template.PageResult).is_file()
+assert hasattr(view.Proxy,'execute') and len(view.SourceObjects)==3
+window,wall,floor=[doc.getObject('Tg_'+name) for name in ('window','wall','floor')]
+assert window.Shape.common(wall.Shape).Volume < 1
+assert window.Shape.BoundBox.YMin < -229.99
+assert window.Shape.BoundBox.ZMin < 860
+assert len(floor.Shape.Solids)==2
+assert floor.Shape.Solids[0].common(floor.Shape.Solids[1]).Volume < 1
+before=view.Symbol
+window.Width=1400;doc.recompute()
+assert view.Symbol!=before
+assert 'Invalid' not in view.State and 'Invalid' not in window.State
+assert window.Shape.common(wall.Shape).Volume < 1
+App.closeDocument(doc.Name)
+""",
+        portable,
+    )
+
+
+def test_presentation_native_faces_patterns_and_axonometry(settings, project_data):
+    project_data["elements"][0]["role"] = "exterior"
+    project_data["drawings"] = [
+        {
+            "id": "colour",
+            "title": "Material facade",
+            "kind": "elevation",
+            "axis": "y",
+            "direction": -1,
+            "scale": 50,
+            "paper": "A4",
+            "detail": "architectural",
+            "presentation": {},
+        },
+        {
+            "id": "model",
+            "title": "Model",
+            "kind": "axonometric",
+            "axis": "z",
+            "scale": 40,
+            "paper": "A4",
+            "detail": "architectural",
+            "presentation": {"show_dimensions": True},
+        },
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg", "pdf"])
+    directory = Path(result["directory"])
+    svg = (directory / "colour.svg").read_text()
+    assert 'class="surface"' in svg and 'class="surface-pattern"' in svg
+    assert 'data-material="glass"' in svg and 'fill="#d9c89e"' in svg
+    assert 'class="presentation-frame"' in svg and 'width="297mm"' in svg
+    assert "W01" not in svg and "overall" not in svg
+    assert "Axonometric model view" in (directory / "model.svg").read_text()
+    assert 'class="model-render"' in (directory / "model.svg").read_text()
+    assert result["elements"][0]["volume_m3"] == pytest.approx(4.86)
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App=bootstrap();doc=App.openDocument(sys.argv[1]);doc.recompute()
+view=doc.getObject('View_colour');before=view.Symbol
+doc.getObject('Tg_window').Width=1400;doc.recompute()
+assert before!=view.Symbol and 'Invalid' not in view.State
+assert 'surface-pattern' in view.Symbol
+App.closeDocument(doc.Name)
+""",
+        directory / "building.FCStd",
+    )
+
+
+def test_balcony_stair_access_is_clear_of_railing(settings):
+    runtime_check(
+        settings,
+        """
+from tetragon.freecad_native import bootstrap,balcony_shape
+App=bootstrap()
+import Part
+spec=dict(width_mm=3600,projection_mm=1500,frame_height_mm=160,frame_width_mm=70,steel_mm=6,
+ deck_mm=25,board_mm=120,board_gap_mm=6,railing_height_mm=1100,railing_style='vesterbro',
+ max_clear_gap_mm=90,origin=[0,0],base_mm=0,rotation_deg=0)
+closed=balcony_shape(spec,0)
+spec['railing_openings']=[dict(edge='front',offset_mm=2360,width_mm=940)]
+opened=balcony_shape(spec,0)
+probe=Part.makeBox(898,80,800,App.Vector(2401,1440,200))
+assert closed.common(probe).Volume>1000
+assert opened.isValid() and opened.Volume>0 and opened.Volume<closed.Volume
+assert opened.common(probe).Volume<1
+spec['width_mm']=2500
+try:
+ balcony_shape(spec,0)
+except ValueError as error:
+ assert 'no longer fits' in str(error)
+else:
+ raise AssertionError('Native edit accepted an out-of-bounds opening')
+""",
+    )
+
+
+def test_axonometric_roof_occludes_nearer_internal_wall(settings):
+    runtime_check(
+        settings,
+        """
+import math,base64
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+import Part
+from PySide import QtGui
+from tetragon.presentation import raster_model
+objects={'roof':SimpleNamespace(Shape=Part.makeBox(6000,2000,200,App.Vector(0,0,3000))),
+ 'wall':SimpleNamespace(Shape=Part.makeBox(200,2000,2800,App.Vector(4800,0,0)))}
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:((p[0]+p[1])/math.sqrt(2)/50,(p[0]-p[1]-2*p[2])/math.sqrt(6)/50)
+svg=raster_model(objects,{'roof':{'kind':'roof'},'wall':{'kind':'wall'}},{'presentation':style},paper)
+image=ET.fromstring(svg)
+png=base64.b64decode(image.attrib['{http://www.w3.org/1999/xlink}href'].split(',')[1])
+q=QtGui.QImage.fromData(png,'PNG');assert not q.isNull()
+point=paper((5500,500,3200))
+x=int((point[0]-float(image.attrib['x']))/float(image.attrib['width'])*q.width())
+y=int((point[1]-float(image.attrib['y']))/float(image.attrib['height'])*q.height())
+pixel=q.pixelColor(x,y)
+assert abs(pixel.red()-167)<=1 and abs(pixel.green()-100)<=1 and abs(pixel.blue()-69)<=1,(pixel.red(),pixel.green(),pixel.blue())
+""",
+    )
+
+
+def test_slab_voids_and_render_mesh(settings, project_data):
+    import json
+
+    project_data["elements"].append(
+        dict(
+            kind="slab",
+            id="floor",
+            storey="ground",
+            outline=[(0, 0), (6000, 0), (6000, 4000), (0, 4000)],
+            thickness_mm=200,
+            base_mm=-200,
+            layers=[
+                dict(material="Concrete", thickness_mm=170),
+                dict(material="Finish", thickness_mm=30),
+            ],
+            openings=[[(1000, 1000), (2000, 1000), (2000, 3000), (1000, 3000)]],
+        )
+    )
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["mesh"])
+    slab = next(e for e in result["elements"] if e["id"] == "floor")
+    assert slab["volume_m3"] == pytest.approx(4.4)
+    mesh = json.loads((Path(result["directory"]) / "render-mesh.json").read_text())
+    assert mesh["units"] == "m" and mesh["project_revision"] == 0
+    assert {m["element_id"] for m in mesh["meshes"]} == {"floor", "wall", "window"}
+    assert any(m["role"] == "glass" for m in mesh["meshes"])
+    # Independently integrate the exported triangle volume of the two cut layers.
+    volume = 0
+    for entry in mesh["meshes"]:
+        if entry["element_id"] != "floor":
+            continue
+        vertices = entry["vertices"]
+        for face in entry["triangles"]:
+            a, b, c = [vertices[i] for i in face]
+            volume += (
+                a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
+            ) / 6
+    assert abs(volume) == pytest.approx(4.4)
+
+
+def test_registered_source_plan_survives_native_reopen(settings, project_data):
+    import hashlib
+    import json
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", 100, 100, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress((b"\0" + b"\xe0\xe0\xe0" * 100) * 100)) + chunk(
+        b"IEND", b""
+    )
+    digest = hashlib.sha256(png).hexdigest()
+    project_data["references"] = [
+        dict(
+            id="scan",
+            name="Original plan",
+            kind="plan",
+            relative_path="references/source.png",
+            sha256=digest,
+            captured_at="2026-11-16",
+            calibration=dict(start=[0, 0], end=[100, 0], distance_mm=6000, unit="pixel"),
+        )
+    ]
+    project_data["drawings"] = [
+        dict(
+            id="plan",
+            title="Registered source",
+            kind="plan",
+            axis="z",
+            detail="architectural",
+            position_mm=1200,
+            source_overlay=dict(
+                reference_id="scan",
+                pixel_origin=[0, 100],
+                crop_px=[0, 0, 100, 100],
+                model_opacity=0.2,
+            ),
+        )
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    source = ws.project_dir(project.id) / "references/source.png"
+    source.parent.mkdir()
+    source.write_bytes(png)
+    result = build(settings, ws, project, ["svg", "pdf"])
+    root = ElementTree.parse(Path(result["directory"]) / "plan.svg").getroot()
+    scan = root.find(".//{http://www.w3.org/2000/svg}image")
+    assert float(scan.attrib["width"]) == 60 and float(scan.attrib["height"]) == 60
+    assert scan.attrib["{http://www.w3.org/1999/xlink}href"].startswith("data:image/png;base64,")
+    source.unlink()  # Native document carries its snapshot, no external paths needed.
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+doc=App.openDocument(sys.argv[1]); view=doc.getObject('View_plan')
+view.touch();doc.recompute()
+assert 'Invalid' not in view.State and 'original-plan' in view.Symbol
+App.closeDocument(doc.Name)
+""",
+        Path(result["directory"]) / "building.FCStd",
+    )
+    assert (
+        json.loads((Path(result["directory"]) / "project.json").read_text())["references"][0][
+            "sha256"
+        ]
+        == digest
+    )
+
+
+def test_facade_roof_slope_occludes_recessed_ceiling(settings):
+    runtime_check(
+        settings,
+        """
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap, roof_shape
+App=bootstrap()
+import Part
+from PySide import QtGui,QtCore,QtSvg
+from tetragon.presentation import coloured_faces
+roof=roof_shape(dict(length_mm=6000,width_mm=4000,overhang_mm=300,pitch_deg=30,
+ thickness_mm=150,roof_type='gable',origin=[0,0],eaves_mm=3000,rotation_deg=0),0)
+objects={'roof':SimpleNamespace(Shape=roof),'ceiling':SimpleNamespace(
+ Shape=Part.makeBox(6000,3800,100,App.Vector(0,100,2860)))}
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:(20+p[0]/10,500-p[2]/10)
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+content=coloured_faces(objects,{'roof':{'kind':'roof'},'ceiling':{'kind':'slab'}},
+ dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="700" height="520" viewBox="0 0 700 520">{content}</svg>'
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+image=QtGui.QImage(700,520,QtGui.QImage.Format_ARGB32);image.fill(QtGui.QColor('white'))
+painter=QtGui.QPainter(image);QtSvg.QSvgRenderer(QtCore.QByteArray(svg.encode())).render(painter);painter.end()
+x,y=paper((3000,0,2900));pixel=image.pixelColor(int(x),int(y))
+assert (pixel.red(),pixel.green(),pixel.blue())==(186,112,77),(pixel.red(),pixel.green(),pixel.blue())
+""",
+    )
+
+
+def test_facade_draws_round_balusters_seen_frontally_and_clear_glass_screens(settings):
+    from tetragon.models import Balcony
+
+    spec = Balcony(id="b", storey="ground", width_mm=3000, projection_mm=1300, handrail_width_mm=70)
+    runtime_check(
+        settings,
+        """
+import json,sys
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap, balcony_shape
+App=bootstrap()
+import Part
+from tetragon.presentation import coloured_faces
+spec=json.loads(sys.argv[1])
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False,glazing_shading=True)
+paper=lambda p:(20+p[0]/10,500-p[2]/10)
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+shape=balcony_shape(spec,0)
+rods=[s for s in shape.Solids if any(isinstance(f.Surface,Part.Cylinder) for f in s.Faces)]
+front={f'r{i}' for i,r in enumerate(rods) if abs(r.BoundBox.Center.y-1280)<1}
+sides={f'r{i}' for i,r in enumerate(rods) if min(abs(r.BoundBox.Center.x-20),abs(r.BoundBox.Center.x-2980))<1}
+assert len(front)>=20 and len(sides)>=10
+objects={f'r{i}':SimpleNamespace(Shape=r) for i,r in enumerate(rods)}
+for axis,facing in (('y',front),('x',sides)):
+    for direction in (1,-1):
+        content=coloured_faces(objects,{id:dict(spec) for id in objects},
+         dict(kind='elevation',axis=axis,direction=direction,presentation=style),paper,path)
+        # Every round baluster on a run facing this view is drawn, from either side.
+        drawn={id for id in objects if f'data-element="{id}"' in content}
+        assert facing<=drawn,(axis,direction,len(facing-drawn))
+screen=Part.makeBox(10,1300,1800)
+content=coloured_faces({'s':SimpleNamespace(Shape=screen),'w':SimpleNamespace(Shape=screen.copy())},
+ {'s':{'kind':'sweep','material':'Glass side screen'},'w':{'kind':'window','material':'Glass'}},
+ dict(kind='elevation',axis='x',direction=1,presentation=style),paper,path)
+screen_paths=[g for g in content.split('<g ')[1:] if 'data-element="s"' in g]
+pane_paths=[g for g in content.split('<g ')[1:] if 'data-element="w"' in g]
+assert screen_paths and all('fill-opacity=".35"' in g for g in screen_paths)
+# Qt's PDF writer paints gradient fills opaque, so clear glass takes a flat tone.
+assert not any('url(#glass-tone)' in g for g in screen_paths)
+# Roof glazing keeps the glass tone seen from above, flat or in a steep (60.46°) mansard slope.
+for pitch in (0,60.46):
+    light=Part.makeBox(800,600,10)
+    light.rotate(App.Vector(0,0,0),App.Vector(1,0,0),pitch)
+    content=coloured_faces({'r':SimpleNamespace(Shape=light)},{'r':{'kind':'sweep','material':'Rooflight glass'}},
+     dict(kind='plan',axis='z',direction=1,presentation=style),paper,path)
+    assert 'url(#glass-tone)' in content and 'fill-opacity' not in content,pitch
+assert pane_paths and not any('fill-opacity' in g for g in pane_paths)
+""",
+        spec.model_dump_json(),
+    )
+
+
+def test_downpipe_on_an_oblique_facade_stays_visible_but_not_over_a_balcony(settings):
+    runtime_check(
+        settings,
+        """
+from types import SimpleNamespace
+import math
+from tetragon.freecad_native import bootstrap, sweep_shape
+App=bootstrap()
+import Part
+from PySide import QtGui,QtCore,QtSvg
+from tetragon.presentation import coloured_faces
+wall=Part.makeBox(6000,300,3000)
+wall.rotate(App.Vector(0,0,0),App.Vector(0,0,1),15)
+# The facade recedes to the right; the pipe stands 150 mm in front of it near the far end.
+face_y=5000*0.267949
+ring=[[45*math.cos(i*math.pi/9),45*math.sin(i*math.pi/9)] for i in range(18)]
+pipe=sweep_shape({'path':[(5000,face_y-150,2700),(5000,face_y-150,200)],'profile':ring},0)
+# A balcony slab well in front of the whole facade still covers the pipe's foot.
+slab=Part.makeBox(400,100,800,App.Vector(4800,-600,0))
+objects={'w':SimpleNamespace(Shape=wall),'p':SimpleNamespace(Shape=pipe),'s':SimpleNamespace(Shape=slab)}
+specs={'w':{'kind':'wall','role':'exterior'},'p':{'kind':'gutter','material':'Zinc downpipe'},'s':{'kind':'slab'}}
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:(20+p[0]/10,500-p[2]/10)
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+content=coloured_faces(objects,specs,dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="700" height="520" viewBox="0 0 700 520">{content}</svg>'
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+image=QtGui.QImage(700,520,QtGui.QImage.Format_ARGB32);image.fill(QtGui.QColor('white'))
+painter=QtGui.QPainter(image);QtSvg.QSvgRenderer(QtCore.QByteArray(svg.encode())).render(painter);painter.end()
+rgb=lambda x,y:(lambda c:(c.red(),c.green(),c.blue()))(image.pixelColor(int(x),int(y)))
+wall_rgb=rgb(*paper((2500,0,1500)))
+assert rgb(*paper((5000,0,1500)))!=wall_rgb, 'Downpipe hidden by the oblique facade behind it'
+assert rgb(*paper((5000,0,400)))==rgb(*paper((4850,0,400))), 'Downpipe drawn over the slab in front of it'
+""",
+    )
+
+
+def test_rainwater_downpipe_and_balcony_on_an_oblique_facade_stay_in_front_of_it(settings):
+    from tetragon.models import Balcony
+
+    # Wall face line: (t cos 15°, t sin 15°). The balcony hangs on it near the far end, facing out.
+    t = 5200
+    spec = Balcony(
+        id="b",
+        storey="g",
+        width_mm=1500,
+        projection_mm=1300,
+        rotation_deg=195,
+        origin=(t * 0.965926 + 1.3, t * 0.258819 - 4.8),
+    )
+    runtime_check(
+        settings,
+        """
+import json,math,sys
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap, balcony_shape, sweep_shape
+App=bootstrap()
+import Part
+from PySide import QtGui,QtCore,QtSvg
+from tetragon.presentation import coloured_faces
+spec=json.loads(sys.argv[1])
+wall=Part.makeBox(6000,300,3000,App.Vector(0,0,-1000))
+wall.rotate(App.Vector(0,0,0),App.Vector(0,0,1),15)
+ring=[[45*math.cos(i*math.pi/9),45*math.sin(i*math.pi/9)] for i in range(18)]
+y=2500*0.267949
+pipe=sweep_shape({'path':[(2500,y-150,1900),(2500,y-150,-900)],'profile':ring},0)
+# A glass side screen at the balcony's outer end, ending short of the front as some built screens
+# do: it stands in front of the side railing yet must not stop the balcony being drawn over the
+# facade.
+place=App.Placement(App.Vector(*spec['origin'],0),App.Rotation(App.Vector(0,0,1),195))
+screen=Part.makeBox(10,1150,2100,App.Vector(1485,0,0));screen.Placement=place
+objects={'w':SimpleNamespace(Shape=wall),'drain_g_0':SimpleNamespace(Shape=pipe),
+ 'b':SimpleNamespace(Shape=balcony_shape(spec,0)),'s':SimpleNamespace(Shape=screen)}
+specs={'w':{'kind':'wall','role':'exterior'},'drain_g_0':{'kind':'sweep','material':'Zinc'},'b':spec,
+ 's':{'kind':'sweep','material':'Glass - side screen'}}
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:(20+p[0]/4,600-p[2]/4)
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+content=coloured_faces(objects,specs,dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="900" viewBox="0 0 1560 900">{content}</svg>'
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+image=QtGui.QImage(1560,900,QtGui.QImage.Format_ARGB32);image.fill(QtGui.QColor('white'))
+painter=QtGui.QPainter(image);QtSvg.QSvgRenderer(QtCore.QByteArray(svg.encode())).render(painter);painter.end()
+rgb=lambda x,y:(lambda c:(c.red(),c.green(),c.blue()))(image.pixelColor(int(x),int(y)))
+wall_rgb=rgb(*paper((1000,0,1500)))
+# The pipe and the balcony's front frame (mid-width, 80 mm under the deck) stay visible.
+assert rgb(*paper((2500,0,500)))!=wall_rgb,'Rainwater downpipe hidden by the oblique facade'
+a=math.radians(195)
+front=(spec['origin'][0]+750*math.cos(a)-1300*math.sin(a),0,-80)
+assert rgb(*paper(front))!=wall_rgb,'Balcony front hidden by the oblique facade'
+# The mid post of the run along the wall end (local x 20, y 650) sorts behind the facade's near
+# end; only the raise shows it, and the glass screen in front of the railing must not cap it.
+post=(spec['origin'][0]+20*math.cos(a)-650*math.sin(a),0,500)
+assert rgb(*paper(post))!=wall_rgb,'Balcony railing near the wall hidden by the oblique facade'
+# Bands are seamless: no white hairlines across the open wall between the pipe and the balcony.
+row=[rgb(x,paper((0,0,1500))[1]) for x in range(int(paper((3000,0,0))[0]),int(paper((4000,0,0))[0]))]
+assert all(p!=(255,255,255) for p in row),'Seam between wall bands'
+""",
+        spec.model_dump_json(),
+    )
+
+
+def test_raised_balcony_stays_behind_the_concrete_bottom_in_front_of_it(settings):
+    from tetragon.models import Balcony
+
+    t = 5200
+    spec = Balcony(
+        id="b",
+        storey="g",
+        width_mm=1500,
+        projection_mm=1300,
+        rotation_deg=195,
+        origin=(t * 0.965926 + 1.3, t * 0.258819 - 4.8),
+    )
+    runtime_check(
+        settings,
+        """
+import json,math,sys
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap, balcony_shape
+App=bootstrap()
+import Part
+from PySide import QtGui,QtCore,QtSvg
+from tetragon.presentation import coloured_faces
+spec=json.loads(sys.argv[1])
+# The oblique wall's near end lies behind the slab, so the slab paints over the wall.
+wall=Part.makeBox(3000,300,3000,App.Vector(3000,0,-1000))
+wall.rotate(App.Vector(0,0,0),App.Vector(0,0,1),15)
+place=App.Placement(App.Vector(*spec['origin'],0),App.Rotation(App.Vector(0,0,1),195))
+# A concrete bottom just in front of the balcony's front frame, wider than the balcony.
+slab=Part.makeBox(2100,20,180,App.Vector(-300,1305,-170));slab.Placement=place
+objects={'w':SimpleNamespace(Shape=wall),'b':SimpleNamespace(Shape=balcony_shape(spec,0)),'s':SimpleNamespace(Shape=slab)}
+specs={'w':{'kind':'wall','role':'exterior'},'b':spec,'s':{'kind':'slab','material':'Concrete'}}
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:(20+p[0]/4,600-p[2]/4)
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+content=coloured_faces(objects,specs,dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="900" viewBox="0 0 1560 900">{content}</svg>'
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+image=QtGui.QImage(1560,900,QtGui.QImage.Format_ARGB32);image.fill(QtGui.QColor('white'))
+painter=QtGui.QPainter(image);QtSvg.QSvgRenderer(QtCore.QByteArray(svg.encode())).render(painter);painter.end()
+rgb=lambda x,y:(lambda c:(c.red(),c.green(),c.blue()))(image.pixelColor(int(x),int(y)))
+world=lambda x,y,z:(lambda v:(v.x,v.y,v.z))(place.multVec(App.Vector(x,y,z)))
+slab_rgb=rgb(*paper(world(-150,1315,-80)))
+assert rgb(*paper(world(750,1315,-80)))==slab_rgb,'Raised balcony frame painted over its concrete bottom'
+""",
+        spec.model_dump_json(),
+    )
+
+
+def test_oblique_wall_opening_chain_sits_just_outside_its_own_face(settings, project_data):
+    wall, window = project_data["elements"]
+    wall.update(role="exterior", start=[0, 0], end=[20000, 0])
+    # A 45° wing: the sheet's far corner lies 50 mm out along its normal at 1:100.
+    project_data["elements"] = [
+        wall,
+        {**wall, "id": "wing", "start": [20000, 0], "end": [27071.07, 7071.07]},
+        {**window, "id": "wing_window", "host": "wing", "offset_mm": 3000},
+        {**wall, "id": "back", "start": [27071.07, 7071.07], "end": [0, 7071.07]},
+        {**wall, "id": "end", "start": [0, 7071.07], "end": [0, 0]},
+    ]
+    project_data["drawings"] = [
+        dict(
+            id="plan",
+            title="Plan",
+            kind="plan",
+            axis="z",
+            position_mm=1200,
+            scale=100,
+            paper="A3",
+            detail="architectural",
+        )
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    extensions = {"oblique": [], "cardinal": []}
+    for node in ElementTree.parse(directory / "plan.svg").iter():
+        subpaths = re.findall(r"M[^M]*", node.get("d", "")) if node.get("class") == "dimension" else []
+        for sub in subpaths[:2] if len(subpaths) == 3 else []:
+            (x0, y0), *_, (x1, y1) = [tuple(map(float, p)) for p in re.findall(r"([-\d.]+),([-\d.]+)", sub)]
+            kind = "oblique" if min(abs(x1 - x0), abs(y1 - y0)) > 1e-3 else "cardinal"
+            extensions[kind].append(math.hypot(x1 - x0, y1 - y0))
+    # The wing's chain: 10 mm past its outer face (150 mm out = 1.5 mm), plus the 2 mm overrun.
+    assert extensions["oblique"] and max(extensions["oblique"]) < 10 + 1.5 + 2 + 0.05, extensions
+    assert min(extensions["oblique"]) > 10
+    # Cardinal walls follow the same rule (see the court-wall test); 24 mm is the overall
+    # dimensions' fixed 22 mm offset.
+    assert extensions["cardinal"]
+    assert {round(e, 3) for e in extensions["cardinal"]} <= {10 + 1.5 + 2, 24}, extensions
+
+
+def test_head_arch_builds_a_stik_band_in_a_wall_pocket_and_refuses_clashes(
+    settings, project_data
+):
+    import copy
+    import json
+
+    window = project_data["elements"][1]
+    window.update(external_sill={}, display_color="#f3f1ea")
+    plain = copy.deepcopy(project_data)
+    window["head_arch"] = dict(
+        rise_mm=150, height_mm=228, extension_mm=60, proud_mm=20, display_color="#8a3b2a"
+    )
+    common = dict(scale=50, paper="A4", detail="architectural", presentation={})
+    project_data["drawings"] = [
+        dict(id="facade", title="Facade", kind="elevation", axis="y", direction=-1, **common),
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, **common),
+    ]
+    clash = copy.deepcopy(project_data)
+    # A balcony frame on the wall face, across the arch's proud face.
+    clash["elements"].append(
+        dict(
+            kind="balcony",
+            id="balcony",
+            storey="ground",
+            origin=[2300, -150],
+            rotation_deg=180,
+            width_mm=1500,
+            projection_mm=1200,
+            base_mm=2700,
+        )
+    )
+    dumps = [
+        json.dumps(Project.model_validate(data).model_dump(mode="json"))
+        for data in (project_data, plain, clash)
+    ]
+    runtime_check(
+        settings,
+        """
+import json,math,sys
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap()
+from tetragon.drawings import drawing_svg
+project,plain,clash=(json.loads(a) for a in sys.argv[1:4])
+doc,objects,report=build_document(project)
+pdoc,pobjects,_=build_document(plain)
+w,pw=objects['window'].Shape,pobjects['window'].Shape
+assert len(w.Solids)==len(pw.Solids)+1,'One arch solid, before the sill'
+arch,sill=w.Solids[-2],w.Solids[-1]
+assert arch.isValid() and sill.BoundBox.YMin<-200
+# Head 900 + 1500 = 2400, 1200 wide: intrados radius and centre for a 150 mm rise.
+R=1200**2/(8*150)+75;cz=2400+150-R;half=600+60
+start=math.atan2(math.sqrt(R*R-half*half),-half)
+bb=arch.BoundBox
+assert abs(bb.YMin+170)<1e-6 and abs(bb.YMax+42)<1e-6,('20 mm proud, 108 mm into the wall',bb)
+assert abs(bb.ZMax-(2400+150+228))<1e-3 and abs(bb.ZMin-(cz+R*math.sin(start)))<1e-3,bb
+assert abs(bb.XMin-(1600+(R+228)*math.cos(start)))<1e-3 and abs(bb.XMax-(1600-(R+228)*math.cos(start)))<1e-3,bb
+area=0.5*((R+228)**2-R**2)*(2*start-math.pi)
+assert abs(arch.Volume-area*128)<1e-6*area*128,(arch.Volume,area*128)
+# The wall gives up exactly the arch's pocket, and nothing overlaps.
+lost=pobjects['wall'].Shape.Volume-objects['wall'].Shape.Volume
+assert abs(lost-area*108)<1e-6*area*108,(lost,area*108)
+assert objects['wall'].Shape.common(w).Volume<1
+drawings={d['id']:d for d in project['drawings']}
+facade=drawing_svg(objects,drawings['facade'],project['name'],project)
+groups=[g for g in facade.split('<g ')[1:] if 'data-element="window"' in g and 'fill="#8a3b2a"' in g]
+assert groups and any('class="surface-pattern"' in g for g in groups),'Arch colour and brick courses'
+# Its bricks stand on end: one joint line per joint, on its front face only and with no
+# courses there, each on a radius of the arch from the intrados to the extrados (at 1:50),
+# and as many left of the crown as right of it, so a key brick sits at the crown.
+import re
+from tetragon.opening_layout import head_arch_bricks
+spec=next(e for e in project['elements'] if e['id']=='window')
+count=head_arch_bricks(spec)['count']
+stik=[g for g in groups if 'data-pattern="stik"' in g]
+assert len(stik)==1 and stik[0].count('class="surface-pattern"')==1,'Joints, not courses, on the face'
+d=re.search(r'data-pattern="stik" d="([^"]*)"',stik[0]).group(1)
+lines=[tuple(map(float,m)) for m in re.findall(r'M ([-\\d.]+),([-\\d.]+) L ([-\\d.]+),([-\\d.]+)',d)]
+assert count%2==1 and len(lines)==count-1,(count,len(lines))
+def meet(p,q):
+    (x0,y0,x1,y1),(x2,y2,x3,y3)=p,q;ux,uy,vx,vy=x1-x0,y1-y0,x3-x2,y3-y2
+    t=((x2-x0)*vy-(y2-y0)*vx)/(ux*vy-uy*vx);return x0+ux*t,y0+uy*t
+cx,cy=meet(lines[0],lines[-1])
+for x0,y0,x1,y1 in lines:
+    near,far=sorted((math.hypot(x0-cx,y0-cy),math.hypot(x1-cx,y1-cy)))
+    assert abs(near-R/50)<0.06 and abs(far-(R+228)/50)<0.06,(near,far)
+    assert abs((x1-x0)*(cy-y0)-(y1-y0)*(cx-x0))/math.hypot(x1-x0,y1-y0)<5e-3,'Not on a radius'
+assert sum(x0<cx and x1<cx for x0,_,x1,_ in lines)==sum(x0>cx and x1>cx for x0,_,x1,_ in lines)==count//2
+assert '#8a3b2a' not in drawing_svg(objects,drawings['plan'],project['name'],project)
+# Renders: the arch is a brick mesh in its own colour; the sill stays stone, the frame joinery.
+import tempfile
+from pathlib import Path
+from tetragon.render_mesh import export_mesh
+mesh=Path(tempfile.mkdtemp())/'mesh.json'
+export_mesh(objects,{**project,'revision':1},mesh)
+roles={(m['role'],m.get('display_color')) for m in json.loads(mesh.read_text())['meshes'] if m['element_id']=='window'}
+assert roles=={('joinery','#f3f1ea'),('glass',None),('brick','#8a3b2a'),('stone',None)},roles
+# The arch mesh alone has UVs along its bricks: u counts bricks from the left end cut, so its
+# joints lie at whole multiples of the pitch; v runs radially on the face, into the wall on
+# the soffit and extrados, so the joints run across those too.
+entries=[m for m in json.loads(mesh.read_text())['meshes'] if m['element_id']=='window']
+stik=next(m for m in entries if m['role']=='brick')
+assert all('uv' not in m and 'joint_pitch_m' not in m for m in entries if m is not stik)
+pitch,along=stik['joint_pitch_m'],head_arch_bricks(spec)['along']
+assert pitch==0.066 and len(stik['uv'])==len(stik['vertices'])
+seen=set()
+for tri in stik['triangles']:
+    a,b,c=(App.Vector(*stik['vertices'][i]) for i in tri)
+    n=(b-a).cross(c-a)
+    if n.Length<1e-12: continue
+    n.normalize()
+    for i in tri:
+        (x,y,z),(u,v)=(k*1000 for k in stik['vertices'][i]),stik['uv'][i]
+        if abs(n.y)>0.999:
+            kind='face';assert abs(v*1000-(math.hypot(x-1600,z-cz)-R))<1e-6,(x,z,v)
+        elif abs(n.x*(x-1600)+n.z*(z-cz))>0.999*math.hypot(x-1600,z-cz):
+            kind='soffit';assert abs(v-y/1000)<1e-9,(y,v)
+        else:
+            continue
+        assert abs(u/pitch-along(x,z))<1e-6,(kind,u,x,z);seen.add(kind)
+assert seen=={'face','soffit'},seen
+App.closeDocument(doc.Name);App.closeDocument(pdoc.Name)
+try:
+    build_document(clash)
+except ValueError as error:
+    assert 'window' in str(error) and 'head arch' in str(error) and 'balcony' in str(error),error
+else:
+    raise AssertionError('A head arch through a balcony frame was accepted')
+""",
+        *dumps,
+    )
+
+
+def test_stik_joints_follow_an_oblique_raised_wall_and_a_flat_stik_stands_upright(
+    settings, project_data
+):
+    import json
+
+    project_data["storeys"][0]["elevation_mm"] = 2800
+    wall, window = project_data["elements"]
+    wall.update(start=[500, 200], end=[5500, 3200], base_mm=200)
+    window["head_arch"] = dict(extension_mm=110)
+    segmental = {**window, "id": "segmental", "offset_mm": 3200, "head_arch": dict(rise_mm=150)}
+    project_data["elements"].append(segmental)
+    common = dict(scale=50, paper="A3", detail="architectural", presentation={})
+    project_data["drawings"] = [
+        dict(id="facade", title="Facade", kind="elevation", axis="y", direction=-1, **common),
+        dict(id="axon", title="Axon", kind="axonometric", axis="z", **common),
+    ]
+    project = Project.model_validate(project_data).model_dump(mode="json")
+    runtime_check(
+        settings,
+        """
+import json,math,re,sys,tempfile
+from pathlib import Path
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap()
+import Part
+from tetragon.drawings import drawing_svg
+from tetragon.opening_layout import head_arch_bricks,head_arch_geometry
+from tetragon.presentation import raster_model,stik_joints
+from tetragon.render_mesh import export_mesh
+project=json.loads(sys.argv[1])
+doc,objects,report=build_document(project)
+specs={e['id']:e for e in project['elements']}
+ux,uy=5000/math.hypot(5000,3000),3000/math.hypot(5000,3000)
+def local(p):
+    return (p[0]-500)*ux+(p[1]-200)*uy,p[2]-3000
+for id in ('window','segmental'):
+    # Of the arch band's faces only the front one has joints, and the wall's frame and base
+    # (storey 2800 + wall base 200) are found from it; each joint lies on that face.
+    found=[]
+    for f in objects[id].Shape.Solids[-1].Faces:
+        u0,u1,v0,v1=f.ParameterRange
+        n=f.normalAt((u0+u1)/2,(v0+v1)/2)
+        frame=stik_joints(specs[id],specs['wall'],[p for w in f.Wires for p in w.discretize(Deflection=2)],n)
+        if frame:
+            found.append((f,n,frame))
+    assert len(found)==1,(id,len(found))
+    face,n,(origin,axis,joints)=found[0]
+    assert max(abs(a-b) for a,b in zip(origin,(500,200,3000)))<1e-6,origin
+    origin,axis=App.Vector(*origin),App.Vector(*axis)
+    plane=n*(face.Vertexes[0].Point-origin).dot(n)
+    for (x0,z0),(x1,z1) in joints:
+        for t in (0,0.5,1):
+            p=origin+plane+axis*(x0+(x1-x0)*t)+App.Vector(0,0,z0+(z1-z0)*t)
+            assert face.distToShape(Part.Vertex(p))[0]<1e-6,(id,t)
+facade=drawing_svg(objects,next(d for d in project['drawings'] if d['id']=='facade'),project['name'],project)
+def joint_lines(id):
+    group=next(g for g in facade.split('<g ')[1:] if 'data-element="'+id+'"' in g and 'data-pattern="stik"' in g)
+    d=re.search(r'data-pattern="stik" d="([^"]*)"',group).group(1)
+    return [tuple(map(float,m)) for m in re.findall(r'M ([-\\d.]+),([-\\d.]+) L ([-\\d.]+),([-\\d.]+)',d)]
+# A flat stik is a soldier course: upright joints, evenly spaced along the oblique wall.
+lines,bricks=joint_lines('window'),head_arch_bricks(specs['window'])
+x0,x1,z0,z1=head_arch_geometry(specs['window'])['bounds']
+assert len(lines)==bricks['count']-1 and bricks['count']%2==1
+assert all(abs(a-c)<1e-3 and abs(abs(b-d)-(z1-z0)/50)<0.05 for a,b,c,d in lines),lines
+xs=sorted(a for a,_,_,_ in lines)
+steps=[q-p for p,q in zip(xs,xs[1:])]
+assert max(abs(s-(x1-x0)/bricks['count']*ux/50) for s in steps)<1e-3,steps
+# A segmental stik's joints, seen obliquely, still meet in one point: the arch centre.
+lines=joint_lines('segmental')
+def meet(p,q):
+    (x0,y0,x1,y1),(x2,y2,x3,y3)=p,q;ux,uy,vx,vy=x1-x0,y1-y0,x3-x2,y3-y2
+    t=((x2-x0)*vy-(y2-y0)*vx)/(ux*vy-uy*vx);return x0+ux*t,y0+uy*t
+cx,cy=meet(lines[0],lines[-1])
+assert len(lines)==head_arch_bricks(specs['segmental'])['count']-1
+assert all(abs((c-a)*(cy-b)-(d-b)*(cx-a))/math.hypot(c-a,d-b)<5e-3 for a,b,c,d in lines)
+# The axonometric raster draws them too: patterns change the arch's pixels.
+axon={**next(d for d in project['drawings'] if d['id']=='axon')}
+arch={'segmental':objects['segmental']}
+plain=dict(axon,presentation={**axon['presentation'],'surface_patterns':False})
+def paper(p):
+    return (p[0]+p[1])/math.sqrt(2)/50,(p[0]-p[1]-2*p[2])/math.sqrt(6)/50
+assert raster_model(arch,specs,axon,paper)!=raster_model(arch,specs,plain,paper)
+assert 'model-render' in drawing_svg(objects,axon,project['name'],project)
+# Render UVs use the same frame: on the front face u counts bricks and v runs radially.
+mesh=Path(tempfile.mkdtemp())/'mesh.json'
+export_mesh(objects,{**project,'revision':1},mesh)
+for id in ('window','segmental'):
+    entry=next(m for m in json.loads(mesh.read_text())['meshes'] if m['element_id']==id and 'uv' in m)
+    along,shape=head_arch_bricks(specs[id])['along'],head_arch_geometry(specs[id])
+    checked=0
+    for tri in entry['triangles']:
+        a,b,c=(App.Vector(*entry['vertices'][i]) for i in tri)
+        normal=(b-a).cross(c-a)
+        if normal.Length<1e-12 or abs(normal.normalize().dot(App.Vector(uy,-ux,0)))<0.999:
+            continue
+        for i in tri:
+            x,z=local([k*1000 for k in entry['vertices'][i]]);u,v=entry['uv'][i]
+            across=z-shape['bounds'][2] if shape['centre'] is None else math.dist((x,z),shape['centre'])-shape['radii'][0]
+            assert abs(u/entry['joint_pitch_m']-along(x,z))<1e-6 and abs(v*1000-across)<1e-6,(id,x,z,u,v)
+            checked+=1
+    assert checked,id
+""",
+        json.dumps(project),
+    )
+
+
+def stair_tower(project_data, head_arch):
+    """A stair tower in plan, with a stik window.
+
+    A 45° wall runs from the street facade to the tower's side, meeting each at a re-entrant
+    135° corner, where the mitre shortens its exterior face. Its kitchen window stands 222 mm
+    from each end.
+    """
+    wall, window = project_data["elements"]
+    wall.update(role="exterior", thickness_mm=480)
+    corners = [[0, 0], [3400, 0], [4365, -965], [4365, -2700]]
+    walls = [
+        {**wall, "id": id, "start": a, "end": b}
+        for id, a, b in zip(("facade", "diagonal", "tower"), corners, corners[1:], strict=False)
+    ]
+    window.update(
+        host="diagonal", offset_mm=222.358, width_mm=920, height_mm=1550, head_arch=head_arch
+    )
+    project_data["elements"] = [*walls, window]
+    return project_data
+
+
+def test_head_arch_dies_into_joined_corners_and_still_refuses_other_clashes(
+    settings, project_data, tmp_path
+):
+    import copy
+    import json
+
+    project_data = stair_tower(project_data, dict(rise_mm=120, extension_mm=60, proud_mm=20))
+    plain = copy.deepcopy(project_data)
+    plain["elements"][-1]["head_arch"] = None
+    # The facade stopping 10 mm short of the corner is not joined there, so it trims nothing.
+    loose = copy.deepcopy(project_data)
+    loose["elements"][0]["end"] = [3390, 0]
+    # A flat stik 50 mm from the corner: the facade's mitre reaches in over the opening.
+    tight = copy.deepcopy(project_data)
+    tight["elements"][-1].update(offset_mm=50, head_arch=dict(extension_mm=0))
+    # A balcony frame across the stik's proud face, on the 45° wall.
+    balcony = copy.deepcopy(project_data)
+    s, right = math.sqrt(0.5), 222.358 + 460 + 400  # the balcony's rear right corner
+    balcony["elements"].append(
+        dict(
+            kind="balcony",
+            id="balcony",
+            storey="ground",
+            origin=[3400 + (right - 240) * s, -(right + 240) * s],
+            rotation_deg=135,
+            width_mm=800,
+            projection_mm=1200,
+            base_mm=2700,
+        )
+    )
+    dumps = [
+        json.dumps(Project.model_validate(data).model_dump(mode="json"))
+        for data in (project_data, plain, loose, tight, balcony)
+    ]
+    runtime_check(
+        settings,
+        """
+import json,sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap,build_document,head_arch_shape,wall_transform
+App=bootstrap()
+import Part
+project,plain,loose,tight,balcony=(json.loads(a) for a in sys.argv[1:6])
+doc,objects,report=build_document(project)
+pdoc,pobjects,_=build_document(plain)
+spec,host=(next(e for e in project['elements'] if e['id']==id) for id in ('window','diagonal'))
+whole=head_arch_shape(spec,host,0)
+span=Part.makeBox(920,2000,1000,App.Vector(222.358,-1000,2400))
+span.Placement=wall_transform(host,0)
+def corners(objects):
+    arch=objects['window'].Shape.Solids[-1]
+    assert arch.isValid() and arch.Volume<whole.Volume-1e5,'The stik was not trimmed'
+    # It dies into both corners: no overlap with either neighbour, and no gap before it.
+    for id in ('facade','tower'):
+        wall=objects[id].Shape
+        assert arch.common(wall).Volume<1 and arch.distToShape(wall)[0]<1e-6,id
+    # Over the opening, between its jambs, it is whole; its host gives up just its pocket.
+    assert abs(arch.common(span).Volume-whole.common(span).Volume)<1e-6*whole.Volume
+    assert objects['diagonal'].Shape.common(arch).Volume<1
+    return arch
+arch=corners(objects)
+assert report['wall_joins']['valid'],report['wall_joins']
+lost=pobjects['diagonal'].Shape.Volume-objects['diagonal'].Shape.Volume
+assert abs(lost-arch.common(pobjects['diagonal'].Shape).Volume)<1,lost
+App.closeDocument(pdoc.Name)
+# A neighbour's edit reaches the stik: a thicker facade moves the corner's mitre along it.
+objects['facade'].Thickness=600;doc.recompute()
+assert corners(objects).Volume<arch.Volume-1e5
+# The trim is saved with the document and recomputes the same after a reload.
+path=str(Path(sys.argv[6])/'corner.FCStd');volume=objects['window'].Shape.Volume
+doc.saveAs(path);App.closeDocument(doc.Name);doc=App.openDocument(path)
+objects={o.TetragonId:o for o in doc.Objects if hasattr(o,'TetragonId')}
+for o in objects.values():
+    o.touch()
+doc.recompute()
+assert corners(objects).Volume<arch.Volume-1e5 and abs(objects['window'].Shape.Volume-volume)<1e-3
+# Documents saved before corner trimming have no HostNeighbours: they keep the whole stik,
+# in the opening and in its host's pocket.
+objects['window'].removeProperty('HostNeighbours')
+objects['window'].touch();objects['diagonal'].touch();doc.recompute()
+old=objects['window'].Shape.Solids[-1]
+assert abs(old.Volume-whole.Volume)<1e-6*whole.Volume,(old.Volume,whole.Volume)
+assert objects['diagonal'].Shape.common(old).Volume<1
+App.closeDocument(doc.Name)
+# A wall that is not joined at the corner, a cut over the opening and a balcony stay refused.
+for data,message in (
+    (loose,'window: head arch collides with facade'),
+    (tight,'window: head arch collides with facade over the opening'),
+    (balcony,'window: head arch collides with balcony'),
+):
+    try:
+        build_document(data)
+    except ValueError as error:
+        assert str(error)==message,error
+    else:
+        raise AssertionError('Accepted: '+message)
+""",
+        *dumps,
+        tmp_path,
+    )
+
+
+def test_head_arch_past_a_joined_wall_end_is_trimmed_there_or_refused(settings, project_data):
+    import copy
+    import json
+
+    outside = copy.deepcopy(project_data)
+    # Kitchen windows under the dk-two-fag-stik family's stik: a 120 mm rise run 110 mm
+    # past each jamb puts the skewbacks past both of the 45° wall's ends, into the corner walls.
+    tower = stair_tower(project_data, dict(rise_mm=120, extension_mm=110))
+    # A plain L's outside corner: a flat stik 400 mm past its jamb would end 300 mm past the
+    # wall's end, 150 mm out beyond the corner, where no wall carries it.
+    wall, window = outside["elements"]
+    wall.update(role="exterior", end=[2000, 0])
+    window.update(offset_mm=700, head_arch=dict(extension_mm=400))
+    outside["elements"].insert(1, {**wall, "id": "corner", "start": [2000, 0], "end": [2000, 3000]})
+    dumps = [
+        json.dumps(Project.model_validate(data).model_dump(mode="json"))
+        for data in (tower, outside)
+    ]
+    runtime_check(
+        settings,
+        """
+import json,sys
+from tetragon.freecad_native import bootstrap,build_document,head_arch_shape
+App=bootstrap()
+tower,outside=(json.loads(a) for a in sys.argv[1:3])
+doc,objects,report=build_document(tower)
+spec,host=(next(e for e in tower['elements'] if e['id']==id) for id in ('window','diagonal'))
+arch=objects['window'].Shape.Solids[-1]
+assert arch.isValid() and arch.Volume<head_arch_shape(spec,host,0).Volume-1e5
+for id in ('facade','tower'):
+    wall=objects[id].Shape
+    assert arch.common(wall).Volume<1 and arch.distToShape(wall)[0]<1e-6,id
+assert objects['diagonal'].Shape.common(arch).Volume<1 and report['wall_joins']['valid']
+App.closeDocument(doc.Name)
+try:
+    build_document(outside)
+except ValueError as error:
+    assert str(error)=='window: head arch runs past the end of wall',error
+else:
+    raise AssertionError('A stik standing out past an outside corner was accepted')
+""",
+        *dumps,
+    )
+
+
+def test_court_wall_chain_sits_at_its_face_and_facade_segments_stay_aligned(
+    settings, project_data
+):
+    wall, window = project_data["elements"]
+    wall["role"] = "exterior"
+    corners = [[0, 0], [10000, 0], [20000, 0], [20000, 15000], [14000, 15000], [14000, 5000]]
+    corners += [[0, 5000]]
+    # An L plan: the court wall at x 14000 faces 14 m of open court to the plan's west edge.
+    walls = [
+        {**wall, "id": f"w{i}", "start": a, "end": b}
+        for i, (a, b) in enumerate(zip(corners, corners[1:] + corners[:1], strict=True))
+    ]
+    project_data["elements"] = walls + [
+        {**window, "id": "court_window", "host": "w4", "offset_mm": 4000},
+        {**window, "id": "street_window", "host": "w1", "offset_mm": 4000},
+        # A balcony in front of the first street segment only.
+        dict(
+            kind="balcony",
+            id="balcony",
+            storey="ground",
+            origin=[4000, -150],
+            rotation_deg=180,
+            width_mm=3000,
+            projection_mm=1500,
+        ),
+    ]
+    project_data["drawings"] = [
+        dict(
+            id="plan",
+            title="Plan",
+            kind="plan",
+            axis="z",
+            position_mm=1200,
+            scale=100,
+            paper="A2",
+            detail="architectural",
+        )
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    west, south = [], []
+    for node in ElementTree.parse(directory / "plan.svg").iter():
+        subpaths = re.findall(r"M[^M]*", node.get("d", "")) if node.get("class") == "dimension" else []
+        for sub in subpaths[:2] if len(subpaths) == 3 else []:
+            (x0, y0), *_, (x1, y1) = [
+                tuple(map(float, p)) for p in re.findall(r"([-\d.]+),([-\d.]+)", sub)
+            ]
+            if abs(y1 - y0) < 1e-6 and x1 < x0:
+                west.append((x0, x0 - x1))
+            elif abs(x1 - x0) < 1e-6 and y1 > y0:
+                south.append((y0, y1 - y0))
+    court = [length for x0, length in west if x0 == max(x for x, _ in west)]
+    # Chains start on the street wall's centre line; the overall dimension starts further out.
+    south = [length for y0, length in south if y0 == min(y for y, _ in south)]
+    # The court wall's chain: 10 mm past its 150 mm half-thickness, plus the 2 mm overrun; it
+    # used to run 140 mm across the court to the plan's west edge.
+    assert court and max(court) < 10 + 1.5 + 2 + 0.05, court
+    # Both street segments keep the balcony-clearing chain they had (1650 mm out: 16.5 mm).
+    assert south and all(abs(length - (10 + 16.5 + 2)) < 0.05 for length in south), south
+
+
+def test_facade_gable_in_front_of_a_slope_paints_over_it_despite_the_slopes_eave(settings):
+    runtime_check(
+        settings,
+        """
+import math
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+import Part
+from PySide import QtGui,QtCore,QtSvg
+from tetragon.presentation import coloured_faces
+# A corner gable: a slope whose eave overhang stands 400 mm proud of a gable's face, then
+# rises behind it. Sorted by its nearest point (the eave), the slope painted over the gable.
+rise=math.degrees(math.atan2(3000,3400))
+roof=Part.makeBox(6000,math.hypot(3400,3000),150)
+roof.rotate(App.Vector(0,0,0),App.Vector(1,0,0),rise)
+roof.translate(App.Vector(0,-400,3000))
+gable=Part.makeBox(2000,300,3000,App.Vector(2000,0,3000))
+objects={'roof':SimpleNamespace(Shape=roof),'gable':SimpleNamespace(Shape=gable)}
+specs={'roof':{'kind':'roof'},'gable':{'kind':'wall','role':'exterior','material':'Rendered gable'}}
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:(20+p[0]/10,700-p[2]/10)
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+content=coloured_faces(objects,specs,dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="700" height="720" viewBox="0 0 700 720">{content}</svg>'
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+image=QtGui.QImage(700,720,QtGui.QImage.Format_ARGB32);image.fill(QtGui.QColor('white'))
+painter=QtGui.QPainter(image);QtSvg.QSvgRenderer(QtCore.QByteArray(svg.encode())).render(painter);painter.end()
+rgb=lambda x,z:(lambda c:(c.red(),c.green(),c.blue()))(image.pixelColor(*map(int,paper((x,0,z)))))
+assert rgb(1000,5000)==(186,112,77),'Slope beside the gable must be drawn'
+# Above z 3353 the gable's face is in front of the slope.
+for z in (3800,4500,5500):
+    assert rgb(3000,z)==(217,200,158),('Slope painted over the gable in front of it',z,rgb(3000,z))
+""",
+    )
+
+
+def test_facade_splits_crossing_faces_so_each_is_in_front_on_its_own_side(settings):
+    runtime_check(
+        settings,
+        """
+import math,re
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+import Part
+from PySide import QtGui,QtCore,QtSvg
+from tetragon.presentation import coloured_faces
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+paper=lambda p:(20+p[0]/10,700-p[2]/10)
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+def draw(shapes,specs,patterns=False):
+    style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+     glass_color='#c6d3d1',surface_patterns=patterns)
+    return coloured_faces({id:SimpleNamespace(Shape=s) for id,s in shapes.items()},specs,
+     dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+def raster(content):
+    svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="700" height="720" viewBox="0 0 700 720">{content}</svg>'
+    image=QtGui.QImage(700,720,QtGui.QImage.Format_ARGB32);image.fill(QtGui.QColor('white'))
+    painter=QtGui.QPainter(image);QtSvg.QSvgRenderer(QtCore.QByteArray(svg.encode())).render(painter);painter.end()
+    return lambda x,z:(lambda c:(c.red(),c.green(),c.blue()))(image.pixelColor(*map(int,paper((x,0,z)))))
+def stroked(content):
+    # Paper segments drawn in an outline colour; fill-coloured strokes and patterns are not edges.
+    result=[]
+    for tag in re.findall(r'<path [^>]*>',content):
+        fill,stroke=re.search(r' fill="([^"]*)"',tag)[1],re.search(r' stroke="([^"]*)"',tag)[1]
+        if stroke in ('none',fill) or 'surface-pattern' in tag:
+            continue
+        for sub in re.findall(r'M[^MZ]*Z?',re.search(r' d="([^"]*)"',tag)[1]):
+            pts=[tuple(map(float,p.split(','))) for p in re.findall(r'[-\\d.e]+,[-\\d.e]+',sub)]
+            result.extend(zip(pts,pts[1:]+pts[:1] if sub.rstrip().endswith('Z') else pts[1:]))
+    return result
+def courses(content,id):
+    # An element's pattern as merged spans per paper line: courses are level, joints plumb.
+    lines={}
+    for group in content.split('<g ')[1:]:
+        if f'data-element="{id}"' in group:
+            for d in re.findall(r'class="surface-pattern" d="([^"]*)"',group):
+                for seg in re.findall(r'M ([-\\d.e]+),([-\\d.e]+) L ([-\\d.e]+),([-\\d.e]+)',d):
+                    x0,y0,x1,y1=map(float,seg)
+                    level=abs(y1-y0)<1e-6
+                    key=('-',round(y0,4)) if level else ('|',round(x0,4))
+                    lines.setdefault(key,[]).append(tuple(sorted((x0,x1) if level else (y0,y1))))
+    merged={}
+    for key,spans in lines.items():
+        out=[]
+        for s,e in sorted(spans):
+            if out and s<=out[-1][1]+1e-6:
+                out[-1]=(out[-1][0],max(out[-1][1],e))
+            else:
+                out.append((s,e))
+        merged[key]=[(round(s,4),round(e,4)) for s,e in out]
+    return merged
+# The corner gable (the test above): the slope's top face crosses the gable's face (y 0) at
+# z 3553, in front of it below and behind it above. Painted whole, the gable covered the strip.
+rise=math.degrees(math.atan2(3000,3400))
+roof=Part.makeBox(6000,math.hypot(3400,3000),150)
+roof.rotate(App.Vector(0,0,0),App.Vector(1,0,0),rise)
+roof.translate(App.Vector(0,-400,3000))
+gable=Part.makeBox(2000,300,3000,App.Vector(2000,0,3000))
+specs={'roof':{'kind':'roof'},'gable':{'kind':'wall','role':'exterior','material':'Rendered gable'}}
+content=draw({'roof':roof,'gable':gable},specs)
+rgb=raster(content)
+assert rgb(3000,3300)==(186,112,77),('Gable painted over the slope in front of it',rgb(3000,3300))
+for z in (3800,4500,5500):
+    assert rgb(3000,z)==(217,200,158),('Slope painted over the gable in front of it',z,rgb(3000,z))
+crossing=700-355.3
+assert not [s for s in stroked(content) if all(abs(p[1]-crossing)<1.5 for p in s)],'Cut stroked'
+# Two walls crossing in plan, an X: a's left arm stands in front of b, b's right arm in front of a.
+walls={}
+for id,angle in (('a',15),('b',-15)):
+    walls[id]=Part.makeBox(6000,200,3000,App.Vector(500,-100,0))
+    walls[id].rotate(App.Vector(3500,0,0),App.Vector(0,0,1),angle)
+specs={'a':{'kind':'wall','role':'exterior','display_color':'#aa3311'},
+ 'b':{'kind':'wall','role':'exterior','display_color':'#1133aa'}}
+content=draw(walls,specs)
+rgb=raster(content)
+assert rgb(1500,1500)==(170,51,17),('b painted over the arm of a in front of it',rgb(1500,1500))
+assert rgb(5500,1500)==(17,51,170),('a painted over the arm of b in front of it',rgb(5500,1500))
+assert not [s for s in stroked(content) if all(abs(p[0]-370)<1 for p in s)],'Cut stroked'
+# The pieces' brick courses and joints line up: together they draw the whole face's pattern.
+patterned=draw(walls,specs,True)
+for id in walls:
+    assert courses(patterned,id)==courses(draw({id:walls[id]},specs,True),id),id
+""",
+    )
+
+
+def test_cut_rings_splits_concave_and_holed_faces_into_clean_pieces(settings):
+    runtime_check(
+        settings,
+        """
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+from tetragon.presentation import cut_rings,inside
+V=lambda x,y:App.Vector(x,y,0)
+square=[V(0,0),V(100,0),V(100,100),V(0,100)]
+hole=[V(30,30),V(30,70),V(70,70),V(70,30)]
+u=[V(0,0),V(100,0),V(100,100),V(70,100),V(70,30),V(30,30),V(30,100),V(0,100)]
+axis=App.Vector(0,0,1)
+cases=[([square],V(50,0),V(1,0.2)),([square+[square[0]]],V(50,0),V(1,0)),
+ ([square,hole],V(0,50),V(0,1)),([square,hole],V(0,30),V(0,1)),([u],V(0,60),V(0.3,1)),
+ ([u],V(50,50),V(1,1)),([u,[V(5,5),V(5,20),V(20,20),V(20,5)]],V(0,12),V(0.1,1))]
+for rings,point,normal in cases:
+    halves=cut_rings(rings,point,normal,axis)
+    assert halves,(point,normal)
+    flat=lambda rs:[[(p.x,p.y) for p in r] for r in rs]
+    for i in range(41):
+        for j in range(41):
+            xy=(-2.5+i*2.6,-2.5+j*2.6)
+            want=inside(flat(rings),xy)
+            front=(V(*xy)-point).dot(normal)>=0
+            got=tuple(inside(flat(h),xy) for h in halves)
+            assert got==(want and front,want and not front),(point,normal,xy,got)
+    # No edge twice in a side: a doubled bridge along the cut would be stroked.
+    for half in halves:
+        edges=[tuple(sorted((tuple(round(c,6) for c in p),tuple(round(c,6) for c in q))))
+         for r in half for p,q in zip(r,r[1:]+r[:1])]
+        assert len(edges)==len(set(edges)),(point,normal)
+# A plane that misses the face, or only runs along its edge, leaves it whole.
+for point,normal in ((V(150,0),V(1,0)),(V(100,0),V(1,0)),(V(100,0),V(-1,0))):
+    assert cut_rings([square],point,normal,axis) is None,(point,normal)
+""",
+    )
+
+
+def test_facade_draws_no_seams_between_coplanar_solids_of_one_fill(settings):
+    runtime_check(
+        settings,
+        """
+import re
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+import Part
+from tetragon.presentation import coloured_faces
+box=lambda w,h,x,z:Part.makeBox(w,300,h,App.Vector(x,0,z))
+# Two stacked storeys of one wall; a long wall over two short ones; a plinth of its own colour.
+shapes={'s1':box(6000,3000,0,0),'s2':box(6000,3000,0,3000),'a':box(3000,3000,8000,0),
+ 'b':box(3000,3000,11000,0),'long':box(6000,3000,8000,3000),'plinth':box(6000,500,0,-500)}
+objects={id:SimpleNamespace(Shape=s) for id,s in shapes.items()}
+specs={id:{'kind':'wall','role':'exterior','material':'Rendered masonry'} for id in shapes}
+specs['plinth']['material']='Rendered plinth'
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:(20+p[0]/20,400-p[2]/20)
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+content=coloured_faces(objects,specs,dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+stroked=[]
+for tag in re.findall(r'<path [^>]*>',content):
+    fill,stroke=re.search(r' fill="([^"]*)"',tag)[1],re.search(r' stroke="([^"]*)"',tag)[1]
+    if stroke in ('none',fill):
+        continue
+    for sub in re.findall(r'M[^MZ]*Z?',re.search(r' d="([^"]*)"',tag)[1]):
+        pts=[tuple(map(float,p.split(','))) for p in re.findall(r'[-\\d.]+,[-\\d.]+',sub)]
+        stroked.extend(zip(pts,pts[1:]+pts[:1] if sub.rstrip().endswith('Z') else pts[1:]))
+def covered(a,b):
+    # Length of the paper line a-b (axis-aligned) that lies under stroked segments.
+    axis=0 if a[1]==b[1] else 1
+    lo,hi=sorted((a[axis],b[axis]))
+    spans=sorted((max(lo,min(p[axis],q[axis])),min(hi,max(p[axis],q[axis])))
+     for p,q in stroked if abs(p[1-axis]-a[1-axis])<1e-6 and abs(q[1-axis]-a[1-axis])<1e-6)
+    total,end=0,lo
+    for s,e in spans:
+        if e>end:
+            total+=e-max(s,end);end=e
+    return total
+p=lambda x,z:paper((x,0,z))
+# Storey joint, the long wall's underside over both short walls, and the short walls' joint.
+for a,b in ((p(0,3000),p(6000,3000)),(p(8000,3000),p(14000,3000)),(p(11000,0),p(11000,3000))):
+    assert covered(a,b)<1e-6,('Seam stroked between coplanar solids',a,b,covered(a,b))
+# The silhouettes, the plinth's colour break and the walls' outer corners stay stroked.
+for a,b in ((p(0,-500),p(0,6000)),(p(0,6000),p(6000,6000)),(p(6000,-500),p(6000,6000)),
+            (p(0,0),p(6000,0)),(p(8000,0),p(8000,6000)),(p(8000,6000),p(14000,6000)),
+            (p(14000,0),p(14000,6000)),(p(8000,0),p(14000,0))):
+    assert abs(covered(a,b)-abs(a[0]-b[0])-abs(a[1]-b[1]))<1e-6,('Outline not stroked',a,b,covered(a,b))
+""",
+    )
+
+
+def test_party_lines_are_pale_hairlines_that_stop_at_elevation_openings(settings, project_data):
+    wall, window = project_data["elements"]
+    wall["party_wall"] = True
+    # A stair tower 2 m in front of the line's facade, and a rear wing 5 m behind it; both face
+    # the viewer and have a window where a line crosses.
+    project_data["elements"] += [
+        {**wall, "id": "divider", "start": [7400, 150], "end": [7400, 4850], "thickness_mm": 200},
+        {**wall, "id": "tower", "start": [6500, -2000], "end": [8500, -2000], "party_wall": False},
+        {**window, "id": "tower_window", "host": "tower", "offset_mm": 300},
+        {**wall, "id": "wing", "start": [0, 5000], "end": [6000, 5000], "party_wall": False},
+        {**window, "id": "wing_window", "host": "wing", "offset_mm": 3400},
+    ]
+    line = lambda id, x, z0, z1, host="wall", y=0: dict(  # noqa: E731
+        id=id, kind="party_line", host_wall_id=host, points=[[x, y, z0], [x, y, z1]]
+    )
+    common = dict(scale=50, paper="A4", detail="architectural", presentation={})
+    project_data["drawings"] = [
+        dict(
+            id="facade",
+            title="Facade",
+            kind="elevation",
+            axis="y",
+            direction=-1,
+            # One line crosses the window (offset 1000, width 1200), one runs clear of it (the
+            # rear wing's window is behind it), one passes behind the stair tower's window.
+            annotations=[
+                line("through", 1600, 0, 3000),
+                line("clear", 4000, 0, 3000),
+                line("tower", 7400, 0, 3000, "divider", 200),
+            ],
+            **common,
+        ),
+        dict(
+            id="plan",
+            title="Plan",
+            kind="plan",
+            axis="z",
+            position_mm=1200,
+            annotations=[
+                dict(
+                    id="along",
+                    kind="party_line",
+                    host_wall_id="wall",
+                    points=[[0, 0, 1200], [6000, 0, 1200]],
+                )
+            ],
+            **{**common, "scale": 100},
+        ),
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    lines = {}
+    for name in ("facade", "plan"):
+        for node in ElementTree.parse(directory / (name + ".svg")).iter():
+            if node.get("class") == "party-line":
+                lines[node.get("data-annotation")] = node
+    assert set(lines) == {"through", "clear", "tower", "along"}
+    for node in lines.values():
+        assert node.get("stroke-width") == ".13" and node.get("stroke-dasharray") == "8 2 1 2"
+        red, green = (int(node.get("stroke")[i : i + 2], 16) for i in (1, 3))
+        assert red > 200 and green > 90, node.get("stroke")
+    runs = {
+        id: re.findall(r"M\s*[-\d.]+,([-\d.]+)\s*L\s*[-\d.]+,([-\d.]+)", n.get("d"))
+        for id, n in lines.items()
+    }
+    assert len(runs["clear"]) == 1 and len(runs["along"]) == 1
+    # The line through the window breaks over its full 1500 mm height, ~30 mm on paper at 1:50.
+    assert len(runs["through"]) == 2 and len(runs["tower"]) == 2
+    (a0, a1), (b0, b1) = sorted(tuple(sorted(map(float, r))) for r in runs["through"])
+    assert b0 - a1 >= 1500 / 50 - 1e-6
+
+
+def test_elevation_balcony_labels_follow_one_rule_per_facade(settings, project_data):
+    """Every Ca. label is centred on its balcony, and all of a facade's labels sit the same
+    way: below their lines only when every one is clear of the openings there, otherwise all
+    just under their balconies. A label never slides along its line on its own."""
+    wall, window = project_data["elements"]
+    project_data["storeys"].append(
+        {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000}
+    )
+    upper = {**wall, "id": "upper", "storey": "first", "end": [12000, 0]}
+    wall["end"] = [12000, 0]
+
+    def balcony(id, x):
+        return dict(
+            kind="balcony",
+            id=id,
+            storey="first",
+            origin=[x, -150],
+            rotation_deg=180,
+            width_mm=2000,
+            projection_mm=1200,
+        )
+
+    drawing = dict(
+        id="facade",
+        title="Facade",
+        kind="elevation",
+        axis="y",
+        direction=-1,
+        scale=50,
+        paper="A3",
+        detail="architectural",
+        presentation={},
+        show_balcony_dimensions=True,
+    )
+    ns = "{http://www.w3.org/2000/svg}"
+    numbers = lambda d: [float(v) for v in re.findall(r"-?[\d.]+", d)]  # noqa: E731
+
+    def labels(with_window):
+        # The window head (2700) is 300 mm under the first balcony; the second has blank wall.
+        window.update(offset_mm=2400, sill_mm=900, height_mm=1800)
+        elements = [wall, upper, balcony("a", 4000), balcony("b", 10000)]
+        if with_window:
+            elements.insert(1, window)
+        data = {**project_data, "elements": elements, "drawings": [drawing]}
+        project = Project.model_validate(data)
+        ws = Workspace(settings.workspace / ("w" if with_window else "n"))
+        ws.save(project)
+        directory = Path(
+            build(
+                Settings(workspace=ws.root, freecad_python=settings.freecad_python),
+                ws,
+                project,
+                ["svg"],
+            )["directory"]
+        )
+        root = ElementTree.parse(directory / "facade.svg").getroot()
+        lines = sorted(
+            numbers(p.get("d"))[-4:]
+            for p in root.iter(ns + "path")
+            if p.get("class") == "dimension" and p.get("d").count("M") == 3
+        )
+        texts = sorted(
+            (float(t.get("x")), float(t.get("y")))
+            for t in root.iter(ns + "text")
+            if t.text == "Ca. 2000"
+        )
+        return lines, texts
+
+    for with_window in (True, False):
+        lines, texts = labels(with_window)
+        assert len(lines) == len(texts) == 2
+        offsets = []
+        for line, (x, y) in zip(lines, texts, strict=True):
+            assert x == pytest.approx((line[0] + line[2]) / 2), "centred on its balcony"
+            offsets.append(y - line[1])
+        assert offsets[0] == pytest.approx(offsets[1]), "one rule for the whole facade"
+        # With a window under one balcony both stay above their lines; on blank wall both
+        # hang below them.
+        assert (offsets[0] < 0) if with_window else (offsets[0] > 2.5), offsets
+
+
+def test_elevation_balcony_labels_in_columns_stand_in_one_row_under_the_facade(
+    settings, project_data
+):
+    """balcony_dimension_layout "column" (user, 2026-11-24: the Ca. labels under each balcony
+    stood on the windows below, "ligner et rod"): one Ca. width per column of balconies of one
+    width, centred on it, all in one row under the facade, each with its line and two ticks."""
+    wall, window = project_data["elements"]
+    project_data["storeys"] += [
+        {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000},
+        {"id": "second", "name": "Second", "elevation_mm": 6000, "height_mm": 3000},
+    ]
+    wall["end"] = [12000, 0]
+    upper = [{**wall, "id": f"upper_{s}", "storey": s} for s in ("first", "second")]
+
+    def balcony(id, storey, x, width=2000):
+        return dict(
+            kind="balcony",
+            id=id,
+            storey=storey,
+            origin=[x, -150],
+            rotation_deg=180,
+            width_mm=width,
+            projection_mm=1200,
+        )
+
+    drawing = dict(
+        id="facade",
+        title="Facade",
+        kind="elevation",
+        axis="y",
+        direction=-1,
+        scale=50,
+        paper="A3",
+        detail="architectural",
+        presentation={},
+        show_balcony_dimensions=True,
+        balcony_dimension_layout="column",
+    )
+    elements = [wall, *upper]
+    elements += [balcony("a1", "first", 4000), balcony("a2", "second", 4000)]
+    elements += [balcony("b1", "first", 10000, 2400)]
+    data = {**project_data, "elements": elements, "drawings": [drawing]}
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace / "columns")
+    ws.save(project)
+    directory = Path(
+        build(
+            Settings(workspace=ws.root, freecad_python=settings.freecad_python), ws, project, ["svg"]
+        )["directory"]
+    )
+    ns = "{http://www.w3.org/2000/svg}"
+    root = ElementTree.parse(directory / "facade.svg").getroot()
+    numbers = lambda d: [float(v) for v in re.findall(r"-?[\d.]+", d)]  # noqa: E731
+    lines = sorted(
+        numbers(p.get("d"))[-4:]
+        for p in root.iter(ns + "path")
+        if p.get("class") == "dimension" and p.get("d").count("M") == 3
+    )
+    labels = sorted(
+        (float(t.get("x")), float(t.get("y")), t.text)
+        for t in root.iter(ns + "text")
+        if (t.text or "").startswith("Ca. ")
+    )
+    assert [t for *_, t in labels] == ["Ca. 2000", "Ca. 2400"]
+    assert len(lines) == 2 and lines[0][1] == lines[1][1], "one row"
+    surfaces = [
+        y
+        for g in root.iter()
+        if g.get("class") == "surface"
+        for p in g.iter(ns + "path")
+        for y in numbers(p.get("d"))[1::2]
+    ]
+    assert lines[0][1] > max(surfaces), "under the facade"
+    for (x0, y, x1, _), (x, ty, _) in zip(lines, labels, strict=True):
+        assert x == pytest.approx((x0 + x1) / 2) and ty > y
+    assert abs((lines[0][2] - lines[0][0]) * 50 - 2000) < 1
+    assert abs((lines[1][2] - lines[1][0]) * 50 - 2400) < 1
+
+
+def test_roof_plan_shades_slopes_apart_and_draws_hips_against_a_dark_fill(settings):
+    runtime_check(
+        settings,
+        """
+import re
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap, roof_shape
+App=bootstrap()
+from tetragon.presentation import coloured_faces
+roof=roof_shape(dict(length_mm=8000,width_mm=6000,overhang_mm=300,pitch_deg=40,
+ thickness_mm=150,roof_type='hip',origin=[0,0],eaves_mm=3000,rotation_deg=0),0)
+style=dict(wall_color='#d9c89e',roof_color='#45494b',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:(20+p[0]/10,500-p[1]/10)
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+drawing=dict(kind='plan',axis='z',direction=1,plan_mode='roof',presentation=style)
+content=coloured_faces({'roof':SimpleNamespace(Shape=roof)},{'roof':{'kind':'roof'}},drawing,paper,path)
+grey=lambda c:sum(int(c[i:i+2],16) for i in (1,3,5))/3
+slopes={}
+for g in content.split('<g ')[1:]:
+    ring=re.findall(r'([-\\d.]+),([-\\d.]+)',re.search(r' d="([^"]*)"',g)[1])
+    pts=list({(round(float(x),3),round(float(y),3)) for x,y in ring})
+    cx,cy=sum(p[0] for p in pts)/len(pts),sum(p[1] for p in pts)/len(pts)
+    side='S' if cy>500-3000/10+5 else 'N' if cy<500-3000/10-5 else 'E' if cx>20+400 else 'W'
+    fill=re.search(r' fill="(#[0-9a-f]{6})"',g)[1]
+    slopes[side]=fill
+    # Hips and eaves are drawn lighter than a dark fill, at a weight that reads.
+    for colour,width in re.findall(r' stroke="(#[0-9a-f]{6})" stroke-width="([.\\d]+)"',g):
+        if colour!=fill:
+            assert grey(colour)>grey(fill)+25 and float(width)>=.18,(side,fill,colour,width)
+assert set(slopes)=={'N','S','E','W'},slopes
+# Light from the south-west: the slopes facing it read lighter than those facing away.
+assert min(grey(slopes['S']),grey(slopes['W']))>max(grey(slopes['N']),grey(slopes['E']))+12,slopes
+# The same roof in a facade keeps its flat colour.
+facade=coloured_faces({'roof':SimpleNamespace(Shape=roof)},{'roof':{'kind':'roof'}},
+ dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+assert set(re.findall(r' fill="(#[0-9a-f]{6})"',facade))=={'#45494b'}
+""",
+    )
+
+
+@pytest.mark.parametrize("presentation", [True, False])
+def test_presentation_plan_window_is_a_light_frame_glass_and_sill_symbol(
+    settings, project_data, presentation
+):
+    project_data["drawings"] = [
+        dict(
+            id="plan",
+            title="Plan",
+            kind="plan",
+            axis="z",
+            position_mm=1200,
+            scale=50,
+            paper="A4",
+            detail="architectural",
+            **({"presentation": {}} if presentation else {}),
+        )
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    nodes = list(ElementTree.parse(directory / "plan.svg").iter())
+    window = [n for n in nodes if n.get("data-element") == "window"]
+    wall = next(n for n in nodes if n.get("data-element") == "joined-walls")
+    if not presentation:
+        # Technical plans keep their established window cut.
+        assert [(n.get("class"), n.get("stroke-width")) for n in window] == [("cut", "0.22")]
+        return
+    roles = {n.get("data-role"): n for n in window if n.get("class") == "cut"}
+    assert set(roles) == {"window-frame", "window-glass"}
+    assert roles["window-frame"].get("stroke-width") == ".13"
+    assert roles["window-glass"].get("stroke-width") == ".09"
+    assert float(wall.get("stroke-width")) > 0.13
+    # Sill and window-board lines across the reveal, at both faces of the 300 mm wall.
+    sill = next(n for n in window if n.get("class") == "window-sill")
+    runs = re.findall(r"M\s*([-\d.]+),([-\d.]+)\s*L\s*([-\d.]+),([-\d.]+)", sill.get("d"))
+    assert len(runs) == 2 and sill.get("stroke-width") == ".13"
+    (ax0, ay, ax1, _), (bx0, by, bx1, _) = [tuple(map(float, r)) for r in runs]
+    assert abs(abs(ax1 - ax0) - 1200 / 50) < 1e-6 and abs(abs(ay - by) - 300 / 50) < 1e-6
+
+
+def test_flagged_stair_well_without_flights_gets_a_dotted_hatch(settings, project_data):
+    square = lambda x: [[x, 300], [x + 1800, 300], [x + 1800, 2500], [x, 2500]]  # noqa: E731
+    project_data["rooms"] = [
+        dict(id="well", name="Trappe", storey="ground", outline=square(200), stair_well=True),
+        dict(id="built", name="Trappe", storey="ground", outline=square(2200), stair_well=True),
+        # Not flagged: a room named for a stair is not guessed to be one.
+        dict(id="plain", name="Trappe", storey="ground", outline=square(4200)),
+    ]
+    project_data["elements"].append(
+        dict(
+            kind="sweep",
+            id="flight",
+            storey="ground",
+            path=[[3100, 600, 0], [3100, 2200, 1200]],
+            profile=[[-450, -150], [450, -150], [450, 0], [-450, 0]],
+        )
+    )
+    # A roof piece of the same storey lies high over the well (a loft). It does not
+    # start at the floor, so it is not a flight and the well keeps its hatch.
+    project_data["elements"].append(
+        dict(
+            kind="sweep",
+            id="roof_piece",
+            storey="ground",
+            path=[[200, 1400, 2000], [2000, 1400, 2000]],
+            profile=[[-900, 0], [900, 0], [900, 200], [-900, 200]],
+        )
+    )
+    project_data["drawings"] = [
+        dict(
+            id="plan",
+            title="Plan",
+            kind="plan",
+            axis="z",
+            position_mm=1200,
+            scale=50,
+            paper="A4",
+            detail="architectural",
+            presentation={},
+        )
+    ]
+    project = Project.model_validate(project_data)
+    assert Project.model_validate({**project_data, "rooms": project_data["rooms"][2:]})
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    hatches = [
+        n
+        for n in ElementTree.parse(directory / "plan.svg").iter()
+        if n.get("class") == "stair-hatch"
+    ]
+    assert [n.get("data-room") for n in hatches] == ["well"]
+    marks = re.findall(r"M([-\d.]+),([-\d.]+)", hatches[0].get("d"))
+    assert len(marks) > 50
+    # All marks lie inside the well (x 200..2000 mm at 1:50 is 36 mm of paper).
+    xs = [float(x) for x, _ in marks]
+    assert max(xs) - min(xs) < 1800 / 50
+
+
+def test_rainwater_goods_draw_light_zinc_with_a_thin_light_outline(settings):
+    runtime_check(
+        settings,
+        """
+import math,re
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap, sweep_shape
+App=bootstrap()
+import Part
+from tetragon.presentation import coloured_faces
+ring=[[45*math.cos(i*math.pi/9),45*math.sin(i*math.pi/9)] for i in range(18)]
+pipe=lambda x:sweep_shape({'path':[(x,-150,2700),(x,-150,200)],'profile':ring},0)
+objects={'drain_f0_0':SimpleNamespace(Shape=pipe(1000)),'p':SimpleNamespace(Shape=pipe(2000)),
+ 'g':SimpleNamespace(Shape=Part.makeBox(3000,120,100,App.Vector(0,-250,2800))),'c':SimpleNamespace(Shape=pipe(3000))}
+specs={'drain_f0_0':{'kind':'sweep','material':'Zinc'},'p':{'kind':'sweep','material':'Zinc downpipe 90 mm'},
+ 'g':{'kind':'gutter','material':'Zinc'},'c':{'kind':'sweep','material':'Zinc downpipe','display_color':'#3c3f41'}}
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:(20+p[0]/10,500-p[2]/10)
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+content=coloured_faces(objects,specs,dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+groups=lambda id:[g for g in content.split('<g ')[1:] if f'data-element="{id}"' in g]
+for id in ('drain_f0_0','p','g'):
+    assert groups(id) and all('fill="#a8aeb1"' in g for g in groups(id)),id
+    # Facets of a polygonal pipe are each ~0.1 mm on paper: a dark outline would read as charcoal.
+    assert all('stroke-width=".06"' in g for g in groups(id)),id
+    strokes={s for g in groups(id) for s in re.findall(r'stroke="(#[0-9a-f]{6})"',g)}
+    assert strokes and all(min(int(s[i:i+2],16) for i in (1,3,5))>0x80 for s in strokes),(id,strokes)
+assert groups('c') and all('fill="#3c3f41"' in g for g in groups('c')),'An explicit display colour must win'
+""",
+    )
+
+
+def test_plan_dimensions_exclude_plinth_and_clear_balconies(settings, project_data):
+    project_data["elements"][0]["role"] = "exterior"
+    project_data["elements"].extend(
+        [
+            {**project_data["elements"][0], "id": "plinth", "base_mm": -500, "height_mm": 500},
+            dict(
+                kind="balcony",
+                id="balcony",
+                storey="ground",
+                origin=[4000, -500],
+                rotation_deg=180,
+                width_mm=3000,
+                projection_mm=1500,
+            ),
+        ]
+    )
+    project_data["drawings"] = [
+        dict(
+            id="plan",
+            title="Plan",
+            kind="plan",
+            axis="z",
+            position_mm=1200,
+            scale=50,
+            paper="A3",
+            detail="architectural",
+            presentation=dict(show_dimensions=True),
+        )
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    svg = (Path(result["directory"]) / "plan.svg").read_text()
+    assert ">6000<" not in svg, "Plinth below cut contributed a duplicate full-length chain"
+    root = ElementTree.fromstring(svg)
+    texts = [e for e in root.iter() if e.tag.endswith("text")]
+    chain = next(e for e in texts if e.text == "1200")
+    wall = next(e for e in root.iter() if e.get("data-element") == "joined-walls")
+    coordinates = [tuple(map(float, p)) for p in re.findall(r"([-\d.]+),([-\d.]+)", wall.get("d"))]
+    wall_bottom = max(p[1] for p in coordinates)
+    assert float(chain.get("y")) - wall_bottom > 2000 / 50, "Opening chain lies over the balcony"
+
+
+def test_soffit_has_true_thickness_flush_front_fall_and_no_frame_collision(settings):
+    from tetragon.models import Balcony
+
+    spec = Balcony(
+        id="b", storey="ground", width_mm=3000, projection_mm=1300, railing_style="norrebro"
+    )
+    runtime_check(
+        settings,
+        """
+import math,json,sys
+from tetragon.freecad_native import bootstrap, balcony_shape
+App=bootstrap()
+base=json.loads(sys.argv[1])
+legacy=balcony_shape(base,3200)
+base.update(soffit_mm=3,soffit_fall_percent=1)
+covered=balcony_shape(base,3200)
+assert len(covered.Solids)==len(legacy.Solids)+1
+plate=covered.Solids[-1]; frame=covered.Solids[0]
+assert plate.isValid() and plate.Volume>0
+assert abs(plate.BoundBox.ZMin-frame.BoundBox.ZMin)<1e-7
+assert plate.common(frame).Volume<1e-6
+assert plate.distToShape(frame)[0]<1e-6
+normal=App.Vector(0,.01,1);normal.normalize()
+levels=[normal.dot(v.Point) for v in plate.Vertexes]
+assert abs(max(levels)-min(levels)-3)<1e-7
+assert abs(plate.Volume - 2860*1160*3*math.sqrt(1.0001))<1e-3
+for angle in [90,180,270]:
+ base['rotation_deg']=angle
+ rotated=balcony_shape(base,3200).Solids[-1]
+ assert abs(rotated.Volume-plate.Volume)<1e-4
+ assert abs(rotated.BoundBox.ZMin-3040)<1e-7
+base.update(soffit_fall_percent=0,rotation_deg=0,continuous_railing=True)
+flat=balcony_shape(base,3200)
+assert abs(flat.Solids[-1].BoundBox.ZLength-3)<1e-7
+assert not any(abs(s.BoundBox.XLength-40)<1e-6 and abs(s.BoundBox.YLength-40)<1e-6
+               and s.BoundBox.ZLength>1000 for s in flat.Solids)
+""",
+        spec.model_dump_json(),
+    )
+
+
+def test_handrail_tops_the_railing_with_mitred_corners_and_steel_below(settings):
+    from tetragon.models import Balcony
+
+    spec = Balcony(id="b", storey="ground", width_mm=3000, projection_mm=1300, handrail_width_mm=70)
+    runtime_check(
+        settings,
+        """
+import json,sys
+from tetragon.freecad_native import bootstrap, balcony_shape
+from tetragon.render_mesh import material_role
+App=bootstrap()
+spec=json.loads(sys.argv[1])
+solids=balcony_shape(spec,0).Solids
+roles=[material_role(spec,i,len(solids)) for i in range(len(solids))]
+rails=[s for s,r in zip(solids,roles) if r=='deck' and s.BoundBox.ZMin>0]
+assert len(rails)==3
+assert all(abs(r.BoundBox.ZMax-1100)<1e-6 and abs(r.BoundBox.ZLength-45)<1e-6 for r in rails)
+# Mitred ends keep the centre-line length: (1260 + 2960 + 1260) x 70 x 45.
+assert abs(sum(r.Volume for r in rails)-5480*70*45)<1e-3
+for a,b in [(rails[0],rails[1]),(rails[1],rails[2])]:
+    assert a.common(b).Volume<1e-6 and a.distToShape(b)[0]<1e-6
+assert max(s.BoundBox.ZMax for s,r in zip(solids,roles) if r=='metal')<=1055+1e-6
+assert len(balcony_shape(dict(spec,handrail_width_mm=0),0).Solids)==len(solids)-3
+""",
+        spec.model_dump_json(),
+    )
+
+
+def test_splayed_balcony_follows_the_wall_with_reference_railing_detail(settings):
+    from tetragon.models import Balcony
+
+    spec = Balcony(
+        id="b",
+        storey="ground",
+        width_mm=2800,
+        projection_mm=1300,
+        right_splay_mm=965,
+        right_splay_depth_mm=965,
+        railing_style="frederiksberg",
+        baluster_profile="square",
+        post_mm=20,
+        handrail_width_mm=70,
+        handrail_gap_mm=120,
+        soffit_mm=3,
+        soffit_fall_percent=1,
+    )
+    runtime_check(
+        settings,
+        """
+import json,sys
+from tetragon.freecad_native import bootstrap, balcony_shape
+from tetragon.render_mesh import material_role, railing_segments
+App=bootstrap()
+spec=json.loads(sys.argv[1])
+shape=balcony_shape(spec,0)
+solids=shape.Solids
+assert shape.isValid() and all(s.isValid() and s.Volume>0 for s in solids)
+roles=[material_role(spec,i,len(solids)) for i in range(len(solids))]
+# Frame, boards, posts, balusters and soffit stay inside the 45° wall line x - y = 2800, the
+# outer side x = 3765 and the facade y = 0; the 50 mm rails and 70 mm handrail, centred 20 mm
+# inside the edge, overhang it by 5 and 15 mm, as on rectangular balconies.
+def reach(group):
+    points=[v.Point for s in group for v in s.Vertexes]
+    return max(p.x-p.y for p in points)-2800, max(p.x for p in points)-3765, min(p.y for p in points)
+inside=[s for s in solids if not (s.BoundBox.ZMin>0 and s.BoundBox.ZLength<=45+1e-6)]
+assert all(v<=1e-6 for v in reach(inside)[:2]) and reach(inside)[2]>=-1e-6
+diagonal,side,_=reach(solids)
+assert diagonal<=15*2**0.5+1e-6 and side<=15+1e-6
+boards=[s for s,r in zip(solids,roles) if r=='deck' and s.BoundBox.ZMax<=1e-6]
+rails=[s for s,r in zip(solids,roles) if r=='deck' and s.BoundBox.ZMin>0]
+assert len(boards)==10 and boards[-1].BoundBox.XMax>3765-70-1  # front boards reach the splay
+assert len(rails)==len(railing_segments(spec))==4
+assert all(abs(r.BoundBox.ZMax-1100)<1e-6 for r in rails)
+for a,b in zip(rails,rails[1:]):  # mitred joints, including the 135° one, touch without overlap
+    assert a.common(b).Volume<1e-6 and a.distToShape(b)[0]<1e-6
+metal=[s for s,r in zip(solids,roles) if r=='metal' and s.BoundBox.ZMin>=-1e-6]
+tall=[s for s in metal if s.BoundBox.ZMax>1100-45-120+1e-6]
+# Only the 20 mm posts bridge the 120 mm gap up to the handrail.
+assert tall and all(abs(s.BoundBox.XLength-20)<1e-6 and abs(s.BoundBox.ZMax-1055)<1e-6 for s in tall)
+assert any(abs(s.BoundBox.ZMax-(1100-45-120-10))<1e-6 and abs(s.Volume-16*16*s.BoundBox.ZLength)<1e-3 for s in metal)
+soffit=solids[-1]
+assert roles[-1]=='soffit' and abs(soffit.Volume/soffit.Faces[0].Area)>0
+assert max(v.Point.x-v.Point.y for v in soffit.Vertexes)<2800-1
+# Cut back along a line (negative splay): valid, and nothing crosses x = 2800 - 700 y / 1300.
+cut=balcony_shape(dict(spec,right_splay_mm=-700,right_splay_depth_mm=0),0)
+assert cut.isValid() and all(s.isValid() for s in cut.Solids)
+assert max(v.Point.x-(2800-700*v.Point.y/1300) for s in cut.Solids if not (s.BoundBox.ZMin>0 and s.BoundBox.ZLength<=45+1e-6) for v in s.Vertexes)<=1e-6
+# A cut starting 450 mm out: square side, then the line; valid and inside x >= 1043 (y-450)/850.
+late=balcony_shape(dict(spec,right_splay_mm=0,right_splay_depth_mm=0,left_splay_mm=-1043,left_splay_start_mm=450),0)
+assert late.isValid() and all(s.isValid() for s in late.Solids)
+assert min(v.Point.x-max(0,1043*(v.Point.y-450)/850) for s in late.Solids if not (s.BoundBox.ZMin>0 and s.BoundBox.ZLength<=45+1e-6) for v in s.Vertexes)>=-1e-6
+# No railing on the splayed side a wall closes: the front run still reaches the corner, but no
+# railing part stands along the diagonal or the short straight side behind the front.
+walled=balcony_shape(dict(spec,right_railing=False),0)
+assert walled.isValid()
+assert not any(s.BoundBox.Center.x>2850 and s.BoundBox.Center.y<1240 for s in walled.Solids if s.BoundBox.ZMin>1)
+assert any(s.BoundBox.XMax>3700 for s in walled.Solids if s.BoundBox.ZMin>1)
+# With reach the front run, its end post and handrail continue 80 mm past the deck edge.
+reached=balcony_shape(dict(spec,right_railing=False,right_railing_reach_mm=80),0)
+assert reached.isValid()
+assert abs(max(s.BoundBox.XMax for s in reached.Solids if s.BoundBox.ZMin>1)-max(s.BoundBox.XMax for s in walled.Solids if s.BoundBox.ZMin>1)-80)<1e-6
+# Without the new fields a rectangular balcony is built exactly as before.
+plain={k:v for k,v in spec.items() if k not in ('right_splay_mm','right_splay_depth_mm','baluster_profile','post_mm','handrail_gap_mm')}
+same=balcony_shape(plain,0)
+legacy=balcony_shape({**plain,'right_splay_mm':0,'right_splay_depth_mm':0,'baluster_profile':'round','post_mm':40,'handrail_gap_mm':0},0)
+assert len(same.Solids)==len(legacy.Solids) and abs(same.Volume-legacy.Volume)<1e-6
+""",
+        spec.model_dump_json(),
+    )
+
+
+def test_room_labels_can_omit_areas_and_keep_names(settings):
+    runtime_check(
+        settings,
+        """
+import json,sys
+from pathlib import Path
+from xml.etree import ElementTree
+from tetragon.freecad_native import bootstrap,build_document
+from tetragon.architectural_drawings import sheet
+App=bootstrap()
+p=json.loads(Path(sys.argv[1]).read_text())
+p['elements']=[e for e in p['elements'] if e['storey']=='ground' and e['kind'] in ('wall','slab')]
+plan=next(d for d in p['drawings'] if d['id']=='plan_ground')
+p['drawings']=[]
+doc,objects,report=build_document(p)
+def texts(drawing):
+    svg=sheet(objects,drawing,p)
+    return [e.text for e in ElementTree.fromstring(svg).iter() if e.tag.endswith('}text')]
+full,named=texts(plan),texts(dict(plan,show_room_areas=False))
+assert 'Køkken' in full and 'Køkken' in named
+assert any((t or '').endswith('m²') for t in full)
+assert not any((t or '').endswith('m²') for t in named)
+App.closeDocument(doc.Name)
+""",
+        Path("examples/presentation-study.json").resolve(),
+    )
+
+
+def test_saved_build_audit_rejects_gaps_stale_shapes_and_archive_traversal(settings, project):
+
+    report = build(
+        settings,
+        Workspace(settings.workspace),
+        Workspace(settings.workspace).save(project),
+        ["fcstd"],
+    )
+    runtime_check(
+        settings,
+        r"""
+import sys,json,zipfile,shutil
+from pathlib import Path
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+import Part
+from tetragon.native_audit import read_build_shapes,check_connections
+root=Path(sys.argv[1]);objects,project,report,provenance=read_build_shapes(root)
+assert len(objects)==2 and provenance['source_fcstd_sha256']
+# A roof touching at one corner must not pass coverage for the rest of the wall.
+a=Part.makeBox(100,100,100)
+b=Part.makeBox(10,100,10,App.Vector(0,0,100))
+shapes={'wall':SimpleNamespace(Shape=a),'cap':SimpleNamespace(Shape=b)}
+pair={'a':'wall','b':'cap','max_gap_mm':.001}
+assert check_connections(shapes,{'pairs':[pair]})['passed']
+probe={'id':'wall-top','targets':['cap'],'points_mm':[[5,50,100],[95,50,100]],'tolerance_mm':.001}
+assert not check_connections(shapes,{'probes':[probe]})['passed']
+coverage=dict(id='top-area',source='wall',targets=['cap'],axis='z',position_mm=100)
+try:check_connections(shapes,{'coverage':[dict(coverage,targets=['wall'])]})
+except ValueError:pass
+else:raise AssertionError('Self coverage passed')
+partial=check_connections(shapes,{'coverage':[coverage]})
+assert not partial['passed'] and abs(partial['checks'][0]['uncovered_mm2']-9000)<1e-6
+shapes['cap'].Shape=Part.makeBox(100,100,10,App.Vector(0,0,100))
+assert check_connections(shapes,{'pairs':[pair],'probes':[probe],'coverage':[coverage]})['passed']
+assert not check_connections(shapes,{})['passed']
+try:check_connections(shapes,{'pairs':[dict(pair,b='missing')]})
+except ValueError:pass
+else:raise AssertionError('Unknown ID passed')
+# Corrupt copies only. The original fixture stays immutable.
+copy=root.parent/'corrupt';shutil.copytree(root,copy)
+r=json.loads((copy/'report.json').read_text());r['elements'][0]['bounds_mm'][0]+=1
+(copy/'report.json').write_text(json.dumps(r))
+try:read_build_shapes(copy)
+except ValueError as e:assert 'differs from build report' in str(e)
+else:raise AssertionError('Stale report passed')
+(copy/'report.json').write_text((root/'report.json').read_text())
+with zipfile.ZipFile(root/'building.FCStd') as z:members={n:z.read(n) for n in z.namelist()}
+from xml.etree import ElementTree as ET
+xml=ET.fromstring(members['Document.xml'])
+for o in xml.findall('./ObjectData/Object'):
+ props=o.find('Properties')
+ if props.find("Property[@name='TetragonId']/String") is not None:
+  props.find("Property[@name='Shape']/Part").set('file','../outside.brp');break
+members['Document.xml']=ET.tostring(xml)
+with zipfile.ZipFile(copy/'building.FCStd','w') as z:
+ for n,data in members.items():z.writestr(n,data)
+try:read_build_shapes(copy)
+except ValueError as e:assert 'member name' in str(e)
+else:raise AssertionError('Archive traversal passed')
+""",
+        report["directory"],
+    )
+
+
+def test_explicit_wall_roof_trim_is_live_and_survives_reopen(settings, project_data, tmp_path):
+    import json
+
+    project_data["elements"][0]["trim_by"] = ["roof"]
+    project_data["elements"].append(
+        dict(
+            kind="slab",
+            id="roof",
+            storey="ground",
+            outline=[[500, -300], [5500, -300], [5500, 300], [500, 300]],
+            base_mm=2500,
+            thickness_mm=1000,
+        )
+    )
+    project = Project.model_validate(project_data)
+    runtime_check(
+        settings,
+        r"""
+import sys,json
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap()
+p=json.loads(sys.argv[1]);doc,objects,report=build_document(p)
+wall,roof=objects['wall'],objects['roof']
+assert wall.Shape.common(roof.Shape).Volume<1, 'Roof intersects trimmed wall'
+from tetragon.ifc_export import export_ifc
+from pathlib import Path
+export_ifc(doc,objects,p,Path(sys.argv[2]).with_suffix('.ifc'))
+import ifcopenshell
+model=ifcopenshell.open(str(Path(sys.argv[2]).with_suffix('.ifc')))
+assert len(model.by_type('IfcWall'))==1 and len(model.by_type('IfcSlab'))==1 and len(model.by_type('IfcWindow'))==1
+import ifcopenshell.geom,ifcopenshell.util.shape
+mesh=ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(),model.by_type('IfcWall')[0])
+assert abs(ifcopenshell.util.shape.get_volume(mesh.geometry)-wall.Shape.Volume/1e9)<1e-5
+assert [o.TetragonId for o in wall.TrimBy]==['roof']
+volume=wall.Shape.Volume
+roof.StoreyElevation=100;doc.recompute()
+assert wall.Shape.Volume>volume
+assert wall.Shape.common(roof.Shape).Volume<1
+name=doc.Name;doc.saveAs(sys.argv[2]);App.closeDocument(name)
+doc=App.openDocument(sys.argv[2]);doc.recompute()
+wall=doc.getObject('Tg_wall');roof=doc.getObject('Tg_roof')
+assert [o.TetragonId for o in wall.TrimBy]==['roof']
+assert wall.Shape.common(roof.Shape).Volume<1
+roof.StoreyElevation=200;doc.recompute()
+assert wall.Shape.Volume>volume
+assert wall.Shape.common(roof.Shape).Volume<1
+App.closeDocument(doc.Name)
+""",
+        json.dumps(project.model_dump(mode="json")),
+        tmp_path / "trim.FCStd",
+    )
+
+
+def test_arched_door_has_curved_frame_and_glass_with_live_rise(settings, project_data, tmp_path):
+    import json
+
+    project_data["elements"].append(
+        dict(
+            kind="door",
+            id="arch",
+            storey="ground",
+            host="wall",
+            offset_mm=3000,
+            width_mm=1200,
+            height_mm=2800,
+            depth_mm=128,
+            frame_mm=55,
+            door_type="glazed",
+            leaves=1,
+            leaf_frame_mm=85,
+            bottom_panel_mm=1050,
+            transom_height_mm=750,
+            arch_rise_mm=600,
+        )
+    )
+    p = Project.model_validate(project_data)
+    runtime_check(
+        settings,
+        r"""
+import sys,json
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap()
+from tetragon.render_mesh import material_role
+p=json.loads(sys.argv[1]);doc,objects,_=build_document(p);obj=objects['arch'];s=obj.Shape
+assert len(s.Solids)==5
+assert not s.isInside(App.Vector(3010,0,2790),1e-6,True), 'Rectangular corner remains above arch'
+assert s.isInside(App.Vector(3600,0,2790),1e-6,True)
+assert s.Solids[4].isInside(App.Vector(3600,0,2600),1e-6,True)
+assert not s.Solids[4].isInside(App.Vector(3150,0,2600),1e-6,True)
+assert any(type(e.Curve).__name__=='Circle' for e in s.Solids[0].Edges)
+assert any(type(e.Curve).__name__=='Circle' for e in s.Solids[4].Edges)
+assert [material_role(p['elements'][-1],i,5) for i in range(5)]==['joinery','joinery','glass','joinery','glass']
+# The wall's opening follows the arch: solid wall in the spandrels beside the crown, no
+# rectangular hole round the frame (user, 2026-11-24: "fix buet dør top cuts").
+w=objects['wall'].Shape
+assert w.isInside(App.Vector(3010,0,2790),1e-6,True), 'Wall cut square above the arch'
+assert w.isInside(App.Vector(4190,0,2790),1e-6,True), 'Wall cut square above the arch'
+assert not w.isInside(App.Vector(3600,0,2790),1e-6,True)
+assert not w.isInside(App.Vector(3010,0,2100),1e-6,True)
+assert obj.Shape.common(w).Volume<1
+from tetragon.ifc_export import export_ifc
+from pathlib import Path
+export_ifc(doc,objects,p,Path(sys.argv[2]))
+import ifcopenshell
+model=ifcopenshell.open(sys.argv[2]);product=model.by_type('IfcDoor')[0]
+assert product.Representation.Representations[0].RepresentationType=='Tessellation'
+# Its IfcOpeningElement voids the wall to the arch too, not a rectangle round it.
+(void,)=[o for o in model.by_type('IfcOpeningElement') if o.Name=='arch opening']
+profile=void.Representation.Representations[0].Items[0].SweptArea
+assert profile.is_a('IfcArbitraryClosedProfileDef'), profile.is_a()
+xy=[tuple(p.Coordinates) for p in profile.OuterCurve.Points]
+assert abs(max(y for _,y in xy)-2.8)<1e-9 and (0.0,2.8) not in xy and (1.2,2.8) not in xy
+assert any(abs(x-0.6)<1e-6 and abs(y-2.8)<1e-6 for x,y in xy)
+volume=s.Volume;obj.ArchRise=450;doc.recompute()
+assert obj.Shape.isValid() and len(obj.Shape.Solids)==5 and abs(obj.Shape.Volume-volume)>1
+assert obj.Shape.common(objects['wall'].Shape).Volume<1
+App.closeDocument(doc.Name)
+""",
+        json.dumps(p.model_dump(mode="json")),
+        tmp_path / "arch.ifc",
+    )
+
+
+def test_room_enclosure_detects_crossings_leaks_and_ambiguous_seeds(settings):
+    runtime_check(
+        settings,
+        """
+from copy import deepcopy
+from tetragon.room_audit import audit_rooms
+walls=[]
+for i,(a,b) in enumerate([((0,0),(4000,0)),((4000,0),(4000,4000)),((4000,4000),(0,4000)),((0,4000),(0,0))]):
+ walls.append(dict(id=str(i),kind='wall',storey='f',start=a,end=b,thickness_mm=200,height_mm=3000,base_mm=0,layers=[],role='exterior'))
+p=dict(storeys=[dict(id='f',elevation_mm=0)],elements=walls,rooms=[dict(id='room',storey='f',outline=[[50,50],[3900,50],[3900,3900],[50,3900]])])
+before=deepcopy(p)
+r=audit_rooms(p)
+assert not r['passed'] and 'crosses_wall' in r['rooms'][0]['issues']
+assert p==before, 'Audit mutated project'
+p['rooms'][0]['outline']=r['rooms'][0]['proposed_outline']
+r=audit_rooms(p)
+assert r['passed'] and abs(r['rooms'][0]['area_m2']-14.44)<1e-6
+p['rooms'].append(dict(p['rooms'][0],id='duplicate'))
+r=audit_rooms(p)
+assert not r['passed'] and all('shared_enclosure' in x['issues'] and x['proposed_outline'] is None for x in r['rooms'])
+p['rooms']=p['rooms'][:1];p['elements']=walls[:3]
+r=audit_rooms(p)
+assert not r['passed'] and 'open_to_exterior' in r['rooms'][0]['issues']
+""",
+    )
+
+
+def test_audit_require_clear_fails_on_findings_without_changing_default(settings, tmp_path):
+    project = Project.model_validate(
+        dict(
+            id="clash",
+            name="Clash fixture",
+            storeys=[dict(id="f", name="Floor", elevation_mm=0, height_mm=3000)],
+            elements=[
+                dict(
+                    id=id,
+                    kind="slab",
+                    storey="f",
+                    outline=[[0, 0], [1000, 0], [1000, 1000], [0, 1000]],
+                    thickness_mm=200,
+                )
+                for id in ["a", "b"]
+            ],
+        )
+    )
+    workspace = Workspace(settings.workspace)
+    workspace.save(project)
+    report = build(settings, workspace, project, ["fcstd"])
+    runtime_check(
+        settings,
+        """
+import importlib.util,sys,json
+from pathlib import Path
+s=importlib.util.spec_from_file_location('audit',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+build,out=Path(sys.argv[2]),Path(sys.argv[3])
+for name,flags,expected in [('default',[],0),('gate',['--require-clear'],1)]:
+ target=out/(name+'.json');sys.argv=['audit',str(build),str(target),'--scan-storey','all',*flags]
+ assert m.main()==expected
+ result=json.loads(target.read_text());assert result['intersection_scan']['status']=='requires_review'
+ assert len(result['intersection_scan']['findings'])==1
+""",
+        Path("scripts/audit_build.py").resolve(),
+        report["directory"],
+        tmp_path,
+    )
+
+
+def test_audit_reuse_and_workers_find_what_a_full_audit_finds(settings, tmp_path):
+    def slab(id, x, y, size=1000):
+        outline = [[x, y], [x + size, y], [x + size, y + size], [x, y + size]]
+        return dict(id=id, kind="slab", storey="f", outline=outline, thickness_mm=200)
+
+    def project(elements):
+        return Project.model_validate(
+            dict(
+                id="reuse",
+                name="Reuse fixture",
+                storeys=[dict(id="f", name="Floor", elevation_mm=0, height_mm=3000)],
+                elements=elements,
+            )
+        )
+
+    workspace = Workspace(settings.workspace)
+    first = project(
+        [slab("a", 0, 0), slab("b", 500, 0), slab("c", 3000, 0), slab("d", 6000, 0)]
+        + [slab("e", 3400, 300), slab("g", 8000, 0), slab("h", 8500, 0)]
+    )
+    workspace.save(first)
+    old = build(settings, workspace, first, ["fcstd"])
+    # b moves, d goes, f is new; e now comes before c (the same BReps in the other order).
+    second = workspace.save(
+        project(
+            [slab("a", 0, 0), slab("b", 300, 200), slab("e", 3400, 300), slab("c", 3000, 0)]
+            + [slab("f", 200, 600, 600), slab("g", 8000, 0), slab("h", 8500, 0)]
+        ),
+        workspace.load("reuse").revision,
+    )
+    new = build(settings, workspace, second, ["fcstd"])
+    script = Path("scripts/audit_build.py").resolve()
+    env = {k: v for k, v in os.environ.items() if k in {"HOME", "PATH", "TMPDIR", "LANG"}}
+    env.update(PYTHONPATH=str(script.parents[1] / "src"), QT_QPA_PLATFORM="offscreen")
+
+    def audit(build_report, name, *flags, workers_from=None):
+        out = tmp_path / f"{name}.json"
+        run_env = dict(env, TETRAGON_AUDIT_PARALLEL_MIN=str(workers_from or 1000))
+        result = subprocess.run(
+            [str(settings.freecad_python), str(script), build_report["directory"], str(out)]
+            + ["--scan-storey", "all", *map(str, flags)],
+            env=run_env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return json.loads(out.read_text())
+
+    previous = audit(old, "old")
+    full = audit(new, "full")
+    pairs = {(f["a"], f["b"]) for f in full["intersection_scan"]["findings"]}
+    assert pairs == {("a", "b"), ("a", "f"), ("b", "f"), ("e", "c"), ("g", "h")}
+    assert audit(new, "workers", "--jobs", 2, workers_from=1) == full
+    for name, flags in [("reuse", []), ("reuse-workers", ["--jobs", 2])]:
+        reused = audit(new, name, "--reuse", tmp_path / "old.json", *flags, workers_from=1)
+        assert {k: v for k, v in reused.items() if k != "reuse"} == full
+        assert reused["reuse"]["previous_build_id"] == previous["build_id"]
+        # Only g-h is unchanged in the same order; e-c is in the other order, the rest changed.
+        counts = reused["reuse"]
+        assert counts["unchanged_elements"] == 5
+        assert (counts["reused_contacts"], counts["recomputed_contacts"]) == (1, 4)
+
+
+def test_sales_view_workers_write_the_same_views(settings, tmp_path, project_data):
+    project_data["drawings"] = [
+        dict(id=id, title=id, kind="plan", axis="z", position_mm=z, detail="architectural")
+        for id, z in [("plan_low", 1200), ("plan_high", 2400)]
+    ]
+    project = Project.model_validate(project_data)
+    workspace = Workspace(settings.workspace)
+    workspace.save(project)
+    report = build(settings, workspace, project, ["fcstd", "svg"])
+    (tmp_path / "build.json").write_text(json.dumps(report))
+    script = Path("scripts/export_sales_views.py").resolve()
+    env = {k: v for k, v in os.environ.items() if k in {"HOME", "PATH", "TMPDIR", "LANG"}}
+    env.update(PYTHONPATH=str(script.parents[1] / "src"), QT_QPA_PLATFORM="offscreen")
+    packs = {}
+    for name, flags in [("one", []), ("workers", ["--jobs", "2"])]:
+        result = subprocess.run(
+            [str(settings.freecad_python), str(script), str(tmp_path / "build.json")]
+            + [str(tmp_path / name), "--approximate-only", *flags],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        packs[name] = tmp_path / name
+    one, workers = (json.loads((packs[n] / "manifest.json").read_text()) for n in packs)
+    assert [v["id"] for v in one["views"]] == ["plan_low", "plan_high"]
+    for view in one["views"]:
+        svg = view["id"] + ".svg"
+        assert (packs["one"] / svg).read_bytes() == (packs["workers"] / svg).read_bytes()
+
+    # Qt's PDF writer stamps each file with its time and a new document ID, so two runs of one
+    # export differ there too; everything else is the same.
+    def stamps_removed(pdf):
+        pdf = re.sub(rb"D:\d{14}[+-]\d\d'\d\d'", b"D:", pdf)
+        pdf = re.sub(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d", b"T", pdf)
+        pdf = re.sub(rb"uuid:[0-9a-fA-F-]{36}", b"uuid:", pdf)
+        return re.sub(rb"<[0-9a-fA-F]{72}>", b"<>", pdf)
+
+    def without_pdf_digests(manifest):
+        return {**manifest, "views": [{**v, "sha256": None} for v in manifest["views"]]}
+
+    assert without_pdf_digests(one) == without_pdf_digests(workers)
+    for view in one["views"]:
+        a, b = (stamps_removed((packs[n] / view["file"]).read_bytes()) for n in packs)
+        assert a == b
+
+
+def test_component_audit_distinguishes_touching_layers_from_floor_islands(settings):
+    runtime_check(
+        settings,
+        """
+from tetragon.freecad_native import bootstrap
+bootstrap()
+import Part
+from FreeCAD import Vector
+from types import SimpleNamespace
+from tetragon.native_audit import check_connections
+base=Part.makeBox(1000,1000,210)
+finish=Part.makeBox(1000,1000,30,Vector(0,0,210))
+island=Part.makeBox(1000,10,240,Vector(0,2000,0))
+objects={'floor':SimpleNamespace(Shape=Part.makeCompound([base,finish,island]))}
+checks={'components':[dict(id='floor-integrity',elements=['floor'],max_components=1,tolerance_mm=.01)]}
+r=check_connections(objects,checks)
+assert not r['passed'] and r['checks'][0]['component_count']==2
+objects['floor'].Shape=Part.makeCompound([base,finish])
+r=check_connections(objects,checks)
+assert r['passed'] and r['checks'][0]['component_count']==1
+""",
+    )
+
+
+def test_closed_stair_flight_has_full_riser_bearing_and_no_overlapping_parts(settings):
+    import json
+    import math
+
+    from tetragon.stair_details import closed_stair_flight_parts
+
+    projects = []
+    for angle in [0, 45, 180]:
+        a = math.radians(angle)
+        c, s = math.cos(a), math.sin(a)
+
+        def pt(x, y, c=c, s=s):
+            return [c * x - s * y, s * x + c * y]
+
+        parts = closed_stair_flight_parts(
+            "stair", "f", [0, 0, 0], {"status": "design"}, rotation_deg=angle
+        )
+        supports = []
+        for name, y0, y1, z in [("lower", -500, 18, -70), ("upper", 2520, 3020, 1430)]:
+            supports.append(
+                dict(
+                    id=name,
+                    kind="slab",
+                    storey="f",
+                    outline=[pt(x, y) for x, y in [(-60, y0), (1040, y0), (1040, y1), (-60, y1)]],
+                    base_mm=z,
+                    thickness_mm=70,
+                )
+            )
+        for part in parts:
+            if "stringer" in part["id"]:
+                part["trim_by"] = ["lower", "upper"]
+        projects.append(
+            Project.model_validate(
+                dict(
+                    id="test",
+                    name="Stair test",
+                    storeys=[dict(id="f", name="Floor", elevation_mm=0, height_mm=3000)],
+                    elements=parts + supports,
+                )
+            ).model_dump(mode="json")
+        )
+    runtime_check(
+        settings,
+        """
+import json,sys,itertools
+from tetragon.freecad_native import bootstrap,build_document
+from tetragon.native_audit import check_connections
+App=bootstrap()
+for project in json.loads(sys.argv[1]):
+ doc,objects,report=build_document(project)
+ checks={'coverage':[]}
+ for n in range(9):
+  id='stair_riser_'+str(n);prev='lower' if n==0 else 'stair_tread_'+str(n-1)
+  checks['coverage'].append(dict(id=id,source=id,targets=[prev],axis='z',position_mm=objects[id].Shape.BoundBox.ZMin,max_uncovered_mm2=1))
+ assert check_connections(objects,checks)['passed']
+ for a,b in itertools.combinations(objects.values(),2):
+  if a.Shape.BoundBox.intersect(b.Shape.BoundBox):assert a.Shape.common(b.Shape).Volume<1, (a.TetragonId,b.TetragonId)
+ App.closeDocument(doc.Name)
+""",
+        json.dumps(projects),
+    )
+
+
+def test_native_materials_follow_specification_across_primitive_types(settings):
+    runtime_check(
+        settings,
+        """
+import json
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap, style_object
+bootstrap()
+import Part
+def styled(kind, material, **extra):
+ shape=Part.makeBox(10,20,30)
+ obj=SimpleNamespace(Specification=json.dumps(dict(kind=kind,material=material,**extra)),
+                     Shape=shape,ViewObject=SimpleNamespace())
+ style_object(obj)
+ return obj.ViewObject
+zinc=[styled(kind,'Zinc dormer').ShapeColor for kind in ['roof','wall','sweep']]
+assert zinc[0]==zinc[1]==zinc[2], zinc
+slate=[styled(kind,'Slate roof').ShapeColor for kind in ['roof','sweep']]
+assert slate[0]==slate[1] and slate[0]!=zinc[0], slate
+wood=styled('slab','Timber stair tread')
+assert wood.ShapeColor!=styled('slab','Concrete').ShapeColor
+glass=styled('sweep','Rooflight glass',display_color='#ff0000')
+assert glass.ShapeColor!=styled('sweep','Painted steel',display_color='#ff0000').ShapeColor
+assert styled('roof','Zinc dormer',display_color='#123456').ShapeColor==tuple(v/255 for v in [18,52,86])
+# Legacy unspecified materials retain the existing kind default.
+assert styled('roof','').ShapeColor==(0.39,0.31,0.27)
+""",
+    )
+
+
+def test_closed_winder_risers_bear_on_previous_treads_without_clashes(settings):
+    import json
+    import math
+
+    from tetragon.stair_details import closed_winder_parts
+
+    projects = []
+    for angle, mirror in [(0, 1), (180, 1), (0, -1)]:
+        lines = []
+        c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+        for i in range(19):
+            a = math.radians(-45 + i * 15)
+            ux, uy = math.cos(a), math.sin(a)
+            r = min(750 / max(abs(ux), 1e-9), 725 / max(abs(uy), 1e-9))
+            lines.append(
+                [
+                    [mirror * (c * x - s * y), s * x + c * y]
+                    for x, y in [(ux * 110, uy * 110), (ux * r, uy * r)]
+                ]
+            )
+        parts = closed_winder_parts("w", "f", lines, 3000, {"status": "design"})
+        projects.append(
+            Project.model_validate(
+                dict(
+                    id="stairs",
+                    name="Winder",
+                    storeys=[dict(id="f", name="Floor", elevation_mm=0, height_mm=3000)],
+                    elements=parts,
+                )
+            ).model_dump(mode="json")
+        )
+    runtime_check(
+        settings,
+        """
+import json,sys,itertools
+from tetragon.freecad_native import bootstrap,build_document
+from tetragon.native_audit import check_connections
+App=bootstrap()
+for project in json.loads(sys.argv[1]):
+ doc,objs,report=build_document(project)
+ assert len(objs)==36
+ checks={'coverage':[dict(id='bearing'+str(i),source='w_riser_'+str(i),targets=['w_tread_'+str(i-1)],axis='z',position_mm=i*3000/18,max_uncovered_mm2=1) for i in range(1,18)]}
+ assert check_connections(objs,checks)['passed']
+ for a,b in itertools.combinations(objs.values(),2):
+  if a.Shape.BoundBox.intersect(b.Shape.BoundBox):assert a.Shape.common(b.Shape).Volume<1,(a.TetragonId,b.TetragonId)
+ for i in range(18):
+  assert abs(objs['w_tread_'+str(i)].Shape.BoundBox.ZMax-(i+1)*3000/18)<1e-6
+ App.closeDocument(doc.Name)
+""",
+        json.dumps(projects),
+    )
+
+
+def test_balcony_attachment_requires_complete_rear_face_contact(settings):
+    import json
+
+    cases = []
+    for width, offset, expected in [(3000, 240, True), (1000, 240, False), (3000, 380, False)]:
+        project = Project.model_validate(
+            dict(
+                id="contact",
+                name="Contact",
+                storeys=[dict(id="g", name="Ground", elevation_mm=0, height_mm=3000)],
+                elements=[
+                    dict(
+                        id="wall",
+                        kind="wall",
+                        storey="g",
+                        start=[0, 0],
+                        end=[width, 0],
+                        height_mm=3000,
+                        thickness_mm=480,
+                    ),
+                    dict(
+                        id="balcony",
+                        kind="balcony",
+                        storey="g",
+                        origin=[0, offset],
+                        base_mm=160,
+                        width_mm=3000,
+                    ),
+                ],
+            )
+        )
+        cases.append([project.model_dump(mode="json"), expected])
+    runtime_check(
+        settings,
+        """
+import json,sys
+from tetragon.freecad_native import bootstrap,build_document
+from tetragon.balcony_documentation import attachment_checks
+from tetragon.native_audit import check_connections
+App=bootstrap()
+for p,expected in json.loads(sys.argv[1]):
+ doc,objects,_=build_document(p)
+ checks=attachment_checks(p,{'balcony':['wall']})
+ result=check_connections(objects,checks)
+ assert result['passed']==expected,result
+ if p['elements'][0]['end'][0]==1000:
+  assert objects['balcony'].Shape.distToShape(objects['wall'].Shape)[0]<.01
+  assert next(c for c in result['checks'] if 'uncovered_mm2' in c)['uncovered_mm2']>1000
+ App.closeDocument(doc.Name)
+""",
+        json.dumps(cases),
+    )
+
+
+@pytest.mark.parametrize("roof_balcony", [False, True])
+def test_roof_plan_projects_above_cut_and_includes_lower_roofs(settings, roof_balcony):
+    import json
+
+    from tetragon.models import Drawing
+
+    project = Project.model_validate(
+        dict(
+            id="roofs",
+            name="Roofs",
+            storeys=[
+                dict(id="g", name="Ground", elevation_mm=0, height_mm=3000),
+                dict(id="a", name="Attic", elevation_mm=3000, height_mm=3000),
+            ],
+            elements=[
+                dict(
+                    id="door",
+                    kind="door",
+                    storey="a",
+                    host="wall",
+                    offset_mm=1000,
+                    width_mm=900,
+                    height_mm=2100,
+                ),
+                dict(
+                    id="wall",
+                    kind="wall",
+                    storey="a",
+                    start=[0, 0],
+                    end=[6000, 0],
+                    height_mm=2500,
+                    thickness_mm=300,
+                ),
+                dict(
+                    id="roof",
+                    kind="roof",
+                    storey="a",
+                    origin=[0, 0],
+                    length_mm=6000,
+                    width_mm=4000,
+                    eaves_mm=2800,
+                ),
+                dict(
+                    id="extension",
+                    kind="roof",
+                    storey="g",
+                    origin=[6500, 0],
+                    length_mm=2000,
+                    width_mm=2000,
+                    eaves_mm=2800,
+                ),
+            ],
+        )
+    )
+    drawing = Drawing(
+        id="plan",
+        title="Plan",
+        kind="plan",
+        axis="z",
+        detail="architectural",
+        position_mm=4000,
+        presentation={},
+    )
+    from tetragon.models import Balcony
+
+    project.elements.append(
+        Balcony(id="lower_balcony", storey="g", origin=[-4000, 0], width_mm=3000)
+    )
+    if roof_balcony:
+        project.elements.append(
+            Balcony(id="roof_balcony", storey="a", origin=[-4000, 6000], width_mm=3000)
+        )
+    runtime_check(
+        settings,
+        """
+import json,sys
+from xml.etree import ElementTree as ET
+from tetragon.freecad_native import bootstrap,build_document
+from tetragon.drawings import drawing_svg
+App=bootstrap()
+project,d=json.loads(sys.argv[1]);doc,objects,_=build_document(project)
+before=drawing_svg(objects,d,project['name'],project)
+d['plan_mode']='roof';d['show_rooms']=False
+svg=drawing_svg(objects,d,project['name'],project);root=ET.fromstring(svg)
+surfaces=[n for n in root.iter() if n.get('class')=='surface']
+assert {'roof','extension'} <= {n.get('data-element') for n in surfaces}
+visible={n.get('data-element') for n in surfaces}
+assert 'lower_balcony' not in visible
+assert ('roof_balcony' in visible)==any(e['id']=='roof_balcony' for e in project['elements'])
+assert not any(n.get('class') in ('cut','room-wash','door-swing') for n in root.iter())
+d['plan_mode']='cut'
+assert drawing_svg(objects,d,project['name'],project)==before
+d['kind']='site'
+site=ET.fromstring(drawing_svg(objects,d,project['name'],project))
+assert 'lower_balcony' in {n.get('data-element') for n in site.iter() if n.get('class')=='surface'}
+App.closeDocument(doc.Name)
+""",
+        json.dumps([project.model_dump(mode="json"), drawing.model_dump(mode="json")]),
+    )
+
+
+@pytest.mark.parametrize("support_width,area", [(3000, 180000), (1000, 60000), (0, 0)])
+def test_plan_projects_only_existing_balcony_support_ledge(settings, support_width, area):
+    import json
+
+    from tetragon.models import Drawing
+
+    elements = [
+        dict(
+            id="upper",
+            kind="wall",
+            storey="upper",
+            start=[0, 0],
+            end=[3000, 0],
+            thickness_mm=480,
+            height_mm=3000,
+            role="exterior",
+        ),
+        dict(
+            id="balcony",
+            kind="balcony",
+            storey="upper",
+            origin=[3000, -300],
+            rotation_deg=180,
+            width_mm=3000,
+            base_mm=-25,
+        ),
+    ]
+    if support_width:
+        elements.append(
+            dict(
+                id="support",
+                kind="wall",
+                storey="ground",
+                start=[0, 0],
+                end=[support_width, 0],
+                thickness_mm=600,
+                height_mm=3000,
+                role="exterior",
+            )
+        )
+    project = Project.model_validate(
+        dict(
+            id="ledge",
+            name="Ledge",
+            storeys=[
+                dict(id="ground", name="Ground", elevation_mm=0, height_mm=3000),
+                dict(id="upper", name="Upper", elevation_mm=3000, height_mm=3000),
+            ],
+            elements=elements,
+        )
+    )
+    drawing = Drawing(
+        id="plan",
+        title="Plan",
+        kind="plan",
+        axis="z",
+        detail="architectural",
+        position_mm=4000,
+        presentation={},
+    )
+    runtime_check(
+        settings,
+        """
+import json,sys
+from xml.etree import ElementTree as ET
+from tetragon.freecad_native import bootstrap,build_document
+from tetragon.drawings import drawing_svg
+App=bootstrap()
+p,d,area=json.loads(sys.argv[1]);doc,objects,_=build_document(p)
+volumes={id:o.Shape.Volume for id,o in objects.items()}
+root=ET.fromstring(drawing_svg(objects,d,p['name'],p))
+ledges=[n for n in root.iter() if n.get('data-role')=='balcony-support-ledge']
+assert abs(sum(float(n.get('data-area-mm2')) for n in ledges)-area)<.01
+assert all(n.get('data-element')=='balcony' for n in ledges)
+assert volumes=={id:o.Shape.Volume for id,o in objects.items()}
+d['plan_mode']='roof'
+roof=ET.fromstring(drawing_svg(objects,d,p['name'],p))
+assert not any(n.get('data-role')=='balcony-support-ledge' for n in roof.iter())
+App.closeDocument(doc.Name)
+""",
+        json.dumps([project.model_dump(mode="json"), drawing.model_dump(mode="json"), area]),
+    )
+
+
+def test_wall_join_audit_skips_distant_pairs_with_identical_results(settings):
+    """Joins are audited exactly, but only bounding-box neighbours pay for distToShape."""
+    walls = []
+    for name, dx in [("a", 0), ("b", 50000)]:
+        walls += [
+            dict(
+                id=f"{name}_south",
+                start=[dx, 0],
+                end=[dx + 6000, 0],
+                thickness_mm=480,
+                role="exterior",
+            ),
+            dict(
+                id=f"{name}_east",
+                start=[dx + 6000, 0],
+                end=[dx + 6000, 4000],
+                thickness_mm=360,
+                role="exterior",
+            ),
+            dict(
+                id=f"{name}_part",
+                start=[dx + 3000, 0],
+                end=[dx + 3000, 3000],
+                thickness_mm=120,
+                role="interior",
+            ),
+        ]
+    project = Project.model_validate(
+        {
+            "id": "distant",
+            "name": "Distant wall clusters",
+            "storeys": [{"id": "g", "name": "Ground", "elevation_mm": 0, "height_mm": 3000}],
+            "elements": [dict(kind="wall", storey="g", height_mm=3000, **w) for w in walls],
+        }
+    )
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd"])
+    runtime_check(
+        settings,
+        """
+import itertools, sys
+from tetragon.freecad_native import bootstrap
+App=bootstrap(); doc=App.openDocument(sys.argv[1]); doc.recompute()
+from tetragon.freecad_native import inspect_wall_joins
+objects={o.TetragonId: o for o in doc.Objects if hasattr(o, 'TetragonId')}
+calls=[0]
+class Counted:
+    def __init__(self, shape): self._s=shape
+    def __getattr__(self, name):
+        attr=getattr(self._s, name)
+        if not callable(attr): return attr
+        return lambda *args: attr(*[getattr(x, '_s', x) for x in args])
+    def distToShape(self, other):
+        calls[0]+=1
+        return self._s.distToShape(getattr(other, '_s', other))
+class View:
+    def __init__(self, obj): self._o=obj; self.Shape=Counted(obj.Shape)
+    def __getattr__(self, name): return getattr(self._o, name)
+report=inspect_wall_joins({k: View(o) for k, o in objects.items()})
+expected=sorted(sorted([a, b]) for a, b in itertools.combinations(sorted(objects), 2)
+                if objects[a].Shape.distToShape(objects[b].Shape)[0] <= 1e-5)
+assert sorted(sorted(c) for c in report['contacts']) == expected, (report['contacts'], expected)
+assert report['valid'] and report['supported_endpoints'] == 6, report
+pairs=len(objects)*(len(objects)-1)//2
+assert calls[0] < pairs, (calls[0], pairs)
+App.closeDocument(doc.Name)
+""",
+        Path(result["directory"]) / "building.FCStd",
+    )
+
+
+def test_distant_walls_neither_slice_nor_cut_a_wall(settings):
+    """Only walls that touch a wall's end can change its envelope; distant walls cost nothing."""
+    runtime_check(
+        settings,
+        """
+import tetragon.freecad_native as native
+native.bootstrap()
+
+def wall(id, start, end, base=0, height=3000, thickness=300, role='interior'):
+    return dict(id=id, kind='wall', start=start, end=end, base_mm=base, height_mm=height,
+                thickness_mm=thickness, role=role, layers=[])
+
+spec = wall('a', [0, 0], [4000, 0], role='exterior')
+corner = wall('b', [4000, 0], [4000, 3000], role='exterior')
+# A distant, lower-priority wall whose base and top fall inside spec's height.
+distant = wall('far', [40000, 0], [40000, 3000], base=500, height=1500, thickness=120)
+neighbours = [(spec, 0), (corner, 0), (distant, 0)]
+footprints, envelopes = [0], []
+real_footprint, real_envelope = native.wall_footprint, native.wall_envelope
+
+def counted_footprint(*args, **kwargs):
+    footprints[0] += 1
+    return real_footprint(*args, **kwargs)
+
+def counted_envelope(s, *args, **kwargs):
+    envelopes.append(s['id'])
+    return real_envelope(s, *args, **kwargs)
+
+native.wall_footprint = counted_footprint
+envelope = native.wall_envelope(spec, 0, neighbours)
+assert footprints[0] == 1, footprints  # one height slice: the distant wall adds no stops
+native.wall_envelope = counted_envelope
+shape = native.wall_shape(spec, 0, [], neighbours)
+assert 'far' not in envelopes, envelopes  # never built as a cutter
+assert abs(shape.Volume - envelope.Volume) < 1e-6 and shape.isValid()
+""",
+    )
+
+
+def test_plan_draws_partitions_apart_from_the_envelope_and_butted_to_it(settings, project_data):
+    """Exterior walls keep the hatched cut; interior walls get a solid grey cut that stops at the
+    envelope's inner face (the envelope owns the junction, as in the model)."""
+    walls = [
+        ("south", [0, 0], [6000, 0], "exterior", 300),
+        ("east", [6000, 0], [6000, 4000], "exterior", 300),
+        ("north", [6000, 4000], [0, 4000], "exterior", 300),
+        ("west", [0, 4000], [0, 0], "exterior", 300),
+        ("partition", [3000, 0], [3000, 4000], "interior", 100),
+        ("spur", [3000, 2000], [6000, 2000], "interior", 100),
+    ]
+    project_data["elements"] = [
+        dict(
+            kind="wall",
+            id=id,
+            storey="ground",
+            start=a,
+            end=b,
+            role=role,
+            thickness_mm=t,
+            height_mm=3000,
+        )
+        for id, a, b, role, t in walls
+    ]
+    project_data["drawings"] = [
+        dict(
+            id="plan",
+            title="Plan",
+            kind="plan",
+            axis="z",
+            position_mm=1200,
+            scale=50,
+            detail="architectural",
+            presentation={},
+        )
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    root = ElementTree.parse(Path(result["directory"]) / "plan.svg").getroot()
+    cuts = {e.get("data-element"): e for e in root.iter() if e.get("class") == "cut"}
+    envelope, partitions = cuts["joined-walls"], cuts["interior-walls"]
+    assert partitions.get("data-wall-class") == "interior"
+    assert partitions.get("fill") not in (envelope.get("fill"), "white")
+    hatches = [e for e in root.iter() if e.get("class") == "material-hatch"]
+    assert len(hatches) == 1, "Only the envelope is hatched"
+
+    def extent(e):
+        pts = [tuple(map(float, p)) for p in re.findall(r"(-?[\d.]+),(-?[\d.]+)", e.get("d"))]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        return max(xs) - min(xs), max(ys) - min(ys)
+
+    # Envelope 6300 x 4300; the partitions run between the inner faces: 3700 tall, and the
+    # spur reaches the east wall's inner face (3000 - 50 + 2850 = 2900 wide incl. the partition).
+    assert extent(envelope) == pytest.approx((6300 / 50, 4300 / 50), abs=0.05)
+    assert extent(partitions) == pytest.approx((2900 / 50, 3700 / 50), abs=0.05)
+    # One fused partition outline: no seam where the spur meets the partition.
+    assert partitions.get("d").count("M") == 1
+
+
+def test_wall_capped_by_a_pitched_roof_follows_its_underside(settings, project_data):
+    """A loft partition and a knee wall under a 45° gable: cap_by removes everything above the
+    roof's underside, so each wall meets the slope without gap or overlap."""
+    import json
+
+    project_data["storeys"][0]["height_mm"] = 6000
+    roof = dict(
+        kind="roof",
+        id="roof",
+        storey="ground",
+        length_mm=6000,
+        width_mm=4000,
+        eaves_mm=1000,
+        pitch_deg=45,
+        thickness_mm=200,
+        overhang_mm=0,
+    )
+    partition = dict(
+        kind="wall",
+        id="partition",
+        storey="ground",
+        start=[3000, 0],
+        end=[3000, 4000],
+        height_mm=5000,
+        thickness_mm=100,
+        role="interior",
+        cap_by=["roof"],
+    )
+    knee = dict(
+        kind="wall",
+        id="knee",
+        storey="ground",
+        start=[0, 800],
+        end=[6000, 800],
+        height_mm=5000,
+        thickness_mm=100,
+        role="interior",
+        cap_by=["roof"],
+    )
+    project_data["elements"] = [roof, partition, knee]
+    project = Project.model_validate(project_data).model_dump(mode="json")
+    runtime_check(
+        settings,
+        """
+import json,sys,math
+from tetragon.freecad_native import bootstrap,build_document,vector
+App=bootstrap();project=json.loads(sys.argv[1])
+doc,objects,report=build_document(project)
+assert report["valid"], report
+roof=objects["roof"].Shape
+for id in ("partition","knee"):
+    wall=objects[id].Shape
+    assert wall.isValid() and wall.Volume>0, id
+    assert wall.common(roof).Volume<1, id+" overlaps the roof"
+    assert wall.distToShape(roof)[0]<0.01, id+" does not reach the roof"
+    assert wall.BoundBox.ZMax<roof.BoundBox.ZMax, id+" pokes through the roof"
+# The partition is tallest at the ridge and lowest at the eaves; its outline follows the
+# underside (eaves 1000, 45 deg, 200 mm normal thickness: underside 1000-200*sqrt(2)+d).
+p=objects["partition"].Shape
+under=lambda d:1000-200*math.sqrt(2)+d
+assert p.isInside(vector((3000,2000,under(2000)-5)),1e-6,True)
+assert not p.isInside(vector((3000,2000,under(2000)+5)),1e-6,True)
+assert p.isInside(vector((3000,500,under(500)-5)),1e-6,True)
+assert not p.isInside(vector((3000,500,under(500)+5)),1e-6,True)
+# The knee wall runs along the slope at 800 mm in: one constant height.
+k=objects["knee"].Shape
+assert abs(k.BoundBox.ZMax-under(850))<0.5
+""",
+        json.dumps(project),
+    )
+
+
+def test_wall_capped_by_two_roof_slabs_at_a_ridge_leaves_no_fin(settings, project_data):
+    """Two separate roof slabs meeting at a ridge (as in a middle wing): their caps touch
+    in the ridge's vertical plane, and the cut must not leave a zero-thickness fin there."""
+    import json
+
+    project_data["storeys"][0]["height_mm"] = 6000
+    left = dict(
+        kind="sweep", id="left", storey="ground", path=[[0, 0, 0], [6000, 0, 0]],
+        profile=[[0, 1000], [2000, 3000], [2000, 3283], [0, 1283]],
+    )
+    right = dict(
+        kind="sweep", id="right", storey="ground", path=[[0, 0, 0], [6000, 0, 0]],
+        profile=[[2000, 3000], [4000, 1000], [4000, 1283], [2000, 3283]],
+    )
+    partition = dict(
+        kind="wall", id="partition", storey="ground", start=[3000, 100], end=[3000, 3900],
+        height_mm=5500, thickness_mm=100, role="interior", cap_by=["left", "right"],
+    )
+    project_data["elements"] = [left, right, partition]
+    project = Project.model_validate(project_data).model_dump(mode="json")
+    runtime_check(
+        settings,
+        """
+import json,sys
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap();project=json.loads(sys.argv[1])
+doc,objects,report=build_document(project)
+assert report["valid"], report
+wall=objects["partition"].Shape
+# The ridge underside is at z 3000 (profile y), and nothing of the wall may stand above it.
+assert wall.BoundBox.ZMax<=3000+1e-3, wall.BoundBox.ZMax
+assert all(f.Area>1 for f in wall.Faces), "degenerate face"
+for id in ("left","right"):
+    assert wall.common(objects[id].Shape).Volume<1, id
+""",
+        json.dumps(project),
+    )
+
+
+def test_capped_wall_left_standing_above_its_roofs_fails_the_build(settings, project_data):
+    """Where no listed roof lies over part of a capped wall (a roof missing from cap_by, or a
+    crack between facets), the wall would stand to its full height there: a fin that passes the
+    validity and clash checks. The build must refuse it, naming the wall."""
+    import json
+
+    project_data["storeys"][0]["height_mm"] = 6000
+    roof = dict(
+        kind="sweep", id="half", storey="ground", path=[[0, 0, 0], [3000, 0, 0]],
+        profile=[[0, 1000], [2000, 3000], [2000, 3283], [0, 1283]],
+    )
+    # The wall runs on past the roof's end at x 3000, where nothing caps it.
+    wall = dict(
+        kind="wall", id="partition", storey="ground", start=[1000, 1000], end=[5000, 1000],
+        height_mm=5000, thickness_mm=100, role="interior", cap_by=["half"],
+    )
+    project_data["elements"] = [roof, wall]
+    project = Project.model_validate(project_data).model_dump(mode="json")
+    runtime_check(
+        settings,
+        """
+import json,sys
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap();project=json.loads(sys.argv[1])
+try:
+    build_document(project)
+except ValueError as error:
+    assert "partition" in str(error) and "above its capping" in str(error), error
+else:
+    raise AssertionError("an uncapped part of the wall was accepted")
+""",
+        json.dumps(project),
+    )
+
+
+def test_technical_sheets_are_drawn_again_from_an_immutable_build(settings, project_data):
+    """A build's technical sheets are reissued with the current drawing code without a rebuild.
+    With no override every sheet equals the build's own; an issue override changes only the
+    title-block issue, never the printed model revision; the build itself is left untouched."""
+    import hashlib
+    import json
+
+    issue = dict(detail="architectural", revision_label="P01", issue_date="2026-11-01")
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, **issue),
+        dict(
+            id="front",
+            title="Front",
+            kind="elevation",
+            axis="y",
+            direction=-1,
+            position_mm=-1000,
+            presentation={},
+            **issue,
+        ),
+        dict(id="outline", title="Outline", kind="plan", axis="z", position_mm=1200),
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg", "pdf"])
+    source = Path(result["directory"])
+    (settings.workspace / "build.json").write_text(json.dumps(result))
+
+    def snapshot():
+        return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()}
+
+    before = snapshot()
+    env = {key: value for key, value in os.environ.items() if key in {"HOME", "PATH", "TMPDIR"}}
+    env.update(PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+    env.update(QT_QPA_PLATFORM="offscreen")
+    script = Path(__file__).resolve().parents[1] / "scripts/export_technical_sheets.py"
+
+    def export(name, *options):
+        output = settings.workspace / name
+        process = subprocess.run(
+            [
+                str(settings.freecad_python),
+                str(script),
+                str(settings.workspace / "build.json"),
+                str(output),
+                *options,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert process.returncode == 0, process.stdout + process.stderr
+        return output, json.loads((output / "manifest.json").read_text())
+
+    same, manifest = export("same")
+    assert [s["id"] for s in manifest["sheets"]] == ["plan", "front", "outline"]
+    assert manifest["build_id"] == result["build_id"]
+    for sheet in manifest["sheets"]:
+        assert (same / f"{sheet['id']}.svg").read_text() == (
+            source / f"{sheet['id']}.svg"
+        ).read_text()
+        assert sheet["svg_sha256"] == sheet["build_svg_sha256"]
+        assert (same / sheet["file"]).read_bytes().startswith(b"%PDF")
+    assert (same / "drawing-set.pdf").read_bytes().startswith(b"%PDF")
+    reissued, manifest = export("reissued", "--revision-label", "P07", "--issue-date", "2026-11-18")
+    assert manifest["revision_label"] == "P07" and manifest["issue_date"] == "2026-11-18"
+    for id in ("plan", "front"):
+        old, new = (source / f"{id}.svg").read_text(), (reissued / f"{id}.svg").read_text()
+        assert "P07" in new and "P01" not in new and "2026-11-18" in new
+        assert f"model rev. {project.revision}" in new or id == "front"
+        assert new.replace("P07", "P01").replace("2026-11-18", "2026-11-01") == old
+    assert snapshot() == before
+
+
+def test_frosted_screen_is_drawn_opaque_and_light_in_front_of_the_facade(settings):
+    runtime_check(
+        settings,
+        """
+import json
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap, style_object
+App=bootstrap()
+import Part
+from PySide import QtGui,QtCore,QtSvg
+from tetragon.presentation import coloured_faces
+# A frosted privacy screen (matteret glas) 500 mm in front of a rendered facade.
+wall=Part.makeBox(4000,300,3000)
+screen=Part.makeBox(1000,10,1800,App.Vector(1000,-500,0))
+objects={'w':SimpleNamespace(Shape=wall),'s':SimpleNamespace(Shape=screen)}
+specs={'w':{'kind':'wall','role':'exterior','material':'Rendered masonry'},
+ 's':{'kind':'sweep','material':'Frosted laminated glass privacy screen'}}
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False,glazing_shading=True)
+paper=lambda p:(20+p[0]/10,400-p[2]/10)
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+content=coloured_faces(objects,specs,dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+screen_paths=[g for g in content.split('<g ')[1:] if 'data-element="s"' in g]
+# Not see-through glass: no translucent tone and no glass gradient.
+assert screen_paths and not any('fill-opacity' in g or 'glass-tone' in g for g in screen_paths)
+svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="440" height="420" viewBox="0 0 440 420">{content}</svg>'
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+image=QtGui.QImage(440,420,QtGui.QImage.Format_ARGB32);image.fill(QtGui.QColor('white'))
+painter=QtGui.QPainter(image);QtSvg.QSvgRenderer(QtCore.QByteArray(svg.encode())).render(painter);painter.end()
+rgb=lambda x,y:(lambda c:(c.red(),c.green(),c.blue()))(image.pixelColor(int(x),int(y)))
+facade, panel = rgb(*paper((3000,0,900))), rgb(*paper((1500,0,900)))
+# The panel covers the facade behind it and reads lighter than it.
+assert panel!=facade and min(panel)>200 and sum(panel)>sum(facade),(panel,facade)
+def styled(material):
+ obj=SimpleNamespace(Specification=json.dumps(dict(kind='sweep',material=material)),
+                     Shape=Part.makeBox(10,20,30),ViewObject=SimpleNamespace())
+ style_object(obj)
+ return obj.ViewObject.ShapeColor
+frosted,clear=styled('Frosted glass privacy screen'),styled('Glass privacy screen')
+assert frosted!=clear and min(frosted)>0.8,(frosted,clear)
+""",
+    )
+
+
+@pytest.mark.parametrize("height", [4, 40])
+def test_joint_too_thin_for_a_pixel_still_paints_over_the_wall_behind_it(settings, height):
+    runtime_check(
+        settings,
+        """
+import sys
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+import Part
+from tetragon.presentation import coloured_faces
+# A rusticated stue: joints 2 mm proud of the facade and 4 mm tall, under a pixel at
+# 1:150 (and 40 mm, which covers pixel centres: exactly 2 mm proud, it must still count). The
+# wall paints only after a face it hides; a slanted strip running out from behind its end
+# has a nearer key than the joints, and the joints must not paint before the wall.
+height=float(sys.argv[1])
+wall=Part.makeBox(4000,300,3000,App.Vector(0,-300,0))
+joint=Part.makeBox(3000,2,height,App.Vector(0,-302,1200))
+strip=Part.makePolygon([App.Vector(3500,-100,0),App.Vector(5000,-600,0),App.Vector(5000,-600,3000),
+ App.Vector(3500,-100,3000),App.Vector(3500,-100,0)])
+objects={'w':SimpleNamespace(Shape=wall),'j':SimpleNamespace(Shape=joint),
+ 'x':SimpleNamespace(Shape=Part.Face(strip).extrude(App.Vector(0,10,0)))}
+specs={'w':{'kind':'wall','role':'exterior','material':'Rendered facade'},
+ 'j':{'kind':'sweep','material':'Rendered rustication joint','display_color':'#727275'},
+ 'x':{'kind':'sweep','material':'Rendered screen wall'}}
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:(20+p[0]/150,200-p[2]/150)
+path=lambda ps,close=False:'M '+' L '.join(f'{x:.4f},{y:.4f}' for x,y in ps)+(' Z' if close else '')
+content=coloured_faces(objects,specs,dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+groups=content.split('<g ')[1:]
+first=lambda id:next(i for i,g in enumerate(groups) if f'data-element="{id}"' in g)
+last=lambda id:max(i for i,g in enumerate(groups) if f'data-element="{id}"' in g)
+assert first('x')<first('w'),'the wall hides the strip, so the strip paints first'
+assert last('w')<first('j'),'joint painted under the wall in front of which it stands'
+""",
+        height,
+    )
+
+
+def test_wall_capped_where_many_roof_facets_meet_keeps_a_valid_top(settings, project_data):
+    """An angled wing: loft partition w5b under roofs C and Ae, Ae trimmed by C and S into
+    three solids. Fusing every cap tool into one region gave FreeCAD an invalid region there,
+    and the build failed validation; on other walls the fused region was silently empty, so
+    they stood on inside the roof. The geometry is the case's, with the neighbours it needs."""
+    import json
+
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures/capped-walls-angled-wing.json").read_text()
+    )
+    project_data["storeys"] = [fixture["storey"]]
+    project_data["elements"] = fixture["elements"]
+    project = Project.model_validate(project_data).model_dump(mode="json")
+    runtime_check(
+        settings,
+        """
+import json,sys
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap();project=json.loads(sys.argv[1])
+doc,objects,report=build_document(project)
+assert report["valid"], report
+walls=[e for e in project["elements"] if e.get("cap_by")]
+for spec in walls:
+    wall=objects[spec["id"]].Shape
+    caps=[objects[id].Shape for id in spec["cap_by"]]
+    assert wall.isValid() and wall.Volume>0, spec["id"]
+    assert wall.BoundBox.ZMax<=max(c.BoundBox.ZMax for c in caps)+1, spec["id"]
+    for id,cap in zip(spec["cap_by"],caps):
+        assert wall.common(cap).Volume<1, (spec["id"],id)
+""",
+        json.dumps(project),
+    )
+
+
+def test_sliver_mostly_behind_a_wall_is_not_moved_over_it(settings):
+    runtime_check(
+        settings,
+        """
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+import Part
+from tetragon.presentation import coloured_faces
+# An eave gutter: a sliver (4 mm tall, under a pixel at 1:150) running 5 m back behind a
+# wall, out past the wall's end at one end, where it is in front of the wall's plane. The
+# wall waits on a face it hides (as in the joint test), so only an ordering constraint could
+# put the sliver after it; the few samples past the wall's end must not.
+wall=Part.makeBox(4000,300,3000,App.Vector(0,-300,0))
+a,b=App.Vector(4060,-320,1200),App.Vector(100,5000,1200)
+sliver=Part.Face(Part.makePolygon([a,b,b+App.Vector(0,0,4),a+App.Vector(0,0,4),a]))
+strip=Part.makePolygon([App.Vector(3500,-100,0),App.Vector(5000,-600,0),App.Vector(5000,-600,3000),
+ App.Vector(3500,-100,3000),App.Vector(3500,-100,0)])
+side=App.Vector(a.y-b.y,b.x-a.x,0);side.normalize()
+objects={'w':SimpleNamespace(Shape=wall),'g':SimpleNamespace(Shape=sliver.extrude(side*2)),
+ 'x':SimpleNamespace(Shape=Part.Face(strip).extrude(App.Vector(0,10,0)))}
+specs={'w':{'kind':'wall','role':'exterior','material':'Rendered facade'},
+ 'g':{'kind':'sweep','material':'Zinc gutter'},'x':{'kind':'sweep','material':'Rendered screen wall'}}
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:(20+p[0]/150,200-p[2]/150)
+path=lambda ps,close=False:'M '+' L '.join(f'{x:.4f},{y:.4f}' for x,y in ps)+(' Z' if close else '')
+content=coloured_faces(objects,specs,dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+groups=content.split('<g ')[1:]
+first=lambda id:next(i for i,g in enumerate(groups) if f'data-element="{id}"' in g)
+last=lambda id:max(i for i,g in enumerate(groups) if f'data-element="{id}"' in g)
+assert first('x')<first('w')
+# Only the sliver's end, out past the wall (paper x 46.67), may paint after the wall.
+import re
+xs=lambda g:[float(v) for v in re.findall(r'(-?[0-9.]+),-?[0-9.]+',g.split('d="')[1].split('"')[0])]
+late=[g for i,g in enumerate(groups) if 'data-element="g"' in g and i>first('w')]
+assert all(min(xs(g))>46.6 for g in late),'sliver behind the wall painted over it'
+""",
+    )
+
+
+def test_sill_whose_back_edge_lies_in_the_opening_paints_over_the_wall(settings):
+    runtime_check(
+        settings,
+        """
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+import Part
+from tetragon.presentation import coloured_faces
+# Window sills: a sliver 5 mm tall on paper at 1:150, its front edge 50 mm proud of
+# the wall and its long back edge 150 mm back, in the window opening along its bottom. Behind
+# the wall's plane is not behind the wall there: the opening has no wall in it. The wall
+# waits on a face it hides (as in the joint test), so only an ordering constraint puts the
+# sliver after it.
+wall=Part.makeBox(4000,300,3000,App.Vector(0,-300,0)).cut(Part.makeBox(2000,400,1000,App.Vector(1000,-350,1000)))
+front=[App.Vector(1400,-350,1009),App.Vector(2600,-350,1009)]
+back=[App.Vector(3100,-150,1014),App.Vector(900,-150,1014)]
+top=Part.Face(Part.makePolygon(front+back+front[:1]))
+strip=Part.makePolygon([App.Vector(3500,-100,0),App.Vector(5000,-600,0),App.Vector(5000,-600,3000),
+ App.Vector(3500,-100,3000),App.Vector(3500,-100,0)])
+objects={'w':SimpleNamespace(Shape=wall),'s':SimpleNamespace(Shape=top.extrude(App.Vector(0,0,-20))),
+ 'x':SimpleNamespace(Shape=Part.Face(strip).extrude(App.Vector(0,10,0)))}
+specs={'w':{'kind':'wall','role':'exterior','material':'Rendered facade'},
+ 's':{'kind':'sweep','material':'Stone sill'},'x':{'kind':'sweep','material':'Rendered screen wall'}}
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False)
+paper=lambda p:(20+p[0]/150,200-p[2]/150)
+path=lambda ps,close=False:'M '+' L '.join(f'{x:.4f},{y:.4f}' for x,y in ps)+(' Z' if close else '')
+content=coloured_faces(objects,specs,dict(kind='elevation',axis='y',direction=-1,presentation=style),paper,path)
+groups=content.split('<g ')[1:]
+first=lambda id:next(i for i,g in enumerate(groups) if f'data-element="{id}"' in g)
+last=lambda id:max(i for i,g in enumerate(groups) if f'data-element="{id}"' in g)
+assert first('x')<first('w')
+# The sloped top (z 1009-1014, paper y 193.27-193.24; its front and end faces reach z 989,
+# y 193.41) follows the wall.
+tops=[i for i,g in enumerate(groups) if 'data-element="s"' in g and '193.24' in g and '193.40' not in g]
+assert tops and all(i>last('w') for i in tops),'sill top painted under the wall'
+""",
+    )
+def test_capped_wall_standing_through_a_lower_part_of_its_roof_fails_the_build(
+    settings, project_data
+):
+    """A capped wall must stay under the roof over each point of it, not only under the
+    highest roof: one building's partitions stood up to 134 mm through the roof at the middle wing's
+    ridge, below the ridge itself. Here a wall runs out past the eave of a pitched roof, under
+    the ridge's height but with no roof over it."""
+    import json
+
+    project_data["storeys"][0]["height_mm"] = 6000
+    roof = dict(
+        kind="sweep",
+        id="half",
+        storey="ground",
+        path=[[0, 0, 0], [3000, 0, 0]],
+        profile=[[0, 1000], [2000, 3000], [2000, 3283], [0, 1283]],
+    )
+    # Across the eave line y 0 at x 1500: from y -1000 to 1000, 2 m high (the ridge is 3.3 m).
+    wall = dict(
+        kind="wall",
+        id="partition",
+        storey="ground",
+        start=[1500, -1000],
+        end=[1500, 1000],
+        height_mm=2000,
+        thickness_mm=100,
+        role="interior",
+        cap_by=["half"],
+    )
+    project_data["elements"] = [roof, wall]
+    project = Project.model_validate(project_data).model_dump(mode="json")
+    runtime_check(
+        settings,
+        """
+import json,sys
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap();project=json.loads(sys.argv[1])
+try:
+    build_document(project)
+except ValueError as error:
+    assert "partition" in str(error) and "above its capping" in str(error), error
+else:
+    raise AssertionError("a wall standing out past its roof was accepted")
+""",
+        json.dumps(project),
+    )
+
+
+def product_balcony(style, **overrides):
+    from tetragon.families import instantiate
+    from tetragon.models import Balcony
+
+    spec = instantiate(f"danish-steel-balcony-{style}", id="b", storey="g", **overrides)
+    return Balcony.model_validate(spec).model_dump(mode="json")
+
+
+def test_legacy_balconies_build_identically_with_the_product_detail_fields(settings):
+    """Balconies captured before the balcony product detail, as stored and as re-validated
+    with the new fields' defaults, build the same solids (tests/fixtures/legacy-balcony-*)."""
+    import json
+
+    from tetragon.models import Balcony
+
+    fixtures = Path(__file__).parent / "fixtures"
+    specs = json.loads((fixtures / "legacy-balcony-specs.json").read_text())
+    pairs = [[s, Balcony.model_validate(s).model_dump(mode="json")] for s in specs]
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap,balcony_shape
+bootstrap()
+expected=json.loads(Path(sys.argv[1]).read_text())
+for stored,validated in json.loads(sys.argv[2]):
+ golden=expected[stored['id']]
+ for spec in (stored,validated):
+  shape=balcony_shape(spec,3000)
+  assert shape.isValid() and len(shape.Solids)==len(golden['solids']),spec['id']
+  assert abs(shape.Volume-golden['volume_mm3'])<1e-2,spec['id']
+  for solid,g in zip(shape.Solids,golden['solids']):
+   assert abs(solid.Volume-g['volume_mm3'])<1e-3,spec['id']
+   b=solid.BoundBox
+   assert all(abs(a-c)<1e-5 for a,c in zip([b.XMin,b.YMin,b.ZMin,b.XMax,b.YMax,b.ZMax],g['bounds_mm'])),spec['id']
+""",
+        fixtures / "legacy-balcony-geometry.json",
+        json.dumps(pairs),
+    )
+
+
+
+
+def test_upe160_frame_is_a_true_section_mitred_round_a_recessed_deck(settings):
+    import json
+
+    specs = [
+        product_balcony("vesterbro", mounting="none"),
+        product_balcony(
+            "frederiksberg",
+            width_mm=2800,
+            projection_mm=1300,
+            right_splay_mm=965,
+            right_splay_depth_mm=965,
+        ),
+    ]
+    runtime_check(
+        settings,
+        r"""
+import json,math,sys
+from tetragon.freecad_native import bootstrap,balcony_shape
+from tetragon.render_mesh import material_role
+App=bootstrap()
+import Part
+for spec in json.loads(sys.argv[1]):
+ w,p=spec['width_mm'],spec['projection_mm']
+ square=not spec['right_splay_mm']
+ shape=balcony_shape(spec,0); solids=shape.Solids
+ frame=solids[0]
+ assert shape.isValid() and frame.isValid()
+ # UPE 160 (EN 10365): 160 x 70, web 5.5, parallel flanges 9.5, root radius 12; 21.7 cm².
+ area=160*70-(70-5.5)*(160-2*9.5)+2*12**2*(1-math.pi/4)
+ def section(normal,at,keep):
+  return [f for f in (Part.Face(w) for w in frame.slice(App.Vector(*normal),at)) if keep(f.BoundBox)]
+ front=section((1,0,0),w/2,lambda b:b.YMin>p/2)
+ assert len(front)==1 and abs(front[0].Area-area)<1e-3,front[0].Area
+ b=front[0].BoundBox
+ assert [round(v,6) for v in (b.YMin,b.YMax,b.ZMin,b.ZMax)]==[p-70,p,-160,0]
+ assert any(isinstance(e.Curve,Part.Circle) and abs(e.Curve.Radius-12)<1e-6 for e in front[0].Edges)
+ side=section((0,1,0),p/2,lambda b:b.XMax<w/2)
+ assert len(side)==1 and abs(side[0].Area-area)<1e-3
+ # Mitred: the webs run on round the front corner, closing the channel ends.
+ for x,y in ((2.75,p-35),(35,p-2.75)):
+  assert frame.isInside(App.Vector(x,y,-80),1e-6,True),(x,y)
+ assert not frame.isInside(App.Vector(35,p-35,-80),1e-6,True)  # the channel's hollow
+ # The rear member drops under the deck: no steel above the deck's underside along the wall.
+ rear=section((1,0,0),w/2,lambda b:b.YMax<p/2)
+ assert len(rear)==1 and abs(rear[0].BoundBox.ZMax+25)<1e-6
+ assert frame.common(Part.makeBox(w+2000,70,25,App.Vector(-1000,0,-25))).Volume<1e-6
+ roles=[material_role(spec,i,len(solids)) for i in range(len(solids))]
+ boards=[s for s,r in zip(solids,roles) if r=='deck' and s.BoundBox.ZMax<1e-6]
+ # Recessed: every board's top is flush with the frame's top, its body sunk into the frame.
+ assert all(abs(s.BoundBox.ZMax)<1e-6 and abs(s.BoundBox.ZMin+25)<1e-6 for s in boards)
+ fitted=boards[-1]
+ assert abs(fitted.BoundBox.YMin)<1e-6 and abs(fitted.BoundBox.YMax-70)<1e-6
+ assert all(s.BoundBox.YMin>=70-1e-6 for s in boards[:-1])
+ assert fitted.common(frame).Volume<1e-6 and fitted.distToShape(frame)[0]<1e-6
+ if square:
+  # The innermost board, fitted to the masonry, runs the full width over the cut-down member;
+  # with the frame's web below it, the rear face against the wall is closed.
+  assert abs(fitted.BoundBox.XMin)<1e-6 and abs(fitted.BoundBox.XMax-w)<1e-6
+  assert all(s.BoundBox.XMin>=70-1e-6 and s.BoundBox.XMax<=w-70+1e-6 for s in boards[:-1])
+  faces=[f for s in (frame,fitted) for f in s.Faces if abs(f.BoundBox.YMin)<1e-9 and abs(f.BoundBox.YMax)<1e-9]
+  assert abs(sum(f.Area for f in faces)-w*160)<1e-3
+""",
+        json.dumps(specs),
+    )
+
+
+def test_steel_balcony_railings_build_their_published_profiles_with_gaps_under_89_mm(settings):
+    import json
+
+    specs = [
+        product_balcony(style, mounting="none")
+        for style in ("frederiksberg", "norrebro", "vesterbro", "osterbro")
+    ]
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.freecad_native import bootstrap,balcony_shape
+from tetragon.render_mesh import material_role
+from tetragon.profiles import handrail,metrics
+App=bootstrap()
+import Part
+published={'frederiksberg':([(50,10),(50,10)],(12,12)),'norrebro':([(60,15)],(30,6)),
+ 'vesterbro':([(50,10),(50,10)],(30,6)),'osterbro':([(40,10)],(30,6))}
+for spec in json.loads(sys.argv[1]):
+ style=spec['railing_style']; flats_want,(bw,bd)=published[style]
+ w,p=spec['width_mm'],spec['projection_mm']; y=p-20  # the front railing line
+ solids=balcony_shape(spec,0).Solids
+ roles=[material_role(spec,i,len(solids)) for i in range(len(solids))]
+ on_front=lambda s:abs(s.BoundBox.Center.y-y)<1 and s.BoundBox.ZMin>-1e-6
+ steel=[s for s,r in zip(solids,roles) if r=='metal' and on_front(s)]
+ flats=[s for s in steel if s.BoundBox.XLength>100]
+ verticals=sorted((s for s in steel if s.BoundBox.ZLength>500),key=lambda s:s.BoundBox.XMin)
+ rail=[s for s,r in zip(solids,roles) if r=='deck' and on_front(s)]
+ assert len(rail)==1 and abs(rail[0].BoundBox.ZMax-1100)<1e-6,style
+ bays=1 if spec['continuous_railing'] else 3
+ sizes=sorted((round(s.BoundBox.YLength,6),round(s.BoundBox.ZLength,6)) for s in flats)
+ assert sizes==sorted(flats_want*bays),(style,sizes)
+ posts=[s for s in verticals if abs(s.BoundBox.ZMax-1055)<1e-6]
+ balusters=[s for s in verticals if s not in posts]
+ assert all((round(s.BoundBox.XLength,6),round(s.BoundBox.YLength,6))==(bw,bd) for s in balusters),style
+ if spec['continuous_railing']:
+  # Balusters stand on the frame under the one flat; the håndliste is seated on that flat.
+  assert not posts and all(abs(s.BoundBox.ZMin)<1e-6 for s in balusters)
+  top=max(f.BoundBox.ZMax for f in flats)
+  assert abs(rail[0].BoundBox.ZMin-top)<1e-6
+  assert all(abs(s.BoundBox.ZMax-(top-flats_want[0][1]))<1e-6 for s in balusters)
+  ends=(verticals[0].BoundBox.XMin-20,w-20-verticals[-1].BoundBox.XMax)
+ else:
+  # Balusters run between the lower and upper flat; 25 mm posts carry the håndliste.
+  assert len(posts)==4 and all(abs(s.BoundBox.XLength-25)<1e-6 for s in posts)
+  lower=min(f.BoundBox.ZMin for f in flats); upper=max(f.BoundBox.ZMax for f in flats)
+  assert all(abs(s.BoundBox.ZMin-(lower+10))<1e-6 and abs(s.BoundBox.ZMax-(upper-10))<1e-6 for s in balusters)
+  assert 0<lower<=89 and 0<rail[0].BoundBox.ZMin-upper<=89,(lower,rail[0].BoundBox.ZMin-upper)
+  ends=(0,0)
+ gaps=[b.BoundBox.XMin-a.BoundBox.XMax for a,b in zip(verticals,verticals[1:])]
+ assert min(gaps)>0 and max(gaps+list(ends))<=89+1e-6,(style,max(gaps))
+ # The håndliste's rounded section (profiles.handrail, r 8).
+ cut=[Part.Face(wire) for wire in rail[0].slice(App.Vector(1,0,0),w/2)]
+ assert len(cut)==1
+ want=metrics(handrail(70,45,radius_mm=8,segments=6))['area_mm2']
+ assert abs(cut[0].Area-want)<1e-3 and cut[0].Area<70*45-27
+""",
+        json.dumps(specs),
+    )
+
+
+def test_tension_rods_and_brackets_reach_the_wall_and_clear_the_railing(settings):
+    import json
+
+    from tetragon.render_mesh import balcony_fixings
+
+    specs = [
+        product_balcony("vesterbro"),
+        product_balcony("vesterbro", mounting="short_tension_rod"),
+        product_balcony("frederiksberg", mounting="bracket", rotation_deg=0),
+    ]
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.freecad_native import bootstrap,balcony_shape
+App=bootstrap()
+import Part
+for spec,fixings in json.loads(sys.argv[1]):
+ solids=balcony_shape(spec,0).Solids
+ frame=solids[0]; used=set()
+ def find(box):
+  for i,s in enumerate(solids):
+   b=s.BoundBox
+   if all(abs(a-c)<1e-6 for a,c in zip((b.XMin,b.XMax,b.YMin,b.YMax,b.ZMin,b.ZMax),box)):
+    used.add(i); return s
+  raise AssertionError(('missing',box))
+ for f in fixings:
+  plate=find(f['wall_plate'])
+  assert abs(plate.BoundBox.YMin)<1e-9  # on the facade
+  if 'rod' in f:
+   (a,b,d)=f['rod']; lug,wall_lug=find(f['lug']),find(f['wall_lug'])
+   i,rod=next((i,s) for i,s in enumerate(solids) if abs(s.BoundBox.Center.x-a[0])<1 and any(
+    isinstance(x.Surface,Part.Cylinder) and abs(x.Surface.Radius-d/2)<1e-6 for x in s.Faces))
+   used.add(i)
+   # Rod into both lugs; the lugs on the frame's end and on the wall plate.
+   assert rod.distToShape(lug)[0]<1e-6 and rod.distToShape(wall_lug)[0]<1e-6
+   assert lug.distToShape(frame)[0]<1e-6 and wall_lug.distToShape(plate)[0]<1e-6
+   assert rod.BoundBox.ZMin<=f['lug'][5]+1e-6 and rod.BoundBox.ZMax>=f['wall_lug'][4]-1e-6
+  else:
+   leg=find(f['leg'])
+   i,strut=next((i,s) for i,s in enumerate(solids) if i not in used and s.BoundBox.ZMax<=-160+1e-6
+    and abs(s.BoundBox.Center.x-f['strut'][0][0])<1 and s.BoundBox.YLength>500)
+   used.add(i)
+   assert leg.distToShape(plate)[0]<1e-6 and leg.distToShape(frame)[0]<1e-6
+   assert strut.distToShape(leg)[0]<1e-6 and strut.distToShape(frame)[0]<1e-6
+ # Nothing of the railing comes within 15 mm of a rod or bracket (the håndliste overhangs 15 mm).
+ railing=[s for i,s in enumerate(solids) if i not in used and i and s.BoundBox.ZMin>-1e-6]
+ for i in used:
+  assert min(solids[i].distToShape(s)[0] for s in railing)>=15-1e-6
+""",
+        json.dumps([[s, balcony_fixings(s)] for s in specs]),
+    )
+
+
+def test_privacy_screen_is_frosted_glass_outside_everything_for_the_full_depth(settings):
+    import json
+
+    from tetragon.render_mesh import screen_panels
+
+    specs = [
+        product_balcony("frederiksberg", screen_side="both"),
+        product_balcony("norrebro", screen_side="left", mounting="cantilever"),
+    ]
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.freecad_native import bootstrap,balcony_shape
+from tetragon.render_mesh import material_role
+App=bootstrap()
+for spec,panels in json.loads(sys.argv[1]):
+ p=spec['projection_mm']
+ solids=balcony_shape(spec,0).Solids
+ roles=[material_role(spec,i,len(solids)) for i in range(len(solids))]
+ glass=[s for s,r in zip(solids,roles) if r=='frosted']
+ assert len(glass)==len(panels)
+ clamps={i for i,s in enumerate(solids) for panel in panels for c in panel['clamps']
+  if all(abs(a-b)<1e-6 for a,b in zip((s.BoundBox.XMin,s.BoundBox.XMax,s.BoundBox.YMin,s.BoundBox.YMax,s.BoundBox.ZMin,s.BoundBox.ZMax),c))}
+ assert len(clamps)==4*len(panels)
+ for g,panel in zip(glass,panels):
+  b=g.BoundBox
+  assert abs(b.XLength-10)<1e-6 and abs(b.YMin-10)<1e-6 and abs(b.YMax-p)<1e-6
+  assert abs(b.ZMin+160)<1e-6 and abs(b.ZMax-1800)<1e-6
+  assert [round(v,6) for v in (b.XMin,b.XMax)]==panel['glass'][:2]
+  # 10 mm clear of frame, flats, posts, håndliste and rods; only its clamps touch it.
+  others=[s for i,s in enumerate(solids) if i not in clamps and roles[i]!='frosted']
+  assert min(g.distToShape(s)[0] for s in others)>=10-1e-6
+  assert sum(g.distToShape(solids[i])[0]<1e-6 for i in clamps)==4
+""",
+        json.dumps([[s, screen_panels(s)] for s in specs]),
+    )
+
+
+def test_product_balconies_are_valid_with_no_self_overlap_and_right_roles(settings):
+    import json
+
+    specs = [
+        product_balcony("frederiksberg", screen_side="right"),
+        product_balcony("norrebro", mounting="short_tension_rod"),
+        product_balcony("vesterbro", mounting="bracket", screen_side="both", rotation_deg=90),
+        product_balcony("osterbro", mounting="cantilever", screen_side="left"),
+        product_balcony(
+            "frederiksberg",
+            width_mm=2800,
+            projection_mm=1300,
+            right_splay_mm=965,
+            right_splay_depth_mm=965,
+            railing_openings=[{"edge": "front", "offset_mm": 900, "width_mm": 800}],
+        ),
+    ]
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.freecad_native import bootstrap,balcony_shape
+from tetragon.render_mesh import material_role
+App=bootstrap()
+for spec in json.loads(sys.argv[1]):
+ shape=balcony_shape(spec,0); solids=shape.Solids
+ assert shape.isValid() and all(s.isValid() and s.Volume>0 for s in solids)
+ for i,a in enumerate(solids):
+  for j in range(i+1,len(solids)):
+   if a.BoundBox.intersect(solids[j].BoundBox):
+    v=a.common(solids[j]).Volume
+    assert v<=1,(spec['railing_style'],i,j,v)
+ roles=[material_role(spec,i,len(solids)) for i in range(len(solids))]
+ assert roles[0]=='metal' and roles[-1]=='soffit'
+ h=spec['railing_height_mm']
+ for s,r in zip(solids,roles):
+  b=s.BoundBox
+  if r=='deck':  # boards (sunk into the frame) and håndlister, nothing else
+   assert abs(b.ZMax)<1e-6 or abs(b.ZMax-h)<1e-6
+  elif r=='frosted':
+   assert abs(min(b.XLength,b.YLength)-10)<1e-6 and abs(b.ZMax-spec['screen_height_mm'])<1e-6
+ assert roles.count('frosted')=={'none':0,'left':1,'right':1,'both':2}[spec['screen_side']]
+""",
+        json.dumps(specs),
+    )
+
+
+def test_concrete_balcony_is_one_slab_under_its_railing_in_mesh_and_ifc(settings, project_data):
+    """A concrete balcony (square and splayed): one 160 mm slab over the whole outline, its top
+    the deck; the black railing stands on it with no frame, boards or soffit; the render mesh
+    colours only the railing; IFC names the slab and the railing as constituents."""
+    import json
+
+    from tetragon.families import instantiate
+    from tetragon.models import Balcony
+
+    def concrete(**overrides):
+        spec = instantiate("danish-concrete-balcony-norrebro", id="b", storey="g", **overrides)
+        return Balcony.model_validate(spec).model_dump(mode="json")
+
+    specs = [
+        concrete(width_mm=2800, projection_mm=800),
+        concrete(width_mm=2800, projection_mm=1300, right_splay_mm=600, right_splay_depth_mm=600),
+    ]
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.freecad_native import bootstrap,balcony_shape
+from tetragon.render_mesh import balcony_outline,material_role
+App=bootstrap()
+import Part
+for spec in json.loads(sys.argv[1]):
+ shape=balcony_shape(spec,0); solids=shape.Solids
+ assert shape.isValid() and all(s.isValid() and s.Volume>0 for s in solids)
+ roles=[material_role(spec,i,len(solids)) for i in range(len(solids))]
+ assert roles[0]=='concrete' and set(roles[1:])=={'metal'},roles
+ slab=solids[0].BoundBox
+ points,_=balcony_outline(spec)
+ area=Part.Face(Part.makePolygon([App.Vector(x,y,0) for x,y in points+points[:1]])).Area
+ assert abs(solids[0].Volume-area*160)<1e-3,(solids[0].Volume,area)
+ assert abs(slab.ZMin+160)<1e-6 and abs(slab.ZMax)<1e-6
+ # Everything else stands on the slab and does not enter it.
+ assert all(s.BoundBox.ZMin>-1e-6 for s in solids[1:])
+ assert all(solids[0].common(s).Volume<=1e-6 for s in solids[1:])
+ balusters=[s for s in solids[1:] if s.BoundBox.ZLength>500]
+ assert balusters and all(abs(s.BoundBox.ZMin)<1e-6 for s in balusters)
+ # Square runs: each baluster 30 along its run and 6 across it (the splay's run is oblique).
+ square=[s for s in balusters if min(s.BoundBox.XLength,s.BoundBox.YLength)<6+1e-6]
+ assert square and (spec['right_splay_mm'] or len(square)==len(balusters))
+ assert all(sorted((round(s.BoundBox.XLength,6),round(s.BoundBox.YLength,6)))==[6,30] for s in square)
+ assert abs(max(s.BoundBox.ZMax for s in solids)-1100)<1e-6
+""",
+        json.dumps(specs),
+    )
+    # On a facade, through the build: the render mesh and the IFC.
+    project_data["elements"].append(
+        {
+            **instantiate(
+                "danish-concrete-balcony-norrebro",
+                id="balcony",
+                storey="ground",
+                width_mm=2800,
+                projection_mm=800,
+                origin=[3600, -150],
+                rotation_deg=180,
+                base_mm=-25,
+            ),
+            "display_color": "#1d1f21",
+        }
+    )
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["ifc", "mesh"])
+    directory = Path(result["directory"])
+    meshes = json.loads((directory / "render-mesh.json").read_text())["meshes"]
+    balcony = {m["role"]: m.get("display_color") for m in meshes if m["element_id"] == "balcony"}
+    assert balcony == {"concrete": None, "metal": "#1d1f21"}
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+bootstrap()
+import ifcopenshell, ifcopenshell.validate
+model = ifcopenshell.open(sys.argv[1])
+logger = ifcopenshell.validate.json_logger()
+ifcopenshell.validate.validate(model, logger)
+assert not logger.statements, logger.statements
+(sets,) = [model.by_type('IfcMaterialConstituentSet')]
+assert len(sets) == 1 and sets[0].Name == 'Concrete balcony'
+parts = {c.Name: c.Material.Name for c in sets[0].MaterialConstituents}
+assert parts == {'Slab': 'Reinforced concrete slab', 'Railing': 'Black powder-coated steel'}, parts
+(rel,) = [r for r in model.by_type('IfcRelAssociatesMaterial') if r.RelatingMaterial == sets[0]]
+assert len(rel.RelatedObjects) == 1 and rel.RelatedObjects[0].ObjectType.startswith('Balcony')
+""",
+        directory / "building.ifc",
+    )
+
+
+def test_rods_draw_as_hairlines_and_screens_as_opaque_frosted_panels(settings):
+    import json
+
+    spec = product_balcony("frederiksberg", screen_side="left", mounting="long_tension_rod")
+    runtime_check(
+        settings,
+        r"""
+import json,re,sys
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap,balcony_shape
+from tetragon.render_mesh import material_role
+App=bootstrap()
+import Part
+from tetragon.presentation import FROSTED,coloured_faces
+spec=json.loads(sys.argv[1])
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',
+ glass_color='#c6d3d1',surface_patterns=False,glazing_shading=True)
+paper=lambda p:(20+p[0]/100,500-p[2]/100)  # 1:100, front view along y
+path=lambda ps,close=False:'M '+' L '.join(f'{x},{y}' for x,y in ps)+(' Z' if close else '')
+solids=balcony_shape(spec,0).Solids
+rods=[i for i,s in enumerate(solids) if any(isinstance(f.Surface,Part.Cylinder) and abs(f.Surface.Radius-10)<1e-6 for f in s.Faces)]
+assert len(rods)==2
+objects={f's{i}':SimpleNamespace(Shape=s) for i,s in enumerate(solids)}
+specs={f's{i}':dict(spec) for i in range(len(solids))}
+content=coloured_faces(objects,specs,dict(kind='elevation',axis='y',direction=1,presentation=style),paper,path)
+for i in rods:
+ groups=[g for g in content.split('<g ')[1:] if f'data-element="s{i}"' in g]
+ assert groups,i
+ xs=[float(x) for g in groups for x in re.findall(r'([-\d.]+),[-\d.]+',g.split(' d="')[1].split('"')[0])]
+ assert max(xs)-min(xs)<=0.2+1e-6  # a 20 mm rod seen end-on: 0.2 mm on paper at 1:100
+# Seen from its side, the screen is an opaque frosted panel in front of the railing.
+assert sum(material_role(spec,i,len(solids))=='frosted' for i in range(len(solids)))==1
+side=coloured_faces({'b':SimpleNamespace(Shape=Part.makeCompound(solids))},{'b':spec},
+ dict(kind='elevation',axis='x',direction=-1,presentation=style),lambda p:(20+p[1]/100,500-p[2]/100),path)
+groups=[g for g in side.split('<g ')[1:] if f'fill="{FROSTED}"' in g]
+assert groups and not any('fill-opacity' in g for g in groups)
+""",
+        json.dumps(spec),
+    )
+
+
+def test_balcony_showcase_has_no_clashes_and_full_rear_contact(settings):
+    """The case pipeline's clash and contact audits on the showcase facade: no two elements
+    overlap by more than 1 mm³, and each balcony's rear face, rod wall plates included, lies
+    wholly on its wall."""
+    import importlib.util
+    import json
+
+    module = importlib.util.spec_from_file_location(
+        "showcase", Path(__file__).resolve().parents[1] / "scripts/make_balcony_showcase.py"
+    )
+    showcase = importlib.util.module_from_spec(module)
+    module.loader.exec_module(showcase)
+    project = showcase.showcase()
+    keep = {"ground_wall_0", "first_wall_0", "second_wall_0"}
+    elements = [
+        e
+        for e in project.elements
+        if e.id in keep or getattr(e, "host", None) in keep or e.kind == "balcony"
+    ]
+    project = Project.model_validate(
+        {
+            **project.model_dump(mode="json"),
+            "elements": [e.model_dump(mode="json") for e in elements],
+            "drawings": [],
+        }
+    )
+    assert project.quality_notes()[-1:] == ["Vertical datum is unknown"]  # no fixing conflicts
+    runtime_check(
+        settings,
+        r"""
+import itertools,json,sys
+from tetragon.freecad_native import bootstrap,build_document
+from tetragon.balcony_documentation import attachment_checks
+from tetragon.native_audit import check_connections
+App=bootstrap()
+p=json.loads(sys.argv[1])
+doc,objects,_=build_document(p)
+for (a,oa),(b,ob) in itertools.combinations(objects.items(),2):
+ if oa.Shape.BoundBox.intersect(ob.Shape.BoundBox):
+  v=oa.Shape.common(ob.Shape).Volume
+  assert v<=1,(a,b,v)
+balconies=[e['id'] for e in p['elements'] if e['kind']=='balcony']
+assert len(balconies)==4
+# The frame bears on the ground floor's wall; rod plates land on the first floor's.
+hosts={b:['ground_wall_0','first_wall_0'] for b in balconies}
+result=check_connections(objects,attachment_checks(p,hosts))
+assert result['passed'],[c for c in result['checks'] if not c['passed']]
+App.closeDocument(doc.Name)
+""",
+        json.dumps(project.model_dump(mode="json")),
+    )
+
+
+def live_project():
+    """Two storeys: four exterior walls joined at their corners, an interior wall in T-junctions,
+    windows and a door, a slab, and a loft partition capped by a gable roof."""
+
+    def wall(id, start, end, **extra):
+        return {**dict(kind="wall", id=id, storey="ground", start=start, end=end,
+                       height_mm=3000, thickness_mm=300, role="exterior"), **extra}
+
+    def window(id, host, offset):
+        return dict(kind="window", id=id, storey="ground", host=host, offset_mm=offset,
+                    width_mm=1000, height_mm=1200, sill_mm=900)
+
+    return dict(
+        id="live", name="Live link",
+        storeys=[dict(id="ground", name="Ground", elevation_mm=0, height_mm=3000),
+                 dict(id="loft", name="Loft", elevation_mm=3000, height_mm=4000)],
+        elements=[
+            wall("s", [0, 0], [6000, 0]),
+            wall("e", [6000, 0], [6000, 4000]),
+            wall("n", [6000, 4000], [0, 4000]),
+            wall("w", [0, 4000], [0, 0]),
+            wall("i", [3000, 0], [3000, 4000], role="interior", thickness_mm=100),
+            window("ws1", "s", 800),
+            window("ws2", "s", 4000),
+            window("we", "e", 1500),
+            dict(kind="door", id="d1", storey="ground", host="n", offset_mm=4000,
+                 width_mm=1000, height_mm=2100),
+            dict(kind="slab", id="floor", storey="ground", thickness_mm=200, base_mm=-200,
+                 outline=[[0, 0], [6000, 0], [6000, 4000], [0, 4000]]),
+            dict(kind="roof", id="roof", storey="loft", length_mm=6000, width_mm=4000,
+                 eaves_mm=1000, pitch_deg=45, thickness_mm=200, overhang_mm=0),
+            dict(kind="wall", id="partition", storey="loft", start=[3000, 0], end=[3000, 4000],
+                 height_mm=3500, thickness_mm=100, role="interior", cap_by=["roof"]),
+        ],
+    )
+
+
+def test_live_model_follows_each_project_change_as_a_fresh_build(settings):
+    """sync_document brings a built model to each new revision element by element, and every
+    element then matches a fresh build of that revision: its spec, links, floor and solid. A
+    window's change recomputes only it and its host wall."""
+    import copy
+
+    versions = [live_project()]
+
+    def edit(change):
+        data = copy.deepcopy(versions[-1])
+        data["revision"] = len(versions)
+        change(data)
+        versions.append(data)
+
+    def element(data, id):
+        return next(e for e in data["elements"] if e["id"] == id)
+
+    edit(lambda d: element(d, "ws2").update(sill_mm=600))
+    edit(lambda d: (element(d, "e").update(thickness_mm=400), element(d, "ws1").update(width_mm=1400)))
+    edit(lambda d: (d["elements"].remove(element(d, "d1")),
+                    d["elements"].append(dict(kind="window", id="ww", storey="ground", host="w",
+                                              offset_mm=1500, width_mm=900, height_mm=1200,
+                                              sill_mm=900)),
+                    element(d, "i").update(name="Hall wall")))
+    edit(lambda d: d["storeys"][1].update(elevation_mm=3100, name="Attic"))
+    edit(lambda d: d["elements"].__setitem__(
+        d["elements"].index(element(d, "ws2")),
+        dict(kind="door", id="ws2", storey="ground", host="s", offset_mm=4000, width_mm=1000,
+             height_mm=2100)))
+    edit(lambda d: (element(d, "i").update(start=[2500, 0], end=[2500, 4000]),
+                    element(d, "floor").update(storey="loft")))
+    edit(lambda d: (d["elements"].remove(element(d, "roof")),
+                    element(d, "partition").update(cap_by=[])))
+    payloads = [Project.model_validate(v).model_dump(mode="json") for v in versions]
+    added = copy.deepcopy(payloads[-1])
+    added["storeys"].append(dict(added["storeys"][-1], id="roofspace", elevation_mm=7000))
+    (settings.workspace / "versions.json").write_text(json.dumps(payloads))
+    (settings.workspace / "added.json").write_text(json.dumps(added))
+    output = runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.freecad_native import bootstrap,build_document,sync_document
+App=bootstrap()
+versions=json.loads(open(sys.argv[1]).read());added=json.loads(open(sys.argv[2]).read())
+
+def state(doc):
+    rows={}
+    for o in doc.Objects:
+        if not hasattr(o,'TetragonId') or not hasattr(o,'Specification'):
+            continue
+        s=o.Shape;bb=s.BoundBox
+        rows[o.TetragonId]=dict(
+            spec=o.Proxy.current_spec(o),host=o.HostSpecification,arches=o.HostNeighbours,
+            elevation=o.StoreyElevation.Value,label=o.Label,ifc=o.IfcType,
+            links=[[x.TetragonId for x in getattr(o,p)] for p in ('TrimBy','CapBy','Openings')],
+            floor=[f.TetragonStoreyId for f in o.InList if hasattr(f,'TetragonStoreyId')],
+            valid=s.isValid(),solids=len(s.Solids),volume=s.Volume,area=s.Area,
+            bounds=[bb.XMin,bb.YMin,bb.ZMin,bb.XMax,bb.YMax,bb.ZMax])
+    floors={f.TetragonStoreyId:(f.Label,f.TetragonElevation.Value) for f in doc.Objects if hasattr(f,'TetragonStoreyId')}
+    return rows,floors
+
+def same(live,fresh,revision):
+    (a,fa),(b,fb)=live,fresh
+    assert fa==fb,(revision,fa,fb)
+    assert sorted(a)==sorted(b),(revision,sorted(a),sorted(b))
+    for id in a:
+        x,y=a[id],b[id]
+        for key in ('spec','host','arches','elevation','label','ifc','links','floor','valid','solids'):
+            assert x[key]==y[key],(revision,id,key,x[key],y[key])
+        assert abs(x['volume']-y['volume'])<1e-3*max(1,y['volume']*1e-9),(revision,id,x['volume'],y['volume'])
+        assert abs(x['area']-y['area'])<1e-3*max(1,y['area']*1e-6),(revision,id,x['area'],y['area'])
+        assert all(abs(p-q)<1e-6 for p,q in zip(x['bounds'],y['bounds'])),(revision,id,x['bounds'],y['bounds'])
+
+doc,objects,report=build_document(versions[0])
+assert report['valid'],report
+reports=[sync_document(doc,versions[0])]
+for version in versions[1:]:
+    # BIM's floors and building are compounds of every element: a sync leaves them alone.
+    containers=[o for o in doc.Objects if hasattr(o,'TetragonStoreyId') or hasattr(o,'TetragonProject')]
+    shapes={o.Name:o.Shape for o in containers}
+    reports.append(sync_document(doc,version))
+    if not reports[-1].get('rebuild'):
+        assert all(o.Shape.isSame(shapes[o.Name]) for o in containers),'a floor or the building was recomputed'
+        assert not [o.Name for o in containers if 'Touched' in o.State]
+    building=next(o for o in doc.Objects if hasattr(o,'TetragonProject'))
+    assert json.loads(building.TetragonProject)==version
+    fresh,_,_=build_document(version)
+    same(state(doc),state(fresh),version['revision'])
+    App.closeDocument(fresh.Name)
+before=state(doc)
+reports.append(sync_document(doc,added))
+assert state(doc)==before
+# An element deleted from the model by hand comes back with the next revision.
+doc.removeObject(next(o.Name for o in doc.Objects if getattr(o,'TetragonId','')=='ws1'))
+again=dict(versions[-1],revision=versions[-1]['revision']+1)
+restored=sync_document(doc,again)
+assert restored['restored']==['ws1'] and restored['added']==['ws1'],restored
+fresh,_,_=build_document(again)
+same(state(doc),state(fresh),again['revision'])
+App.closeDocument(fresh.Name)
+print(json.dumps(reports))
+""",
+        settings.workspace / "versions.json",
+        settings.workspace / "added.json",
+    )
+    reports = json.loads(output.strip().splitlines()[-1])
+    unchanged, sill, corner, swap, storey, kind, moved, uncapped, storeys = reports
+    assert unchanged["recomputed"] == [] and not unchanged["changed"]
+    assert sill["changed"] == ["ws2"] and sorted(sill["recomputed"]) == ["s", "ws2"]
+    assert sorted(corner["changed"]) == ["e", "ws1"]
+    assert {"e", "s", "n", "ws1"} <= set(corner["recomputed"])
+    assert swap["removed"] == ["d1"] and swap["added"] == ["ww"] and swap["changed"] == ["i"]
+    assert sorted(storey["changed"]) == ["partition", "roof"]
+    assert kind["removed"] == ["ws2"] and kind["added"] == ["ws2"]
+    assert moved["changed"] == ["i", "floor"] and {"i", "s", "n"} <= set(moved["recomputed"])
+    assert uncapped["removed"] == ["roof"] and uncapped["changed"] == ["partition"]
+    assert all(not r.get("issues") for r in reports[:-1])
+    assert storeys["rebuild"] == "storeys were added, removed or reordered"
+
+
+def test_live_session_opens_a_private_copy_and_the_browser_follows_it(settings):
+    """A session opens a copy of the latest build without redrawing its sheets, follows a new
+    revision, and the project browser lists the model and selects across in both directions."""
+    import copy
+    import hashlib
+
+    data = live_project()
+    data["drawings"] = [
+        dict(id="plan", title="Ground plan", kind="plan", axis="z", position_mm=1200)
+    ]
+    ws = Workspace(settings.workspace)
+    project = ws.save(Project.model_validate(data))
+    result = build(settings, ws, project, ["fcstd", "svg"])
+    model = Path(result["directory"]) / "building.FCStd"
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    current = Project.model_validate(ws.load("live").model_dump()).model_dump(mode="json")
+    following = copy.deepcopy(current)
+    following["revision"] += 1
+    following["elements"].append(
+        dict(following["elements"][5], id="ww", host="w", offset_mm=1500, name="")
+    )
+    following = Project.model_validate(following).model_dump(mode="json")
+    (settings.workspace / "following.json").write_text(json.dumps(following))
+    (settings.workspace / "current.json").write_text(json.dumps(current))
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+from PySide import QtGui,QtCore
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+sys.path.insert(0,sys.argv[1])
+import tetragon_live
+import tetragon.drawings
+drawn=[]
+def boom(*a,**k): drawn.append(1); raise AssertionError('a sheet was drawn')
+tetragon.drawings.drawing_svg=boom
+workspace=Path(sys.argv[2])
+current=json.loads((workspace/'current.json').read_text())
+following=json.loads((workspace/'following.json').read_text())
+
+class View(tetragon_live.FreeCADView):
+    def __init__(self): self.doc=None;self.selections=[];self.fits=0;self.current=[];self.messages=[]
+    def active_document(self): return self.doc
+    def selected_ids(self,doc_name): return self.current
+    def select(self,doc,objects): self.selections.append([o.TetragonId for o in objects])
+    def fit_selection(self): self.fits+=1
+    def show_model(self,doc): self.doc=doc
+    def mark_saved(self,doc): pass
+    def message(self,text): self.messages.append(text)
+    def busy(self,on): pass
+
+class Runner:
+    def start(self,*a,**k): pass
+
+view=View()
+session=tetragon_live.LiveSession(view,workspace,'live',Runner())
+session.open(current)
+assert session.state=='live',(session.state,session.message)
+doc=session.document()
+assert doc.Label=='Live link (live)'
+assert Path(doc.FileName).parent==session.copy and session.copy.is_dir()
+assert not [o for o in doc.Objects if o.TypeId.startswith('TechDraw::')] and not drawn
+assert session.report['changed']==[] and session.report['recomputed']==[]
+browser=tetragon_live.ProjectBrowser(view,Runner())
+browser.workspace=workspace
+browser.set_projects([{'id':'live','name':'Live link'}])
+assert browser.session is session and browser.doc_name==doc.Name
+assert browser.status.text()==f"Live · Revision {current['revision']}: no model changes",browser.status.text()
+top=[browser.tree.topLevelItem(i).text(0) for i in range(browser.tree.topLevelItemCount())]
+assert top==['Views (all)','Schedules/Quantities (all)','Sheets (all)','Families','Levels','Builds'],top
+views=browser.tree.topLevelItem(0).child(0)
+assert views.text(0)=='Floor Plans' and views.child(0).data(0,QtCore.Qt.UserRole)['open'].endswith('plan.svg')
+schedules=browser.tree.topLevelItem(1)
+listed=[schedules.child(i).text(0) for i in range(schedules.childCount())]
+assert 'Wall Schedule' in listed,listed
+browser.items['ws1'].setSelected(True)
+assert view.selections[-1]==['ws1']
+browser.tree.clearSelection()
+levels=browser.tree.topLevelItem(4)
+levels.child(1).setSelected(True)
+assert view.selections[-1]==['roof','partition'],view.selections[-1]
+view.current=['roof','partition']
+browser.model_selected()
+assert [i.text(0) for i in browser.tree.selectedItems()]==['Loft'],'the group row stays selected'
+view.current=['e','n']
+browser.model_selected()
+assert sorted(browser.view_ids())==['e','n']
+browser._double_clicked(browser.items['e'],0)
+assert view.fits==1
+session.apply(following)
+assert session.state=='live' and session.report['added']==['ww']
+assert 'ww' in browser.items and sorted(browser.view_ids())==['e','n']
+browser.filter.setText('ww')
+assert list(browser.items)==['ww']
+copy=session.copy
+session.close_model()
+assert session.document() is None and not copy.exists()
+""",
+        Path(__file__).resolve().parents[1] / "freecad" / "Tetragon",
+        settings.workspace,
+    )
+    assert hashlib.sha256(model.read_bytes()).hexdigest() == digest
+
+
+def test_revit_view_commands_hide_isolate_reset_select_and_show_categories(settings):
+    """The workbench's Revit keys on a real model: temporary hide and isolate add up and reset
+    shows what they hid, Hide in View stays, Select All Instances finds a type's instances, and
+    Visibility/Graphics shows or hides whole categories."""
+    project = Project.model_validate(live_project()).model_dump(mode="json")
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap()
+from PySide import QtGui,QtCore
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+sys.path.insert(0,sys.argv[1])
+import tetragon_live,tetragon_view
+doc,objects,_=build_document(json.loads(sys.argv[2]))
+
+class View(tetragon_live.FreeCADView):
+    def __init__(self): self.hidden=set();self.current=[];self.ran=[];self.messages=[]
+    def active_document(self): return doc
+    def selected_ids(self,name): return self.current
+    def select(self,d,objs): self.current=[o.TetragonId for o in objs]
+    def visible(self,obj): return obj.TetragonId not in self.hidden
+    def set_visible(self,objs,on):
+        for o in objs: (self.hidden.discard if on else self.hidden.add)(o.TetragonId)
+    def run(self,command,index=0): self.ran.append((command,index))
+    def draw_style(self,index): self.ran.append(('Std_DrawStyle',index))
+    def message(self,text): self.messages.append(text)
+    def main_window(self): return None
+    def shortcut(self,command): return {'Tetragon_SelectAllInstances':'S, A'}.get(command,'')
+
+view=View()
+run=lambda c: tetragon_view.run(c,view)
+view.current=['ws1'];run('Tetragon_HideElement')
+assert view.hidden=={'ws1'}
+assert view.messages[-1]=='Temporary Hide/Isolate: 1 element hidden. HR resets.'
+view.current=['s'];run('Tetragon_IsolateCategory')
+walls={'s','e','n','w','i','partition'}
+assert view.hidden==set(objects)-walls,sorted(view.hidden)
+view.current=['e'];run('Tetragon_HideInView')
+run('Tetragon_ResetTemporary')
+assert view.hidden=={'e'},'reset leaves what Hide in View hid'
+view.current=['e'];run('Tetragon_UnhideInView')
+assert not view.hidden
+view.current=['ws1'];run('Tetragon_SelectAllInstances')
+assert view.current==['ws1','ws2','we'],view.current
+run('Tetragon_Wireframe');run('Tetragon_ZoomToFit')
+assert view.ran==[('Std_DrawStyle',2),('Std_ViewFitAll',0)],view.ran
+records=[o.Proxy.current_spec(o) for o in objects.values()]
+dialog=tetragon_view.VisibilityGraphics(view,doc,objects,records)
+names=[dialog.table.topLevelItem(i).text(0) for i in range(dialog.table.topLevelItemCount())]
+assert names==['Walls','Windows','Doors','Floors','Roofs'],names
+dialog.rows['wall'].setCheckState(0,QtCore.Qt.Unchecked)
+dialog.apply()
+assert view.hidden==walls
+dialog=tetragon_view.VisibilityGraphics(view,doc,objects,records)
+assert dialog.rows['wall'].checkState(0)==QtCore.Qt.Unchecked
+shortcuts=tetragon_view.KeyboardShortcuts(view)
+table=shortcuts.findChild(QtGui.QTreeWidget)
+rows={table.topLevelItem(i).text(1):table.topLevelItem(i).text(0) for i in range(table.topLevelItemCount())}
+assert rows['Select All Instances']=='SA' and rows['Zoom to Fit']=='—',rows
+""",
+        Path(__file__).resolve().parents[1] / "freecad" / "Tetragon",
+        json.dumps(project),
+    )
+
+
+def test_properties_palette_edits_the_project_and_the_live_model_follows(settings):
+    """Small edits in FreeCAD reach the project: the palette sets a sill, Undo and Redo restore
+    revisions, Edit Type changes every window of the type, and Delete takes a wall with its
+    windows. Each goes through the real CLI, revision-checked, and the live model follows."""
+    data = live_project()
+    ws = Workspace(settings.workspace)
+    project = ws.save(Project.model_validate(data))
+    build(settings, ws, project, ["fcstd"])
+    current = Project.model_validate(ws.load("live").model_dump()).model_dump(mode="json")
+    (settings.workspace / "current.json").write_text(json.dumps(current))
+    runtime_check(
+        settings,
+        r"""
+import json,sys,time
+from pathlib import Path
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+from PySide import QtGui,QtCore
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+sys.path.insert(0,sys.argv[1])
+import tetragon_live,tetragon_properties,tetragon_studio
+workspace=Path(sys.argv[2])
+tetragon_live.workspace=lambda: workspace
+
+def wait(test,limit=90):
+    end=time.monotonic()+limit
+    while time.monotonic()<end:
+        app.processEvents();time.sleep(0.03)
+        if test(): return True
+    raise AssertionError('timed out')
+
+class View(tetragon_live.FreeCADView):
+    def __init__(self): self.doc=None;self.current=[];self.messages=[]
+    def active_document(self): return self.doc
+    def selected_ids(self,name): return self.current
+    def select(self,doc,objects): self.current=[o.TetragonId for o in objects]
+    def show_model(self,doc): self.doc=doc
+    def mark_saved(self,doc): pass
+    def message(self,text): self.messages.append(text)
+    def busy(self,on): pass
+
+view=View();runner=tetragon_studio.Runner()
+session=tetragon_live.LiveSession(view,workspace,'live',runner)
+session.open(json.loads((workspace/'current.json').read_text()))
+assert session.state=='live',session.message
+doc=session.document()
+objects=lambda: {o.TetragonId:o for o in doc.Objects if hasattr(o,'TetragonId')}
+spec=lambda id: next(e for e in session.project['elements'] if e['id']==id)
+palette=tetragon_properties.PropertiesPalette(view,runner)
+wait(lambda: 'window' in tetragon_properties._state['schemas'])
+view.current=['ws1'];palette.refresh()
+assert palette.category.text()=='Windows (1)' and palette.types.isEnabled()
+rows={palette.grid.topLevelItem(g).child(r).text(0):palette.grid.itemWidget(palette.grid.topLevelItem(g).child(r),1)
+      for g in range(palette.grid.topLevelItemCount()) for r in range(palette.grid.topLevelItem(g).childCount())}
+assert {'Level','Sill Height','Head Height','Host','Mark','Element ID'}<=set(rows),sorted(rows)
+start=session.project['revision']
+rows['Sill Height'].setText('600');rows['Sill Height'].editingFinished.emit()
+wait(lambda: session.project['revision']==start+1)
+assert spec('ws1')['sill_mm']==600 and abs(objects()['ws1'].Sill.Value-600)<1e-9
+assert session.report['changed']==['ws1']
+done=[];session.undo(lambda ok,text: done.append(ok));wait(lambda: done)
+assert done==[True] and spec('ws1')['sill_mm']==900 and abs(objects()['ws1'].Sill.Value-900)<1e-9
+done=[];session.redo(lambda ok,text: done.append(ok));wait(lambda: done)
+assert done==[True] and spec('ws1')['sill_mm']==600
+palette.refresh()
+# A sill is the instance's own: the three windows are still one type.
+dialog=tetragon_properties.TypeProperties(palette,spec('ws1'))
+assert dialog.note.text()=='These values apply to 3 elements of this type.',dialog.note.text()
+before=session.project['revision']
+dialog.values={'width_mm':1100};dialog.apply()
+wait(lambda: session.project['revision']==before+1)
+assert {spec(i)['width_mm'] for i in ('ws1','ws2','we')}=={1100}
+# Duplicate gives the selection a type of its own.
+dialog=tetragon_properties.TypeProperties(palette,spec('ws1'))
+before=session.project['revision']
+dialog.values={'width_mm':900};dialog.duplicate_as('narrow')
+wait(lambda: session.project['revision']==before+1)
+assert spec('ws1')['width_mm']==900 and spec('ws2')['width_mm']==1100
+palette.refresh()
+assert [palette.types.itemText(i) for i in range(palette.types.count())]==['1100 x 1200 mm  (2)','900 x 1200 mm  (1)']
+before=session.project['revision']
+done=[];session.delete(['s'],lambda ok,text: done.append((ok,text)));wait(lambda: done)
+assert done[0][0],done
+ids={e['id'] for e in session.project['elements']}
+assert not {'s','ws1','ws2'}&ids and 'e' in ids and not {'s','ws1','ws2'}&set(objects())
+before=session.project['revision']
+done=[];session.edit([dict(spec('e'),height_mm=-5)],(),'bad',lambda ok,text: done.append((ok,text)));wait(lambda: done)
+assert not done[0][0] and session.project['revision']==before,done
+session.close_model()
+runner.shutdown()
+""",
+        Path(__file__).resolve().parents[1] / "freecad" / "Tetragon",
+        settings.workspace,
+    )
+
+
+def test_undo_and_redo_step_back_and_forth_over_more_than_one_edit(settings):
+    """Revit's Undo and Redo, more than one step: two edits, two Undo, two Redo, Undo. An Undo
+    saves the revision before its edit again, as a new revision; the edit before it must undo
+    from there (it was refused as a change made outside FreeCAD), and Redo likewise."""
+    data = live_project()
+    ws = Workspace(settings.workspace)
+    project = ws.save(Project.model_validate(data))
+    build(settings, ws, project, ["fcstd"])
+    current = Project.model_validate(ws.load("live").model_dump()).model_dump(mode="json")
+    (settings.workspace / "current.json").write_text(json.dumps(current))
+    runtime_check(
+        settings,
+        r"""
+import json,sys,time
+from pathlib import Path
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+from PySide import QtGui
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+sys.path.insert(0,sys.argv[1])
+import tetragon_live,tetragon_studio
+workspace=Path(sys.argv[2])
+tetragon_live.workspace=lambda: workspace
+
+def wait(test,limit=90):
+    end=time.monotonic()+limit
+    while time.monotonic()<end:
+        app.processEvents();time.sleep(0.03)
+        if test(): return True
+    raise AssertionError('timed out')
+
+class View(tetragon_live.FreeCADView):
+    def __init__(self): self.doc=None;self.current=[];self.messages=[]
+    def active_document(self): return self.doc
+    def selected_ids(self,name): return self.current
+    def show_model(self,doc): self.doc=doc
+    def mark_saved(self,doc): pass
+    def message(self,text): self.messages.append(text)
+    def busy(self,on): pass
+
+view=View();runner=tetragon_studio.Runner()
+session=tetragon_live.LiveSession(view,workspace,'live',runner)
+session.open(json.loads((workspace/'current.json').read_text()))
+assert session.state=='live',session.message
+sill=lambda: next(e for e in session.project['elements'] if e['id']=='ws1')['sill_mm']
+def run(call,*args):
+    done=[];call(*args,lambda ok,text: done.append((ok,text)));wait(lambda: done)
+    assert done[0][0],(call.__name__,done,sill())
+assert sill()==900
+for value in (600,700):
+    window=next(e for e in session.project['elements'] if e['id']=='ws1')
+    run(session.edit,[dict(window,sill_mm=value)],(),f'Sill {value}')
+assert sill()==700
+run(session.undo);assert sill()==600
+run(session.undo);assert sill()==900
+run(session.redo);assert sill()==600
+run(session.redo);assert sill()==700
+run(session.undo);assert sill()==600
+session.close_model()
+runner.shutdown()
+""",
+        Path(__file__).resolve().parents[1] / "freecad" / "Tetragon",
+        settings.workspace,
+    )
+
+
+def test_a_stair_element_builds_as_a_stair_in_the_model_ifc_plan_and_section(settings, project_data):
+    """A stair element (two runs and a landing) builds as one IfcStair whose treads, risers,
+    stringers and landing are its solids; an architectural plan draws it as Revit does (treads
+    below the cut, a break, dashes above, the walk line and UP) and not as a cut fill, and the
+    plan of the level it climbs to draws it from above (its part over the lower cut, the break,
+    the walk line down and DN); a section cuts it."""
+    from tetragon import placing
+
+    project_data["storeys"].append(
+        {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000}
+    )
+    layout = placing.stair_layout(
+        project_data, "ground", (1000, 500), [(1000, 500 + 6 * 280), (5000, 2770)]
+    )
+    project_data["elements"].append(placing.stair_record(layout))
+    project_data["elements"].append(
+        {"kind": "wall", "id": "upper", "storey": "first", "start": [0, 0], "end": [6000, 0],
+         "height_mm": 3000, "thickness_mm": 300}
+    )  # fmt: skip
+    project_data["drawings"] = [
+        {"id": "plan", "title": "Ground plan", "kind": "plan", "axis": "z",
+         "position_mm": 1200, "detail": "architectural"},
+        {"id": "first", "title": "First floor plan", "kind": "plan", "axis": "z",
+         "position_mm": 4200, "detail": "architectural"},
+        {"id": "cut", "title": "Section", "kind": "section", "axis": "x",
+         "position_mm": 1000, "detail": "architectural"},
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["ifc", "svg"])
+    assert result["valid"], result
+    stair = next(e for e in result["elements"] if e["id"] == "stair_1")
+    assert stair["kind"] == "stair" and stair["volume_m3"] > 0
+    assert stair["bounds_mm"][5] == pytest.approx(3040, abs=5)  # the stringers' top, above 3000
+    directory = Path(result["directory"])
+    ifc = (directory / "building.ifc").read_text()
+    assert "IFCSTAIR(" in ifc
+    plan = (directory / "plan.svg").read_text()
+    for role in ("stair-below", "stair-above", "stair-break", "stair-walk", "stair-up"):
+        assert f'class="{role}"' in plan, role
+    assert 'data-element="stair_1"' in plan and 'class="stair-down"' not in plan
+    upper = ElementTree.parse(directory / "first.svg").getroot()
+    drawn = {n.get("class") for n in upper.iter() if n.get("data-element") == "stair_1"}
+    assert drawn == {"stair-below", "stair-break", "stair-walk", "stair-down"}, drawn
+    (down,) = [n for n in upper.iter() if n.get("class") == "stair-down"]
+    assert "".join(down.itertext()) == "DN"
+    # Both plans keep their sheet's frame and title block where a sheet finds them.
+    from tetragon.sheet_composition import content
+
+    for drawing in project_data["drawings"][:2]:
+        content((directory / f"{drawing['id']}.svg").read_text(), drawing)
+    section = ElementTree.parse(directory / "cut.svg").getroot()
+    cut = [n for n in section.iter() if n.get("data-element") == "stair_1"]
+    assert cut, "the section cuts the stair"
+
+
+def test_a_sheet_of_several_views_composes_their_sheets_and_leaves_them_as_they_were(
+    settings, project_data
+):
+    """A sheet places an outline elevation, an architectural plan and a presentation plan,
+    each its own sheet's content cropped to its ink, under a title block of its own; the
+    views' own sheets are byte for byte what a build without the sheet draws."""
+    project_data["drawings"] = [
+        {"id": "south", "title": "South", "kind": "elevation", "axis": "y", "direction": -1},
+        {"id": "plan", "title": "Ground plan", "kind": "plan", "axis": "z",
+         "position_mm": 1200, "detail": "architectural", "sheet_number": "A-101"},
+        {"id": "sales", "title": "Sales plan", "kind": "plan", "axis": "z",
+         "position_mm": 1200, "detail": "architectural", "presentation": {}},
+    ]  # fmt: skip
+    plain = Project.model_validate(project_data)
+    sheet = {"id": "s1", "number": "A-201", "name": "Plans and elevation",
+             "views": [{"drawing": "south", "x_mm": 105, "y_mm": 90},
+                       {"drawing": "plan", "x_mm": 300, "y_mm": 90},
+                       {"drawing": "sales", "x_mm": 210, "y_mm": 200}]}  # fmt: skip
+    with_sheet = Project.model_validate(dict(project_data, id="sheeted", sheets=[sheet]))
+    ws = Workspace(settings.workspace)
+    ws.save(plain)
+    ws.save(with_sheet)
+    before = Path(build(settings, ws, plain, ["svg", "pdf"])["directory"])
+    result = build(settings, ws, with_sheet, ["svg", "pdf"])
+    after = Path(result["directory"])
+    for drawing in project_data["drawings"]:
+        name = drawing["id"] + ".svg"
+        assert (after / name).read_bytes() == (before / name).read_bytes(), name
+    assert result["composed_sheets"] == [
+        {"sheet_id": "s1", "number": "A-201", "views": ["south", "plan", "sales"]}
+    ]
+    svg = (after / "sheet-s1.svg").read_text()
+    root = ElementTree.fromstring(svg)
+    views = [n for n in root.iter() if n.get("data-drawing")]
+    assert [v.get("data-drawing") for v in views] == ["south", "plan", "sales"]
+    # The views' own title blocks stay behind; the sheet has its own.
+    assert "TETRAGON" not in svg and ">A-201</text>" in svg and svg.count("A-101") == 0
+    assert (after / "sheet-s1.pdf").read_bytes()[:4] == b"%PDF"
+    names = [Path(e).name for e in result["exports"]]
+    assert "sheet-s1.pdf" in names and "drawing-set.pdf" in names
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGCHLD")
+def test_booleans_survive_the_signal_a_child_process_sends_when_it_exits(settings):
+    """OCC 7.8's thread pool ends a wait on any wakeup, and on macOS a handled signal is one. In
+    FreeCAD's GUI, Qt handles SIGCHLD whenever a child (a build, a live edit) exits, so a parallel
+    boolean went on while a worker was still running and crashed. serial_booleans() leaves OCC no
+    workers to wait for: cuts under a stream of SIGCHLD all finish, with the same volume. Without
+    it this crashed in each of three runs on FreeCAD 1.1.4; without the signals it did not."""
+    runtime_check(
+        settings,
+        r"""
+import os,signal,subprocess,sys
+from tetragon.freecad_native import bootstrap,serial_booleans
+App=bootstrap()
+import Part
+assert serial_booleans() and serial_booleans()  # switched, or not needed (OCC 8 waits in a loop)
+signal.signal(signal.SIGCHLD,lambda *a:None)  # as Qt does for its child processes
+sender=subprocess.Popen([sys.executable,'-c','''
+import os,sys,time
+parent,number=int(sys.argv[1]),int(sys.argv[2])
+for _ in range(30000):
+    try: os.kill(parent,number)
+    except ProcessLookupError: break
+    time.sleep(0.002)
+''',str(os.getpid()),str(int(signal.SIGCHLD))],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+def box(l,w,h,x,y,z): return Part.makeBox(l,w,h,App.Vector(x,y,z))
+walls=[box(12000,360,3000,0,0,0),box(360,8000,3000,0,0,0),box(12000,360,3000,0,7640,0),
+       box(360,8000,3000,11640,0,0)]
+tools=[box(1200,1000,1500,600+1500*i,y,900) for i in range(7) for y in (-300,7340)]
+tools+=[box(1000,1200,2100,-300,1000+2000*i,0) for i in range(3)]
+volumes={round(Part.makeCompound(walls).cut(Part.makeCompound(tools)).Volume) for _ in range(40)}
+sender.kill()
+sender.wait()
+assert volumes=={31406400000},volumes
+""",
+    )
+
+
+def test_a_live_floor_plan_draws_its_stair_with_up_and_the_stair_from_below_with_dn(settings):
+    """The workbench's working plan of a level draws over its cut, as Revit does, its own
+    stair (UP) and the stair climbing to it from the level below (DN); the ground floor's
+    plan has only its stair's UP."""
+    from tetragon import placing
+
+    project = {
+        "id": "stairs",
+        "name": "Stairs",
+        "storeys": [
+            {"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000},
+            {"id": "loft", "name": "Loft", "elevation_mm": 3000, "height_mm": 3000},
+        ],
+        "elements": [],
+    }
+    for storey in ("ground", "loft"):
+        layout = placing.stair_layout(project, storey, (1000, 500),
+                                      [(1000, 2740), (1770, 3230), (2540, 780)])  # fmt: skip
+        project["elements"].append(placing.stair_record(layout))
+    assert [e["storey"] for e in project["elements"]] == ["ground", "loft"]
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+from PySide import QtGui
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+sys.path.insert(0,sys.argv[1])
+import tetragon_views
+from pivy import coin
+project=json.loads(sys.argv[2])
+tetragon_views.project_of=lambda record: project
+def labels(level,position):
+    node=tetragon_views.symbols_node({"spec":{"level":level,"cut":((0,0,-1),-position)}})
+    search=coin.SoSearchAction()
+    search.setType(coin.SoText2.getClassTypeId())
+    search.setInterest(coin.SoSearchAction.ALL)
+    search.apply(node)
+    paths=search.getPaths()
+    return sorted(paths[i].getTail().string.getValues()[0] for i in range(paths.getLength()))
+assert labels("ground",1200)==["UP"],labels("ground",1200)
+assert labels("loft",4200)==["DN","UP"],labels("loft",4200)
+""",
+        Path(__file__).resolve().parents[1] / "freecad" / "Tetragon",
+        json.dumps(project),
+    )
+
+
+def test_copy_to_clipboard_and_paste_aligned_to_selected_levels_in_a_live_model(settings):
+    """In a live model Ctrl+C copies the selected elements to Tetragon's clipboard, and Paste >
+    Aligned to Selected Levels offers the other levels and saves the copies there as one edit;
+    outside a live model Ctrl+C is FreeCAD's Copy."""
+    project = Project.model_validate(live_project()).model_dump(mode="json")
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+from PySide import QtGui
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+sys.path.insert(0,sys.argv[1])
+import tetragon_live,tetragon_view
+project=json.loads(sys.argv[2])
+class Doc: Name='Live'
+class Session:
+    def __init__(self): self.project=project; self.edits=[]
+    def edit(self,elements,remove,label,done):
+        self.edits.append((elements,remove,label)); done(True,'Saved revision 2.')
+class View:
+    def __init__(self): self.messages=[]; self.ran=[]
+    def active_document(self): return Doc
+    def selected_ids(self,name): return ['s','ws1','ws2']
+    def message(self,text): self.messages.append(text)
+    def run(self,command): self.ran.append(command)
+session=Session()
+tetragon_live._state['sessions']['Live']=session
+view=View()
+tetragon_view.edit('Tetragon_CopyToClipboard',view)
+assert tetragon_view._clipboard=={'doc':'Live','ids':['s','ws1','ws2']},tetragon_view._clipboard
+assert view.messages[-1].startswith('Copied 3 elements to the clipboard'),view.messages
+offered=[]
+tetragon_view.paste_aligned_to_levels(view,lambda v,levels:offered.append([l['name'] for l in levels]) or ['loft'])
+assert offered==[['Loft']],offered
+((elements,remove,label),)=session.edits
+assert label=='Paste Aligned to Selected Levels' and remove==()
+assert sorted(e['kind'] for e in elements)==['wall','window','window']
+assert {e['storey'] for e in elements}=={'loft'},elements
+wall=next(e for e in elements if e['kind']=='wall')
+assert {e['host'] for e in elements if e['kind']=='window'}=={wall['id']}
+assert view.messages[-1]=='Saved revision 2.',view.messages
+del tetragon_live._state['sessions']['Live']
+tetragon_view.edit('Tetragon_CopyToClipboard',view)
+assert view.ran==['Std_Copy'],view.ran
+""",
+        Path(__file__).resolve().parents[1] / "freecad" / "Tetragon",
+        json.dumps(project),
+    )
+
+
+def test_edits_queued_behind_one_that_fails_are_told_they_were_not_saved(settings):
+    """An edit made while another is saving waits in the queue; if the one saving fails, each
+    one waiting is told it was not saved (they were made on what failed)."""
+    runtime_check(
+        settings,
+        r"""
+import sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+from PySide import QtGui
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+sys.path.insert(0,sys.argv[1])
+import tetragon_live
+class View(tetragon_live.FreeCADView):
+    def __init__(self): pass
+    def message(self,text): pass
+    def busy(self,on): pass
+class Runner:
+    def start(self,*a,**k): pass
+session=tetragon_live.LiveSession(View(),Path(sys.argv[2]),'live',Runner())
+session.project={'id':'live','revision':3,'elements':[]}
+session.state='live'
+session.document=lambda: object()
+runs=[]
+session.cli=lambda args,finished,key=None: runs.append(finished)
+told=[]
+wall={'kind':'wall','id':'w','storey':'ground','start':[0,0],'end':[1000,0]}
+session.edit([wall],(),'first',lambda ok,text: told.append(('first',ok)))
+session.edit([dict(wall,id='v')],(),'second',lambda ok,text: told.append(('second',ok,text)))
+assert len(runs)==1 and len(session.queue)==1,(runs,session.queue)
+runs[0](1,'','{"error": "an invalid wall"}')
+assert told==[('first',False),('second',False,'Not saved: an earlier edit failed.')],told
+assert session.queue==[] and not session.editing
+""",
+        Path(__file__).resolve().parents[1] / "freecad" / "Tetragon",
+        settings.workspace,
+    )
+
+
+def test_grids_draw_in_plans_sections_and_elevations_as_revit_draws_them(settings, project_data):
+    """Grid lines: a plan draws each from its start to its end with its bubble and name; a
+    section draws the grids square to it where it cuts them, an elevation likewise; a
+    presentation plan draws none; the sheets still compose; and a live view marks them the
+    same way."""
+    from tetragon.sheet_composition import content
+
+    project_data["grids"] = [
+        {"id": "grid_1", "name": "1", "start": [0, -2000], "end": [0, 3000]},
+        {"id": "grid_2", "name": "2", "start": [6000, -2000], "end": [6000, 3000]},
+        {"id": "grid_3", "name": "A", "start": [-2000, 0], "end": [8000, 0]},
+    ]
+    project_data["drawings"] = [
+        {"id": "plan", "title": "Ground plan", "kind": "plan", "axis": "z",
+         "position_mm": 1200, "detail": "architectural"},
+        {"id": "cut", "title": "Section", "kind": "section", "axis": "y",
+         "position_mm": 0, "detail": "architectural"},
+        {"id": "east", "title": "East", "kind": "elevation", "axis": "x", "direction": -1,
+         "detail": "architectural"},
+        {"id": "sales", "title": "Sales plan", "kind": "plan", "axis": "z",
+         "position_mm": 1200, "detail": "architectural", "presentation": {}},
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    assert result["valid"], result
+    directory = Path(result["directory"])
+    shown = {}
+    for drawing in project.model_dump(mode="json")["drawings"]:
+        svg = (directory / f"{drawing['id']}.svg").read_text()
+        root = ElementTree.fromstring(svg)
+        lines = {n.get("data-grid") for n in root.iter() if n.get("class") == "grid"}
+        names = {"".join(n.itertext()) for n in root.iter() if n.get("class") == "grid-name"}
+        heads = [n for n in root.iter() if n.get("class") == "grid-head"]
+        assert names == lines and len(heads) == len(lines), (drawing["id"], lines, names)
+        shown[drawing["id"]] = lines
+        if drawing.get("presentation") is None:
+            content(svg, drawing)  # its frame and title block where a sheet finds them
+    assert shown == {"plan": {"1", "2", "A"}, "cut": {"1", "2"}, "east": {"A"}, "sales": set()}
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from types import SimpleNamespace
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+from PySide import QtGui
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+sys.path.insert(0,sys.argv[1])
+import tetragon_views
+project=json.loads(sys.argv[2])
+plan=tetragon_views.grid_marks(project,{"level":"ground","cut":((0,0,-1),-1200)})
+assert [(m[3],m[0][:2],m[1][:2],m[2]) for m in plan][0]==("1",(0,-2000),(0,3000),(0,3400,1199.5)),plan
+box=SimpleNamespace(XMin=-150,XMax=6000,YMin=-150,YMax=150,ZMin=0,ZMax=3000)
+cut=tetragon_views.grid_marks(project,{"direction":(0,1,0),"cut":((0,1,0),0)},box,-350)
+assert [(m[3],m[0],m[1]) for m in cut]==[("1",(0,-350,-1000),(0,-350,4000)),("2",(6000,-350,-1000),(6000,-350,4000))],cut
+east=tetragon_views.grid_marks(project,{"direction":(-1,0,0),"cut":None},box,6200)
+assert [(m[3],m[0][:2]) for m in east]==[("A",(6200,0))],east
+""",
+        Path(__file__).resolve().parents[1] / "freecad" / "Tetragon",
+        json.dumps(project.model_dump(mode="json")),
+    )
+
+
+def test_the_room_tool_finds_the_space_around_a_click_as_the_room_audit_finds_it(settings):
+    """Revit's Room (RM): a click inside walls gives the space's outline at their faces; a
+    room placed from it passes the room audit. In a wall, outside the walls, in a space the
+    walls leave open or around a wall standing free, there is no room to place."""
+    runtime_check(
+        settings,
+        r"""
+from tetragon.room_audit import RoomRegions, audit_rooms
+def wall(id,a,b,t=200):
+ return dict(id=id,kind='wall',storey='f',start=a,end=b,thickness_mm=t,height_mm=3000,base_mm=0,layers=[],role='exterior')
+box=[wall('s',(0,0),(6000,0)),wall('e',(6000,0),(6000,4000)),wall('n',(6000,4000),(0,4000)),
+     wall('w',(0,4000),(0,0)),wall('i',(3000,0),(3000,4000),100)]
+p=dict(storeys=[dict(id='f',elevation_mm=0),dict(id='g',elevation_mm=3000)],elements=box,rooms=[])
+def refused(regions,point):
+ try: regions.at(point)
+ except ValueError as exc: return str(exc)
+ raise AssertionError(f'a room at {point}')
+regions=RoomRegions(p,'f')
+left,right=regions.at((1500,2000)),regions.at((4500,1000))
+assert sorted(map(tuple,left))==[(100,100),(100,3900),(2950,100),(2950,3900)],left
+assert sorted(map(tuple,right))==[(3050,100),(3050,3900),(5900,100),(5900,3900)],right
+assert 'in a wall' in refused(regions,(3000,2000))
+assert 'inside the walls' in refused(regions,(7000,2000))
+p['rooms']=[dict(id='r1',storey='f',outline=left),dict(id='r2',storey='f',outline=right)]
+audit=audit_rooms(p)
+assert audit['passed'],audit['rooms']
+p['rooms']=[]
+assert "don't close" in refused(RoomRegions(dict(p,elements=box[:2]+box[3:]),'f'),(1500,2000))
+island=dict(p,elements=box+[wall('x',(4000,2000),(5000,2000),100)])
+assert 'hole' in refused(RoomRegions(island,'f'),(4500,1000))
+assert 'No walls' in refused(RoomRegions(p,'g'),(1500,2000))
+""",
+    )
+
+
+def test_room_separators_bound_rooms_where_no_wall_does(settings, project_data):
+    """Revit's Room Separator: an open box split by a separator gives two rooms meeting on its
+    line, at the walls' faces, and both pass the room audit, which without the line finds them
+    sharing one space. Drawn to a wall's face it closes too; one ending free or standing free
+    inside the box leaves it one room; one on another level changes nothing. A working plan
+    draws the line, a sales plan doesn't."""
+    runtime_check(
+        settings,
+        r"""
+from tetragon.room_audit import RoomRegions, audit_rooms
+def wall(id,a,b,t=200):
+ return dict(id=id,kind='wall',storey='f',start=a,end=b,thickness_mm=t,height_mm=3000,base_mm=0,layers=[],role='exterior')
+box=[wall('s',(0,0),(8000,0)),wall('e',(8000,0),(8000,5000)),wall('n',(8000,5000),(0,5000)),
+     wall('w',(0,5000),(0,0))]
+def line(a,b,storey='f'): return dict(id='separator_1',storey=storey,start=a,end=b)
+p=dict(storeys=[dict(id='f',elevation_mm=0),dict(id='g',elevation_mm=3000)],elements=box,rooms=[],
+       room_separators=[line((4000,0),(4000,5000))])
+def outline(lines,point): return RoomRegions(dict(p,room_separators=lines),'f').at(point)
+def room(lines,point): return sorted(map(tuple,outline(lines,point)))
+left,right=outline(p['room_separators'],(2000,2500)),outline(p['room_separators'],(6000,2500))
+assert sorted(map(tuple,left))==[(100,100),(100,4900),(4000,100),(4000,4900)],left
+assert sorted(map(tuple,right))==[(4000,100),(4000,4900),(7900,100),(7900,4900)],right
+p['rooms']=[dict(id='r1',storey='f',outline=left),dict(id='r2',storey='f',outline=right)]
+audit=audit_rooms(p)
+assert audit['passed'],audit['rooms']
+audit=audit_rooms(dict(p,room_separators=[]))
+assert all('shared_enclosure' in r['issues'] for r in audit['rooms']),audit['rooms']
+p['rooms']=[]
+assert room([line((4000,100),(4000,4900))],(2000,2500))==sorted(map(tuple,left))
+whole=[(100,100),(100,4900),(7900,100),(7900,4900)]
+assert room([line((4000,0),(4000,3000))],(2000,2500))==whole
+assert room([line((3000,2000),(5000,2000))],(2000,2500))==whole
+assert room([line((4000,0),(4000,5000),'g')],(2000,2500))==whole
+""",
+    )
+    project_data["room_separators"] = [
+        {"id": "separator_1", "storey": "ground", "start": [2000, -1000], "end": [2000, 1000]}
+    ]
+    project_data["drawings"] = [
+        {"id": "plan", "title": "Ground plan", "kind": "plan", "axis": "z",
+         "position_mm": 1200, "detail": "architectural"},
+        {"id": "sales", "title": "Sales plan", "kind": "plan", "axis": "z",
+         "position_mm": 1200, "detail": "architectural", "presentation": {}},
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    assert result["valid"], result
+    directory = Path(result["directory"])
+    drawn = {}
+    for drawing in ("plan", "sales"):
+        root = ElementTree.fromstring((directory / f"{drawing}.svg").read_text())
+        drawn[drawing] = [n.get("d") for n in root.iter() if n.get("class") == "room-separator"]
+    assert len(drawn["plan"]) == 1 and drawn["sales"] == [], drawn

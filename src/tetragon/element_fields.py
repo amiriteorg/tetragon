@@ -1,0 +1,44 @@
+"""Which of an element's fields are its type and which its own: standard library only.
+
+The saved family library (tetragon.library) and the FreeCAD workbench's Select All Instances
+share these rules; FreeCAD's Python has no Pydantic.
+"""
+
+# Where an instance sits and what it is joined to: never part of its family's type.
+INSTANCE_FIELDS = {
+    "wall": {"start", "end", "base_mm", "trim_by", "cap_by", "grid_angle_deg", "party_wall",
+             "adjacent_property"},
+    "window": {"host", "offset_mm", "sill_mm"},
+    "door": {"host", "offset_mm", "sill_mm"},
+    "balcony": {"origin", "rotation_deg", "base_mm", "railing_openings"},
+    "roof": {"origin", "rotation_deg", "eaves_mm", "length_mm", "width_mm", "trim_by"},
+    "slab": {"outline", "base_mm", "openings", "trim_by"},
+    "sweep": {"path", "trim_by", "gutter_outlets"},
+    "stair": {"runs", "landings", "riser_mm"},
+}  # fmt: skip
+INSTANCE_FIELDS["cornice"] = INSTANCE_FIELDS["gutter"] = INSTANCE_FIELDS["sweep"]
+IDENTITY = {"id", "name", "kind", "storey", "family", "family_revision", "evidence",
+            "parameter_evidence"}  # fmt: skip
+
+
+def norm(value):
+    """Comparable JSON: numbers to 0.001 (mm), so 1200 and 1200.0004 are the same value."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, int | float):
+        return round(float(value), 3) + 0.0
+    if isinstance(value, dict):
+        return {k: norm(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [norm(v) for v in value]
+    return value
+
+
+def same_type(a: dict, b: dict) -> bool:
+    """Whether two complete element records (validated dumps) have the same type: the same
+    kind and the same values in every field but identity, provenance, placement and joins."""
+    if a["kind"] != b["kind"]:
+        return False
+    skip = IDENTITY | INSTANCE_FIELDS[a["kind"]]
+    keys = (set(a) | set(b)) - skip
+    return all(norm(a.get(k)) == norm(b.get(k)) for k in keys)

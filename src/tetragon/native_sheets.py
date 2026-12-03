@@ -1,0 +1,145 @@
+"""Model-linked TechDraw pages and vector PDF output using FreeCAD's bundled Qt."""
+
+import hashlib
+import json
+
+PAPER = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594)}
+
+# Sheets already drawn from exactly their view's inputs, by document and view (see
+# create_pages).
+PREDRAWN = {}
+# While set, sheet views keep the content they were saved with instead of drawing it again:
+# a live session opens a build's model this way and then removes its sheets (see
+# freecad_native.open_live_model).
+HELD = {"sheets": False}
+
+
+def sheet_inputs(obj):
+    """What a sheet view draws: its source element ids, and its drawing and project with the
+    view's own cut position and scale and the elements' current parameters."""
+    project = json.loads(obj.ProjectSnapshot)
+    drawing = json.loads(obj.DrawingDefinition)
+    drawing["position_mm"], drawing["scale"] = obj.CutPosition.Value, obj.ViewScale
+    current = {o.TetragonId: o.Proxy.current_spec(o) for o in obj.SourceObjects}
+    project["elements"] = [current.get(e["id"], e) for e in project["elements"]]
+    return list(current), drawing, project
+
+
+def selection(ids, drawing):
+    return [id for id in ids if drawing.get("element_ids") is None or id in drawing["element_ids"]]
+
+
+def inputs_digest(ids, drawing, project):
+    return hashlib.sha256(json.dumps([ids, drawing, project]).encode()).hexdigest()
+
+
+class SheetProxy:
+    def __init__(self, obj, objects, drawing, project):
+        obj.addProperty("App::PropertyLinkList", "SourceObjects", "Tetragon")
+        obj.addProperty("App::PropertyString", "DrawingDefinition", "Tetragon")
+        obj.addProperty("App::PropertyString", "ProjectSnapshot", "Tetragon")
+        obj.addProperty("App::PropertyString", "TetragonDrawingId", "Tetragon")
+        obj.addProperty("App::PropertyDistance", "CutPosition", "Drawing")
+        obj.addProperty("App::PropertyIntegerConstraint", "ViewScale", "Drawing")
+        obj.SourceObjects = list(objects.values())
+        obj.DrawingDefinition = json.dumps(drawing)
+        obj.ProjectSnapshot = json.dumps(project)
+        obj.TetragonDrawingId = drawing["id"]
+        obj.CutPosition = drawing["position_mm"]
+        obj.ViewScale = (drawing["scale"], 1, 1000, 1)
+        for name in ("DrawingDefinition", "ProjectSnapshot", "TetragonDrawingId"):
+            obj.setEditorMode(name, 1)
+        obj.Proxy = self
+
+    def execute(self, obj):
+        from tetragon.drawings import drawing_svg
+
+        if HELD["sheets"]:
+            return
+        content = PREDRAWN.get((obj.Document.Name, obj.Name))
+        if content is None:
+            ids, drawing, project = sheet_inputs(obj)
+            all_objects = {o.TetragonId: o for o in obj.SourceObjects}
+            selected = {id: all_objects[id] for id in selection(ids, drawing)}
+            content = drawing_svg(selected, drawing, project["name"], project)
+        if obj.Symbol != content:
+            obj.Symbol = content
+
+    def dumps(self):
+        return {"version": 1}
+
+    def loads(self, state):
+        pass
+
+
+def create_pages(doc, objects, project, output, sheets=None):
+    """`sheets` (tetragon.subtasks.Sheets) holds the sheets drawn outside this process from a
+    snapshot of the built shapes; each view takes the one drawn from its exact inputs."""
+    result = []
+    for drawing in project["drawings"]:
+        width, height = PAPER[drawing["paper"]]
+        page = doc.addObject("TechDraw::DrawPage", "Sheet_" + drawing["id"])
+        page.Label = (drawing.get("sheet_number") or drawing["id"]) + " - " + drawing["title"]
+        template = doc.addObject("TechDraw::DrawSVGTemplate", "Template_" + drawing["id"])
+        filename = output / ("template_" + drawing["paper"] + ".svg")
+        if not filename.exists():
+            filename.write_text(
+                f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:freecad="http://www.freecadweb.org/wiki/index.php?title=Svg_Namespace" width="{width}mm" height="{height}mm" viewBox="0 0 {width} {height}"><g id="drawing-border"/></svg>'
+            )
+        template.Template = str(filename)
+        page.Template = template
+        view = doc.addObject("TechDraw::DrawViewSymbolPython", "View_" + drawing["id"])
+        SheetProxy(view, objects, drawing, project)
+        page.Views = page.Views + [view]
+        view.ScaleType = "Custom"
+        view.Scale = 1
+        view.X, view.Y = width / 2, height / 2
+        view.LockPosition = True
+        result.append((drawing, page, view))
+    try:
+        if sheets is not None:
+            for _drawing, _page, view in result:
+                inputs = sheet_inputs(view)
+                content = sheets.drawn.get(inputs_digest(*inputs)) or sheets.draw(*inputs)
+                if content is not None:
+                    PREDRAWN[doc.Name, view.Name] = content
+        doc.recompute()
+    finally:
+        PREDRAWN.clear()
+    for drawing, _page, view in result:
+        if not view.Symbol or "Invalid" in view.State:
+            raise ValueError(f"Native sheet {drawing['id']} failed to generate")
+    return result
+
+
+def write_pdf(pages, path, title):
+    from PySide import QtCore, QtGui, QtSvg
+
+    # The worker is headless; QPdfWriter needs fonts but not FreeCADGui.
+    app = QtGui.QApplication.instance() or QtGui.QApplication([])
+    writer = QtGui.QPdfWriter(str(path))
+    writer.setResolution(254)
+    writer.setTitle(title)
+    writer.setCreator("Tetragon / FreeCAD")
+    painter = QtGui.QPainter()
+    try:
+        for i, (drawing, _, view) in enumerate(pages):
+            width, height = PAPER[drawing["paper"]]
+            writer.setPageSize(
+                QtGui.QPageSize(QtCore.QSizeF(width, height), QtGui.QPageSize.Millimeter)
+            )
+            writer.setPageMargins(QtCore.QMarginsF(0, 0, 0, 0))
+            if i == 0:
+                if not painter.begin(writer):
+                    raise RuntimeError("Cannot initialize PDF painter")
+            elif not writer.newPage():
+                raise RuntimeError("Cannot add PDF page")
+            renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(view.Symbol.encode()))
+            if not renderer.isValid():
+                raise ValueError("Invalid sheet SVG; PDF not published")
+            renderer.render(painter, QtCore.QRectF(0, 0, width * 10, height * 10))
+    finally:
+        if painter.isActive():
+            painter.end()
+    # Keep the application alive throughout writing, including font finalization.
+    app.processEvents()
