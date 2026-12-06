@@ -391,3 +391,31 @@ async def test_architectural_detail_and_qa_tools_over_stdio(tmp_path):
         )
         assert drained["revision"] == 6
         assert any(e["id"].startswith("dboot_") for e in drained["elements"])
+
+
+async def test_readme_and_agent_guide_name_every_tool_and_only_tools(tmp_path):
+    """The README's tool list and docs/agents.md stay in step with the server."""
+    import re
+    from pathlib import Path
+
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "tetragon.server"],
+        env={**os.environ, "TETRAGON_WORKSPACE": str(tmp_path)},
+    )  # fmt: skip
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await client.initialize()
+        tools = {t.name for t in (await client.list_tools()).tools}
+        prompts = {p.name for p in (await client.list_prompts()).prompts}
+        prompt = await client.get_prompt("massing_from_address", {"address": "Rådhuspladsen 1"})
+    assert {"massing_from_address", "reconstruct_building"} <= prompts
+    text = prompt.messages[0].content.text
+    assert "create_project_from_outline" in text and "Rådhuspladsen 1" in text
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text()
+    section = readme[readme.index("## Connect MCP") : readme.index("## Family and drawing")]
+    listed = set(re.findall(r"`([a-z_]+)(?:\(|`)", section)) - {"expected_revision", "tetragon"}
+    assert listed == tools | prompts
+    guide = (root / "docs" / "agents.md").read_text()
+    named = {n for n in re.findall(r"`([a-z_]+)(?:\(|`)", guide) if "_" in n}
+    arguments = {"expected_revision", "from_easting", "from_northing", "storey_height_mm"}
+    assert named - arguments <= tools | prompts

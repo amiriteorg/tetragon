@@ -148,6 +148,12 @@ def test_short_axis_profile_and_storey_suggestion():
     assert suggested_storey_height_mm(9.04, 3) == 3010
     assert suggested_storey_height_mm(20.0, 3) is None
     assert suggested_storey_height_mm(None, 3) is None
+    # One storey: a carport 2.3 m up or a hall 5.5 m up is its own storey height; three
+    # storeys under a 6.6 m eave (2.2 m each) are not, nor is one under 7 m.
+    assert suggested_storey_height_mm(2.33, 1) == 2330
+    assert suggested_storey_height_mm(5.5, 1) == 5500
+    assert suggested_storey_height_mm(6.6, 3) is None
+    assert suggested_storey_height_mm(7.0, 1) is None
 
 
 # -- provider ----------------------------------------------------------------------------------

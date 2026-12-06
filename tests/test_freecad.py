@@ -562,6 +562,36 @@ assert inside(flat,10000,1500,1480) and not inside(flat,10000,1500,1520)
     )
 
 
+def test_a_stepped_building_from_the_dhm_builds_clash_free_to_ifc(settings, monkeypatch):
+    """The stepped terrace house of test_site_data, made by outline_project from mocked
+    registers and DHM grids: the annex's roof, trimmed by the main part's walls and slabs,
+    and the walls capped by each part's roof build into IFC without a clash."""
+    import math
+
+    from test_heights import GROUND, NORTH, SOUTH
+    from test_site_data import DAR_ID, KEY, TOKEN, Router, service_with
+
+    monkeypatch.setenv("TETRAGON_DATAFORDELER_API_KEY", KEY)
+    monkeypatch.setenv("TETRAGON_DATAFORSYNINGEN_TOKEN", TOKEN)
+
+    def stepped(x, y):
+        if not (700015 < x < 700025 and 6169990 < y < 6170030):
+            return GROUND
+        if 6170012 < y < 6170020:
+            return GROUND + 4
+        return GROUND + 9 + math.tan(math.radians(40)) * min(x - 700015, 700025 - x)
+
+    service = service_with(settings, Router(neighbours=[SOUTH, NORTH], surface=stepped))
+    service.outline_project(DAR_ID, "stepped", "Stepped", heights=True)
+    project = service.workspace.load("stepped")
+    assert {e.id for e in project.elements if e.kind == "roof"} == {"roof", "roof_part_1"}
+    result = build(settings, service.workspace, project, ["fcstd", "ifc"])
+    text = (Path(result["directory"]) / "building.ifc").read_text()
+    assert text.count("IFCROOF(") == 2
+    audit = service.audit_build("stepped")
+    assert audit["clash_count"] == 0, audit["findings"][:5]
+
+
 def test_detailed_stair_levels_supports_and_flush_balcony_transition(settings):
     runtime_check(
         settings,

@@ -594,6 +594,9 @@ def _profiled(result, envelope, better_than=None):
     if fitted is None or (better_than is not None and fitted[3] > 0.6 * better_than):
         return False
     eave, knees, top, rms = fitted
+    rises = [rise for _, rise in knees]
+    if max([*rises, 0.0]) < 0.3 and top < 0.05:
+        return False  # level all the way: a step under one outline, not a profile
     result.update(
         roof_form="profile",
         eave_z=round(eave, 2),
@@ -633,11 +636,13 @@ def _heights_above(result, ground):
 
 
 def suggested_storey_height_mm(eave_height_m: float | None, storeys: int) -> int | None:
-    """Eave height over the storey count, to 10 mm, when it lands in 2.4–4.5 m; else None.
+    """Eave height over the storey count, to 10 mm, when it lands in 2.4–4.5 m (2.0–6.0 m for
+    a single storey: a garage, a carport, a shop or a hall); else None.
 
     The eave height includes the plinth and the cornice, so this runs high on raised ground floors.
     """
     if eave_height_m is None or storeys < 1:
         return None
     value = round(eave_height_m * 1000 / storeys, -1)
-    return int(value) if 2400 <= value <= 4500 else None
+    low, high = (2000, 6000) if storeys == 1 else (2400, 4500)
+    return int(value) if low <= value <= high else None

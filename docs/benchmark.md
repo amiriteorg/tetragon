@@ -13,7 +13,11 @@ loop? `scripts/benchmark_addresses.py` measures it on buildings nobody picked.
    DVR90) cell by cell inside the outline, 1 m in from it. It runs the same comparison for two
    simpler models of the same footprint: a box of BBR storeys at 2.8 m, which is what
    `outline-project` gives without `--heights`, and a flat roof at the measured eave.
-4. With `--build`, or `--build-from` on another machine, it builds each project in FreeCAD,
+4. With `--osm`, it scores the same building as OpenStreetMap-based tools model it (OSM
+   Buildings, blender-osm and the like): the OSM footprint over the outline's middle extruded
+   to its `height` tag, or to `building:levels` × 3 m plus `roof:height`, on the DHM ground,
+   over the same cells.
+5. With `--build`, or `--build-from` on another machine, it builds each project in FreeCAD,
    exports IFC and runs the B-Rep clash audit.
 
 ```sh
@@ -156,6 +160,26 @@ now measured, the former wings one included.
 Still open: 20 stepped or mixed buildings, whose roof needs the outline split into parts of
 different heights; and 4 whose top storey still stands above the eave.
 
+## Buildings that step down (#38)
+
+The same 57 buildings. Where no roof fits the whole outline, Tetragon now looks for parts at
+different heights under it: a lower rear wing, an annex, a lower corner section. It cuts the
+outline along the step, measures each part on its own and gives each its storeys and its roof.
+It declines, and models the whole outline as before, wherever the parts' model wouldn't be
+sound.
+
+- **Roofs:** 14 at one pitch, 18 with a profile, 3 stepped buildings in parts, 22 none.
+- **Native builds:** 57 of 57 built, all with IFC, all clash-free.
+
+| Model | Median abs. error | 90th percentile | Cells within 0.5 m | Within 1 m |
+|---|---|---|---|---|
+| Tetragon (`--heights`) | **0.76 m** (was 0.84) | 2.51 m (was 2.52) | 39% | 56% |
+
+The three stepped buildings went from 6.44 m to 0.42 m, from 4.89 m to 2.58 m, and from 5.19 m
+to 3.93 m. One mixed roof that had been read as a level "profile" now gets no roof (2.85 m to
+2.92 m). Most of the 22 roofless buildings are stepped or mixed: the parts declined (a covered
+courtyard, a boundary that isn't one line across, a part under 25 m²), or no roof fits a part.
+
 ## Summary of the runs
 
 | Run | Built with IFC, clash-free | Roofed | Median abs. error | Within 0.5 m | Within 1 m |
@@ -163,13 +187,35 @@ different heights; and 4 whose top storey still stands above the eave.
 | main at 8536d8b (#28) | 56 / 57 | 26 | 1.18 m | 23% | 46% |
 | + profile roofs (#30) | 56 / 57 | 28 | 1.01 m | 27% | 48% |
 | + storeys in the roof (#31) | 56 / 57 | 31 | 0.99 m | 33% | 51% |
-| + declined gables (#32) | **57 / 57** | **33** | **0.84 m** | **39%** | **56%** |
+| + declined gables (#32) | 57 / 57 | 33 | 0.84 m | 39% | 56% |
+| + building parts (#38) | **57 / 57** | **35** | **0.76 m** | **39%** | **56%** |
 
 "Roofed" counts wings roofs too (one in the first three runs).
 
+## Against OpenStreetMap
+
+The usual open route to a 3D building is OpenStreetMap: tools such as OSM Buildings and
+blender-osm extrude each footprint to its `height` tag, or to its levels × about 3 m. Run with
+`--osm`, the same 57 buildings (main at cff3fd5, seed 1) scored over the same laser cells:
+
+- **Coverage:** OSM maps 56 of the 57 buildings, but only 15 carry a height: 3 a `height` tag,
+  12 `building:levels`. The other 41 can't be extruded from OSM at all. Tetragon models all 57.
+- **On the 15 that OSM can model:**
+
+  | Model | Median abs. error | 90th percentile | Within 0.5 m | Within 1 m |
+  |---|---|---|---|---|
+  | Tetragon (`--heights`) | **1.90 m** | **4.46 m** | **11%** | **28%** |
+  | OSM extrusion | 4.14 m | 7.07 m | 1% | 2% |
+
+  These 15 are harder than the sample as a whole (Tetragon's median on all 57 is 0.84 m):
+  10 of them are buildings Tetragon doesn't roof yet (stepped and mixed roofs), most of them
+  city blocks of 4–7 storeys.
+
 ## What "best" can and can't mean
 
-This benchmark gives evidence about Tetragon only: what share of real addresses become valid
-models, and how close their massing is to the laser scan. It doesn't rank Tetragon against
-other tools; that would take the same sample run through them, which it doesn't do. Re-run it
-after changes to the address pipeline; a change that lowers these numbers is a regression.
+This benchmark measures what share of real addresses become valid models, and how close their
+massing is to the laser scan. Against the open route that exists for the same buildings
+(OpenStreetMap extrusion), Tetragon models nearly four times as many of them and halves the
+height error where both can model one. It is not a comparison with commercial tools or with
+hand modelling, which aren't run on the sample. Re-run it after changes to the address
+pipeline; a change that lowers these numbers is a regression.

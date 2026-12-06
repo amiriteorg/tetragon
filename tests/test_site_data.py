@@ -892,3 +892,47 @@ def test_a_storey_bbr_counts_in_the_roof_is_enclosed_by_it(settings, monkeypatch
     assert len(walls) == 6 and len(upper) == 2
     assert all(w.party_wall and w.cap_by == ["roof"] for w in upper)
     assert "the top storey's floor" not in " ".join(result["heights"]["warnings"])
+
+
+def test_a_building_that_steps_down_gets_a_part_and_a_roof_each(settings, monkeypatch, capsys):
+    """The terrace house's southern 12 m is three storeys under a 40° roof 9 m up; its
+    northern 8 m a one-storey annex with a flat roof 4 m up. The outline is cut where the roof
+    steps down: the ground floor runs under both, the upper floors only under the main part,
+    and each part has its own roof; the annex's is trimmed by the main part's walls above it."""
+    import math
+
+    from test_heights import GROUND, NORTH, SOUTH
+
+    def stepped(x, y):
+        if not (700015 < x < 700025 and 6169990 < y < 6170030):
+            return GROUND
+        if 6170012 < y < 6170020:
+            return GROUND + 4
+        return GROUND + 9 + math.tan(math.radians(40)) * min(x - 700015, 700025 - x)
+
+    router = Router(neighbours=[SOUTH, NORTH], surface=stepped)
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "stepped", "--name", "Stepped", "--heights",
+    )  # fmt: skip
+    assert code == 0, result
+    assert any("steps down" in w for w in result["heights"]["warnings"])
+    project = Tetragon(settings).workspace.load("stepped")
+    assert [s.elevation_mm for s in project.storeys] == [0, 3000, 6000]
+    slabs = {e.storey: e for e in project.elements if e.kind == "slab"}
+    ys = {k: sorted({y for _, y in slab.outline}) for k, slab in slabs.items()}
+    assert ys["ground"] == [0, 20000]
+    assert ys["floor_1"] == ys["floor_2"] == [0, pytest.approx(12000, abs=400)]
+    roofs = {e.id: e for e in project.elements if e.kind == "roof"}
+    assert set(roofs) == {"roof", "roof_part_1"}
+    annex, main = roofs["roof_part_1"], roofs["roof"]
+    assert (annex.storey, annex.pitch_deg) == ("ground", 0)
+    assert annex.eaves_mm == pytest.approx(4000, abs=150)
+    assert (main.storey, main.eaves_mm) == ("floor_2", pytest.approx(3000, abs=150))
+    assert "floor_1_slab" in annex.trim_by and "floor_2_slab" in annex.trim_by
+    walls = [e for e in project.elements if e.kind == "wall"]
+    assert len([w for w in walls if w.storey == "ground"]) == 6  # long sides split at the step
+    capped = {w.id: w.cap_by for w in walls if w.cap_by}
+    assert {tuple(v) for v in capped.values()} == {("roof_part_1",), ("roof",)}
+    assert all(w.storey == "ground" for w in walls if w.cap_by == ["roof_part_1"])
+    assert any(w in annex.trim_by for w in capped if capped[w] == ["roof"])

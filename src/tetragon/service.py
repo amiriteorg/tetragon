@@ -242,13 +242,279 @@ def _nearest_part(point, parts):
     return min(range(len(parts)), key=lambda k: _edge_distance(*point, parts[k]))
 
 
+def _plan_parts(outer, e0, n0, outline, found, measured, grids, wall_mm):
+    """A stepped building's parts (tetragon.building_parts), lowest first, each measured in
+    the DHM on its own: a lower part's edges against a taller one are its party walls. None
+    when the outline is one roof, or a part's eave stands under 2 m (a terrace, not a roof)."""
+    from tetragon.building_parts import parts
+    from tetragon.heights import _edge_distance, building_heights
+
+    if not grids:
+        return None
+    surface, terrain = grids["surface"]["grid"], grids["terrain"]["grid"]
+    ring = [(e0 + x / 1000, n0 + y / 1000) for x, y in outer]
+    minimum = max(1000, 3 * wall_mm)
+    found_parts = parts(ring, surface, ground=measured["ground_z"], min_edge_m=minimum / 1000)
+    if not found_parts:
+        return None
+    neighbours = [o["ring"] for o in found["features"] if o is not outline]
+    # Every ring the model will use must come through to local mm unchanged (no edge short
+    # enough to collapse, so the parts still meet the storeys' rings) and stay a valid polygon,
+    # its walls' centre lines included.
+    try:
+        for part in found_parts:
+            for key in ("ring", "whole"):
+                local = _local_ring(part[key], e0, n0, minimum)
+                if len(local) != len(_clean_ring(_rounded_mm(part[key], e0, n0))):
+                    return None
+                validate_polygon(local)
+                validate_polygon(_offset_inward(local, wall_mm / 2))
+    except ValueError:
+        return None
+    # Cells along a cut straddle the step: the taller part's wall face, mixed cells. Each part
+    # is measured without them.
+    cuts = [
+        (a, b)
+        for part in found_parts
+        for a, b in zip(part["ring"], part["ring"][1:] + part["ring"][:1], strict=True)
+        if _edge_distance((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, ring) > 0.05
+    ]
+    masked = _masked(surface, cuts, 1.2)
+    plan = []
+    for i, part in enumerate(found_parts):
+        taller = [p["ring"] for p in found_parts[i + 1 :]]
+        heights = building_heights(part["ring"], masked, terrain, neighbours=neighbours + taller)
+        if heights["eave_height_m"] is None or heights["eave_height_m"] < 2.0:
+            return None
+        plan.append({**part, "measured": heights, "roof": heights["roof_suggestion"]})
+    for lower, upper in zip(plan, plan[1:], strict=False):
+        # A lower part's roof rising over the next part's eave is a misreading, not a roof.
+        if lower["roof"] and upper["measured"]["eave_z"] is not None:
+            if lower["roof"]["top_bound_z"] > upper["measured"]["eave_z"] + 1.0:
+                lower["roof"] = None
+    return plan
+
+
+def _rounded_mm(ring, e0, n0):
+    return [(round((x - e0) * 1000), round((y - n0) * 1000)) for x, y in ring]
+
+
+def _local_ring(ring, e0, n0, minimum):
+    """A ring in EPSG:25832 metres as the model's: local mm, short edges collapsed."""
+    return _clean_ring(_collapse_short_edges(_clean_ring(_rounded_mm(ring, e0, n0)), minimum))
+
+
+def _masked(grid, segments, distance):
+    """The height grid with the cells within `distance` of any segment left empty."""
+    from dataclasses import replace
+
+    from tetragon.heights import _edge_distance
+
+    values = list(grid.values)
+    for row in range(grid.height):
+        for col in range(grid.width):
+            x, y = grid.centre(col, row)
+            if any(_edge_distance(x, y, None, [segment]) <= distance for segment in segments):
+                values[row * grid.width + col] = None
+    return replace(grid, values=tuple(values))
+
+
+def _part_storeys(plan, count, storey_height_mm, measured):
+    """Each part's storey count: the tallest has the building's; a lower part as many as stand
+    1.2 m under its eave. None when a lower part reaches the tallest's count, or a lower part
+    has more storeys than a taller one cut after it."""
+    ground = measured["ground_z"]
+    for part in plan[:-1]:
+        eave = part["measured"]["eave_height_m"] * 1000
+        part["storeys"] = max(1, math.floor((eave - 1200) / storey_height_mm) + 1)
+    plan[-1]["storeys"] = count
+    counts = [part["storeys"] for part in plan]
+    if counts[-2] >= count or any(a > b for a, b in zip(counts, counts[1:], strict=False)):
+        return None
+    main = plan[-1]
+    if main["roof"] and (main["roof"]["eave_z"] - ground) * 1000 - (
+        count - 1
+    ) * storey_height_mm < 1500:
+        main["roof"] = None
+        measured["warnings"].append(
+            "The tallest part gets no roof: its top storey's floor is less than 1.5 m below its "
+            "measured eave"
+        )
+    measured["warnings"].append(
+        "The roof steps down: the outline is split into "
+        f"{len(plan)} parts ({', '.join(str(p['storeys']) for p in plan)} storeys), each with "
+        "its own roof where one fits"
+    )
+    for i, part in enumerate(plan):
+        measured["warnings"] += [f"Part {i + 1}: {w}" for w in part["measured"]["warnings"]]
+    return plan
+
+
+def _part_elements(
+    plan, e0, n0, count, storey_height_mm, wall_mm, neighbours, ground, evidence, assumed, sources
+):
+    """Storeys, slabs, walls and roofs of a stepped building. Each storey's slab and walls
+    follow the parts that reach it (the polygon left after cutting off the parts that end
+    below it); a part's walls on its top storey are capped by its roof. A lower part's roof
+    is trimmed by the taller parts' walls and slabs it runs into."""
+    from tetragon.heights import _edge_distance, party_edges
+
+    minimum = max(1000, 3 * wall_mm)
+    outline_ring = _local_ring(plan[0]["whole"], e0, n0, minimum)
+
+    def local(ring):
+        return _local_ring(ring, e0, n0, minimum)
+
+    def _roof_ring(ring, outline):
+        """30 mm past the outline as every roof; past a cut, also over the walls that end
+        there (the taller part's walls and slabs trim what runs on). Where that would fold a
+        short edge, 30 mm all round."""
+        reach = [
+            -30
+            if _edge_distance((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, outline) <= 50
+            else -(wall_mm / 2 + 30)
+            for a, b in zip(ring, ring[1:] + ring[:1], strict=True)
+        ]
+        try:
+            return _offset_edges(ring, reach)
+        except ValueError:
+            return _offset_inward(ring, -30)
+
+    def world(ring):
+        return [(e0 + x / 1000, n0 + y / 1000) for x, y in ring]
+
+    parts_local = [local(part["ring"]) for part in plan]
+    roof_ids = {
+        i: ("roof" if i == len(plan) - 1 else f"roof_part_{i + 1}")
+        for i, part in enumerate(plan)
+        if part["roof"]
+    }
+    levels, elements, walls_at = [], [], {}
+    for k in range(count):
+        storey_id = "ground" if k == 0 else f"floor_{k}"
+        levels.append(
+            Storey(
+                id=storey_id,
+                name="Ground floor" if k == 0 else f"Floor {k}",
+                elevation_mm=k * storey_height_mm,
+                height_mm=storey_height_mm,
+                parameter_evidence={"elevation_mm": assumed, "height_mm": assumed},
+            )
+        )
+        gone = sum(1 for part in plan[:-1] if part["storeys"] <= k)
+        ring = local(plan[gone]["whole"])
+        present = list(range(gone, len(plan)))
+        split = _split_ring(ring, [parts_local[i] for i in present]) if len(present) > 1 else ring
+        centre = _offset_inward(split, wall_mm / 2)
+        inner = _offset_inward(split, wall_mm)
+        party = set(party_edges(world(split), neighbours))
+        elements.append(
+            Slab(
+                id=f"{storey_id}_slab",
+                storey=storey_id,
+                outline=ring,
+                thickness_mm=SLAB_MM,
+                base_mm=-SLAB_MM,
+                evidence=evidence,
+            )
+        )
+        for e, start in enumerate(centre):
+            end = centre[(e + 1) % len(centre)]
+            middle = ((start[0] + end[0]) / 2, (start[1] + end[1]) / 2)
+            owner = present[_nearest_part(middle, [parts_local[i] for i in present])]
+            wall = Wall(
+                id=f"{storey_id}_wall_{e + 1:02d}",
+                storey=storey_id,
+                start=start,
+                end=end,
+                height_mm=storey_height_mm - SLAB_MM,
+                thickness_mm=wall_mm,
+                role="exterior",
+                party_wall=e in party,
+                evidence=evidence,
+            )
+            if owner in roof_ids and plan[owner]["storeys"] - 1 == k:
+                top = (plan[owner]["roof"]["top_bound_z"] - ground) * 1000 - k * storey_height_mm
+                wall.height_mm = round(max(wall.height_mm, top + 500))
+                wall.cap_by = [roof_ids[owner]]
+                # Raised to its roof, a lower part's wall ending at a cut reaches into the
+                # taller part's floors above: their slabs trim it.
+                wall.trim_by = [f"floor_{m}_slab" for m in range(k + 1, count)]
+            elements.append(wall)
+            # Its corners, mitred: on the storey's ring outside, a wall's thickness in inside.
+            corners = [split[e], split[(e + 1) % len(split)], inner[e], inner[(e + 1) % len(split)]]
+            walls_at.setdefault(k, []).append((wall, owner, corners))
+    for i, roof_id in roof_ids.items():
+        part, roof = plan[i], plan[i]["roof"]
+        k = part["storeys"] - 1
+        ring = parts_local[i]
+        ring_world = world(ring)
+        taller = [plan[m]["ring"] for m in range(i + 1, len(plan))]
+        gables = set(party_edges(ring_world, neighbours + taller))
+        gables |= set(party_edges(ring_world, roof["gable_segments"]))
+        trims = []
+        for kk in range(k, count):
+            for wall, owner, _ in walls_at.get(kk, []):
+                # Only taller parts' walls: their own roofs never trim this one, so no cycle.
+                if owner > i and any(
+                    _inside(*q, ring) or _edge_distance(*q, ring) <= wall_mm / 2 + 1000
+                    for q in (wall.start, wall.end)
+                ):
+                    trims.append(wall.id)
+            if kk > k:
+                trims.append(levels[kk].id + "_slab")
+        elements.append(
+            Roof(
+                id=roof_id,
+                storey=levels[k].id,
+                roof_type="outline",
+                outline=[(round(x, 1), round(y, 1)) for x, y in _roof_ring(ring, outline_ring)],
+                gable_edges=sorted(gables) if roof["pitch_deg"] or roof.get("profile") else [],
+                eaves_mm=round((roof["eave_z"] - ground) * 1000 - levels[k].elevation_mm),
+                pitch_deg=roof["pitch_deg"],
+                profile=[
+                    (round(run * 1000, 1), round(rise * 1000, 1))
+                    for run, rise in roof.get("profile", [])
+                ],
+                overhang_mm=0,
+                length_mm=1,
+                width_mm=1,
+                trim_by=trims,
+                evidence=Evidence(
+                    status="estimated",
+                    source_ids=sources,
+                    note=f"Roof of part {i + 1} of a stepped building, from the DHM over its "
+                    "part of the GeoDanmark outline; its edges against taller parts are gables",
+                ),
+            )
+        )
+    roofs = {e.id: e for e in elements if isinstance(e, Roof)}
+    for walls in walls_at.values():
+        for wall, _, corners in walls:
+            if not wall.cap_by:
+                continue
+            outline = roofs[wall.cap_by[0]].outline
+            if not all(
+                _inside(x, y, outline) or _edge_distance(x, y, outline) <= 2 for x, y in corners
+            ):
+                raise ValueError(f"Wall {wall.id} is not under its roof {wall.cap_by[0]}")
+    return levels, elements
+
+
 def _offset_inward(ring, distance):
     """Offset a counter-clockwise ring inward; every edge must keep its direction."""
+    return _offset_edges(ring, [distance] * len(ring))
+
+
+def _offset_edges(ring, distances):
+    """Offset each edge of a counter-clockwise ring inward by its own distance (negative:
+    outward); every edge must keep its direction."""
     lines = []
     for i, a in enumerate(ring):
         b = ring[(i + 1) % len(ring)]
         length = math.dist(a, b)
         ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        distance = distances[i]
         lines.append(((a[0] - uy * distance, a[1] + ux * distance), (ux, uy)))
     result = []
     for i in range(len(ring)):
@@ -788,6 +1054,7 @@ class Tetragon:
         easting: float | None = None,
         northing: float | None = None,
         _found=None,
+        _grids: dict | None = None,
     ):
         """Ground, eave and ridge heights, roof pitch and party walls of one building from the DHM.
 
@@ -814,6 +1081,8 @@ class Tetragon:
         xs, ys = [x for x, _ in ring], [y for _, y in ring]
         bbox = [min(xs) - 4, min(ys) - 4, max(xs) + 4, max(ys) + 4]
         grids = {model: self.data.elevation_grid(bbox, model) for model in ("surface", "terrain")}
+        if _grids is not None:
+            _grids.update(grids)
         neighbours = [o["ring"] for o in found["features"] if o is not outline]
         heights = building_heights(
             ring, grids["surface"]["grid"], grids["terrain"]["grid"], neighbours=neighbours
@@ -902,13 +1171,14 @@ class Tetragon:
         centre = _offset_inward(outer, wall_mm / 2)
         validate_polygon(outer)
         validate_polygon(centre)
-        measured, party = None, set()
+        measured, party, plan = None, set(), None
         height_source = "given" if storey_height_mm is not None else "assumed"
         if heights:
             from tetragon.heights import party_edges, suggested_storey_height_mm
 
             # Measure on the outline the walls follow, so the roof covers every wall.
             simplified = {**outline, "ring": [[e0 + x / 1000, n0 + y / 1000] for x, y in outer]}
+            grids = {}
             measured = self.building_heights(
                 _found=(
                     simplified,
@@ -916,8 +1186,45 @@ class Tetragon:
                         **found,
                         "features": [simplified if o is outline else o for o in found["features"]],
                     },
-                )
+                ),
+                _grids=grids,
             )
+            if measured["roof_suggestion"] is None and measured["roof_cells"] >= 20:
+                # Roofs at different heights under one outline, which no roof over the whole
+                # outline fits: a part each, measured alone. They replace the whole outline's
+                # measurement only once each part has its storeys and the model is sound.
+                plan = _plan_parts(outer, e0, n0, outline, found, measured, grids, wall_mm)
+                if plan:
+                    height = storey_height_mm or suggested_storey_height_mm(
+                        plan[-1]["measured"]["eave_height_m"], count
+                    )
+                    plan = _part_storeys(plan, count, height or 2800, measured)
+                if plan:
+                    # A dry run of the model: it declines (ValueError) where a capped wall
+                    # would stand out from under its roof; the whole outline is modelled then.
+                    estimate = Evidence(status="estimated")
+                    try:
+                        _part_elements(
+                            plan,
+                            e0,
+                            n0,
+                            count,
+                            height or 2800,
+                            wall_mm,
+                            [o["ring"] for o in found["features"] if o is not outline],
+                            measured["ground_z"],
+                            estimate,
+                            estimate,
+                            [],
+                        )
+                    except ValueError:
+                        plan = None
+                        measured["warnings"] = [
+                            w for w in measured["warnings"] if not w.startswith("Part ")
+                            and not w.startswith("The roof steps down")
+                        ]
+                if plan:
+                    measured["roof_suggestion"] = None
             roof = measured.get("roof_suggestion")
             eave_mm = lift_mm = None
             if roof:
@@ -930,7 +1237,10 @@ class Tetragon:
                 roof and roof["roof_type"] == "outline" and (roof["pitch_deg"] or roof.get("profile"))
             )
             if storey_height_mm is None:
-                storey_height_mm = suggested_storey_height_mm(measured["eave_height_m"], count)
+                storey_height_mm = suggested_storey_height_mm(
+                    plan[-1]["measured"]["eave_height_m"] if plan else measured["eave_height_m"],
+                    count,
+                )
                 if storey_height_mm is not None:
                     height_source = "DHM"
                 elif sloped and count >= 2:
@@ -1068,7 +1378,21 @@ class Tetragon:
             ),
         }[height_source]
         levels, elements = [], []
-        for index in range(count):
+        if plan:
+            levels, elements = _part_elements(
+                plan,
+                e0,
+                n0,
+                count,
+                storey_height_mm,
+                wall_mm,
+                [o["ring"] for o in found["features"] if o is not outline],
+                measured["ground_z"],
+                evidence,
+                assumed,
+                sources[:1] + sources[-1:],
+            )
+        for index in range(0 if not plan else count, count):
             storey_id = "ground" if index == 0 else f"floor_{index}"
             levels.append(
                 Storey(

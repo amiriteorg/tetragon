@@ -67,6 +67,11 @@ NAMES = {
         "thickness_mm": ("Construction", "Thickness"),
         "length_mm": ("Dimensions", "Length"),
         "width_mm": ("Dimensions", "Width"),
+        # A roof over an outline is Revit's roof by footprint: its boundary, the edges that
+        # don't define slope (gables and party walls), and Tetragon's slope breaks.
+        "outline": ("Constraints", "Footprint"),
+        "gable_edges": ("Constraints", "Edges Not Defining Slope"),
+        "profile": ("Construction", "Slope Breaks"),
     },
     "balcony": {
         "origin": ("Constraints", "Origin"),

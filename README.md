@@ -301,7 +301,8 @@ Images are written to `<workspace>/.cache/studio/`.
     - **Slopes that change (`profile`):** where one pitch fits the DHM loosely, a profile of up to three straight slopes, each under 75°, is fitted instead: a mansard, or a roof cut flat near the top. Its knees (`[run_mm, rise_mm]`, measured in from every eave) cut each facet into planar bands, and `pitch_deg` is the slope above the last knee. The underside keeps every slope's normal thickness. A roof that would rise more than 1 m past the measured ridge is cut flat at the ridge. By hand, a mansard is `"profile": [[2500, 6900]], "pitch_deg": 20`.
   - **Roof coverage:** around six Copenhagen sites, the skeleton roofs 492 of 494 GeoDanmark outlines. The two it declined have 113 and 185 corners.
     - **A storey in the roof:** when the eave stands under 2.4 m per BBR storey, BBR is taken to count a storey in the roof (a 1½-storey house, a mansard's top floor). The storeys below share the height up to the roof's underside at the eave, and the roof encloses the top storey: only its gable and party walls stand, capped by the roof.
-    - No roof, with a warning, for stepped and mixed roofs (no profile fits them), or a top storey that would still stand above the roof's underside at the eave.
+    - **Buildings that step down (`tetragon.building_parts`):** one outline often holds a lower rear wing, an annex or a lower corner section. Where the DHM roof steps by 2 m or more between two regions of at least 25 m², the outline is cut along the step: lowest part first, along a line through the step that is simplified, squared to the outline and run out to it. Each part is measured on its own (its edges against taller parts are its party walls) and gets as many storeys as stand 1.2 m under its eave. Each storey's slab and walls follow the parts that reach it. A part's walls on its top storey are capped by its own roof, and a lower roof is trimmed by the taller parts' walls and slabs it runs into. A part the rest surrounds (a covered courtyard) stays with the part around it.
+    - No roof, with a warning, for mixed roofs that neither one roof nor parts fit, or a top storey that would still stand above the roof's underside at the eave.
     - On random addresses, see [docs/benchmark.md](docs/benchmark.md).
 - **Skråfoto images:** Dataforsyningen's thumbnail service no longer responds (HTTP 404, 2026-11-18). Tetragon reads only the required JPEG tiles of the official cloud-optimised GeoTIFFs by HTTP range requests. Header, tile and byte limits apply. Previews (`import_skraafoto_preview`) use the same reader.
 - **Pillow** is a runtime dependency for that decoding.
@@ -336,18 +337,20 @@ Generate another configuration:
 uv run tetragon --workspace /absolute/workspace --source-root /absolute/plans mcp-config
 ```
 
-Transport: stdio, using the project environment's Python and `tetragon.server`. Tools:
+Transport: stdio, using the project environment's Python and `tetragon.server`. [docs/agents.md](docs/agents.md) is the route from an address to a proposal package. Tools:
 
-- `tetragon_status`, `list_projects`, `create_project`, `inspect_project`
-- `apply_building_changes`, `check_building_layout`, `build_project`, `restore_revision`
-- `get_building_schedule`, `get_opening_schedule`, `set_opening_sill_heights`, `create_view_sheets`, `apply_drawing_annotations`
-- `list_families`, `instantiate_family`, `save_family`
-- `get_family`, `get_family_schema`, `check_family_instance`, `family_history`, `restore_family_revision`
-- `save_family_from_element`, `place_family_instances`, `link_family_instances`, `update_family_instances`, `get_family_usage`, `find_repeated_elements`
-- `import_reference`, `calibrate_reference`, `trace_plan_points`
-- `search_addresses`, `bind_site_address`, `fetch_building_record`, `collect_site_context`, `search_skraafoto`
+- **Projects:** `tetragon_status`, `list_projects`, `create_project`, `inspect_project`, `apply_building_changes`, `restore_revision`
+- **From an address:** `search_addresses`, `bind_site_address`, `fetch_building_record`, `collect_site_context`, `site_overview`, `site_parcels`, `building_heights`, `create_project_from_outline`
+- **Photos and imagery:** `search_skraafoto`, `view_skraafoto`, `import_skraafoto_preview`, `view_street_view`, `geocode_address` (both Google, optional)
+- **Sources:** `import_reference`, `inspect_source_evidence`, `calibrate_reference`, `measure_reference_distance`, `trace_plan_points`
+- **Checks and schedules:** `check_building_layout`, `get_building_schedule`, `get_opening_schedule`, `set_opening_sill_heights`, `set_opening_head_heights`, `inspect_room_boundaries`, `audit_build_geometry`
+- **Families:** `list_families`, `get_family`, `get_family_schema`, `instantiate_family`, `save_family`, `save_family_from_element`, `check_family_instance`, `family_history`, `restore_family_revision`, `place_family_instances`, `link_family_instances`, `update_family_instances`, `get_family_usage`, `find_repeated_elements`
+- **Details:** `propose_closed_stair_flight`, `create_balcony_detail_sheets`, `create_roof_edge_details`, `fit_facade_band`, `connect_gutter_downpipes`, `list_profile_generators`, `generate_sweep_profile`, `add_facade_mouldings`, `add_window_hoods`, `add_entrance_portals`, `add_roof_furniture`
+- **Output:** `build_project`, `create_view_sheets`, `apply_drawing_annotations`, `prepare_site_reference`, `render_project`, `import_render_assets`
 
-Read `tetragon://schema/project-v1` before editing. Existing project/family writes require the current `expected_revision`. Batches are atomic; removing a wall requires removing its hosted openings too. `instantiate_family` returns parameters; `apply_building_changes` validates and persists them. The `reconstruct_building(address)` prompt supplies a source-first workflow.
+Prompts: `massing_from_address(address)` (the fast route from open data) and `reconstruct_building(address)` (source-first, from original plans).
+
+Read `tetragon://schema/project-v1` before editing. Existing project/family writes require the current `expected_revision`. Batches are atomic; removing a wall requires removing its hosted openings too. `instantiate_family` returns parameters; `apply_building_changes` validates and persists them.
 
 ## Family and drawing parameters
 

@@ -160,3 +160,27 @@ def test_a_whole_stair_shows_revits_stair_properties():
     same = {row["label"]: row["value"] for _, group in properties.stair_palette([stair], levels)
             for row in group}  # fmt: skip
     assert same == rows
+
+
+def test_a_roof_by_footprint_shows_its_footprint_gables_and_slope_breaks(project_data):
+    """An outline roof is Revit's roof by footprint: its outline and gables are where it is
+    (the instance's), its slopes and slope breaks are its type's."""
+    from tetragon.element_fields import same_type
+
+    roof = {
+        "kind": "roof", "id": "roof", "storey": "ground", "roof_type": "outline",
+        "outline": [[0, 0], [6000, 0], [6000, 4000], [0, 4000]], "gable_edges": [1, 3],
+        "profile": [[1000, 2500]], "eaves_mm": 3000, "pitch_deg": 20, "overhang_mm": 0,
+        "length_mm": 1, "width_mm": 1,
+    }  # fmt: skip
+    project_data["elements"] = [roof]
+    (record,) = Project.model_validate(project_data).model_dump(mode="json")["elements"]
+    found = rows(properties.palette([record], {"roof": family_schema("roof")}, []))
+    assert found["outline"][0] == "Constraints" and found["outline"][1]["label"] == "Footprint"
+    assert found["gable_edges"][1]["label"] == "Edges Not Defining Slope"
+    types = rows(properties.type_rows(record, family_schema("roof")))
+    assert types["profile"][0] == "Construction" and types["profile"][1]["label"] == "Slope Breaks"
+    assert "outline" not in types and "gable_edges" not in types
+    moved = dict(record, outline=[[0, 0], [8000, 0], [8000, 4000], [0, 4000]], gable_edges=[])
+    assert same_type(record, moved)
+    assert not same_type(record, dict(record, profile=[[1200, 2500]]))
