@@ -828,7 +828,7 @@ class ProjectBrowser(QtGui.QWidget):
         self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(lambda _: self.populate())
         layout.addWidget(self.filter)
-        self.tree = QtGui.QTreeWidget()
+        self.tree = BrowserTree()
         self.tree.setAccessibleName("Project browser")
         self.tree.setColumnCount(2)
         self.tree.setHeaderHidden(True)
@@ -839,6 +839,11 @@ class ProjectBrowser(QtGui.QWidget):
         self.tree.header().setSectionResizeMode(1, QtGui.QHeaderView.ResizeToContents)
         self.tree.itemSelectionChanged.connect(self._tree_selected)
         self.tree.itemDoubleClicked.connect(self._double_clicked)
+        # Revit's right-click menu on a view, sheet or level, and F2 to rename it.
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.context_menu)
+        self.rename_key = RenameKey(self)
+        self.tree.installEventFilter(self.rename_key)
         self.tree.itemExpanded.connect(
             lambda item: self.expanded.add(item.data(0, Qt.UserRole)["key"])
         )
@@ -1019,12 +1024,14 @@ class ProjectBrowser(QtGui.QWidget):
     def _item(self, row):
         item = QtGui.QTreeWidgetItem([row["label"], row["detail"]])
         item.setData(0, Qt.UserRole, row)
+        if not row["key"].startswith("view/"):  # only a view drags, onto a sheet
+            item.setFlags(item.flags() & ~Qt.ItemIsDragEnabled)
         item.setForeground(1, QtGui.QBrush(self.palette().color(QtGui.QPalette.PlaceholderText)))
         tips = [row["key"]]
         if row["open"]:
             tips.append(f"Double-click to open {Path(row['open']).name}")
         elif row["key"].startswith("view/"):
-            tips.append("Build the project to draw this sheet")
+            tips.append("Double-click to open it; drag it onto an open sheet to place it there")
         elif row["key"].startswith("schedule/"):
             tips.append("Double-click to open it")
         item.setToolTip(0, "\n".join(tips))
@@ -1136,6 +1143,116 @@ class ProjectBrowser(QtGui.QWidget):
         elif row["ids"] and self.view.document(self.doc_name) is not None:
             self.view.fit_selection()
 
+    # ---------------------------------------------------------------- menu
+
+    def menu_actions(self, item):
+        """The right-click menu of a row, as Revit's: [(label, action)]; none for most rows."""
+        if item is None:
+            return []
+        key = item.data(0, Qt.UserRole)["key"]
+        kind, _, rest = key.partition("/")
+        if kind == "view":
+            return [
+                ("Open", lambda: self._double_clicked(item, 0)),
+                (
+                    "Duplicate View",
+                    [
+                        ("Duplicate", lambda: self.duplicate(item)),
+                        ("Duplicate with Detailing", lambda: self.duplicate(item, True)),
+                    ],
+                ),
+                ("Rename…", lambda: self.rename(item)),
+            ]
+        if kind in ("sheet", "composed"):
+            return [
+                ("Open", lambda: self._double_clicked(item, 0)),
+                ("Rename…", lambda: self.rename(item)),
+            ]
+        if kind == "level" and rest and "/" not in rest:
+            return [("Rename…", lambda: self.rename(item))]
+        return []
+
+    def context_menu(self, point):
+        item = self.tree.itemAt(point)
+        actions = self.menu_actions(item)
+        if not actions:
+            return
+        menu = QtGui.QMenu(self.tree)
+        menu.setAccessibleName("Project browser menu")
+        self.fill_menu(menu, actions)
+        menu.exec_(self.tree.viewport().mapToGlobal(point))
+
+    def fill_menu(self, menu, actions):
+        for label, action in actions:
+            if isinstance(action, list):  # a submenu, as Revit's Duplicate View
+                self.fill_menu(menu.addMenu(label), action)
+                continue
+            # After the menu has closed: an action may open a dialog of its own.
+            menu.addAction(label, lambda action=action: QtCore.QTimer.singleShot(0, action))
+
+    def duplicate(self, item, detailing=False):
+        """Revit's Duplicate View on a view's row: the copy is saved and opens."""
+        session = self.live_session()
+        if session is None:
+            self.view.message("Go live to duplicate the project's views.")
+            return
+        import tetragon_views
+
+        id = item.data(0, Qt.UserRole)["key"].partition("/")[2]
+        tetragon_views.duplicate_view(session, id, detailing)
+
+    def rename(self, item):
+        """Revit's Rename: a view's name, a sheet's number and name (Sheet Title) or a level's
+        name, saved to the project; open views and sheets take it."""
+        from tetragon import placing
+
+        if item is None or not self.menu_actions(item):
+            return
+        session = self.live_session()
+        if session is None or not session.can_edit():
+            self.view.message("Go live to rename the project's views, sheets and levels.")
+            return
+        project = session.project
+        kind, _, id = item.data(0, Qt.UserRole)["key"].partition("/")
+        drawing = next((d for d in project.get("drawings", []) if d["id"] == id), None)
+        sheet = next((s for s in project.get("sheets", []) if s["id"] == id), None)
+        storey = next((s for s in project["storeys"] if s["id"] == id), None)
+        if kind == "view" and drawing:
+            dialog = Rename("Rename View", [("Name", drawing["title"])], self)
+        elif kind == "sheet" and drawing:
+            fields = [("Number", drawing.get("sheet_number", "")), ("Name", drawing["title"])]
+            dialog = Rename("Sheet Title", fields, self)
+        elif kind == "composed" and sheet:
+            dialog = Rename(
+                "Sheet Title", [("Number", sheet["number"]), ("Name", sheet["name"])], self
+            )
+        elif kind == "level" and storey:
+            dialog = Rename("Rename Level", [("Name", storey["name"])], self)
+        else:
+            return
+        if dialog.exec_() != QtGui.QDialog.Accepted:
+            return
+        values = dialog.values()
+        try:
+            if kind == "view":
+                record = placing.view_renamed(project, id, values[0])
+                change, label = {"drawings": [record]}, f"View renamed {record['title']}"
+            elif kind == "level":
+                edit = placing.level_edited(project, id, name=values[0])
+                change = {"storeys": edit["storeys"], "drawings": edit["drawings"]}
+                label = f"Level renamed {values[0].strip()}"
+            else:
+                record = placing.sheet_renamed(project, id, *values, view=kind == "sheet")
+                change = {"drawings" if kind == "sheet" else "sheets": [record]}
+                label = f"Sheet renamed {values[0].strip()} - {values[1].strip()}"
+        except ValueError as exc:
+            self.view.message(f"{exc}.")
+            self.status.setText(f"{exc}.")
+            return
+        if not any(change.values()):
+            return
+        session.edit((), (), label, lambda ok, text: self.view.message(text), **change)
+
     # ---------------------------------------------------------------- live
 
     def toggle_live(self):
@@ -1162,6 +1279,83 @@ class ProjectBrowser(QtGui.QWidget):
     def _build(self):
         if self.session is not None:
             self.session.build()
+
+
+class BrowserTree(QtGui.QTreeWidget):
+    """The project browser's tree: a view's row drags onto an open sheet, as in Revit, where it
+    is placed (tetragon_sheets.SheetCanvas)."""
+
+    MIME = "application/x-tetragon-view"  # tetragon_sheets.VIEW_MIME
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDragEnabled(True)
+        self.setDragDropMode(QtGui.QAbstractItemView.DragOnly)
+
+    def mimeTypes(self):
+        return [self.MIME]
+
+    def mimeData(self, items):
+        views = [
+            key.split("/", 1)[1]
+            for item in items
+            if (key := item.data(0, Qt.UserRole)["key"]).startswith("view/")
+        ]
+        data = QtCore.QMimeData()
+        if views:
+            data.setData(self.MIME, QtCore.QByteArray(views[0].encode("utf-8")))
+            data.setText(views[0])
+        return data
+
+
+class RenameKey(QtCore.QObject):
+    """F2 in the project browser renames the row in front, as in Revit; FreeCAD's own F2 (its
+    tree's rename) gives way while the browser has the keyboard."""
+
+    def eventFilter(self, widget, event):
+        # An exception out of an event filter takes FreeCAD down.
+        try:
+            kind = event.type()
+            if kind not in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
+                return False
+            held = Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
+            if event.key() != Qt.Key_F2 or event.modifiers() & held:
+                return False
+            browser = self.parent()
+            if not browser.menu_actions(browser.tree.currentItem()):
+                return False
+            event.accept()
+            if kind == QtCore.QEvent.KeyPress:
+                item = browser.tree.currentItem()
+                QtCore.QTimer.singleShot(0, lambda: browser.rename(item))
+            return True
+        except Exception:
+            return False
+
+
+class Rename(QtGui.QDialog):
+    """Revit's Rename View, Sheet Title or a level's name: a box for each value."""
+
+    def __init__(self, title, fields, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        form = QtGui.QFormLayout(self)
+        self.fields = []
+        for label, value in fields:
+            field = QtGui.QLineEdit(value)
+            field.setAccessibleName(label)
+            field.setMinimumWidth(260)
+            form.addRow(f"{label}:", field)
+            self.fields.append(field)
+        buttons = QtGui.QDialogButtonBox(QtGui.QDialogButtonBox.Ok | QtGui.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+        self.fields[-1].setFocus()
+        self.fields[-1].selectAll()
+
+    def values(self):
+        return [field.text() for field in self.fields]
 
 
 class BrowserDock(QtGui.QDockWidget):

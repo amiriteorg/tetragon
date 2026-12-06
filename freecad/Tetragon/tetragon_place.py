@@ -1,4 +1,5 @@
-"""Revit's placing tools in a live Tetragon model: Wall (WA), Door (DR) and Window (WN).
+"""Revit's placing tools in a live Tetragon model: Wall (WA), Door (DR), Window (WN), Dormer
+and the rest.
 
 A tool takes clicks in the active 3D view: on the level's plane for walls, on a wall for doors
 and windows. It previews in blue with Revit's temporary dimensions, snaps as tetragon.placing
@@ -74,6 +75,7 @@ def start(kind):
         "window": OpeningTool,
         "slab": FloorTool,
         "roof": RoofTool,
+        "dormer": DormerTool,
         "stair": StairTool,
         "move": MoveTool,
         "copy": MoveTool,
@@ -82,7 +84,11 @@ def start(kind):
         "rotate": RotateTool,
         "trim": TrimTool,
         "slope": SlopeTool,
+        "attach": AttachTool,
+        "detach": AttachTool,
+        "wall_joins": WallJoinsTool,
         "section": SectionTool,
+        "elevation": ElevationTool,
         "grid": GridTool,
         "room": RoomTool,
         "separator": SeparatorTool,
@@ -151,7 +157,10 @@ class Tool:
         return self.session.project["storeys"][0]["id"]
 
     def types(self):
-        return properties.project_types(self.session.project["elements"], self.kind)
+        """The Type Selector's types: the project's, then the built-in ones it hasn't (Revit's
+        basic wall types)."""
+        own = properties.project_types(self.session.project["elements"], self.kind)
+        return own + placing.built_in_types(self.kind, [name for name, _, _ in own])
 
     def default_template(self):
         types = self.types()
@@ -160,7 +169,10 @@ class Tool:
     def template_record(self):
         if self.template is None:
             return None
-        return next((e for e in self.session.project["elements"] if e["id"] == self.template), None)
+        found = next(
+            (e for e in self.session.project["elements"] if e["id"] == self.template), None
+        )
+        return found or placing.built_in_record(self.kind, self.template)
 
     def elevation(self):
         storey = next(s for s in self.session.project["storeys"] if s["id"] == self.level)
@@ -393,7 +405,9 @@ class Tool:
             self.preview.addChild(node)
         for points in lines:
             coords = coin.SoCoordinate3()
-            coords.point.setValues(0, len(points), [(x, y, z) for x, y in points])
+            # A point may carry its own height (a dormer's outline on a slope).
+            xyz = [(p[0], p[1], p[2] if len(p) > 2 else z) for p in points]
+            coords.point.setValues(0, len(points), xyz)
             line = coin.SoLineSet()
             line.numVertices.setValue(len(points))
             group = coin.SoSeparator()
@@ -538,9 +552,13 @@ class WallTool(Tool):
 
 
 class OpeningTool(Tool):
-    """Revit's Door and Window: point at a wall, click to place it there."""
+    """Revit's Door and Window: point at a wall, click to place it there. A door opens to the
+    side of the wall the cursor is on, its swing drawn as the cursor moves."""
 
     def prompt(self):
+        if self.kind == "door":
+            message("Door: click on a wall, on the side it opens to. Esc to finish.")
+            return
         message(f"{SINGULAR[self.kind]}: click on a wall. Esc to finish.")
 
     def host_at(self, position):
@@ -576,6 +594,8 @@ class OpeningTool(Tool):
         ]
         dims = placing.opening_dimensions(self.known(), record, host)
         lines = [corners] + [[d["start"], d["end"]] for d in dims]
+        if self.kind == "door":  # its swing, to the side the cursor is on
+            lines += placing.swing_preview(record, host)
         labels = [(midpoint(d["start"], d["end"]), f"{d['value']:.0f}") for d in dims]
         self.draw(lines, labels)
 
@@ -681,20 +701,85 @@ class FloorTool(Tool):
 
 
 class RoofTool(Tool):
-    """Revit's Roof by Footprint, on a rectangle: two corners along one edge, then its width."""
+    """Revit's Roof by Footprint. With Pick Walls, as Revit starts it, click the walls around
+    it in order and Enter: its footprint on their outer faces, every edge defining slope, the
+    Options Bar's Overhang past them, and the walls attached to it (capped by it and raised to
+    reach it, so gables and knee walls follow the slopes). Without, a rectangle: two corners
+    along one edge, then its width, its eaves at the Options Bar's height. Rafter Cut shapes
+    its eaves: Two Cut - Plumb (a 20 mm fascia and a level seat, the gutter hung on the
+    fascia) or Plumb Cut."""
 
-    value_label, value_name = "Eaves", "height"
+    choice_label, choice_name = "Rafter Cut", "rafter"
+    choices = (("Two Cut - Plumb", "two_cut_plumb"), ("Plumb Cut", "plumb"))
+    check_label, check_name = "Pick Walls", "pick_walls"
 
     def __init__(self, session, view, kind):
+        self.rafter = "two_cut_plumb"
+        self.pick_walls = True
+        self.walls_picked = []
         super().__init__(session, view, kind)
         self.points = []
         storey = next(s for s in session.project["storeys"] if s["id"] == self.level)
         record = self.template_record()
         self.height = float((record or {}).get("eaves_mm") or storey["height_mm"])
+        self.overhang = float((record or {}).get("overhang_mm") or 400)
+
+    # The Options Bar's number: the overhang past picked walls, or a rectangle's eaves.
+    @property
+    def value_label(self):
+        return "Overhang" if self.pick_walls else "Eaves"
+
+    @property
+    def value_name(self):
+        return "overhang" if self.pick_walls else "height"
+
+    def check_set(self):
+        """Pick Walls was ticked or cleared: start the sketch again, the number relabelled."""
+        self.points, self.walls_picked = [], []
+        self.draw([])
+        options_bar().show_for(self)
+        self.prompt()
 
     def prompt(self):
+        if self.pick_walls:
+            message(
+                f"Roof: click the walls around it in order ({len(self.walls_picked)}); Enter "
+                "finishes. Untick Pick Walls to draw a rectangle."
+            )
+            return
         steps = ("the first corner", "the other end of that edge", "the width")
         message(f"Roof: click {steps[len(self.points)]}. Esc to start again.")
+
+    def enter(self):
+        if not self.pick_walls:
+            return
+        try:
+            record, walls = placing.roof_by_walls(
+                self.known(),
+                self.walls_picked,
+                self.level,
+                self.template_record(),
+                self.overhang,
+                self.rafter,
+            )
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.walls_picked = []
+        self.draw([])
+        count = len(walls)
+        self.session.edit(
+            [record, *walls],
+            (),
+            f"Roof {record['id']}",
+            lambda ok, text: message(
+                f"Roof {record['id']} placed; its {count} walls are attached to it."
+                if ok
+                else text,
+                error=not ok,
+            ),
+        )
+        self.prompt()
 
     def corners(self, third):
         record = placing.roof(self.known(), *self.points, third, self.level)
@@ -710,6 +795,11 @@ class RoofTool(Tool):
         ]
 
     def move(self, position):
+        if self.pick_walls:
+            wall, _ = OpeningTool.host_at(self, position)
+            lines = [[w["start"], w["end"]] for w in self.walls_picked]
+            self.draw(lines + ([[wall["start"], wall["end"]]] if wall else []))
+            return
         point = self.snapped(position, self.points[-1] if self.points else None)
         if point is None:
             return
@@ -724,6 +814,17 @@ class RoofTool(Tool):
                 self.draw([self.points])
 
     def click(self, position):
+        if self.pick_walls:
+            # The wall itself, even where a door or window in it is nearer the cursor.
+            wall, _ = OpeningTool.host_at(self, position)
+            if wall is None:
+                message("Click on a wall.", error=True)
+                return
+            if wall["id"] not in {w["id"] for w in self.walls_picked}:
+                self.walls_picked.append(wall)
+            self.move(position)
+            self.prompt()
+            return
         point = self.snapped(position, self.points[-1] if self.points else None)
         if point is None:
             return
@@ -733,7 +834,13 @@ class RoofTool(Tool):
             return
         try:
             record = placing.roof(
-                self.known(), *self.points, point, self.level, self.template_record(), self.height
+                self.known(),
+                *self.points,
+                point,
+                self.level,
+                self.template_record(),
+                self.height,
+                self.rafter,
             )
         except ValueError as exc:
             message(str(exc), error=True)
@@ -744,12 +851,125 @@ class RoofTool(Tool):
         self.prompt()
 
     def escape(self):
-        if self.points:
-            self.points = []
+        if self.points or self.walls_picked:
+            self.points, self.walls_picked = [], []
             self.draw([])
             self.prompt()
         else:
             self.finish()
+
+
+class DormerTool(Tool):
+    """Revit's Dormer: point at a roof slope and click where the dormer's front goes; it opens
+    the roof itself. The Options Bar takes its type, width, roof and whether it has a window
+    (centred in its front). A dormer that would not stand on one slope is refused with the
+    build's reason."""
+
+    value_label, value_name = "Width", "width"
+    choice_label, choice_name = "Roof", "roof_type"
+    check_label, check_name = "Window", "window"
+    choices = (("Gable", "gable"), ("Hip", "hip"), ("Shed", "shed"), ("Flat", "flat"))
+
+    @property
+    def template(self):
+        return self._template
+
+    @template.setter
+    def template(self, value):
+        """The Type Selector's choice brings its width, roof and window to the Options Bar."""
+        self._template = value
+        record = self.template_record() or placing.DEFAULT_TYPES["dormer"]
+        self.width = float(record["width_mm"])
+        self.roof_type = record["roof_type"]
+        self.window = self.template_record() is None or record.get("window") is not None
+        bar = _state.get("bar")
+        if bar is not None and bar.tool is self:
+            bar.show_for(self)
+
+    def prompt(self):
+        message("Dormer: click on a roof slope where its front goes. Esc to finish.")
+
+    def host_at(self, position):
+        """(the roof under the cursor, the picked point on it), or (None, None): a roof of the
+        tool's level first. A plan cuts its roofs away above its cut, as it cuts Defines Slope's,
+        so there the roof is the level's whose footprint holds the plan point, the point's
+        height unknown (None)."""
+        roofs = [(e, p) for e, _, p in hits(self, position) if e["kind"] == "roof"]
+        for element, point in roofs:
+            if element["storey"] == self.level:
+                return element, point
+        if roofs:
+            return roofs[0]
+        point = self.plan_point(position)
+        if point is None:
+            return None, None
+        for roof in self.known():
+            if roof["kind"] == "roof" and roof["storey"] == self.level:
+                try:
+                    placing.dormer(self.known(), roof, point)
+                except ValueError:
+                    continue
+                return roof, (*point, None)
+        return None, None
+
+    def record(self, position):
+        roof, point = self.host_at(position)
+        if roof is None:
+            return None, None, None
+        record = placing.dormer(
+            self.known(), roof, point[:2], self.template_record(), self.width, self.roof_type,
+            self.window,
+        )  # fmt: skip
+        return record, roof, point
+
+    def move(self, position):
+        try:
+            record, roof, point = self.record(position)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            self.draw([])
+            return
+        if record is None:
+            self.draw([])
+            return
+        from tetragon.dormers import host_pitch_deg
+
+        back_left, front_left, front_right, back_right = placing.dormer_outline(record, roof)
+        outline = [back_left, front_left, front_right, back_right]
+        plan = point[2] is None or abs(self.view.getViewDirection()[2]) > 0.99
+        z = None if point[2] is None else point[2] + 20  # just above the slope
+        if not plan:  # up the slope with it
+            up = z + math.dist(back_left, front_left) * math.tan(
+                math.radians(host_pitch_deg(roof) or 45)
+            )
+            outline = [(*back_left, up), (*front_left, z), (*front_right, z), (*back_right, up)]
+        middle = midpoint(front_left, front_right)
+        offset, setback = record["offset_mm"], record["setback_mm"]
+        label = f"{offset:.0f} along edge {record['edge']}, {setback:.0f} in"
+        self.draw([outline], [(middle, label)], None if plan else z)
+
+    def click(self, position):
+        try:
+            record, roof, _ = self.record(position)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        if record is None:
+            message("Click on a roof slope to place the dormer.", error=True)
+            return
+        # The build's own check, before the record is saved: on one slope, nothing crossed.
+        from tetragon.freecad_native import dormer_geometry
+
+        storey = next(s for s in self.session.project["storeys"] if s["id"] == roof["storey"])
+        try:
+            dormer_geometry(record, roof, storey["elevation_mm"])
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        except Exception as exc:  # an OCC failure on odd input: say so, place nothing
+            message(f"The dormer could not be built there: {exc}", error=True)
+            return
+        self.save(record, f"Dormer {record['id']}")
 
 
 class SelectionTool(Tool):
@@ -1266,6 +1486,154 @@ class SlopeTool(Tool):
         )
 
 
+class WallJoinsTool(Tool):
+    """Revit's Wall Joins: click a corner where two walls meet to set its join to the Options
+    Bar's configuration: Butt, Miter, Disallow Join or Auto. Butt on a butt joint swaps the
+    wall that runs through, as Revit's Next. Esc to finish."""
+
+    choice_label = "Configuration"
+    choice_name = "how"
+    choices = placing.JOIN_CHOICES
+
+    def __init__(self, session, view, kind):
+        self.how = "butt"  # Revit's default join
+        super().__init__(session, view, kind)
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        message(
+            "Wall Joins: click a corner where two walls meet. Butt again swaps the wall that "
+            "runs through."
+        )
+
+    def corner_at(self, position):
+        point = self.plan_point(position)
+        if point is None:
+            return None
+        return placing.join_corner(self.walls(), point, 2 * self.tolerance(position))
+
+    def move(self, position):
+        found = self.corner_at(position)
+        if found is None:
+            self.draw([])
+            return
+        (x, y), (a, _), (b, _) = found
+        r = max(a["thickness_mm"], b["thickness_mm"])  # Revit's square round the join
+        square = [(x - r, y - r), (x + r, y - r), (x + r, y + r), (x - r, y + r), (x - r, y - r)]
+        how, butting = placing.join_of(found)
+        label = how.title() if butting is None else f"Butt: {butting} butts"
+        self.draw([square], [((x, y + 1.5 * r), label)])
+
+    def click(self, position):
+        found = self.corner_at(position)
+        if found is None:
+            message("Click near a corner where two walls meet end to end.", error=True)
+            return
+        try:
+            records = placing.joined_as(found, self.how)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        a, b = (r["id"] for r in records)
+        done = placing.join_of((found[0], *zip(records, (found[1][1], found[2][1]), strict=True)))
+        what = done[0] if done[1] is None else f"butt, {done[1]} butting"
+        self.session.edit(
+            records,
+            (),
+            f"Wall Joins {a}/{b}",
+            lambda ok, text: message(
+                f"The corner of {a} and {b}: {what}." if ok else text, error=not ok
+            ),
+        )
+        self.draw([])
+
+
+class AttachTool(Tool):
+    """Revit's Attach Top/Base and Detach Top/Base for walls: the walls selected, or clicked
+    one by one, then a click on the roof, floor or sweep over them. Attached, a wall is capped
+    by it and raised to reach it, so a partition or knee wall follows the slope; detached, it
+    goes back to its level's height. Esc to finish."""
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        import tetragon_live
+
+        chosen = set(tetragon_live.FreeCADView().selected_ids(session.doc_name))
+        self.walls = [e for e in session.project["elements"]
+                      if e["id"] in chosen and e["kind"] == "wall"]  # fmt: skip
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        verb = "attach their tops to" if self.kind == "attach" else "detach their tops from"
+        if self.walls:
+            ids = ", ".join(w["id"] for w in self.walls)
+            message(f"{len(self.walls)} walls ({ids}): click the roof, floor or sweep to {verb}.")
+        else:
+            message(f"Click the walls, then the roof, floor or sweep to {verb}.")
+
+    def move(self, position):
+        self.draw([[w["start"], w["end"]] for w in self.walls])
+
+    def click(self, position):
+        element = element_at(self, position)
+        if element is None:
+            message("Click on a wall, or on the roof, floor or sweep over them.", error=True)
+            return
+        if element["kind"] == "wall":
+            ids = [w["id"] for w in self.walls]
+            if element["id"] in ids:
+                self.walls = [w for w in self.walls if w["id"] != element["id"]]
+            else:
+                self.walls.append(element)
+            self.move(position)
+            self.prompt()
+            return
+        if not self.walls:
+            message("Click the walls first.", error=True)
+            return
+        storeys = self.session.project["storeys"]
+        try:
+            if self.kind == "attach":
+                records = placing.attached_tops(self.walls, element, storeys)
+            else:
+                records = placing.detached_tops(self.walls, element, storeys)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        if not records:
+            message(f"None of these walls is attached to {element['id']}.", error=True)
+            return
+        what = "attached to" if self.kind == "attach" else "detached from"
+        text = f"{len(records)} walls {what} {element['id']}."
+        self.session.edit(
+            records,
+            (),
+            f"{'Attach' if self.kind == 'attach' else 'Detach'} Top {element['id']}",
+            lambda ok, out: message(text if ok else out, error=not ok),
+        )
+        self.walls = []
+        self.draw([])
+        self.prompt()
+
+    def escape(self):
+        if self.walls:
+            self.walls = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
 class SectionTool(Tool):
     """Revit's Section: draw its line in a plan; the view looks to the left of the line as
     drawn, and opens once saved."""
@@ -1331,6 +1699,87 @@ class SectionTool(Tool):
             self.prompt()
         else:
             self.finish()
+
+
+class ElevationTool(Tool):
+    """Revit's Elevation: in a plan, its marker follows the cursor, its arrow turned to the
+    side of the building it would look at; a click places it, and its view opens."""
+
+    MARKER_PIXELS = 14  # the marker's circle on screen
+
+    def __init__(self, session, view, kind):
+        self.box = None
+        super().__init__(session, view, kind)
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def ready(self):
+        import FreeCAD as App
+
+        if abs(self.view.getViewDirection()[2]) < 0.99:
+            message("Place elevations in a floor plan.", error=True)
+            return False
+        doc = App.getDocument(self.session.doc_name)
+        boxes = [
+            o.Shape.BoundBox
+            for o in doc.Objects
+            if hasattr(o, "TetragonId") and hasattr(o, "Shape") and not o.Shape.isNull()
+        ]
+        if not boxes:
+            message("The model has nothing to look at yet.", error=True)
+            return False
+        self.box = (
+            min(b.XMin for b in boxes),
+            min(b.YMin for b in boxes),
+            max(b.XMax for b in boxes),
+            max(b.YMax for b in boxes),
+        )
+        return True
+
+    def prompt(self):
+        message("Elevation: click where to look at the building from.")
+
+    def marker(self, position):
+        point = self.plan_point(position)
+        if point is None:
+            return None, None
+        x, y = position
+        # Whole pixels: View3D's getPoint takes no fractions.
+        pixels = round(self.MARKER_PIXELS * view_tools.screen_scale(self.view))
+        size = math.dist(tuple(self.view.getPoint(x, y)), tuple(self.view.getPoint(x + pixels, y)))
+        look = placing.elevation_facing(self.box, point)
+        return point, view_tools.elevation_marker(point, look, size)
+
+    def move(self, position):
+        point, lines = self.marker(position)
+        if point is not None:
+            self.draw(lines)
+
+    def click(self, position):
+        point, _ = self.marker(position)
+        if point is None:
+            return
+        drawing = placing.elevation(self.session.project, point, self.box)
+        self.draw([])
+        session = self.session
+
+        def done(ok, text):
+            message(text, error=not ok)
+            if ok:
+                import FreeCAD as App
+                import tetragon_views
+
+                saved = next(d for d in session.project["drawings"] if d["id"] == drawing["id"])
+                tetragon_views.open_drawing(
+                    App.getDocument(session.doc_name), saved, session.project
+                )
+
+        self.session.edit((), (), drawing["title"], done, drawings=[drawing])
+        self.finish()
 
 
 class GridTool(Tool):
@@ -2413,20 +2862,39 @@ class ComponentTool(LibraryTool):
 
 
 class SweepTool(LibraryTool):
-    """Revit's Gutter and Wall Sweep, along picked points at a height above the level: click
-    the path's points (snapping to wall ends), Enter finishes it. A gutter, as Revit's Roof:
+    """Revit's Wall Sweep and Gutter. A sweep or cornice, as Revit's Wall Sweep, runs along
+    walls: with Pick Walls (as it starts) click the walls along its run in order, and Enter;
+    it runs on their exterior faces at the Options Bar's height, mitred where they meet and
+    closed round a building. Without Pick Walls, or for a gutter, click the path's points
+    (snapping to wall ends) at that height; Enter finishes it. A gutter, as Revit's Roof:
     Gutter, also hangs on a roof's eave: point at one and click."""
 
     value_label, value_name = "Height", "height"
 
     def __init__(self, session, view, kind):
         self.kinds = ("gutter",) if kind == "gutter" else ("cornice", "sweep")
-        self.points = []
+        self.points, self.walls_picked = [], []
+        if kind != "gutter":
+            self.check_label, self.check_name = "Pick Walls", "pick_walls"
+        self.pick_walls = kind != "gutter"
         super().__init__(session, view, kind)
         storey = next(s for s in session.project["storeys"] if s["id"] == self.level)
         self.height = float(storey["height_mm"])
 
+    def check_set(self):
+        self.points, self.walls_picked = [], []
+        self.draw([])
+        self.prompt()
+
     def prompt(self):
+        if self.pick_walls:
+            row = self.family()
+            name = row[0] if row else "a profile"
+            message(
+                f"{name}: click the walls along its run in order ({len(self.walls_picked)}); "
+                "Enter finishes."
+            )
+            return
         row = self.family()
         name = row[0] if row else "a profile"
         step = "the path's first point" if not self.points else "the next point; Enter finishes"
@@ -2457,6 +2925,15 @@ class SweepTool(LibraryTool):
         return placing.eave_gutter(eave, profile)
 
     def move(self, position):
+        if self.pick_walls:
+            wall, _ = OpeningTool.host_at(self, position)
+            picked = self.walls_picked + ([wall] if wall and wall not in self.walls_picked else [])
+            try:
+                path = placing.sweep_along_walls(picked, self.height) if picked else []
+            except ValueError:
+                path = []
+            self.draw([[p[:2] for p in path]] if path else [])
+            return
         roof, eave = self.eave_at(position)
         if eave is not None:
             path = self.eave_path(roof, eave)
@@ -2477,6 +2954,22 @@ class SweepTool(LibraryTool):
             self.draw(cross(point))
 
     def click(self, position):
+        if self.pick_walls:
+            # The wall itself, even where a door or window in it is nearer the cursor.
+            wall, _ = OpeningTool.host_at(self, position)
+            if wall is None:
+                message("Click on a wall.", error=True)
+                return
+            if wall["id"] not in {w["id"] for w in self.walls_picked}:
+                try:
+                    placing.sweep_along_walls([*self.walls_picked, wall], self.height)
+                except ValueError as exc:
+                    message(str(exc), error=True)
+                    return
+                self.walls_picked.append(wall)
+            self.move(position)
+            self.prompt()
+            return
         roof, eave = self.eave_at(position)
         if eave is not None:
             path = self.eave_path(roof, eave)
@@ -2489,6 +2982,16 @@ class SweepTool(LibraryTool):
             self.prompt()
 
     def enter(self):
+        if self.pick_walls:
+            try:
+                path = placing.sweep_along_walls(self.walls_picked, self.height)
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.walls_picked = []
+            self.draw([])
+            self.place({"path": path}, self.kind.capitalize())
+            return
         if len(self.points) < 2:
             message("A path needs at least two points.", error=True)
             return
@@ -2498,8 +3001,8 @@ class SweepTool(LibraryTool):
         self.place({"path": path}, self.kind.capitalize())
 
     def escape(self):
-        if self.points:
-            self.points = []
+        if self.points or self.walls_picked:
+            self.points, self.walls_picked = [], []
             self.draw([])
             self.prompt()
         else:
@@ -2582,7 +3085,11 @@ class OptionsBar(QtGui.QToolBar):
             "rotate": "Rotate",
             "trim": "Trim/Extend to Corner",
             "slope": "Defines Slope",
+            "attach": "Attach Top/Base",
+            "detach": "Detach Top/Base",
+            "wall_joins": "Wall Joins",
             "section": "Section",
+            "elevation": "Elevation",
             "grid": "Place Grid",
             "room": "Place Room",
             "separator": "Place Room Separation",
@@ -2682,7 +3189,12 @@ class OptionsBar(QtGui.QToolBar):
 
     def _chain(self, on):
         if self.tool is not None and getattr(self.tool, "check_label", None):
+            if getattr(self.tool, self.tool.check_name) == on:
+                return
             setattr(self.tool, self.tool.check_name, on)
+            changed = getattr(self.tool, "check_set", None)
+            if changed is not None:
+                changed()
 
 
 def options_bar():

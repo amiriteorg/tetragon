@@ -19,7 +19,42 @@ DEFAULT_TYPES = {
     "wall": {"thickness_mm": 300.0, "height_mm": 3000.0, "role": "exterior"},
     "window": {"width_mm": 1200.0, "height_mm": 1500.0, "sill_mm": 900.0},
     "door": {"width_mm": 1000.0, "height_mm": 2100.0, "sill_mm": 0.0},
+    "dormer": {"width_mm": 1800.0, "front_height_mm": 1500.0, "roof_type": "gable"},
 }
+
+
+# Revit's basic wall types, offered by the Wall tool's Type Selector beside the project's own,
+# as a new Revit project's template offers its walls: (name, the type's values).
+WALL_TYPES = (
+    ("Exterior - 360 mm Masonry", {"role": "exterior", "thickness_mm": 360.0,
+                                   "material": "Masonry"}),
+    ("Exterior - 408 mm Brick Cavity", {
+        "role": "exterior", "thickness_mm": 408.0, "material": "Brick / insulation / block",
+        "layers": [{"material": "Facing brick", "thickness_mm": 108.0},
+                   {"material": "Insulation", "thickness_mm": 200.0},
+                   {"material": "Blockwork", "thickness_mm": 100.0}]}),
+    ("Interior - 120 mm Brick", {"role": "interior", "thickness_mm": 120.0,
+                                 "material": "Brick, plastered"}),
+    ("Interior - 100 mm Partition", {"role": "interior", "thickness_mm": 100.0,
+                                     "material": "Plasterboard on studs"}),
+)  # fmt: skip
+BUILT_IN = "builtin:"
+
+
+def built_in_types(kind, taken=()):
+    """The built-in types of a kind the Type Selector adds to the project's: (name, source,
+    0), source "builtin:<name>", leaving out names the project's types already have."""
+    if kind != "wall":
+        return []
+    return [(name, BUILT_IN + name, 0) for name, _ in WALL_TYPES if name not in set(taken)]
+
+
+def built_in_record(kind, source):
+    """A built-in type as a template record (see type_values), or None."""
+    if kind != "wall" or not str(source or "").startswith(BUILT_IN):
+        return None
+    values = dict(WALL_TYPES).get(source[len(BUILT_IN) :])
+    return None if values is None else {"kind": kind, **values}
 
 
 def new_id(elements, kind):
@@ -251,7 +286,10 @@ def opening_offset(host, point, width_mm):
 
 
 def opening(elements, kind, host, point, template=None):
-    """A new door or window record centred at `point` on its host wall."""
+    """A new door or window record centred at `point` on its host wall. A door opens to the
+    side of the wall `point` is on, as Revit's door faces the side the cursor is on: "in"
+    left of the wall's start to end, "out" right of it (its exterior). On the centre line it
+    keeps its type's swing."""
     values = type_values(template, kind)
     defaults = DEFAULT_TYPES[kind]
     width = float(values.get("width_mm", defaults["width_mm"]))
@@ -268,7 +306,117 @@ def opening(elements, kind, host, point, template=None):
     record.setdefault("height_mm", defaults["height_mm"])
     record["sill_mm"] = float((template or {}).get("sill_mm", defaults["sill_mm"]))
     record["offset_mm"] = opening_offset(host, point, width)
+    if kind == "door":
+        (x0, y0), (x1, y1) = host["start"], host["end"]
+        side = (x1 - x0) * (point[1] - y0) - (y1 - y0) * (point[0] - x0)
+        if abs(side) > math.dist((x0, y0), (x1, y1)):  # more than a millimetre off its line
+            record["swing"] = "in" if side > 0 else "out"
     return record
+
+
+def swing_preview(door, host, steps=12):
+    """A door's swing while it is placed, as Revit shows it under the cursor: each leaf a line
+    from its hinge to its open edge and the quarter arc back to the closed leaf, in plan. The
+    leaves share the opening's width; frames are left out."""
+    (x0, y0), (x1, y1) = host["start"], host["end"]
+    length = math.dist((x0, y0), (x1, y1))
+    ux, uy = (x1 - x0) / length, (y1 - y0) / length
+    side = 1 if door.get("swing", "in") == "in" else -1  # "in": left of start to end
+    leaves = door.get("leaves", 1)
+    width = door["width_mm"] / leaves
+
+    def plan(along, out):
+        return (x0 + ux * along - uy * out, y0 + uy * along + ux * out)
+
+    lines = []
+    for leaf in range(leaves):
+        right = leaves == 2 and leaf == 1 or leaves == 1 and door.get("hinge") == "right"
+        hinge = door["offset_mm"] + width * (leaf + (1 if right else 0))
+        sign = -1 if right else 1
+        arc = [
+            plan(hinge + sign * width * math.cos(a), side * width * math.sin(a))
+            for a in (math.pi / 2 * i / steps for i in range(steps + 1))
+        ]
+        lines.append([plan(hinge, 0), arc[-1], *reversed(arc)])
+    return lines
+
+
+def dormer(elements, host, point, template=None, width_mm=None, roof_type=None, window=None):
+    """A new dormer on roof `host`, its front's middle at plan `point`: over the eave whose
+    slope the point lies on (the nearest eave it lies in from, along its length), its offset
+    along that eave and its setback from it read off the point. Its type is the template's,
+    with the Options Bar's width, roof type and window (True keeps the type's window or adds
+    the default one, False leaves it out) over it. Whether it stands on one slope is the
+    build's to say (freecad_native.dormer_geometry)."""
+    from tetragon.dormers import eave_edges, roof_edges
+
+    edges = roof_edges(host)
+    overhang = host.get("overhang_mm") or 0
+    x, y = point
+    inside = False  # in the footprint (even-odd), or on its overhang
+    for (ax, ay), (bx, by) in edges:
+        if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+            inside = not inside
+    if not inside and min(segment_distance((a, b), point) for a, b in edges) > overhang:
+        raise ValueError(f"Click on a slope of the roof {host['id']}")
+    best = None
+    for i in eave_edges(host):
+        (ax, ay), (bx, by) = edges[i]
+        length = math.hypot(bx - ax, by - ay)
+        ux, uy = (bx - ax) / length, (by - ay) / length
+        along = (point[0] - ax) * ux + (point[1] - ay) * uy
+        inward = (point[0] - ax) * -uy + (point[1] - ay) * ux
+        if 0 <= along <= length and inward >= -overhang and (best is None or inward < best[0]):
+            best = (inward, i, along)
+    if best is None:
+        raise ValueError(f"Click on a slope of the roof {host['id']}")
+    inward, edge, along = best
+    values = type_values(template, "dormer")
+    if roof_type is not None and roof_type != values.get("roof_type", "gable"):
+        values.pop("pitch_deg", None)  # the new roof type's own pitch
+        values["roof_type"] = roof_type
+    if width_mm is not None:
+        values["width_mm"] = float(width_mm)
+    if window is not None:
+        values["window"] = (values.get("window") or {}) if window else None
+    record = {
+        "kind": "dormer",
+        "id": new_id(elements, "dormer"),
+        "storey": host["storey"],
+        "host": host["id"],
+        "edge": edge,
+        "offset_mm": round(along, 1),
+        "setback_mm": round(inward, 1),
+        **values,
+    }
+    for key, value in DEFAULT_TYPES["dormer"].items():
+        record.setdefault(key, value)
+    record.setdefault("window", {})
+    return record
+
+
+def dormer_outline(record, host):
+    """A dormer's outline in plan for a preview: its front's outer face across its width, and
+    its cheeks running up the slope about as far as its roof reaches at the host's pitch (exact
+    only on one pitch: the build works the slope out from the roof itself)."""
+    from tetragon.dormers import dormer_frame, host_pitch_deg
+
+    (ox, oy), (ux, uy), (vx, vy) = dormer_frame(record, host)
+    half = record.get("width_mm", DEFAULT_TYPES["dormer"]["width_mm"]) / 2
+    height = record.get("front_height_mm", DEFAULT_TYPES["dormer"]["front_height_mm"])
+    kind = record.get("roof_type", "gable")
+    pitch = record.get("pitch_deg", {"flat": 0, "shed": 15}.get(kind, 35))
+    rise = math.tan(math.radians(host_pitch_deg(host) or 45))
+    tilt = math.tan(math.radians(pitch))
+    if kind == "shed":
+        depth = height / max(rise - tilt, 0.05)
+    else:
+        depth = (height + (half * tilt if kind != "flat" else 0)) / max(rise, 0.05)
+
+    def at(a, b):
+        return (ox + a * ux + b * vx, oy + a * uy + b * vy)
+
+    return [at(-half, depth), at(-half, 0), at(half, 0), at(half, depth)]
 
 
 def floor(elements, outline, storey, template=None):
@@ -292,10 +440,12 @@ def floor(elements, outline, storey, template=None):
     return record
 
 
-def roof(elements, first, second, third, storey, template=None, eaves_mm=3000.0):
+def roof(
+    elements, first, second, third, storey, template=None, eaves_mm=3000.0, rafter_cut="plumb"
+):
     """A new roof on a rectangular footprint: `first` to `second` is one edge (its length and
     direction), `third` gives the width to either side, as Revit's Roof by Footprint sketches
-    it."""
+    it. `rafter_cut` is Revit's Rafter Cut at its eaves (Roof.rafter_cut)."""
     dx, dy = second[0] - first[0], second[1] - first[1]
     length = math.hypot(dx, dy)
     if length < 1:
@@ -316,12 +466,95 @@ def roof(elements, first, second, third, storey, template=None, eaves_mm=3000.0)
         "eaves_mm": float(eaves_mm),
         **type_values(template, "roof"),
     }
+    if rafter_cut != "plumb" and (record.get("pitch_deg", 35) > 0 or record.get("profile")):
+        record["rafter_cut"] = rafter_cut
     return record
+
+
+def roof_by_walls(elements, walls, storey, template=None, overhang_mm=600.0, rafter_cut="plumb"):
+    """Revit's Roof by Footprint with Pick Walls: a roof over the outer faces of `walls`,
+    picked around it in order, every edge defining slope, running `overhang_mm` out past them.
+    Its underside meets the highest wall top at the walls' outer faces. As Revit offers when
+    the roof is finished, the walls are attached to it: each is capped by the roof and raised
+    to reach it, so gables and knee walls follow the slopes.
+
+    Returns (the roof's record, the walls' records); a ValueError if the walls make no roof."""
+    from tetragon.roof_skeleton import height, skeleton
+
+    centre = outline_from_walls(walls)  # corner i: where wall i meets wall i + 1
+    count = len(walls)
+    area = sum(
+        a[0] * b[1] - b[0] * a[1] for a, b in zip(centre, centre[1:] + centre[:1], strict=True)
+    )
+    if abs(area) < 1:
+        raise ValueError("The walls picked enclose no area")
+    turn = 1 if area > 0 else -1
+    lines = []
+    for i, wall in enumerate(walls):  # wall i runs from corner i - 1 to corner i
+        (x1, y1), (x2, y2) = centre[i - 1], centre[i]
+        size = math.hypot(x2 - x1, y2 - y1)
+        if size < 1:
+            raise ValueError(f"Wall {wall['id']} has no length between its neighbours")
+        out = wall["thickness_mm"] / 2 / size * turn  # its outer face, away from the inside
+        lines.append(((x1 + (y2 - y1) * out, y1 - (x2 - x1) * out), (x2 - x1, y2 - y1)))
+    outline = []  # point i starts wall i's face: picked anticlockwise, edge i is wall i's
+    for i in range(count):
+        (ax, ay), (adx, ady) = lines[i - 1]
+        (bx, by), (bdx, bdy) = lines[i]
+        cross = adx * bdy - ady * bdx
+        if abs(cross) < 1e-9:
+            raise ValueError(f"Walls {walls[i - 1]['id']} and {walls[i]['id']} run in line")
+        t = ((bx - ax) * bdy - (by - ay) * bdx) / cross
+        outline.append([round(ax + t * adx, 3) + 0.0, round(ay + t * ady, 3) + 0.0])
+    if turn < 0:
+        outline.reverse()
+    values = type_values(template, "roof")
+    values.pop("roof_type", None)
+    flat = values.get("pitch_deg", 35) == 0 and not values.get("profile")
+    pitch = math.radians(values.get("pitch_deg", 35))
+    thickness = values.get("thickness_mm", 200)
+    knees = values.get("profile") or []
+    slope = math.atan2(knees[0][1], knees[0][0]) if knees else pitch
+    top = max(w.get("base_mm", 0) + w["height_mm"] for w in walls)
+    xs, ys = [p[0] for p in outline], [p[1] for p in outline]
+    record = {
+        **values,
+        "kind": "roof",
+        "id": new_id(elements, "roof"),
+        "storey": storey,
+        "roof_type": "outline",
+        "origin": [0.0, 0.0],
+        "rotation_deg": 0.0,
+        "outline": outline,
+        "pitch_deg": values.get("pitch_deg", 35),
+        "thickness_mm": thickness,
+        "length_mm": round(max(xs) - min(xs), 3),
+        "width_mm": round(max(ys) - min(ys), 3),
+        "eaves_mm": round(top + thickness / math.cos(slope), 3),
+        "overhang_mm": float(overhang_mm),
+    }
+    if rafter_cut != "plumb" and not flat:
+        record["rafter_cut"] = rafter_cut
+    # The highest the roof reaches over its outline, which the walls are raised to.
+    facets = skeleton([tuple(p) for p in outline], [1.0] * count)
+    if facets is None:
+        raise ValueError("The roof's slopes over these walls would not meet")
+    reach = max(t for facet in facets.values() for _, _, t in facet)
+    rise = height(reach, [(0.0, 0.0), *map(tuple, knees)], math.tan(pitch)) if not flat else 0
+    attached = []
+    for wall in walls:
+        caps = list(dict.fromkeys([*wall.get("cap_by", []), record["id"]]))
+        needed = record["eaves_mm"] + rise - wall.get("base_mm", 0)
+        attached.append(
+            {**wall, "cap_by": caps, "height_mm": max(wall["height_mm"], round(needed + 1, 1))}
+        )
+    return record, attached
 
 
 def moved(element, dx, dy, host=None):
     """An element moved by (dx, dy) in plan. A door or window moves along its host wall (given
-    as `host`), as Revit moves hosted elements, and stays inside it."""
+    as `host`), as Revit moves hosted elements, and stays inside it; a dormer moves on its
+    roof's slope: along its eave, its centre kept on the edge, and in from it."""
     record = dict(element)
     kind = record["kind"]
     if kind == "wall":
@@ -353,6 +586,14 @@ def moved(element, dx, dy, host=None):
         record["offset_mm"] = round(
             max(0.0, min(length - record["width_mm"], record["offset_mm"] + along)), 1
         )
+    elif kind == "dormer" and host is not None:
+        from tetragon.dormers import dormer_frame, roof_edges
+
+        _, (ux, uy), (vx, vy) = dormer_frame(record, host)
+        length = math.dist(*roof_edges(host)[record["edge"]])
+        offset = record["offset_mm"] + dx * ux + dy * uy
+        record["offset_mm"] = round(max(0.0, min(length, offset)), 1)
+        record["setback_mm"] = round(record.get("setback_mm", 0) + dx * vx + dy * vy, 1)
     return record
 
 
@@ -365,7 +606,7 @@ def moved_all(elements, ids, dx, dy):
     for element in elements:
         if element["id"] not in ids:
             continue
-        hosted = element["kind"] in ("window", "door")
+        hosted = element["kind"] in ("window", "door", "dormer")
         if hosted and element.get("host") in ids:
             out.append(dict(element))  # its offset is along its host, which moves with it
             continue
@@ -748,16 +989,24 @@ def mirrored_all(elements, ids, a, b, copy=True):
 
     chosen = set(ids)
     walls_moved = {e["id"] for e in elements if e["id"] in chosen and e["kind"] == "wall"}
+    roofs_moved = {e["id"] for e in elements if e["id"] in chosen and e["kind"] == "roof"}
     by_id = {e["id"]: e for e in elements}
     targets = [e for e in elements if e["id"] in chosen]
-    if not copy:  # openings go with their wall, as in Revit
-        targets += [e for e in elements if e.get("host") in walls_moved and e["id"] not in chosen]
+    if not copy:  # openings go with their wall and dormers with their roof, as in Revit
+        targets += [
+            e
+            for e in elements
+            if e.get("host") in walls_moved | roofs_moved and e["id"] not in chosen
+        ]
     out = []
     for element in targets:
         record = dict(element)
         kind = record["kind"]
         if kind == "wall":
             record["start"], record["end"] = reflect(*record["end"]), reflect(*record["start"])
+            start_join, end_join = record.pop("start_join", None), record.pop("end_join", None)
+            record.update({"end_join": start_join} if start_join else {})
+            record.update({"start_join": end_join} if end_join else {})
         elif kind == "slab":
             record["outline"] = [reflect(x, y) for x, y in reversed(record["outline"])]
             record["openings"] = [
@@ -832,6 +1081,21 @@ def mirrored_all(elements, ids, a, b, copy=True):
             record["offset_mm"] = round(wall_length - record["offset_mm"] - record["width_mm"], 1)
             if kind == "door":
                 record["hinge"] = "right" if record.get("hinge", "left") == "left" else "left"
+        elif kind == "dormer" and record.get("host") in roofs_moved:
+            # Mirrored, the roof's footprint runs anticlockwise again from another corner: a
+            # rectangle's ends swap (edges 1 and 3), an outline's edge i becomes n - 2 - i, and
+            # every edge runs the other way.
+            from tetragon.dormers import roof_edges
+
+            host = by_id[record["host"]]
+            edges = roof_edges(host)
+            count = len(edges)
+            edge = record["edge"]
+            record["offset_mm"] = round(math.dist(*edges[edge]) - record["offset_mm"], 1)
+            if host["roof_type"] == "outline":
+                record["edge"] = (count - 2 - edge) % count
+            else:
+                record["edge"] = {0: 0, 1: 3, 2: 2, 3: 1}[edge]
         out.append(record)
     if not copy:
         return out
@@ -946,6 +1210,139 @@ def outline_from_walls(walls):
     return corners
 
 
+# ---------------------------------------------------------------- wall joins
+
+# Revit's Wall Joins configurations, as the Options Bar offers them: (label, join).
+JOIN_CHOICES = (("Butt", "butt"), ("Miter", "miter"), ("Disallow Join", "none"), ("Auto", "auto"))
+
+
+def join_corner(walls, point, tolerance):
+    """The corner nearest `point`, within `tolerance`, where two of `walls` meet end to end
+    out of line, as Revit's Wall Joins picks a join: (corner point, (wall, end), (wall, end)),
+    or None."""
+    from tetragon.wall_joins import ENDS, end_at, in_line, on_line
+
+    best = None
+    for wall in walls:
+        for end in ENDS:
+            at = wall[end]
+            distance = math.dist(at, point)
+            if distance > tolerance or (best is not None and distance >= best[0]):
+                continue
+            met = [o for o in walls if o["id"] != wall["id"] and on_line(at, o)]
+            other_end = end_at(met[0], at) if len(met) == 1 else None
+            if other_end and not in_line(wall, met[0]):
+                best = (distance, list(at), (wall, end), (met[0], other_end))
+    return best[1:] if best else None
+
+
+def join_of(corner):
+    """How the corner's two walls join now: ("miter" | "none" | "butt", the id of the wall
+    that butts or None)."""
+    from tetragon.wall_joins import corner as made
+    from tetragon.wall_joins import join, priority
+
+    _, (a, a_end), (b, b_end) = corner
+    ja, jb = join(a, a_end), join(b, b_end)
+    how = made(ja, jb, a.get("role", "unspecified") == b.get("role", "unspecified"))
+    if how != "butt":
+        return how, None
+    if "butt" in (ja, jb):
+        return how, a["id"] if ja == "butt" else b["id"]
+    return how, max((a, b), key=priority)["id"]
+
+
+def joined_as(corner, how):
+    """The corner's two walls' records with their join set to `how` ("butt", "miter", "none"
+    or "auto"), as Revit's Wall Joins sets one. Butt at a butt joint swaps the wall that
+    butts, as Revit's Next does; a first Butt makes the wall of lower priority butt."""
+    from tetragon.wall_joins import priority
+
+    _, (a, a_end), (b, b_end) = corner
+    joins = {a["id"]: how, b["id"]: how}
+    if how == "butt":
+        now, butting = join_of(corner)
+        if now == "butt":
+            butting = a["id"] if butting == b["id"] else b["id"]
+        else:
+            butting = max((a, b), key=priority)["id"]
+        joins = {w["id"]: "butt" if w["id"] == butting else "auto" for w in (a, b)}
+    out = []
+    for wall, end in ((a, a_end), (b, b_end)):
+        record = dict(wall)
+        record.pop(f"{end}_join", None)
+        if joins[wall["id"]] != "auto":
+            record[f"{end}_join"] = joins[wall["id"]]
+        out.append(record)
+    return out
+
+
+# ---------------------------------------------------------------- attach top
+
+
+def element_top(element, storeys):
+    """The highest an element reaches above the project's datum: a roof's ridge, a floor's
+    top, a sweep's highest profile point. A bound for walls attached to it."""
+    elevation = {s["id"]: s["elevation_mm"] for s in storeys}[element["storey"]]
+    kind = element["kind"]
+    if kind == "slab":
+        return elevation + element.get("base_mm", 0) + element["thickness_mm"]
+    if kind in ("sweep", "cornice", "gutter"):
+        rise = max(p[1] for p in element["profile"])
+        return elevation + max(p[2] for p in element["path"]) + rise
+    if kind != "roof":
+        raise ValueError(f"A wall's top attaches to a roof, floor or sweep, not {element['id']}")
+    from tetragon.roof_skeleton import height, skeleton
+
+    pitch = math.tan(math.radians(element.get("pitch_deg", 35)))
+    knees = [(0.0, 0.0), *map(tuple, element.get("profile") or [])]
+    roof_type = element.get("roof_type", "gable")
+    length, width = element.get("length_mm", 0), element.get("width_mm", 0)
+    if roof_type == "outline":
+        points = [tuple(p) for p in element["outline"]]
+        gables = set(element.get("gable_edges", []))
+        facets = skeleton(points, [0.0 if i in gables else 1.0 for i in range(len(points))])
+        reach = max((t for f in (facets or {}).values() for _, _, t in f), default=0.0)
+        rise = height(reach, knees, pitch) if element.get("pitch_deg") or len(knees) > 1 else 0
+    else:
+        run = {"flat": 0, "mono": width, "hip": min(length, width) / 2}.get(roof_type, width / 2)
+        rise = run * pitch
+    return elevation + element["eaves_mm"] + rise
+
+
+def attached_tops(walls, target, storeys):
+    """The walls with their tops attached to `target`, as Revit's Attach Top/Base: each capped
+    by it (Wall.cap_by), everything above its underside cut away, and raised to reach it, so
+    a partition or knee wall follows the roof or floor over it."""
+    top = element_top(target, storeys)
+    elevation = {s["id"]: s["elevation_mm"] for s in storeys}
+    out = []
+    for wall in walls:
+        if wall["kind"] != "wall":
+            continue
+        bottom = elevation[wall["storey"]] + wall.get("base_mm", 0)
+        caps = list(dict.fromkeys([*wall.get("cap_by", []), target["id"]]))
+        height = max(wall["height_mm"], round(top - bottom + 1, 1))
+        out.append({**wall, "cap_by": caps, "height_mm": height})
+    return out
+
+
+def detached_tops(walls, target, storeys):
+    """The walls with their tops detached from `target`, as Revit's Detach Top/Base. A wall
+    left attached to nothing goes back to its level's height (Revit's unconnected height)."""
+    heights = {s["id"]: s["height_mm"] for s in storeys}
+    out = []
+    for wall in walls:
+        if target["id"] not in wall.get("cap_by", []):
+            continue
+        caps = [c for c in wall["cap_by"] if c != target["id"]]
+        record = {**wall, "cap_by": caps}
+        if not caps:
+            record["height_mm"] = max(1.0, heights[wall["storey"]] - wall.get("base_mm", 0))
+        out.append(record)
+    return out
+
+
 # ---------------------------------------------------------------- views and levels
 
 
@@ -985,6 +1382,8 @@ def new_sheet(project, drawing_ids, number, name, paper="A3"):
 
     if not drawing_ids:
         raise ValueError("Choose the views to place on the sheet")
+    for id in drawing_ids:
+        sheet_of_view(project, id, refuse=True)
     taken = {s["id"] for s in project.get("sheets", [])}
     n = 1
     while f"sheet_{n}" in taken:
@@ -1002,6 +1401,55 @@ def new_sheet(project, drawing_ids, number, name, paper="A3"):
     }
 
 
+def sheet_of_view(project, view_id, refuse=False):
+    """The sheet of views a view is placed on, or None. `refuse` raises ValueError if it is on
+    one: a view sits on one sheet only, as in Revit."""
+    for sheet in project.get("sheets", []):
+        if any(v["drawing"] == view_id for v in sheet["views"]):
+            if refuse:
+                title = next(
+                    (d["title"] for d in project.get("drawings", []) if d["id"] == view_id), view_id
+                )
+                raise ValueError(
+                    f"{title} is on sheet {sheet['number']} already: a view sits on one sheet"
+                )
+            return sheet
+    return None
+
+
+def unplaced_views(project):
+    """The views on no sheet of views, in project order: what Revit's Place View offers."""
+    placed = {v["drawing"] for s in project.get("sheets", []) for v in s["views"]}
+    return [d for d in project.get("drawings", []) if d["id"] not in placed]
+
+
+SHEET_VIEWS = 12  # tetragon.models.Sheet holds this many views at most
+
+
+def view_placed(project, sheet_id, view_id, x_mm=None, y_mm=None):
+    """Revit's Place View: the sheet with a view added, centred at (x_mm, y_mm) on its paper
+    (where it was dropped), or else beside the views there. A view sits on one sheet only."""
+    from tetragon.sheet_composition import PAPER, default_places
+
+    sheet = next((s for s in project.get("sheets", []) if s["id"] == sheet_id), None)
+    if sheet is None:
+        raise ValueError(f"There is no sheet {sheet_id}")
+    if not any(d["id"] == view_id for d in project.get("drawings", [])):
+        raise ValueError(f"There is no view {view_id}")
+    sheet_of_view(project, view_id, refuse=True)
+    if len(sheet["views"]) >= SHEET_VIEWS:
+        raise ValueError(f"Sheet {sheet['number']} holds {SHEET_VIEWS} views at most")
+    if x_mm is None or y_mm is None:
+        x_mm, y_mm = default_places(sheet["paper"], len(sheet["views"]) + 1)[-1]
+    width, height = PAPER[sheet["paper"]]
+    place = {
+        "drawing": view_id,
+        "x_mm": round(min(max(float(x_mm), 0), width), 1),
+        "y_mm": round(min(max(float(y_mm), 0), height), 1),
+    }
+    return {**sheet, "views": [*sheet["views"], place]}
+
+
 def on_sheet(drawing, number, paper="A3"):
     """A view put on a sheet, as Revit's Sheet places one: Tetragon draws each view as a sheet
     of its own, so it takes the number and paper. A sheet larger than A3 needs the view's
@@ -1009,6 +1457,89 @@ def on_sheet(drawing, number, paper="A3"):
     record = {**drawing, "sheet_number": number.strip(), "paper": paper}
     if paper != "A3":
         record["detail"] = "architectural"
+    return record
+
+
+# Revit names views uniquely within their view type, as the Project Browser groups them.
+VIEW_TYPE = {"plan": "plan", "site": "plan", "elevation": "elevation", "section": "section"}
+
+
+def view_renamed(project, drawing_id, title):
+    """Revit's Rename View: the drawing under its new name, unique among views of its type."""
+    drawing = next((d for d in project.get("drawings", []) if d["id"] == drawing_id), None)
+    if drawing is None:
+        raise ValueError(f"There is no view {drawing_id}")
+    title = title.strip()
+    if not title:
+        raise ValueError("A view needs a name")
+    kind = VIEW_TYPE.get(drawing["kind"], drawing["kind"])
+    if any(
+        d["title"] == title
+        and d["id"] != drawing_id
+        and VIEW_TYPE.get(d["kind"], d["kind"]) == kind
+        for d in project.get("drawings", [])
+    ):
+        raise ValueError(f"{title} is in use already: enter a unique name")
+    return {**drawing, "title": title}
+
+
+def view_duplicated(project, view_id, detailing=False):
+    """Revit's Duplicate View: a copy of a view named "<name> Copy 1" (the next number free in
+    its view type), on no sheet. Duplicate leaves its annotations (dimensions, notes, tags)
+    behind; Duplicate with Detailing copies them too."""
+    drawing = next((d for d in project.get("drawings", []) if d["id"] == view_id), None)
+    if drawing is None:
+        raise ValueError(f"There is no view {view_id}")
+    kind = VIEW_TYPE.get(drawing["kind"], drawing["kind"])
+    titles = {
+        d["title"]
+        for d in project.get("drawings", [])
+        if VIEW_TYPE.get(d["kind"], d["kind"]) == kind
+    }
+    n = 1
+    while f"{drawing['title']} Copy {n}" in titles:
+        n += 1
+    copy = {
+        **drawing,
+        "id": drawing_id(project, drawing["kind"] if drawing["kind"] in VIEW_TYPE else "view"),
+        "title": f"{drawing['title']} Copy {n}",
+        "sheet_number": "",
+        "revision_label": "",
+        "issue_date": "",
+    }
+    if not detailing:
+        copy["annotations"] = []
+    return copy
+
+
+def sheet_renamed(project, sheet_id, number, name, view=False):
+    """Revit's Sheet Title: a sheet's number and name, the number unique among the sheets.
+    `view` renames a view's own sheet (drawing `sheet_id`): its name is the view's, and its
+    number may be left empty."""
+    number, name = number.strip(), name.strip()
+    sheets = project.get("sheets", [])
+    if view:
+        record = view_renamed(project, sheet_id, name)
+        if len(number) > 30:
+            raise ValueError("A sheet number is up to 30 characters")
+        record["sheet_number"] = number
+    else:
+        sheet = next((s for s in sheets if s["id"] == sheet_id), None)
+        if sheet is None:
+            raise ValueError(f"There is no sheet {sheet_id}")
+        if not 1 <= len(number) <= 30:
+            raise ValueError("A sheet number is 1 to 30 characters")
+        if not 1 <= len(name) <= 100:
+            raise ValueError("A sheet name is 1 to 100 characters")
+        record = {**sheet, "number": number, "name": name}
+    taken = [
+        d.get("sheet_number")
+        for d in project.get("drawings", [])
+        if not view or d["id"] != sheet_id
+    ]
+    taken += [s["number"] for s in sheets if view or s["id"] != sheet_id]
+    if number and number in taken:
+        raise ValueError(f"Sheet number {number} is in use already: enter a unique number")
     return record
 
 
@@ -1033,6 +1564,40 @@ def section(project, start, end, scale=100):
         "kind": "section",
         "axis": axis,
         "position_mm": round(position, 1),
+        "direction": sign,
+        "scale": scale,
+        "detail": "architectural",
+    }
+
+
+def elevation_facing(box, point):
+    """Which way an elevation placed at a plan point looks, as Revit's elevation marker turns
+    to the building: square to the side of the model's plan box (xmin, ymin, xmax, ymax) that
+    the point lies furthest out from, toward it; inside the box, from the nearest side."""
+    xmin, ymin, xmax, ymax = box
+    x, y = point
+    outside = {(0, 1): ymin - y, (0, -1): y - ymax, (1, 0): xmin - x, (-1, 0): x - xmax}
+    return max(outside, key=outside.get)
+
+
+def elevation(project, point, box, scale=100):
+    """A new elevation drawing from a click in plan, as Revit's Elevation tool places one:
+    looking at the model's side facing the click (elevation_facing), named on from the
+    elevations there are ("Elevation 1 - a"). Tetragon's elevations are square to the axes."""
+    look = elevation_facing(box, point)
+    axis = "y" if look[1] else "x"
+    # A view along axis x or y with direction s looks toward -s (tetragon.view_tools.view_spec).
+    sign = -(look[1] or look[0])
+    titles = {d["title"] for d in project.get("drawings", []) if d["kind"] == "elevation"}
+    n = 1
+    while f"Elevation {n} - a" in titles:
+        n += 1
+    return {
+        "id": drawing_id(project, "elevation"),
+        "title": f"Elevation {n} - a",
+        "kind": "elevation",
+        "axis": axis,
+        "position_mm": round(point[0] if axis == "x" else point[1], 1),
         "direction": sign,
         "scale": scale,
         "detail": "architectural",
@@ -1068,6 +1633,124 @@ def level(project, elevation_mm, name=None):
         "elevation_mm": round(float(elevation_mm), 1),
         "height_mm": round(float(height), 1),
     }
+
+
+def plan_level(storeys, position_mm):
+    """The level a floor plan cut at `position_mm` shows: the highest at or below its cut."""
+    below = [s for s in storeys if s["elevation_mm"] <= position_mm]
+    return max(below, key=lambda s: s["elevation_mm"], default=None)
+
+
+def level_edited(project, storey_id, name=None, head_mm=None):
+    """Revit's level head edited in a section or elevation: the level renamed, or moved to the
+    height its head shows (`head_mm`, its elevation plus its finished floor offset).
+
+    Renamed, its floor plans named after it take the new name, as Revit renames corresponding
+    views. Moved, the level's floor plans move with it, the level below runs up to it and it
+    still runs to the level above; walls whose tops met it (on the level below, and its own
+    that met the level above) keep meeting it, as Revit's walls up to a level do, and stairs
+    climb to it with their risers. A level stays between its neighbours.
+    {"storeys", "drawings", "elements"}: the changed records only."""
+    storeys = sorted(project["storeys"], key=lambda s: s["elevation_mm"])
+    storey = next((s for s in storeys if s["id"] == storey_id), None)
+    if storey is None:
+        raise ValueError(f"There is no level {storey_id}")
+    changed = {"storeys": {}, "drawings": {}, "elements": {}}
+    drawings = {d["id"]: d for d in project.get("drawings", [])}
+    elements = {e["id"]: e for e in project["elements"]}
+    new = dict(storey)
+    if name is not None and name.strip() != storey["name"]:
+        name = name.strip()
+        if not name:
+            raise ValueError("A level needs a name")
+        if any(s["name"] == name for s in storeys if s["id"] != storey_id):
+            raise ValueError(f"A level is named {name} already")
+        new["name"] = name
+        titles = {d["title"] for d in drawings.values() if d["kind"] == "plan"}
+        for drawing in drawings.values():
+            if (
+                drawing["kind"] == "plan"
+                and drawing["title"] == storey["name"]
+                and name not in titles
+                and plan_level(storeys, drawing["position_mm"]) is storey
+            ):
+                changed["drawings"][drawing["id"]] = {**drawing, "title": name}
+    offset = storey.get("finished_floor_offset_mm", 0)
+    if head_mm is not None and abs(head_mm - offset - storey["elevation_mm"]) >= 0.05:
+        old, elevation = storey["elevation_mm"], round(float(head_mm) - offset, 1)
+        index = storeys.index(storey)
+        below = storeys[index - 1] if index > 0 else None
+        above = storeys[index + 1] if index + 1 < len(storeys) else None
+        for neighbour, passed in ((below, below and elevation <= below["elevation_mm"]),
+                                  (above, above and elevation >= above["elevation_mm"])):  # fmt: skip
+            if passed:
+                raise ValueError(f"A level can't move past {neighbour['name']}")
+        delta = elevation - old
+
+        def reaches(record, top):
+            return abs(record["elevation_mm"] + record["height_mm"] - top) < 1
+
+        new["elevation_mm"] = elevation
+        if above is not None and reaches(storey, above["elevation_mm"]):
+            new["height_mm"] = round(above["elevation_mm"] - elevation, 1)
+        if below is not None and reaches(below, old):
+            changed["storeys"][below["id"]] = {
+                **below,
+                "height_mm": round(elevation - below["elevation_mm"], 1),
+            }
+        # Walls up to the moved level, below it, and walls of it up to the level above.
+        for wall in elements.values():
+            if wall["kind"] != "wall":
+                continue
+            top = wall.get("base_mm", 0) + wall["height_mm"]
+            if below is not None and wall["storey"] == below["id"]:
+                if abs(below["elevation_mm"] + top - old) < 1:
+                    changed["elements"][wall["id"]] = {
+                        **wall,
+                        "height_mm": round(wall["height_mm"] + delta, 1),
+                    }
+            elif above is not None and wall["storey"] == storey_id:
+                if abs(old + top - above["elevation_mm"]) < 1:
+                    if wall["height_mm"] - delta <= 0:
+                        raise ValueError(f"Wall {wall['id']} would have no height left")
+                    changed["elements"][wall["id"]] = {
+                        **wall,
+                        "height_mm": round(wall["height_mm"] - delta, 1),
+                    }
+        # Floor plans keep their cut above their level, within it.
+        for drawing in drawings.values():
+            if drawing["kind"] != "plan":
+                continue
+            shown = plan_level(storeys, drawing["position_mm"])
+            record = changed["drawings"].get(drawing["id"], drawing)
+            if shown is storey:
+                cut = drawing["position_mm"] - old
+                room = (above["elevation_mm"] - elevation) if above else math.inf
+                position = elevation + (cut if cut < room else room / 2)
+            elif below is not None and shown is below and drawing["position_mm"] >= elevation:
+                position = below["elevation_mm"] + (elevation - below["elevation_mm"]) / 2
+            else:
+                continue
+            changed["drawings"][drawing["id"]] = {**record, "position_mm": round(position, 1)}
+        # Stairs up to it, and from it to the level above, climb the new height.
+        edited = {**project, "storeys": [{**s, **changed["storeys"].get(s["id"], {})}
+                                         for s in project["storeys"] if s["id"] != storey_id]
+                  + [new]}  # fmt: skip
+        for stair in elements.values():
+            if stair["kind"] != "stair" or stair["storey"] not in {
+                storey_id,
+                (below or {}).get("id"),
+            }:
+                continue
+            try:
+                record = {**stair, **stair_record(stair_redrawn(edited, stair))}
+            except ValueError as exc:
+                raise ValueError(f"{stair['id'].replace('_', ' ').capitalize()}: {exc}") from None
+            if record != stair:
+                changed["elements"][stair["id"]] = record
+    if new != storey:
+        changed["storeys"][storey_id] = new
+    return {key: list(rows.values()) for key, rows in changed.items()}
 
 
 # ---------------------------------------------------------------- joins, align, temporary dimensions
@@ -1499,6 +2182,9 @@ def split(elements, element_id, pick, until=None, drawings=()):
     head, tail = _between(points, 0, cuts[0]), _between(points, cuts[-1], length)
     if element["kind"] == "wall":
         first["end"], second["start"] = list(head[-1][:2]), list(tail[0][:2])
+        # Each part keeps the join at the end it keeps; the cut joins nothing yet.
+        first.pop("end_join", None)
+        second.pop("start_join", None)
     else:
         first["path"], second["path"] = [list(p) for p in head], [list(p) for p in tail]
         outlets = ([], [])
@@ -1656,6 +2342,72 @@ def planned_levels(project):
 # ---------------------------------------------------------------- roof gutters
 
 
+def sweep_along_walls(walls, height_mm):
+    """A wall sweep's path along picked walls, as Revit's Wall Sweep runs: on each wall's
+    exterior face (right of its start to end, Tetragon's local -y) at `height_mm` above the
+    level, turning where one wall's face meets the next's, closed where the last wall meets
+    the first. The walls lie on the path's right, so a profile's +x (left of the path, as
+    sweeps take a profile) projects out from the faces: a cornice's projection.
+
+    `walls` are picked in order along the run. Returns [[x, y, z], ...]; a ValueError where
+    one wall doesn't meet the next."""
+    if not walls:
+        raise ValueError("Pick at least one wall")
+    count = len(walls)
+    runs = []  # each wall's face, from the end the run comes in at to the end it leaves by
+    for i, wall in enumerate(walls):
+        ends = ("start", "end")
+        if count > 1:
+            other = walls[i + 1] if i + 1 < count else walls[i - 1]
+            near = min(
+                ends, key=lambda k: segment_distance((other["start"], other["end"]), wall[k])
+            )
+            if segment_distance((other["start"], other["end"]), wall[near]) > other["thickness_mm"]:
+                raise ValueError(
+                    f"Walls {wall['id']} and {other['id']} don't meet: pick them in order"
+                )
+            leave = near if i + 1 < count else ("end" if near == "start" else "start")
+            ends = ("end", "start") if leave == "start" else ("start", "end")
+        (x1, y1), (x2, y2) = wall["start"], wall["end"]
+        size = math.hypot(x2 - x1, y2 - y1)
+        half = wall["thickness_mm"] / 2
+        rx, ry = (y2 - y1) / size * half, -(x2 - x1) / size * half  # to its exterior face
+        face = {k: (wall[k][0] + rx, wall[k][1] + ry) for k in ("start", "end")}
+        runs.append((face[ends[0]], face[ends[1]]))
+
+    def meet(a, b):
+        (ax, ay), (bx, by) = a
+        (cx, cy), (dx, dy) = b
+        rx, ry, sx, sy = bx - ax, by - ay, dx - cx, dy - cy
+        denominator = rx * sy - ry * sx
+        if abs(denominator) < 1e-9 * math.hypot(rx, ry) * math.hypot(sx, sy):
+            return (bx, by)  # in line: the faces run straight on
+        t = ((cx - ax) * sy - (cy - ay) * sx) / denominator
+        return (ax + t * rx, ay + t * ry)
+
+    first, last = walls[0], walls[-1]
+    # Closed where the last wall comes back to the first.
+    line = (first["start"], first["end"])
+    closed = (
+        count > 2
+        and min(segment_distance(line, last[k]) for k in ("start", "end"))
+        <= (first["thickness_mm"])
+    )
+    points = [meet(runs[i], runs[i + 1]) for i in range(count - 1)]
+    if closed:
+        points = [meet(runs[-1], runs[0]), *points]
+        points.append(points[0])
+    else:
+        points = [runs[0][0], *points, runs[-1][1]]
+    # Keep the walls on the right: a run passing a wall from its start to its end has it on
+    # the left (its exterior is on its right), so turn the path round.
+    if math.dist(runs[0][0], (first["start"][0], first["start"][1])) < math.dist(
+        runs[0][1], (first["start"][0], first["start"][1])
+    ):
+        points.reverse()
+    return [[round(x, 3) + 0.0, round(y, 3) + 0.0, float(height_mm)] for x, y in points]
+
+
 def footprint(roof):
     """A roof by footprint's outline in plan (its origin and rotation applied)."""
     a = math.radians(roof.get("rotation_deg", 0))
@@ -1709,9 +2461,10 @@ def roof_eaves(roof):
     gable has two (its long sides), a mono-pitch roof one, a hip or flat roof four, an outline
     roof one per edge that is not a gable. Each is
     {"edge", "line": its plan ends, run with the roof on the left, "z": the roof's top there and
-    "bottom": its underside, above its level, "inward": the plan direction into the roof}. The
-    geometry is tetragon.freecad_native.roof_shape's: slopes run out over the overhang and end
-    in a plumb cut."""
+    "bottom": the foot of its plumb cut, above its level, "inward": the plan direction into the
+    roof, "fascia": whether the plumb cut is a fascia (Revit's Two Cut - Plumb) rather than the
+    slab's whole depth}. The geometry is tetragon.freecad_native.roof_shape's: slopes run out
+    over the overhang and end in a plumb cut."""
     o = roof.get("overhang_mm", 400)
     length, width = roof["length_mm"], roof["width_mm"]
     kind = roof.get("roof_type", "gable")
@@ -1722,6 +2475,9 @@ def roof_eaves(roof):
         pitch = math.atan2(knees[0][1], knees[0][0])
     top = roof["eaves_mm"] - o * math.tan(pitch)
     bottom = top - roof.get("thickness_mm", 200) / math.cos(pitch)
+    fascia = roof.get("rafter_cut", "plumb") == "two_cut_plumb"
+    if fascia:  # freecad_native.rafter_cut: the plumb cut is the fascia's depth at most
+        bottom = max(bottom, top - roof.get("fascia_depth_mm", 20))
     a = math.radians(roof.get("rotation_deg", 0))
     c, s = math.cos(a), math.sin(a)
     ox, oy = roof["origin"]
@@ -1731,8 +2487,12 @@ def roof_eaves(roof):
 
     if kind == "outline":
         # Each sloped edge of the outline is an eave (a flat outline roof: every edge); its
-        # line runs out over the overhang, the roof on its left (the outline is anticlockwise).
+        # line runs out over the overhang, the roof on its left (the outline is anticlockwise),
+        # between the overhang's mitred corners.
+        from tetragon.geometry2d import offset_ring
+
         points = roof["outline"]
+        drip = offset_ring(points, o)
         gables = set(roof.get("gable_edges", [])) if pitch > 0 or knees else set()
         out = []
         for i, (x1, y1) in enumerate(points):
@@ -1744,10 +2504,11 @@ def roof_eaves(roof):
             out.append(
                 {
                     "edge": f"edge{i}",
-                    "line": (world(x1 - ix * o, y1 - iy * o), world(x2 - ix * o, y2 - iy * o)),
+                    "line": (world(*drip[i]), world(*drip[(i + 1) % len(points)])),
                     "z": round(top, 1),
                     "bottom": round(bottom, 1),
                     "inward": (round(c * ix - s * iy, 9) + 0.0, round(s * ix + c * iy, 9) + 0.0),
+                    "fascia": fascia,
                 }
             )
         return out
@@ -1768,17 +2529,21 @@ def roof_eaves(roof):
                 "z": round(top, 1),
                 "bottom": round(bottom, 1),
                 "inward": (round(c * ix - s * iy, 9) + 0.0, round(s * ix + c * iy, 9) + 0.0),
+                "fascia": fascia,
             }
         )
     return out
 
 
 def eave_gutter(eave, profile):
-    """A gutter's path along an eave: its rim at the roof's underside there and its inner edge
-    a quarter of its width in under the roof's edge, so the roof drips into it. The profile's
-    +x is toward the roof: left of the path, as Tetragon's sweeps take a profile."""
+    """A gutter's path along an eave: its rim at the foot of the roof's plumb cut. On a fascia
+    (Revit's Two Cut - Plumb) its back is against the fascia, as Revit hangs a gutter on a
+    fascia; under a plumb cut through the slab its inner edge is a quarter of its width in
+    under the roof's edge, so the roof drips into it. The profile's +x is toward the roof:
+    left of the path, as Tetragon's sweeps take a profile."""
     xs, ys = [p[0] for p in profile], [p[1] for p in profile]
-    outside = max(xs) - (max(xs) - min(xs)) / 4  # the path's distance outside the edge
+    # The path's distance outside the edge.
+    outside = max(xs) if eave.get("fascia") else max(xs) - (max(xs) - min(xs)) / 4
     ix, iy = eave["inward"]
     z = round(eave["bottom"] - max(ys), 1)
     return [

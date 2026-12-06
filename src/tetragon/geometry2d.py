@@ -86,3 +86,29 @@ def validate_holes(outline, holes):
         for other in holes[:i]:
             if rings_touch(hole, other) or inside(hole[0], other) or inside(other[0], hole):
                 raise ValueError("Slab openings must not overlap or touch")
+
+
+def offset_ring(points, distance):
+    """An anticlockwise ring moved `distance` out past every edge, its corners mitred: each
+    corner where its two edges' moved lines meet. Edges running straight on keep their point,
+    moved square to them. A distance of 0 gives the ring back."""
+    if not distance:
+        return [tuple(p) for p in points]
+    count = len(points)
+    lines = []
+    for i in range(count):
+        (x1, y1), (x2, y2) = points[i], points[(i + 1) % count]
+        size = math.hypot(x2 - x1, y2 - y1)
+        nx, ny = (y2 - y1) / size, -(x2 - x1) / size  # outward, right of an anticlockwise edge
+        lines.append(((x1 + nx * distance, y1 + ny * distance), (x2 - x1, y2 - y1), (nx, ny)))
+    out = []
+    for i in range(count):
+        (ax, ay), (adx, ady), _ = lines[i - 1]
+        (bx, by), (bdx, bdy), (nx, ny) = lines[i]
+        cross = adx * bdy - ady * bdx
+        if abs(cross) <= 1e-9 * math.hypot(adx, ady) * math.hypot(bdx, bdy):
+            out.append((points[i][0] + nx * distance, points[i][1] + ny * distance))
+            continue
+        t = ((bx - ax) * bdy - (by - ay) * bdx) / cross
+        out.append((ax + t * adx, ay + t * ady))
+    return [(round(x, 6) + 0.0, round(y, 6) + 0.0) for x, y in out]

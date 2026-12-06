@@ -13,6 +13,29 @@ def icon(name):
     return str(ICONS / f"{name}.svg")
 
 
+def pixmap(command):
+    """A command's icon for FreeCAD's menus, toolbars and Customize dialog: the ribbon's
+    (tetragon.ribbon.icon). The icons are drawn in #000000 for the ribbon to recolour, and
+    FreeCAD draws a Pixmap as it is, so it gets a copy in the theme's text colour, kept in
+    FreeCAD's cache. Without FreeCAD or that cache, the icon as drawn."""
+    from tetragon.ribbon import icon as icon_name
+
+    name = icon_name(command)
+    try:
+        import FreeCAD as App
+
+        ink = studio_panel().icon_ink()
+        folder = Path(App.getUserCachePath()) / "Tetragon" / "icons" / ink.lstrip("#")
+        themed = (ICONS / f"{name}.svg").read_text().replace("#000000", ink)
+        path = folder / f"{name}.svg"
+        if not path.is_file() or path.read_text() != themed:
+            folder.mkdir(parents=True, exist_ok=True)
+            path.write_text(themed)
+        return str(path)
+    except (ImportError, AttributeError, OSError):
+        return icon(name)
+
+
 def qt():
     from PySide import QtCore, QtGui
 
@@ -37,7 +60,7 @@ class OpenBuild:
         return {
             "MenuText": "Open building…",
             "ToolTip": "Open a Tetragon FreeCAD model",
-            "Pixmap": icon("Tetragon_Open"),
+            "Pixmap": pixmap("Tetragon_Open"),
         }
 
     def Activated(self):
@@ -65,7 +88,7 @@ class Rebuild:
         return {
             "MenuText": "Build project…",
             "ToolTip": "Validate and rebuild a project.json into a new model and drawing set",
-            "Pixmap": icon("Tetragon_Build"),
+            "Pixmap": pixmap("Tetragon_Build"),
         }
 
     def IsActive(self):
@@ -168,7 +191,7 @@ class Inspect:
         return {
             "MenuText": "Inspect selected element",
             "ToolTip": "Inspect model dimensions, material and source evidence",
-            "Pixmap": icon("Tetragon_Inspect"),
+            "Pixmap": pixmap("Tetragon_Inspect"),
         }
 
     def IsActive(self):
@@ -218,7 +241,7 @@ class Families:
         return {
             "MenuText": "Architectural families…",
             "ToolTip": "Browse reusable window, door, wall and moulding parameters",
-            "Pixmap": icon("Tetragon_Families"),
+            "Pixmap": pixmap("Tetragon_Families"),
         }
 
     def Activated(self):
@@ -265,7 +288,7 @@ class Audit:
         return {
             "MenuText": "Audit geometry QA…",
             "ToolTip": "Run native FreeCAD B-Rep clash & geometry audit on a project build",
-            "Pixmap": icon("Tetragon_Audit"),
+            "Pixmap": pixmap("Tetragon_Audit"),
         }
 
     def IsActive(self):
@@ -387,7 +410,7 @@ class Package:
             "MenuText": "Package…",
             "ToolTip": "Build a project's proposal package: model, IFC, drawing set, schedules "
             "and a manifest, zipped",
-            "Pixmap": icon("Tetragon_Package"),
+            "Pixmap": pixmap("Tetragon_Package"),
         }
 
     def IsActive(self):
@@ -492,7 +515,7 @@ class SetupEnvironment:
             "MenuText": "Set up Python environment…",
             "ToolTip": "Install Tetragon's Python packages (uv sync, or a venv and pip) so "
             "builds, audits, live models and the Studio can run",
-            "Pixmap": icon("Tetragon_SetupEnvironment"),
+            "Pixmap": pixmap("Tetragon_SetupEnvironment"),
         }
 
     def IsActive(self):
@@ -586,7 +609,7 @@ class Studio:
         return {
             "MenuText": "Tetragon Studio",
             "ToolTip": "Show or hide the Studio panel: projects, site, Skråfoto, sources and assistant",
-            "Pixmap": icon("Tetragon_Studio"),
+            "Pixmap": pixmap("Tetragon_Studio"),
         }
 
     def Activated(self):
@@ -599,7 +622,7 @@ class ProjectBrowser:
             "MenuText": "Project browser",
             "ToolTip": "Show or hide the project browser: views, levels and elements, families "
             "and builds. Go live to keep a model in step with every saved change",
-            "Pixmap": icon("Tetragon_Browser"),
+            "Pixmap": pixmap("Tetragon_Browser"),
         }
 
     def Activated(self):
@@ -614,7 +637,7 @@ class ViewCommand:
 
     def GetResources(self):
         tip = f"{self.help} ({self.keys.replace(', ', '')})" if self.keys else self.help
-        resources = {"MenuText": self.name, "ToolTip": tip}
+        resources = {"MenuText": self.name, "ToolTip": tip, "Pixmap": pixmap(self.command)}
         if self.keys:
             resources["Accel"] = self.keys
         return resources
@@ -637,6 +660,7 @@ class RevitNavigation:
             "MenuText": "Revit navigation",
             "ToolTip": "In Tetragon models: wheel zooms, middle drag pans, Shift and middle "
             "drag orbit. Other documents keep FreeCAD's navigation",
+            "Pixmap": pixmap("Tetragon_RevitNavigation"),
             "Checkable": on,
         }
 

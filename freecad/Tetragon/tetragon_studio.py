@@ -662,6 +662,12 @@ def freecad_prefers_dark():
     return any("dark" in name.lower() for name in names)
 
 
+def icon_ink():
+    """The colour Tetragon's icons take in FreeCAD's theme (its text colour): the ribbon's,
+    and the command icons' in FreeCAD's menus."""
+    return "#e8e8e8" if freecad_prefers_dark() else "#202020"
+
+
 def find_studio(widget):
     while widget is not None:
         if isinstance(widget, Studio):

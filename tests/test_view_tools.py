@@ -1,5 +1,7 @@
+import re
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -158,9 +160,134 @@ def test_ribbon_buttons_are_registered_commands_with_icons(monkeypatch):
     # Revit's Paste is a split button: Paste from Clipboard, then the Aligned options.
     assert MENUS["Tetragon_Paste"][0] == "Tetragon_Paste"
     assert {"Tetragon_PasteAlignedLevels", "Tetragon_PasteAlignedCurrentView"} <= set(commands())
-    icons = {icon for _, panels in RIBBON for _, buttons in panels for *_, icon in buttons}
+    icons = {button[2] for _, panels in RIBBON for _, buttons in panels for button in buttons}
     assert all((workbench.ICONS / f"{icon}.svg").is_file() for icon in icons)
     assert [tab for tab, _ in RIBBON] == ["Architecture", "Annotate", "View", "Modify", "Manage"]
+
+
+def registered(monkeypatch):
+    added = {}
+    monkeypatch.setitem(
+        sys.modules,
+        "FreeCADGui",
+        SimpleNamespace(addCommand=lambda name, command: added.__setitem__(name, command)),
+    )
+    workbench.register()
+    workbench.register_view()
+    return added
+
+
+def test_ribbon_stacks_small_buttons_three_to_a_column_as_revit():
+    from tetragon import ribbon
+
+    large, small = ("A", "A", "a"), ("B", "B", "b", ribbon.SMALL)
+    assert ribbon.size(large) == "large" and ribbon.size(small) == ribbon.SMALL
+    laid = ribbon.columns([large, small, small, small, small, large, small])
+    assert [(kind, len(stack)) for kind, stack in laid] == [
+        ("large", 1),
+        (ribbon.SMALL, 3),
+        (ribbon.SMALL, 1),
+        ("large", 1),
+        (ribbon.SMALL, 1),
+    ]
+    panels = {(tab, panel): buttons for tab, panels in ribbon.RIBBON for panel, buttons in panels}
+    for buttons in panels.values():
+        assert all(len(b) == 3 or (len(b) == 4 and b[3] == ribbon.SMALL) for b in buttons)
+
+    def shape(tab, panel):
+        return [(kind, [b[0] for b in stack]) for kind, stack in ribbon.columns(panels[tab, panel])]
+
+    # Revit's crowded panels: Modify's twelve tools in four columns of three, Temporary
+    # Hide/Isolate in one, Paste large beside Copy to Clipboard and Match Type.
+    modify = shape("Modify", "Modify")
+    assert [kind for kind, _ in modify] == [ribbon.SMALL] * 4
+    assert [len(stack) for _, stack in modify] == [3, 3, 3, 3]
+    assert shape("View", "Temporary Hide/Isolate") == [
+        (
+            ribbon.SMALL,
+            ["Tetragon_HideElement", "Tetragon_IsolateCategory", "Tetragon_ResetTemporary"],
+        )
+    ]
+    assert shape("Modify", "Clipboard") == [
+        ("large", ["Tetragon_Paste"]),
+        (ribbon.SMALL, ["Tetragon_CopyToClipboard", "Tetragon_MatchType"]),
+    ]
+    assert shape("Architecture", "Build")[-1] == (
+        ribbon.SMALL,
+        ["Tetragon_DefinesSlope", "Tetragon_Gutter", "Tetragon_Sweep"],
+    )
+    # The primary tools stay large.
+    for command in ("Tetragon_Wall", "Tetragon_Door", "Tetragon_Modify", "Tetragon_Properties"):
+        assert all(
+            ribbon.size(b) == "large" for bs in panels.values() for b in bs if b[0] == command
+        )
+
+
+# Drawn ahead for commands other changes add: none now.
+ICONS_AHEAD = set()
+
+
+def test_every_command_has_its_own_icon_in_freecads_menus(monkeypatch):
+    from tetragon import ribbon
+
+    added = registered(monkeypatch)
+    pixmaps = {name: command.GetResources().get("Pixmap") for name, command in added.items()}
+    assert all(pixmaps.values()), [name for name, path in pixmaps.items() if not path]
+    assert all(Path(path).is_file() for path in pixmaps.values())
+    # One icon per operation: no two commands share one, and a button shows its command's.
+    names = {command: ribbon.icon(command) for command in added}
+    assert len(set(names.values())) == len(names), sorted(names.values())
+    for _, panels in ribbon.RIBBON:
+        for _, buttons in panels:
+            for command, _, icon, *_ in buttons:
+                assert names[command] == icon
+    assert pixmaps["Tetragon_ZoomToFit"].endswith("ribbon-zoom-fit.svg")
+    assert pixmaps["Tetragon_Open"].endswith("Tetragon_Open.svg")
+    # Every command icon in the folder is some command's, or drawn for one on its way.
+    drawn = {
+        path.stem
+        for path in workbench.ICONS.glob("*.svg")
+        if path.stem.startswith(("ribbon-", "Tetragon_"))
+    }
+    assert drawn - set(names.values()) == ICONS_AHEAD
+
+
+def test_command_icons_keep_one_grid_ink_and_accent():
+    """The set's rules: a 32 px grid, ink #000000 (the theme's text colour replaces it) and
+    one accent, flat fills, nothing Qt's SVG Tiny renderer drops (gradients, filters, CSS)."""
+    import xml.etree.ElementTree as ET
+
+    allowed = {"svg", "g", "path", "circle", "rect"}
+    for path in sorted(workbench.ICONS.glob("*.svg")):
+        if not path.stem.startswith(("ribbon-", "Tetragon_")):
+            continue
+        text = path.read_text()
+        root = ET.fromstring(text)
+        assert root.get("viewBox") == "0 0 32 32", path.name
+        tags = {element.tag.rpartition("}")[2] for element in root.iter()}
+        assert tags <= allowed, (path.name, tags - allowed)
+        colours = set(re.findall(r"#[0-9A-Fa-f]{3,6}\b", text))
+        assert colours <= {"#000000", "#0070FF"}, (path.name, colours)
+        assert "style" not in text and "url(" not in text, path.name
+
+
+def test_menu_icons_take_the_themes_ink(monkeypatch, tmp_path):
+    """FreeCAD draws a command's Pixmap as it is: Tetragon's go to FreeCAD's cache in the
+    theme's text colour, as the ribbon's."""
+    monkeypatch.setitem(
+        sys.modules, "FreeCAD", SimpleNamespace(getUserCachePath=lambda: str(tmp_path))
+    )
+    monkeypatch.setitem(sys.modules, "tetragon_studio", SimpleNamespace(icon_ink=lambda: "#e8e8e8"))
+    dark = Path(workbench.pixmap("Tetragon_Wall"))
+    assert dark == tmp_path / "Tetragon" / "icons" / "e8e8e8" / "ribbon-wall.svg"
+    text = dark.read_text()
+    assert "#000000" not in text and "#e8e8e8" in text and "#0070FF" in text
+    monkeypatch.setitem(sys.modules, "tetragon_studio", SimpleNamespace(icon_ink=lambda: "#202020"))
+    light = Path(workbench.pixmap("Tetragon_Wall"))
+    assert light.parent.name == "202020" and "#202020" in light.read_text()
+    # A cache it can't write, or no theme to ask: the icon as drawn.
+    monkeypatch.setitem(sys.modules, "tetragon_studio", SimpleNamespace())
+    assert workbench.pixmap("Tetragon_Wall") == workbench.icon("ribbon-wall")
 
 
 def test_revit_keys_get_priority_over_freecads_unless_the_user_chose(monkeypatch):

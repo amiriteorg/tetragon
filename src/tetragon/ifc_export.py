@@ -116,8 +116,11 @@ def export_ifc(doc, objects, project, path):
     )
     sites = [obj for obj in doc.Objects if getattr(obj, "IfcType", "") == "Site"]
     # Trimming and capping make one element's shape depend on another's, which the exporter
-    # would take for containment and leave the trimming or capping element out.
-    if any(getattr(obj, "TrimBy", []) or getattr(obj, "CapBy", []) for obj in objects.values()):
+    # would take for containment and leave the trimming or capping element out; so do a
+    # roof's links to the dormers that open it.
+    if any(
+        getattr(obj, "TrimBy", []) or getattr(obj, "CapBy", []) for obj in objects.values()
+    ) or any(spec["kind"] == "dormer" for spec in project["elements"]):
         export_geometry_snapshot(doc, objects, path, preferences, exportIFC)
     else:
         exportIFC.export(sites, str(path), preferences=preferences)
@@ -144,17 +147,214 @@ def export_ifc(doc, objects, project, path):
     def retessellated(spec):
         return spec.get("profile_voids") or spec.get("gutter_outlets") or spec.get("arch_rise_mm")
 
+    def void(spec, host, bottom, product, voided):
+        """An opening's IfcOpeningElement in `voided`, the element of its host wall (record
+        `host`, its base `bottom` mm up), filled by `product`."""
+        dx, dy = host["end"][0] - host["start"][0], host["end"][1] - host["start"][1]
+        length = math.hypot(dx, dy)
+        dx, dy = dx / length, dy / length
+        origin = (
+            (host["start"][0] + spec["offset_mm"] * dx) / 1000,
+            (host["start"][1] + spec["offset_mm"] * dy) / 1000,
+            (bottom + spec["sill_mm"]) / 1000,
+        )
+        if spec.get("arch_rise_mm"):
+            # An arched door's void follows its head (as the FreeCAD wall's cut): the
+            # outline in the wall's plane, extruded through the wall's thickness.
+            through = (host["thickness_mm"] + 2) / 1000
+            profile = model.createIfcArbitraryClosedProfileDef(
+                "AREA",
+                None,
+                model.createIfcPolyline(
+                    [
+                        model.createIfcCartesianPoint(point)
+                        for point in arched_outline(
+                            spec["width_mm"] / 1000,
+                            spec["height_mm"] / 1000,
+                            spec["arch_rise_mm"] / 1000,
+                        )
+                    ]
+                ),
+            )
+            solid_position = model.createIfcAxis2Placement3D(
+                model.createIfcCartesianPoint(
+                    (origin[0] - dy * through / 2, origin[1] + dx * through / 2, origin[2])
+                ),
+                model.createIfcDirection((dy, -dx, 0.0)),
+                model.createIfcDirection((dx, dy, 0.0)),
+            )
+            depth = through
+        else:
+            profile_position = model.createIfcAxis2Placement2D(
+                model.createIfcCartesianPoint((spec["width_mm"] / 2000, 0.0)), None
+            )
+            profile = model.createIfcRectangleProfileDef(
+                "AREA",
+                None,
+                profile_position,
+                spec["width_mm"] / 1000,
+                (host["thickness_mm"] + 2) / 1000,
+            )
+            solid_position = model.createIfcAxis2Placement3D(
+                model.createIfcCartesianPoint(origin),
+                model.createIfcDirection((0.0, 0.0, 1.0)),
+                model.createIfcDirection((dx, dy, 0.0)),
+            )
+            depth = spec["height_mm"] / 1000
+        solid = model.createIfcExtrudedAreaSolid(
+            profile,
+            solid_position,
+            model.createIfcDirection((0.0, 0.0, 1.0)),
+            depth,
+        )
+        shape = model.createIfcShapeRepresentation(context, "Body", "SweptSolid", [solid])
+        representation = model.createIfcProductDefinitionShape(None, None, [shape])
+        opening = model.create_entity(
+            "IfcOpeningElement",
+            GlobalId=identity(spec["id"] + "/void"),
+            OwnerHistory=owner,
+            Name=spec["id"] + " opening",
+            ObjectPlacement=placement(),
+            Representation=representation,
+            PredefinedType="OPENING",
+        )
+        model.createIfcRelVoidsElement(
+            identity(spec["id"] + "/voids"), owner, None, None, voided, opening
+        )
+        model.createIfcRelFillsElement(
+            identity(spec["id"] + "/fills"), owner, None, None, opening, product
+        )
+        product.OverallHeight = spec["height_mm"] / 1000
+        product.OverallWidth = spec["width_mm"] / 1000
+
+    def tessellated(solids):
+        """A faceted body of FreeCAD solids: tessellated in mm, written in metres."""
+        import Part
+
+        vertices, triangles = Part.makeCompound(solids).tessellate(0.1)
+        points = model.createIfcCartesianPointList3D(
+            [(v.x / 1000, v.y / 1000, v.z / 1000) for v in vertices]
+        )
+        faces = model.createIfcTriangulatedFaceSet(
+            points, None, True, [tuple(i + 1 for i in t) for t in triangles], None
+        )
+        body = model.createIfcShapeRepresentation(context, "Body", "Tessellation", [faces])
+        return model.createIfcProductDefinitionShape(None, None, [body])
+
+    def dormer_parts(spec, assembly):
+        """A dormer as an assembly of its parts: its front and cheeks as walls, its roof, and
+        the window filling a void in its front; and the opening it fills in its host roof."""
+        from tetragon.dormers import FRONT, LEFT_CHEEK, PARTS, RIGHT_CHEEK, ROOF, window_record
+        from tetragon.freecad_native import dormer_geometry
+
+        id, host = spec["id"], specs[spec["host"]]
+        geometry = dormer_geometry(spec, host, levels[host["storey"]])
+        solids = objects[id].Shape.Solids
+        assembly.ObjectType = "Dormer"
+        assembly.PredefinedType = "USERDEFINED"
+
+        def part(ifc_class, key, name, shapes, material, **attributes):
+            product = model.create_entity(
+                ifc_class,
+                GlobalId=identity(f"{id}/{key}"),
+                OwnerHistory=owner,
+                Name=f"{id} {name}",
+                ObjectPlacement=placement(),
+                Representation=tessellated(shapes),
+                **attributes,
+            )
+            model.createIfcRelAssociatesMaterial(
+                identity(f"{id}/{key}/material"),
+                owner,
+                None,
+                None,
+                [product],
+                model.createIfcMaterial(material, None, None),
+            )
+            return product
+
+        cladding = spec["material"]
+        front = part("IfcWall", "front", "front", [solids[FRONT]], cladding)
+        parts = [
+            front,
+            part("IfcWall", "left-cheek", "left cheek", [solids[LEFT_CHEEK]], cladding),
+            part("IfcWall", "right-cheek", "right cheek", [solids[RIGHT_CHEEK]], cladding),
+            part(
+                "IfcRoof",
+                "roof",
+                "roof",
+                [solids[ROOF]],
+                spec["roof_material"],
+                PredefinedType={
+                    "gable": "GABLE_ROOF",
+                    "hip": "HIP_ROOF",
+                    "shed": "SHED_ROOF",
+                    "flat": "FLAT_ROOF",
+                }[spec["roof_type"]],
+            ),
+        ]
+        window = window_record(spec)
+        if window and solids[PARTS:]:
+            glazing = part("IfcWindow", "window", "window", solids[PARTS:], window["material"])
+            wall = geometry["front"]
+            void(window, wall, levels[host["storey"]] + wall["base_mm"], glazing, front)
+            parts.append(glazing)
+        model.createIfcRelAggregates(identity(f"{id}/parts"), owner, None, None, assembly, parts)
+        # The opening it fills in its host roof: a prism standing through the roof's slab.
+        foot = geometry["foot"]
+        drop = host["thickness_mm"] * math.hypot(1, geometry["slope"])
+        z = min(p[2] for p in foot) - drop - 10
+        height = max(p[2] for p in foot) + 10 - z
+        profile = model.createIfcArbitraryClosedProfileDef(
+            "AREA",
+            None,
+            model.createIfcPolyline(
+                [model.createIfcCartesianPoint((x / 1000, y / 1000)) for x, y, _ in foot + foot[:1]]
+            ),
+        )
+        solid = model.createIfcExtrudedAreaSolid(
+            profile,
+            model.createIfcAxis2Placement3D(
+                model.createIfcCartesianPoint((0.0, 0.0, z / 1000)), None, None
+            ),
+            model.createIfcDirection((0.0, 0.0, 1.0)),
+            height / 1000,
+        )
+        shape = model.createIfcShapeRepresentation(context, "Body", "SweptSolid", [solid])
+        opening = model.create_entity(
+            "IfcOpeningElement",
+            GlobalId=identity(id + "/void"),
+            OwnerHistory=owner,
+            Name=id + " opening",
+            ObjectPlacement=placement(),
+            Representation=model.createIfcProductDefinitionShape(None, None, [shape]),
+            PredefinedType="OPENING",
+        )
+        model.createIfcRelVoidsElement(
+            identity(id + "/voids"), owner, None, None, model.by_guid(identity(host["id"])), opening
+        )
+        model.createIfcRelFillsElement(
+            identity(id + "/fills"), owner, None, None, opening, assembly
+        )
+
     from ifcopenshell.util.element import remove_deep2
 
     # The faceted bodies FreeCAD wrote for the elements tessellated below are deleted first,
     # while the file is as FreeCAD wrote it. Deleted once the properties had been added, each
     # took about a second (a 1,200-element building: 15 bodies, 16 s); the file and its numbering are the same.
     for spec in project["elements"]:
-        if retessellated(spec):
+        if retessellated(spec) or spec["kind"] == "dormer":
             product = model.by_guid(identity(spec["id"]))
             old_representation = product.Representation
             product.Representation = None
             remove_deep2(model, old_representation)
+        if spec["kind"] == "dormer":
+            # An assembly of its parts (dormer_parts), each with its own body.
+            import ifcopenshell.api.root
+
+            ifcopenshell.api.root.reassign_class(
+                model, product=product, ifc_class="IfcElementAssembly"
+            )
     for spec in project["elements"]:
         product = model.by_guid(identity(spec["id"]))
         if retessellated(spec):
@@ -211,87 +411,10 @@ def export_ifc(doc, objects, project, path):
         )
         if spec["kind"] in ("window", "door"):
             host = specs[spec["host"]]
-            dx, dy = host["end"][0] - host["start"][0], host["end"][1] - host["start"][1]
-            length = math.hypot(dx, dy)
-            dx, dy = dx / length, dy / length
-            origin = (
-                (host["start"][0] + spec["offset_mm"] * dx) / 1000,
-                (host["start"][1] + spec["offset_mm"] * dy) / 1000,
-                (levels[host["storey"]] + host["base_mm"] + spec["sill_mm"]) / 1000,
-            )
-            if spec.get("arch_rise_mm"):
-                # An arched door's void follows its head (as the FreeCAD wall's cut): the
-                # outline in the wall's plane, extruded through the wall's thickness.
-                through = (host["thickness_mm"] + 2) / 1000
-                profile = model.createIfcArbitraryClosedProfileDef(
-                    "AREA",
-                    None,
-                    model.createIfcPolyline(
-                        [
-                            model.createIfcCartesianPoint(point)
-                            for point in arched_outline(
-                                spec["width_mm"] / 1000,
-                                spec["height_mm"] / 1000,
-                                spec["arch_rise_mm"] / 1000,
-                            )
-                        ]
-                    ),
-                )
-                solid_position = model.createIfcAxis2Placement3D(
-                    model.createIfcCartesianPoint(
-                        (origin[0] - dy * through / 2, origin[1] + dx * through / 2, origin[2])
-                    ),
-                    model.createIfcDirection((dy, -dx, 0.0)),
-                    model.createIfcDirection((dx, dy, 0.0)),
-                )
-                depth = through
-            else:
-                profile_position = model.createIfcAxis2Placement2D(
-                    model.createIfcCartesianPoint((spec["width_mm"] / 2000, 0.0)), None
-                )
-                profile = model.createIfcRectangleProfileDef(
-                    "AREA",
-                    None,
-                    profile_position,
-                    spec["width_mm"] / 1000,
-                    (host["thickness_mm"] + 2) / 1000,
-                )
-                solid_position = model.createIfcAxis2Placement3D(
-                    model.createIfcCartesianPoint(origin),
-                    model.createIfcDirection((0.0, 0.0, 1.0)),
-                    model.createIfcDirection((dx, dy, 0.0)),
-                )
-                depth = spec["height_mm"] / 1000
-            solid = model.createIfcExtrudedAreaSolid(
-                profile,
-                solid_position,
-                model.createIfcDirection((0.0, 0.0, 1.0)),
-                depth,
-            )
-            shape = model.createIfcShapeRepresentation(context, "Body", "SweptSolid", [solid])
-            representation = model.createIfcProductDefinitionShape(None, None, [shape])
-            opening = model.create_entity(
-                "IfcOpeningElement",
-                GlobalId=identity(spec["id"] + "/void"),
-                OwnerHistory=owner,
-                Name=spec["id"] + " opening",
-                ObjectPlacement=placement(),
-                Representation=representation,
-                PredefinedType="OPENING",
-            )
-            model.createIfcRelVoidsElement(
-                identity(spec["id"] + "/voids"),
-                owner,
-                None,
-                None,
-                model.by_guid(identity(spec["host"])),
-                opening,
-            )
-            model.createIfcRelFillsElement(
-                identity(spec["id"] + "/fills"), owner, None, None, opening, product
-            )
-            product.OverallHeight = spec["height_mm"] / 1000
-            product.OverallWidth = spec["width_mm"] / 1000
+            bottom = levels[host["storey"]] + host["base_mm"]
+            void(spec, host, bottom, product, model.by_guid(identity(spec["host"])))
+        if spec["kind"] == "dormer":
+            dormer_parts(spec, product)
     for storey in project["storeys"]:
         entity = model.by_guid(identity("storey_" + storey["id"]))
         entity.Elevation = storey["elevation_mm"] / 1000

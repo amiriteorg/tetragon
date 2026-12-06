@@ -1365,6 +1365,239 @@ assert first.common(wall_shape(a,0,[],[(a,0),(c,0)])).Volume < 1
     )
 
 
+def test_butt_mitre_and_disallowed_corner_joins(settings):
+    """Revit's Wall Joins at a corner, any angle, either way round: a butt joint runs one wall
+    to the other's outer face and stops the other at its inner face; a mitre shares a plane;
+    Disallow Join ends both square. An exterior and an interior wall butt by default, the
+    exterior running through: the outside corner was left empty before."""
+    runtime_check(
+        settings,
+        """
+import math
+from tetragon.freecad_native import wall_shape, bootstrap
+App=bootstrap()
+def pair(angle, reverse, a_join='auto', b_join='auto', b_role='exterior', layers=()):
+    end=[6000+4000*math.cos(math.radians(angle)),4000*math.sin(math.radians(angle))]
+    a=dict(id='a',kind='wall',start=[0,0],end=[6000,0],thickness_mm=480,height_mm=3000,
+           base_mm=0,role='exterior',layers=[dict(thickness_mm=t) for t in layers],
+           end_join=a_join)
+    b=dict(id='b',kind='wall',start=end if reverse else [6000,0],end=[6000,0] if reverse else end,
+           thickness_mm=360,height_mm=3000,base_mm=0,role=b_role,layers=[],
+           **{('end_join' if reverse else 'start_join'): b_join})
+    n=[(a,0),(b,0)]
+    sa,sb=[wall_shape(w,0,[],n) for w in (a,b)]
+    assert sa.isValid() and sb.isValid()
+    assert sa.common(sb).Volume < 1, (angle, reverse, a_join, b_join)
+    assert sa.distToShape(sb)[0] < 1e-6
+    return sa, sb
+def filled(sa, sb, point):
+    p=App.Vector(*point)
+    return sa.isInside(p,1e-6,True) or sb.isInside(p,1e-6,True)
+for angle in (60, 90, 125):
+    for reverse in (False, True):
+        mitred=pair(angle, reverse, 'miter', 'auto')
+        area=sum(s.Volume for s in mitred)
+        for joins in (('butt','auto'), ('auto','butt'), ('butt','auto',(180,300))):
+            sa,sb=pair(angle, reverse, *joins[:2], layers=joins[2] if len(joins)>2 else ())
+            # The same corner filled, only divided between the walls another way.
+            assert abs(sa.Volume+sb.Volume-area) < 1, (angle, reverse, joins)
+        # Butt: a runs through and b stops at its inner face, or the other way round.
+        sa,sb=pair(angle, reverse, 'auto', 'butt')
+        assert sa.Volume > mitred[0].Volume + 1 and sb.Volume < mitred[1].Volume - 1
+        sa,sb=pair(angle, reverse, 'butt', 'auto')
+        assert sa.Volume < mitred[0].Volume - 1 and sb.Volume > mitred[1].Volume + 1
+        # Disallow Join: both square at their end points; the outer corner stays open.
+        sa,sb=pair(angle, reverse, 'none', 'auto')
+        assert abs(sa.BoundBox.XMax-6000) < 1e-6 and not filled(sa, sb, (6005,-235,1500))
+# At right angles the faces are exact: b butts against a's inner face, a runs to b's outside.
+sa,sb=pair(90, False, 'auto', 'butt')
+assert abs(sa.BoundBox.XMax-6180) < 1e-6 and abs(sb.BoundBox.YMin-240) < 1e-6
+sa,sb=pair(90, False, 'butt', 'auto')
+assert abs(sa.BoundBox.XMax-5820) < 1e-6 and abs(sb.BoundBox.YMin+240) < 1e-6
+# An exterior and an interior wall: the exterior runs through and the corner is filled.
+sa,sb=pair(90, False, b_role='interior')
+assert abs(sa.BoundBox.XMax-6180) < 1e-6 and abs(sb.BoundBox.YMin-240) < 1e-6
+assert filled(sa, sb, (6100,-200,1500))
+""",
+    )
+
+
+def test_two_cut_plumb_eaves_end_in_a_fascia_with_the_gutter_on_it(settings):
+    """Revit's Rafter Cut "Two Cut - Plumb": every eave of a gable, hip, mono and outline roof
+    ends in a plumb fascia 20 mm deep and a level seat back to the underside; a mono roof's high
+    end and the gable verges keep their plumb cut. The Gutter tool's gutter hangs against the
+    fascia, touching it without clashing."""
+    runtime_check(
+        settings,
+        """
+import math
+from tetragon.freecad_native import bootstrap, roof_shape, sweep_shape
+from tetragon.families import PRESETS
+from tetragon.models import Roof
+from tetragon.placing import eave_gutter, roof_eaves
+App=bootstrap()
+base=dict(kind='roof', id='r', storey='g', origin=[0,0], length_mm=6000, width_mm=4000,
+          eaves_mm=3000, pitch_deg=40, thickness_mm=240, overhang_mm=450)
+outline=dict(base, roof_type='outline', outline=[[0,0],[8000,0],[8000,3000],[4000,3000],
+             [4000,6000],[0,6000]], overhang_mm=0, gable_edges=[1])
+cases=[dict(base, roof_type='gable'), dict(base, roof_type='hip'), dict(base, roof_type='mono'),
+       outline, dict(outline, profile=[[1500, 3000]], pitch_deg=25)]
+profile=PRESETS['half-round-gutter']['profile']
+for spec in cases:
+    spec=Roof.model_validate(spec).model_dump(mode='json')
+    plumb=roof_shape(spec, 0)
+    cut=roof_shape(dict(spec, rafter_cut='two_cut_plumb'), 0)
+    assert cut.isValid() and len(cut.Solids) == 1, spec['roof_type']
+    eaves=roof_eaves(dict(spec, rafter_cut='two_cut_plumb'))
+    top=eaves[0]['z']
+    assert abs(cut.BoundBox.ZMin-(top-20)) < 0.1, (spec['roof_type'], cut.BoundBox.ZMin, top)
+    assert plumb.BoundBox.ZMin < top-20-50 and cut.Volume < plumb.Volume
+    for eave in eaves:
+        (x0,y0),(x1,y1)=eave['line']; ix,iy=eave['inward']
+        mx,my=(x0+x1)/2+ix*5, (y0+y1)/2+iy*5  # just inside the drip, mid-eave
+        assert cut.isInside(App.Vector(mx,my,top-15),1e-6,True), (spec['roof_type'], eave['edge'])
+        assert not cut.isInside(App.Vector(mx,my,top-25),1e-6,True), (spec['roof_type'], eave['edge'])
+        gutter=sweep_shape(dict(kind='gutter', id='g', path=eave_gutter(eave, profile),
+                                profile=profile, closed=False), 0)
+        assert gutter.common(cut).Volume < 1, (spec['roof_type'], eave['edge'])
+        assert cut.distToShape(gutter)[0] < 0.5, (spec['roof_type'], eave['edge'])
+# A mono roof's high end keeps its plumb cut through the slab.
+mono=Roof.model_validate(dict(base, roof_type='mono', rafter_cut='two_cut_plumb')).model_dump(mode='json')
+shape=roof_shape(mono, 0)
+high=3000+(4000+450)*math.tan(math.radians(40))
+assert shape.isInside(App.Vector(3000,4445,high-240/math.cos(math.radians(40))+5),1e-6,True)
+""",
+    )
+
+
+def test_a_wall_sweep_on_picked_walls_stands_proud_of_their_faces(settings):
+    """Revit's Wall Sweep along picked walls: a cornice round a house projects out from the
+    walls' exterior faces, touching them without cutting into them, mitred at every corner."""
+    runtime_check(
+        settings,
+        """
+from tetragon.freecad_native import bootstrap, sweep_shape, wall_shape
+from tetragon.families import PRESETS
+from tetragon.placing import sweep_along_walls
+App=bootstrap()
+w=lambda i,a,b: dict(id=i,kind='wall',start=a,end=b,thickness_mm=300,height_mm=3000,base_mm=0,
+                     role='exterior',layers=[])
+house=[w('s',[0,0],[6000,0]),w('e',[6000,0],[6000,4000]),w('n',[6000,4000],[0,4000]),w('w',[0,4000],[0,0])]
+n=[(x,0) for x in house]
+walls=[wall_shape(x,0,[],n) for x in house]
+profile=PRESETS['masonry-cornice']['profile']
+cornice=sweep_shape(dict(kind='cornice',id='c',path=sweep_along_walls(house,2850),profile=profile),0)
+assert cornice.isValid() and len(cornice.Solids) == 1
+for shape in walls:
+    assert shape.common(cornice).Volume < 1
+assert min(shape.distToShape(cornice)[0] for shape in walls) < 1e-3
+# Outside every face by its projection, at its height, all the way round.
+box=cornice.BoundBox
+assert abs(box.XMin+150+180) < 1e-3 and abs(box.XMax-6150-180) < 1e-3
+assert abs(box.YMin+150+180) < 1e-3 and abs(box.YMax-4150-180) < 1e-3
+assert abs(box.ZMin-2850) < 1e-3 and abs(box.ZMax-3000) < 1e-3
+""",
+    )
+
+
+def test_a_roof_by_picked_walls_overhangs_and_its_walls_rise_to_it(settings):
+    """Revit's Roof by Footprint with Pick Walls on an L-shaped house: the roof overhangs its
+    walls' outer faces and ends in a Two Cut - Plumb fascia; the attached walls are capped by
+    it, touching it without overlap; the wall under the edge made a gable rises to a point."""
+    from tetragon import placing
+
+    corners = [(0, 0), (8000, 0), (8000, 3000), (4000, 3000), (4000, 6000), (0, 6000)]
+    walls = [{"kind": "wall", "id": f"w{i}", "storey": "g", "start": list(a),
+              "end": list(corners[(i + 1) % 6]), "height_mm": 2800, "thickness_mm": 300,
+              "role": "exterior"} for i, a in enumerate(corners)]  # fmt: skip
+    roof, attached = placing.roof_by_walls(walls, walls, "g", None, 500, "two_cut_plumb")
+    roof = placing.slope_toggled(roof, 1)  # the wing's end: a gable
+    project = Project.model_validate(
+        {
+            "id": "picked",
+            "name": "Roof by picked walls",
+            "storeys": [{"id": "g", "name": "Ground", "elevation_mm": 0, "height_mm": 2800}],
+            "elements": [*attached, roof],
+        }
+    )
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd"])
+    drip = placing.roof_eaves(roof)[0]["z"]
+    runtime_check(
+        settings,
+        f"""
+import sys
+from tetragon.freecad_native import bootstrap
+App=bootstrap(); doc=App.openDocument(sys.argv[1])
+roof=doc.getObject('Tg_roof_1').Shape
+assert roof.isValid() and len(roof.Solids) == 1
+assert abs(roof.BoundBox.ZMin-({drip}-20)) < 0.1, roof.BoundBox.ZMin
+assert roof.BoundBox.XMin < -640 and roof.BoundBox.YMin < -640  # 150 to the face, 500 out
+for i in range(6):
+    wall=doc.getObject(f'Tg_w{{i}}').Shape
+    assert wall.common(roof).Volume < 1, i
+    assert wall.distToShape(roof)[0] < 1e-3, i
+gable=doc.getObject('Tg_w1').Shape
+assert gable.BoundBox.ZMax > 2800+1000, gable.BoundBox.ZMax  # up under the wing's ridge
+App.closeDocument(doc.Name)
+""",
+        Path(result["directory"]) / "building.FCStd",
+    )
+
+
+def test_loft_partitions_attached_to_the_roof_follow_its_slopes(settings):
+    """Revit's Attach Top/Base in a loft: a partition across the house and a knee wall along it,
+    attached to the gable roof over them, rise to its underside and follow both slopes."""
+    from tetragon import placing
+
+    storeys = [{"id": "g", "name": "Ground", "elevation_mm": 0, "height_mm": 3000},
+               {"id": "loft", "name": "Loft", "elevation_mm": 3000, "height_mm": 3000}]  # fmt: skip
+    roof = {"kind": "roof", "id": "r", "storey": "loft", "origin": [-150, -150],
+            "length_mm": 6300, "width_mm": 4300, "eaves_mm": 300, "pitch_deg": 40,
+            "thickness_mm": 200, "overhang_mm": 300, "roof_type": "gable"}  # fmt: skip
+    partition = {"kind": "wall", "id": "p", "storey": "loft", "start": [3000, 300],
+                 "end": [3000, 3700], "height_mm": 600, "thickness_mm": 100,
+                 "role": "interior"}  # fmt: skip
+    knee = {"kind": "wall", "id": "k", "storey": "loft", "start": [500, 900], "end": [2950, 900],
+            "height_mm": 600, "thickness_mm": 100, "role": "interior"}  # fmt: skip
+    attached = placing.attached_tops([partition, knee], roof, storeys)
+    project = Project.model_validate(
+        {
+            "id": "loft",
+            "name": "Loft partitions",
+            "storeys": storeys,
+            "elements": [*attached, roof],
+        }  # fmt: skip
+    )
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd"])
+    runtime_check(
+        settings,
+        """
+import math, sys
+from tetragon.freecad_native import bootstrap
+App=bootstrap(); doc=App.openDocument(sys.argv[1])
+roof=doc.getObject('Tg_r').Shape
+for id in ('p','k'):
+    wall=doc.getObject('Tg_'+id).Shape
+    assert wall.isValid() and wall.common(roof).Volume < 1, id
+    assert wall.distToShape(roof)[0] < 1e-3, id
+# The partition's top follows both slopes up to the ridge's underside.
+p=doc.getObject('Tg_p').Shape
+tan=math.tan(math.radians(40)); under=200/math.cos(math.radians(40))
+ridge=3000+300+(4300/2)*tan-under
+assert abs(p.BoundBox.ZMax-ridge) < 1, (p.BoundBox.ZMax, ridge)
+# Where it meets the slope 1150 in from the eave line at y = -150: the underside's height.
+low=3000+300+(300+150)*tan-under
+assert p.isInside(App.Vector(3000,300,low-5),1e-6,True) and not p.isInside(App.Vector(3000,300,low+5),1e-6,True)
+App.closeDocument(doc.Name)
+""",
+        Path(result["directory"]) / "building.FCStd",
+    )
+
+
 def test_linked_native_sheets_pdf_layers_and_external_sill(settings, project_data):
     project_data["elements"][0]["party_wall"] = True
     project_data["elements"][1]["external_sill"] = {
@@ -6301,3 +6534,327 @@ assert room([line((4000,0),(4000,5000),'g')],(2000,2500))==whole
         root = ElementTree.fromstring((directory / f"{drawing}.svg").read_text())
         drawn[drawing] = [n.get("d") for n in root.iter() if n.get("class") == "room-separator"]
     assert len(drawn["plan"]) == 1 and drawn["sales"] == [], drawn
+
+
+# ---------------------------------------------------------------- dormers
+
+
+def dormer_house(roof, *dormers, walls=()):
+    """A synthetic loft under one roof, its dormers on it: storey-relative, millimetres."""
+    roof = {
+        "kind": "roof",
+        "id": "r",
+        "storey": "loft",
+        "length_mm": 12000,
+        "width_mm": 8000,
+        "eaves_mm": 0,
+        "pitch_deg": 40,
+        "overhang_mm": 400,
+        **roof,
+    }
+    dormers = [
+        {"kind": "dormer", "storey": "loft", "host": "r", "window": {}, **d} for d in dormers
+    ]
+    return Project.model_validate(
+        {
+            "id": "dormers",
+            "name": "Dormers",
+            "storeys": [{"id": "loft", "name": "Loft", "elevation_mm": 6000, "height_mm": 3000}],
+            "elements": [roof, *dormers, *walls],
+        }
+    ).model_dump(mode="json")
+
+
+SMALL = {"width_mm": 1200, "front_height_mm": 1000, "setback_mm": 400,
+         "window": {"width_mm": 800, "height_mm": 600}}  # fmt: skip
+DORMER_HOSTS = {
+    "gable": dormer_house(
+        {},
+        {"id": "dg", "offset_mm": 2500, "roof_type": "gable"},
+        {"id": "dh", "offset_mm": 6000, "roof_type": "hip"},
+        {"id": "ds", "offset_mm": 9500, "roof_type": "shed"},
+        {"id": "df", "edge": 2, "offset_mm": 6000, "roof_type": "flat"},
+        # A loft partition under the gable dormer, capped by the roof and by the dormer.
+        walls=[
+            {
+                "kind": "wall",
+                "id": "partition",
+                "storey": "loft",
+                "start": [2500, 100],
+                "end": [2500, 7900],
+                "height_mm": 6000,
+                "thickness_mm": 100,
+                "role": "interior",
+                "cap_by": ["r", "dg"],
+            }
+        ],  # fmt: skip
+    ),
+    # Two Cut - Plumb eaves (a fascia and a level seat): the slope above them is the same.
+    "two_cut": dormer_house(
+        {"rafter_cut": "two_cut_plumb"},
+        {"id": "dg", "offset_mm": 3000, "roof_type": "gable", "setback_mm": 0},
+        {"id": "dh", "offset_mm": 6000, "roof_type": "hip", "setback_mm": -200},
+        {"id": "ds", "offset_mm": 9000, "roof_type": "shed"},
+        {"id": "df", "edge": 2, "offset_mm": 6000, "roof_type": "flat"},
+    ),
+    "hip": dormer_house(
+        {"roof_type": "hip"},
+        {"id": "dg", "offset_mm": 6000, "roof_type": "gable"},
+        {"id": "dh", "edge": 2, "offset_mm": 6000, "roof_type": "hip", "setback_mm": 800},
+        {"id": "ds", "edge": 1, "offset_mm": 4000, "roof_type": "shed", **SMALL},
+        {"id": "df", "edge": 3, "offset_mm": 4000, "roof_type": "flat", **SMALL},
+    ),
+    "outline": dormer_house(
+        {
+            "roof_type": "outline",
+            "length_mm": 1,
+            "width_mm": 1,
+            "overhang_mm": 0,
+            "outline": [[0, 0], [14000, 0], [14000, 18000], [6000, 18000], [6000, 8000], [0, 8000]],
+        },  # fmt: skip
+        {"id": "dg", "offset_mm": 6000, "roof_type": "gable"},
+        {
+            "id": "dh",
+            "edge": 1,
+            "offset_mm": 7000,
+            "roof_type": "hip",
+            "width_mm": 1600,
+            "front_height_mm": 1200,
+            "window": {"width_mm": 900, "height_mm": 800},
+        },
+        {
+            "id": "ds",
+            "edge": 5,
+            "offset_mm": 4000,
+            "roof_type": "shed",
+            "width_mm": 1200,
+            "front_height_mm": 900,
+            "window": {"width_mm": 800, "height_mm": 500},
+        },
+        {
+            "id": "df",
+            "edge": 3,
+            "offset_mm": 5000,
+            "roof_type": "flat",
+            "width_mm": 1400,
+            "window": {"width_mm": 900},
+        },
+    ),
+}
+# An outline roof that overhangs its outline: the same roof, run 400 out past it.
+DORMER_HOSTS["outline_overhang"] = {
+    **DORMER_HOSTS["outline"],
+    "elements": [
+        {**DORMER_HOSTS["outline"]["elements"][0], "overhang_mm": 400},
+        *DORMER_HOSTS["outline"]["elements"][1:],
+    ],
+}
+
+
+def test_dormers_of_every_roof_type_stand_on_gable_hip_and_outline_roofs(settings):
+    """Each dormer builds as sound solids (front, cheeks, roof, window) standing on its
+    slope, the host loses exactly the slab inside it, and nothing overlaps: not the parts of a
+    dormer, nor a dormer and its roof, nor a wall capped by both."""
+    (settings.workspace / "hosts.json").write_text(json.dumps(DORMER_HOSTS))
+    output = runtime_check(
+        settings,
+        r"""
+import json,sys,math
+from tetragon.freecad_native import bootstrap,build_document,roof_shape,dormer_geometry
+App=bootstrap()
+import Part
+hosts=json.loads(open(sys.argv[1]).read())
+out={}
+for name,project in hosts.items():
+    doc,objects,report=build_document(project)
+    assert report['valid'],(name,report['invalid_elements'])
+    specs={e['id']:e for e in project['elements']}
+    roof=objects['r'].Shape
+    raw=roof_shape(specs['r'],6000)
+    lost,expected=raw.Volume-roof.Volume,0.0
+    row={}
+    for id,spec in specs.items():
+        if spec['kind']!='dormer':
+            continue
+        shape=objects[id].Shape
+        solids=shape.Solids
+        assert len(solids)>=5 and all(s.isValid() and s.Volume>1 for s in solids),(name,id)
+        for i,a in enumerate(solids):
+            for b in solids[i+1:]:
+                assert a.common(b).Volume<1,(name,id,'parts overlap')
+        assert shape.common(roof).Volume<1,(name,id,'dormer and roof overlap')
+        geometry=dormer_geometry(spec,specs['r'],6000)
+        foot=geometry['foot']
+        area=abs(sum(a[0]*b[1]-b[0]*a[1] for a,b in zip(foot,foot[1:]+foot[:1])))/2
+        drop=specs['r']['thickness_mm']*math.hypot(1,geometry['slope'])
+        expected+=area*drop
+        # The front, cheeks and roof stand on the slope: they touch the roof, none dips into it.
+        for index in range(4):
+            assert solids[index].distToShape(roof)[0]<1e-3,(name,id,index,'off the slope')
+        row[id]=dict(solids=len(solids),volume=shape.Volume/1e9)
+        for other in objects:
+            if other in (id,'r'):
+                continue
+            assert shape.common(objects[other].Shape).Volume<1,(name,id,other)
+    assert abs(lost-expected)<1e-6*raw.Volume,(name,lost,expected)
+    row['lost_m3']=lost/1e9
+    out[name]=row
+    App.closeDocument(doc.Name)
+print(json.dumps(out))
+""",
+        settings.workspace / "hosts.json",
+    )
+    built = json.loads(output.strip().splitlines()[-1])
+    assert set(built) == {"gable", "two_cut", "hip", "outline", "outline_overhang"}
+    for name, row in built.items():
+        assert {"dg", "dh", "ds", "df"} <= set(row), name
+        assert row["lost_m3"] > 0.5, (name, row)
+    # A window of two panes: its frame and two glass panes after the front, cheeks and roof.
+    assert built["gable"]["dg"]["solids"] == 7
+
+
+@pytest.mark.parametrize(
+    "roof,dormer,message",
+    [
+        ({}, {"offset_mm": 6000, "front_height_mm": 3500}, "crosses a ridge or slope break"),
+        ({"roof_type": "hip"}, {"offset_mm": 2600}, "crosses a hip, valley or verge"),
+        ({}, {"offset_mm": 300}, "crosses a hip, valley or verge"),
+        ({}, {"offset_mm": 6000, "setback_mm": -300}, "crosses the eave"),
+        ({"roof_type": "hip"}, {"offset_mm": 600, "setback_mm": 1000}, "does not rise from edge 0"),
+        (
+            {"roof_type": "outline", "length_mm": 1, "width_mm": 1, "overhang_mm": 0,
+             "outline": [[0, 0], [12000, 0], [12000, 8000], [0, 8000]],
+             "profile": [[1500, 2500]], "pitch_deg": 20},
+            {"offset_mm": 6000, "setback_mm": 600},
+            "crosses a ridge or slope break",
+        ),
+    ],
+)  # fmt: skip
+def test_a_dormer_off_its_slope_fails_the_build_naming_it_and_its_roof(
+    settings, roof, dormer, message
+):
+    project = Project.model_validate(dormer_house(roof, {"id": "k1", **dormer}))
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    from tetragon.engine import FreeCADError
+
+    with pytest.raises(FreeCADError, match=f"Dormer k1 on roof r.*{message}"):
+        build(settings, ws, project, ["fcstd"])
+
+
+def test_a_dormer_is_an_ifc_assembly_of_walls_a_roof_and_a_window_filling_its_roof(settings):
+    project = Project.model_validate(DORMER_HOSTS["gable"])
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["ifc"])
+    volumes = {e["id"]: e["volume_m3"] for e in result["elements"]}
+    (settings.workspace / "volumes.json").write_text(json.dumps(volumes))
+    runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.freecad_native import bootstrap
+bootstrap()
+import ifcopenshell,ifcopenshell.geom,ifcopenshell.validate,ifcopenshell.util.shape
+model=ifcopenshell.open(sys.argv[1]);volumes=json.loads(open(sys.argv[2]).read())
+logger=ifcopenshell.validate.json_logger();ifcopenshell.validate.validate(model,logger)
+assert not logger.statements,logger.statements
+assert not model.by_type('IfcBuildingElementProxy')
+(roof,)=[r for r in model.by_type('IfcRoof') if r.Name=='r']
+settings=ifcopenshell.geom.settings()
+assemblies={a.Name:a for a in model.by_type('IfcElementAssembly')}
+assert sorted(assemblies)==['df','dg','dh','ds'],sorted(assemblies)
+for id,a in assemblies.items():
+    assert a.ObjectType=='Dormer' and a.PredefinedType=='USERDEFINED'
+    assert [r.RelatingStructure.Name for r in a.ContainedInStructure]==['Loft']
+    parts=[p for rel in a.IsDecomposedBy for p in rel.RelatedObjects]
+    assert [p.is_a() for p in parts]==['IfcWall','IfcWall','IfcWall','IfcRoof','IfcWindow'],(id,parts)
+    assert not any(p.ContainedInStructure for p in parts)
+    (fill,)=a.FillsVoids
+    assert fill.RelatingOpeningElement.VoidsElements[0].RelatingBuildingElement==roof
+    window=parts[-1]
+    assert window.FillsVoids[0].RelatingOpeningElement.VoidsElements[0].RelatingBuildingElement==parts[0]
+    assert window.OverallWidth==1.0 and window.OverallHeight==1.1
+    total=sum(ifcopenshell.util.shape.get_volume(ifcopenshell.geom.create_shape(settings,p).geometry) for p in parts)
+    assert abs(total-volumes[id])<1e-6,(id,total,volumes[id])
+    materials={p.Name:[r.RelatingMaterial.Name for r in p.HasAssociations] for p in parts}
+    assert materials[id+' roof']==['Zinc roofing'] and materials[id+' front']==['Zinc cladding']
+""",
+        Path(result["directory"]) / "building.ifc",
+        settings.workspace / "volumes.json",
+    )
+
+
+def test_the_roof_follows_its_dormers_live_and_a_section_cuts_them(settings):
+    """Changing the roof moves its dormers with it; moving or deleting a dormer opens or
+    closes the roof, each as a fresh build of that revision. Sections cut a dormer as they cut
+    a roof."""
+    import copy
+
+    first = DORMER_HOSTS["hip"]
+    versions = [first]
+    for change in (
+        lambda d: d["elements"][0].update(pitch_deg=45, eaves_mm=200),
+        lambda d: d["elements"][1].update(offset_mm=5000, width_mm=2000),
+        lambda d: d["elements"].pop(1),
+    ):
+        data = copy.deepcopy(versions[-1])
+        data["revision"] = len(versions)
+        change(data)
+        versions.append(Project.model_validate(data).model_dump(mode="json"))
+    (settings.workspace / "versions.json").write_text(json.dumps(versions))
+    output = runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.freecad_native import bootstrap,build_document,sync_document,roof_shape
+App=bootstrap()
+versions=json.loads(open(sys.argv[1]).read())
+def state(doc):
+    return {o.TetragonId:(o.Proxy.current_spec(o),o.HostSpecification,
+            [x.TetragonId for x in o.Openings],round(o.Shape.Volume,3),len(o.Shape.Solids))
+            for o in doc.Objects if hasattr(o,'TetragonId') and hasattr(o,'Specification')}
+doc,objects,_=build_document(versions[0])
+volumes=[]
+for version in versions[1:]:
+    report=sync_document(doc,version)
+    assert not report['issues'],report
+    fresh,_,_=build_document(version)
+    live,new=state(doc),state(fresh)
+    assert sorted(live)==sorted(new)
+    for id in live:
+        assert live[id][:3]==new[id][:3],(version['revision'],id)
+        assert abs(live[id][3]-new[id][3])<1e-3*max(1,new[id][3]*1e-9),(version['revision'],id)
+    App.closeDocument(fresh.Name)
+    volumes.append(doc.getObject('Tg_r').Shape.Volume)
+    print(json.dumps(report))
+roof=versions[-1]['elements'][0]
+openings=[d for d in versions[-1]['elements'] if d['kind']=='dormer']
+raw=roof_shape(roof,6000).Volume
+print(json.dumps(dict(volumes=volumes,raw=raw,left=len(openings))))
+""",
+        settings.workspace / "versions.json",
+    )
+    *reports, summary = [json.loads(line) for line in output.strip().splitlines()[-4:]]
+    pitch, moved, deleted = reports
+    assert pitch["changed"] == ["r"] and {"r", "dg", "dh", "ds", "df"} <= set(pitch["recomputed"])
+    assert moved["changed"] == ["dg"] and set(moved["recomputed"]) == {"dg", "r"}
+    assert deleted["removed"] == ["dg"] and "r" in deleted["recomputed"]
+    assert summary["volumes"][2] > summary["volumes"][1]  # the roof closed where dg stood
+
+    project = Project.model_validate(
+        {
+            **DORMER_HOSTS["gable"],
+            "drawings": [
+                {"id": "cut", "title": "Section", "kind": "section", "axis": "x",
+                 "position_mm": 6000, "detail": "architectural"},
+            ],
+        }
+    )  # fmt: skip
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    root = ElementTree.fromstring((Path(result["directory"]) / "cut.svg").read_text())
+    cuts = [n for n in root.iter() if n.get("class") == "cut" and n.get("data-element") == "dh"]
+    # Its front and roof filled as construction, its window as joinery.
+    assert {n.get("fill") for n in cuts} == {"#e6e8e8", "white"}, [n.attrib for n in cuts]

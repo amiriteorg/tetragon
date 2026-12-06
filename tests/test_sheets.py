@@ -144,9 +144,13 @@ def test_a_new_sheet_takes_the_next_number_and_places_its_views_side_by_side(dat
 
     project = Project.model_validate(dict(data, sheets=[sheet()])).model_dump(mode="json")
     assert placing.next_sheet_number(project) == "A-202"  # after A-101 and A-201
-    made = placing.new_sheet(project, ["plan", "south"], "A-202", " Elevations ")
+    # A view sits on one sheet, as in Revit: A-201's can't go on another.
+    with pytest.raises(ValueError, match="Ground plan is on sheet A-201 already"):
+        placing.new_sheet(project, ["plan", "south"], "A-202", "Again")
+    made = placing.new_sheet(dict(project, sheets=[]), ["plan", "south"], "A-202", " Elevations ")
     assert made["id"] == "sheet_1" and made["name"] == "Elevations"
     assert [(v["x_mm"], v["y_mm"]) for v in made["views"]] == [(110, 127.5), (310, 127.5)]
+    # A file that has a view on two sheets (made before) still loads.
     Project.model_validate(dict(project, sheets=[*project["sheets"], made]))
     with pytest.raises(ValueError, match="Choose the views"):
         placing.new_sheet(project, [], "A-203", "Empty")

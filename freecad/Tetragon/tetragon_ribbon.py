@@ -1,17 +1,20 @@
 """Revit's ribbon for the Tetragon workbench (see tetragon.ribbon): tabs of panels, large
-buttons with their names under them and the panel's name at its foot. It shows while the
-workbench is active. Icons take FreeCAD's text colour, so they read in light and dark themes.
+buttons with their names under them, small ones with their names beside them, three to a
+column, and the panel's name at its foot. It shows while the workbench is active. Icons take
+FreeCAD's text colour, so they read in light and dark themes.
 """
 
 from __future__ import annotations
 
 from PySide import QtCore, QtGui
 
-from tetragon.ribbon import MENUS, RIBBON
+from tetragon.ribbon import MENUS, RIBBON, SMALL, columns
+from tetragon.ribbon import icon as command_icon
 
 Qt = QtCore.Qt
 _state = {"ribbon": None}
-ICON = 28
+ICON = 32  # Revit's large buttons
+SMALL_ICON = 16  # and its small ones
 
 
 def shortcut_text(command):
@@ -42,10 +45,14 @@ class Ribbon(QtGui.QToolBar):
 
         # FreeCAD themes with a stylesheet, so the palette still says black text: ask Studio,
         # which reads FreeCAD's theme.
-        color = "#e8e8e8" if tetragon_studio.freecad_prefers_dark() else "#202020"
+        color = tetragon_studio.icon_ink()
         from tetragon.view_tools import SHORTCUTS
 
         names = {command: name for command, name, _, _ in SHORTCUTS}
+        # A large button holds its icon and two lines of its name; three small ones, each a
+        # row, stand as tall.
+        large = ICON + 2 * self.fontMetrics().height() + 10
+        row_height = max(22, (large + 2) // 3)
 
         for tab, panels in RIBBON:
             page = QtGui.QWidget()
@@ -62,29 +69,23 @@ class Ribbon(QtGui.QToolBar):
                 column = QtGui.QVBoxLayout(box)
                 column.setContentsMargins(2, 0, 2, 0)
                 column.setSpacing(0)
-                tools = QtGui.QHBoxLayout()
-                tools.setSpacing(0)
-                for command, label, icon in buttons:
-                    button = QtGui.QToolButton()
-                    button.setText(label)
-                    button.setIcon(tetragon_studio.svg_icon(icon, color, ICON))
-                    button.setIconSize(QtCore.QSize(ICON, ICON))
-                    button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-                    button.setAutoRaise(True)
-                    button.setMinimumWidth(54)
-                    button.clicked.connect(lambda _=False, c=command: self.run(c))
-                    button.setAccessibleName(label.replace("\n", " "))
-                    if command in MENUS:  # Revit's split button: its arrow opens the menu
-                        menu = QtGui.QMenu(button)
-                        for entry in MENUS[command]:
-                            action = menu.addAction(names.get(entry, entry))
-                            action.triggered.connect(lambda _=False, c=entry: self.run(c))
-                            self.actions[entry] = action
-                        button.setMenu(menu)
-                        button.setPopupMode(QtGui.QToolButton.MenuButtonPopup)
-                    tools.addWidget(button)
-                    self.buttons.setdefault(command, []).append(button)
-                column.addLayout(tools)
+                strip = QtGui.QWidget()  # every panel's buttons stand as tall
+                strip.setFixedHeight(3 * row_height)
+                tools = QtGui.QHBoxLayout(strip)
+                tools.setContentsMargins(0, 0, 0, 0)
+                tools.setSpacing(2)
+                for size, stack in columns(buttons):
+                    if size == SMALL:
+                        holder = QtGui.QVBoxLayout()
+                        holder.setSpacing(0)
+                        for button in stack:
+                            tool = self.button(button, color, names, row_height)
+                            holder.addWidget(tool, 0, Qt.AlignLeft)
+                        holder.addStretch(1)
+                        tools.addLayout(holder)
+                    else:
+                        tools.addWidget(self.button(stack[0], color, names, 3 * row_height))
+                column.addWidget(strip)
                 title = QtGui.QLabel(panel)
                 title.setAlignment(Qt.AlignCenter)
                 font = title.font()
@@ -97,6 +98,42 @@ class Ribbon(QtGui.QToolBar):
             self.tabs.addTab(page, tab)
         self.addWidget(self.tabs)
         self.tips()
+
+    def button(self, button, color, names, height):
+        """One of the ribbon's buttons: large, its icon over its name, or small, its icon and
+        name in a row. A command in MENUS gets Revit's split button."""
+        import tetragon_studio
+
+        command, label, icon = button[:3]
+        small = len(button) > 3 and button[3] == SMALL
+        tool = QtGui.QToolButton()
+        size = SMALL_ICON if small else ICON
+        tool.setIcon(tetragon_studio.svg_icon(icon, color, size))
+        tool.setIconSize(QtCore.QSize(size, size))
+        if small:
+            tool.setText(label.replace("/\n", "/").replace("\n", " "))
+            tool.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        else:
+            tool.setText(label)
+            tool.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            tool.setMinimumWidth(54)
+        tool.setFixedHeight(height)
+        tool.setAutoRaise(True)
+        tool.clicked.connect(lambda _=False, c=command: self.run(c))
+        tool.setAccessibleName(label.replace("\n", " "))
+        if command in MENUS:  # Revit's split button: its arrow opens the menu
+            menu = QtGui.QMenu(tool)
+            for entry in MENUS[command]:
+                action = menu.addAction(
+                    tetragon_studio.svg_icon(command_icon(entry), color, SMALL_ICON),
+                    names.get(entry, entry),
+                )
+                action.triggered.connect(lambda _=False, c=entry: self.run(c))
+                self.actions[entry] = action
+            tool.setMenu(menu)
+            tool.setPopupMode(QtGui.QToolButton.MenuButtonPopup)
+        self.buttons.setdefault(command, []).append(tool)
+        return tool
 
     def tips(self):
         """Tooltips as Revit's: the name, its keys, what it does."""

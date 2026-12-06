@@ -1,4 +1,7 @@
+import math
+
 import pytest
+from pydantic import ValidationError
 
 from tetragon import placing
 from tetragon.models import Project
@@ -307,6 +310,94 @@ def test_levels_take_their_height_from_the_level_above_or_below(project):
         placing.level(project, 0.4)
 
 
+def three_levels():
+    """box() with a first floor between its ground floor and loft, each with its floor plan,
+    and a first-floor wall up to the loft."""
+    project = box()
+    project["storeys"] = [
+        {"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000},
+        {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000},
+        {"id": "loft", "name": "Loft", "elevation_mm": 6000, "height_mm": 4000},
+    ]
+    upper = dict(project["elements"][0], id="s1", storey="first", height_mm=2800, base_mm=200)
+    project["elements"].append(upper)
+    layout = placing.stair_layout(project, "ground", (1000, 500), [(1000, 2180), (5000, 2770)])
+    project["elements"].append(placing.stair_record(layout))  # 6 then 11 risers to the first
+    project["drawings"] += [
+        dict(project["drawings"][0], id="plan_1", title="First", position_mm=4200),
+        dict(project["drawings"][0], id="plan_2", title="Loft", position_mm=7200),
+    ]
+    return Project.model_validate(project).model_dump(mode="json")
+
+
+def test_a_level_renamed_in_its_head_renames_the_plans_named_after_it():
+    project = three_levels()
+    edit = placing.level_edited(project, "first", name=" 1st floor ")
+    assert [s["name"] for s in edit["storeys"]] == ["1st floor"]
+    assert [(d["id"], d["title"]) for d in edit["drawings"]] == [("plan_1", "1st floor")]
+    assert edit["elements"] == []
+    # A plan named otherwise keeps its name.
+    assert placing.level_edited(project, "ground", name="Stueetage")["drawings"] == []
+    with pytest.raises(ValueError, match="named Loft already"):
+        placing.level_edited(project, "first", name="Loft")
+    with pytest.raises(ValueError, match="needs a name"):
+        placing.level_edited(project, "first", name="  ")
+    assert placing.level_edited(project, "first", name="First", head_mm=3000) == {
+        "storeys": [], "drawings": [], "elements": []
+    }  # fmt: skip
+
+
+def test_a_level_moved_in_its_head_takes_its_plans_and_the_walls_up_to_it():
+    project = three_levels()
+    edit = placing.level_edited(project, "first", head_mm=3200)
+    storeys = {s["id"]: s for s in edit["storeys"]}
+    # The level below runs up to it; it still runs to the loft, which stays.
+    assert storeys["first"]["elevation_mm"] == 3200 and storeys["first"]["height_mm"] == 2800
+    assert storeys["ground"]["height_mm"] == 3200 and "loft" not in storeys
+    # Its plan keeps its cut 1200 above it; the others stay.
+    assert [(d["id"], d["position_mm"]) for d in edit["drawings"]] == [("plan_1", 4400)]
+    # The ground floor's walls up to it grow; its own up to the loft shrink; the interior
+    # wall, as tall, grows too.
+    heights = {e["id"]: e.get("height_mm") for e in edit["elements"] if e["kind"] == "wall"}
+    assert heights == {"s": 3200, "e": 3200, "n": 3200, "w": 3200, "i": 3200, "s1": 2600}
+    # The stair up to it keeps its runs; its risers climb the 3200.
+    (stair,) = [e for e in edit["elements"] if e["kind"] == "stair"]
+    assert [r["risers"] for r in stair["runs"]] == [6, 11]
+    assert stair["riser_mm"] == pytest.approx(3200 / 17, abs=0.1)
+    saved = with_records(project, edit["elements"])
+    rows = {s["id"]: s for s in saved["storeys"]}
+    rows.update(storeys)
+    plans = {d["id"]: d for d in saved["drawings"]}
+    plans.update({d["id"]: d for d in edit["drawings"]})
+    Project.model_validate(dict(saved, storeys=list(rows.values()), drawings=list(plans.values())))
+
+
+def test_a_level_moved_keeps_between_its_neighbours_and_the_plans_on_their_levels():
+    project = three_levels()
+    with pytest.raises(ValueError, match="past Loft"):
+        placing.level_edited(project, "first", head_mm=6000)
+    with pytest.raises(ValueError, match="past Ground"):
+        placing.level_edited(project, "first", head_mm=-10)
+    # Down to 1000 (without the stair, whose risers would be too low): the ground plan's cut
+    # at 1200 would show the first floor; it drops halfway.
+    flat = dict(project, elements=[e for e in project["elements"] if e["kind"] != "stair"])
+    edit = placing.level_edited(flat, "first", head_mm=1000)
+    plans = {d["id"]: d["position_mm"] for d in edit["drawings"]}
+    assert plans == {"plan": 500, "plan_1": 2200}
+    # Up to 5700 mm, its plan's cut would reach the loft; it goes halfway up what is left.
+    edit = placing.level_edited(flat, "first", head_mm=5700)
+    assert {d["id"]: d["position_mm"] for d in edit["drawings"]} == {"plan_1": 5850}
+    # Its own wall up to the loft would have nothing left; the stair, risers too tall.
+    with pytest.raises(ValueError, match="no height"):
+        placing.level_edited(project, "first", head_mm=5999.5)
+    with pytest.raises(ValueError, match="Stair 1: 17 risers make each 235"):
+        placing.level_edited(project, "first", head_mm=4000)
+    # The head shows the finished floor: its offset is not the level's own.
+    project["storeys"][1]["finished_floor_offset_mm"] = 50
+    edit = placing.level_edited(project, "first", head_mm=3250)
+    assert edit["storeys"][-1]["elevation_mm"] == 3200
+
+
 def test_room_tags_and_level_marks(project_data):
     from tetragon import view_tools
 
@@ -318,6 +409,17 @@ def test_room_tags_and_level_marks(project_data):
     assert view_tools.room_tags(project, "ground") == [((2000, 1500), "Living", 12.0)]
     assert view_tools.room_tags(project, "first") == []
     assert view_tools.level_marks(project) == [(0, "Ground  +0.00")]
+    assert view_tools.level_heads(project) == [("ground", 0, "Ground  +0.00")]
+
+
+def test_a_level_heads_elevation_is_typed_in_metres_as_it_shows_or_in_mm_with_its_unit():
+    from tetragon.view_tools import head_elevation
+
+    assert head_elevation("+3.20") == 3200 and head_elevation(" 3,2 m") == 3200
+    assert head_elevation("-0.150") == -150 and head_elevation("3200 mm") == 3200
+    for text in ("", "three", "nan", "+3.2 ft"):
+        with pytest.raises(ValueError, match="metres"):
+            head_elevation(text)
 
 
 def test_apply_takes_new_levels(tmp_path, project):
@@ -565,6 +667,163 @@ def test_gutters_hang_under_the_eaves_a_roof_type_has():
     Project.model_validate(dict(project, elements=project["elements"] + [roof, record]))
 
 
+def test_a_two_cut_plumb_eave_hangs_its_gutter_on_the_fascia():
+    roof = {"kind": "roof", "id": "r", "storey": "ground", "origin": [0, 0], "length_mm": 6000,
+            "width_mm": 4000, "eaves_mm": 3000, "pitch_deg": 45, "thickness_mm": 200,
+            "overhang_mm": 400, "roof_type": "gable", "rafter_cut": "two_cut_plumb"}  # fmt: skip
+    low, _ = placing.roof_eaves(roof)
+    # Revit's Two Cut - Plumb: a 20 mm plumb fascia at the drip, then level to the underside.
+    assert low["z"] == 2600 and low["bottom"] == 2580 and low["fascia"]
+    deep = placing.roof_eaves(dict(roof, fascia_depth_mm=500))[0]
+    assert deep["bottom"] == round(2600 - 200 * 2**0.5, 1)  # no deeper than the slab
+    from tetragon.families import PRESETS
+
+    profile = PRESETS["half-round-gutter"]["profile"]
+    path = placing.eave_gutter(low, profile)
+    # Its back against the fascia (half of 150 outside the edge), its rim at the fascia's foot.
+    assert path == [[-400, -475, 2580], [6400, -475, 2580]]
+    record = {"kind": "gutter", "id": "g", "storey": "ground", "path": path, "profile": profile}
+    project = box()
+    Project.model_validate(dict(project, elements=project["elements"] + [roof, record]))
+    assert placing.gutter_eave(roof, record) == "low"
+    # Back to a plumb cut through the slab: the gutter follows, tucked under the edge again.
+    (moved,) = placing.gutters_following([roof, record], [dict(roof, rafter_cut="plumb")])
+    under = round(2600 - 200 * 2**0.5, 1)
+    assert moved["path"] == [[-400, -437.5, under], [6400, -437.5, under]]
+    # The Roof tool's Rafter Cut; a flat roof has none.
+    made = placing.roof([], (0, 0), (6000, 0), (0, 4000), "ground", None, 3000, "two_cut_plumb")
+    assert made["rafter_cut"] == "two_cut_plumb"
+    flat = {"kind": "roof", "id": "f", "storey": "ground", "roof_type": "flat", "pitch_deg": 0}
+    assert "rafter_cut" not in placing.roof([], (0, 0), (6000, 0), (0, 4000), "ground", flat,
+                                            3000, "two_cut_plumb")  # fmt: skip
+    with pytest.raises(ValidationError, match="A flat roof has no rafter cut"):
+        Project.model_validate(dict(project, elements=[dict(roof, roof_type="flat", pitch_deg=0)]))
+    # Left out at its defaults, so older files read and write as before.
+    saved = Project.model_validate(dict(project, elements=[dict(roof, rafter_cut="plumb")]))
+    assert "rafter_cut" not in saved.model_dump(mode="json")["elements"][0]
+    assert "fascia_depth_mm" not in saved.model_dump(mode="json")["elements"][0]
+
+
+def test_a_wall_sweep_runs_on_the_picked_walls_exterior_faces():
+    def wall(id, start, end):
+        return {"kind": "wall", "id": id, "storey": "ground", "start": start, "end": end,
+                "height_mm": 3000, "thickness_mm": 300}  # fmt: skip
+
+    house = [wall("s", [0, 0], [6000, 0]), wall("e", [6000, 0], [6000, 4000]),
+             wall("n", [6000, 4000], [0, 4000]), wall("w", [0, 4000], [0, 0])]  # fmt: skip
+    ring = [[-150, -150, 2850], [-150, 4150, 2850], [6150, 4150, 2850], [6150, -150, 2850],
+            [-150, -150, 2850]]  # fmt: skip
+    # Round a house, closed, the walls on its right (a profile's +x projects out), picked
+    # either way round.
+    assert placing.sweep_along_walls(house, 2850) == ring
+    assert placing.sweep_along_walls(house[::-1], 2850) == ring
+    # Open runs end at the end walls' ends; one wall runs its face, end to start.
+    assert placing.sweep_along_walls(house[:2], 2850) == [
+        [6150, 4000, 2850], [6150, -150, 2850], [0, -150, 2850]]  # fmt: skip
+    assert placing.sweep_along_walls(house[1:2], 2850) == [[6150, 4000, 2850], [6150, 0, 2850]]
+    with pytest.raises(ValueError, match="don't meet: pick them in order"):
+        placing.sweep_along_walls([house[0], house[2]], 2850)
+    from tetragon.families import PRESETS
+
+    cornice = {"kind": "cornice", "id": "c", "storey": "ground", "path": ring,
+               "profile": PRESETS["masonry-cornice"]["profile"]}  # fmt: skip
+    Project.model_validate(dict(box(), elements=[*house, cornice]))
+
+
+def l_house():
+    corners = [(0, 0), (8000, 0), (8000, 3000), (4000, 3000), (4000, 6000), (0, 6000)]
+    return [{"kind": "wall", "id": f"w{i}", "storey": "ground", "start": list(a),
+             "end": list(corners[(i + 1) % 6]), "height_mm": 2800, "thickness_mm": 300,
+             "role": "exterior"} for i, a in enumerate(corners)]  # fmt: skip
+
+
+def test_roof_by_footprint_picks_walls_and_attaches_them():
+    walls = l_house()
+    roof, attached = placing.roof_by_walls(walls, walls, "ground", None, 500, "two_cut_plumb")
+    # On the walls' outer faces, anticlockwise, every edge sloping, 500 out past them.
+    assert roof["outline"] == [[-150, -150], [8150, -150], [8150, 3150], [4150, 3150],
+                               [4150, 6150], [-150, 6150]]  # fmt: skip
+    assert roof["roof_type"] == "outline" and roof["overhang_mm"] == 500
+    assert "gable_edges" not in roof and roof["rafter_cut"] == "two_cut_plumb"
+    # Its underside meets the walls' top at their outer faces: 35° and 200 thick by default.
+    assert roof["eaves_mm"] == round(2800 + 200 / math.cos(math.radians(35)), 3)
+    # The walls attached: capped by it, raised past its ridge (the wing is 3300 wide).
+    ridge = roof["eaves_mm"] + 1650 * math.tan(math.radians(35))
+    assert all(w["cap_by"] == [roof["id"]] and w["height_mm"] >= ridge for w in attached)
+    # Picked clockwise, the footprint comes out the same.
+    again, _ = placing.roof_by_walls(walls, walls[::-1], "ground", None, 500)
+    assert sorted(map(tuple, again["outline"])) == sorted(map(tuple, roof["outline"]))
+    project = box()
+    data = dict(project, elements=attached + [roof])
+    saved = Project.model_validate(data).model_dump(mode="json")
+    assert saved["elements"][-1]["overhang_mm"] == 500
+    # Its edges at the faces make eaves that run out to the overhang's corners.
+    first = placing.roof_eaves(roof)[0]
+    assert first["line"] == ((-650, -650), (8650, -650)) and first["fascia"]
+    with pytest.raises(ValueError, match="parallel: pick the walls in order"):
+        placing.roof_by_walls(walls, [walls[0], walls[0], walls[2]], "ground")
+
+
+def test_the_type_selector_offers_revits_basic_wall_types():
+    names = [name for name, _, _ in placing.built_in_types("wall")]
+    assert "Interior - 100 mm Partition" in names and "Exterior - 360 mm Masonry" in names
+    assert placing.built_in_types("wall", ["Interior - 100 mm Partition"])[-1][0] != (
+        "Interior - 100 mm Partition"
+    )
+    assert placing.built_in_types("door") == []
+    template = placing.built_in_record("wall", "builtin:Interior - 100 mm Partition")
+    record = placing.wall([], (0, 0), (3000, 0), "ground", template, 2400)
+    assert (record["role"], record["thickness_mm"], record["height_mm"]) == ("interior", 100, 2400)
+    assert placing.built_in_record("wall", "wall_1") is None
+    project = box()
+    Project.model_validate(dict(project, elements=project["elements"] + [record]))
+
+
+def test_attach_top_caps_walls_by_the_roof_or_floor_over_them_and_detach_lets_go():
+    project = box()
+    roof = {"kind": "roof", "id": "r", "storey": "loft", "origin": [-150, -150],
+            "length_mm": 6300, "width_mm": 4300, "eaves_mm": 300, "pitch_deg": 45,
+            "thickness_mm": 200, "overhang_mm": 300, "roof_type": "gable"}  # fmt: skip
+    knee = {"kind": "wall", "id": "k", "storey": "loft", "start": [0, 1000], "end": [6000, 1000],
+            "height_mm": 1000, "thickness_mm": 100, "role": "interior"}  # fmt: skip
+    storeys = project["storeys"]
+    # The ridge: 3000 (loft) + 300 + 2150 (half the width at 45°).
+    assert placing.element_top(roof, storeys) == 3000 + 300 + 2150
+    (attached,) = placing.attached_tops([knee], roof, storeys)
+    assert attached["cap_by"] == ["r"] and attached["height_mm"] == 300 + 2150 + 1
+    assert placing.attached_tops([attached], roof, storeys)[0]["cap_by"] == ["r"]  # once
+    Project.model_validate(dict(project, elements=[*project["elements"], roof, attached]))
+    (free,) = placing.detached_tops([attached], roof, storeys)
+    assert free["cap_by"] == [] and free["height_mm"] == 4000  # the loft's height
+    assert placing.detached_tops([knee], roof, storeys) == []  # not attached to it
+    floor = {"kind": "slab", "id": "f", "storey": "loft", "outline": [[0, 0], [6000, 0],
+             [6000, 4000], [0, 4000]], "thickness_mm": 250, "base_mm": -250}  # fmt: skip
+    partition = dict(project["elements"][4])  # the ground floor's interior wall
+    (under,) = placing.attached_tops([partition], floor, storeys)
+    assert under["cap_by"] == ["f"] and under["height_mm"] == 3001
+    with pytest.raises(ValueError, match="roof, floor or sweep"):
+        placing.attached_tops([knee], project["elements"][0], storeys)
+
+
+def test_a_door_opens_to_the_side_of_the_wall_the_cursor_is_on():
+    wall = {"kind": "wall", "id": "w", "storey": "ground", "start": [0, 0], "end": [4000, 0],
+            "height_mm": 3000, "thickness_mm": 300}  # fmt: skip
+    inside = placing.opening([wall], "door", wall, (2000, 100))
+    outside = placing.opening([wall], "door", wall, (2000, -100))
+    # Left of the wall's start to end is inside ("in"), right of it its exterior ("out").
+    assert inside["swing"] == "in" and outside["swing"] == "out"
+    assert "swing" not in placing.opening([wall], "door", wall, (2000, 0.5))  # its type's
+    assert "swing" not in placing.opening([wall], "window", wall, (2000, 100))
+    # The preview: the leaf open at 90° from its hinge, to that side, and the arc back.
+    ((hinge, open_edge, *arc),) = placing.swing_preview(inside, wall)
+    assert hinge == (1500, 0) and [round(v) for v in open_edge] == [1500, 1000]
+    assert arc[0] == open_edge and [round(v) for v in arc[-1]] == [2500, 0]  # back to closed
+    ((_, edge, *_),) = placing.swing_preview(dict(outside, hinge="right"), wall)
+    assert [round(v) for v in edge] == [2500, -1000]
+    pair = placing.swing_preview(dict(inside, leaves=2), wall)
+    assert [p[0] for p in pair] == [(1500, 0), (2500, 0)]
+
+
 def test_a_stair_climbs_to_the_level_above_from_the_middle_of_its_first_riser():
     import math
 
@@ -697,6 +956,64 @@ def test_sheets_number_on_from_the_commonest_prefix():
         "architectural",
     )
     Project.model_validate(dict(project, drawings=[sheet]))
+
+
+def test_views_are_renamed_uniquely_within_their_view_type():
+    project = three_levels()
+    project["drawings"].append({"id": "south", "title": "South", "kind": "elevation", "axis": "y",
+                                "direction": -1})  # fmt: skip
+    assert placing.view_renamed(project, "plan", "  Stueplan ")["title"] == "Stueplan"
+    with pytest.raises(ValueError, match="First is in use already"):
+        placing.view_renamed(project, "plan", "First")
+    # An elevation may share a plan's name, as in Revit; an empty name is refused.
+    assert placing.view_renamed(project, "south", "First")["title"] == "First"
+    with pytest.raises(ValueError, match="needs a name"):
+        placing.view_renamed(project, "south", " ")
+    with pytest.raises(ValueError, match="no view"):
+        placing.view_renamed(project, "gone", "Gone")
+
+
+def test_duplicate_view_copies_a_view_with_or_without_its_detailing():
+    project = three_levels()
+    note = {"id": "note_1", "kind": "note", "text": "Bath", "points": [[1000, 1000, 0]]}
+    project["drawings"][0].update(sheet_number="A-101", annotations=[note])
+    copy = placing.view_duplicated(project, "plan")
+    assert (copy["id"], copy["title"], copy["sheet_number"]) == ("plan_3", "Ground plan Copy 1", "")
+    assert copy["annotations"] == [] and copy["position_mm"] == 1200 and copy["kind"] == "plan"
+    detailed = placing.view_duplicated(dict(project, drawings=[*project["drawings"], copy]), "plan",
+                                       detailing=True)  # fmt: skip
+    assert detailed["title"] == "Ground plan Copy 2" and detailed["annotations"] == [note]
+    assert detailed["id"] == "plan_4"
+    Project.model_validate(dict(project, drawings=[*project["drawings"], copy, detailed]))
+    with pytest.raises(ValueError, match="no view"):
+        placing.view_duplicated(project, "gone")
+
+
+def test_sheets_are_renamed_with_a_number_of_their_own():
+    project = three_levels()
+    project["drawings"][0]["sheet_number"] = "A-101"
+    project["sheets"] = [placing.new_sheet(project, ["plan_1", "plan_2"], "A-102", "Upper")]
+    sheet = placing.sheet_renamed(project, "sheet_1", " A-201 ", " Upper floors ")
+    assert (sheet["number"], sheet["name"], sheet["views"]) == (
+        "A-201", "Upper floors", project["sheets"][0]["views"]
+    )  # fmt: skip
+    assert placing.sheet_renamed(project, "sheet_1", "A-102", "Same")["number"] == "A-102"
+    with pytest.raises(ValueError, match="A-101 is in use"):
+        placing.sheet_renamed(project, "sheet_1", "A-101", "Upper")
+    with pytest.raises(ValueError, match="1 to 30"):
+        placing.sheet_renamed(project, "sheet_1", "", "Upper")
+    # A view's own sheet: its name is the view's, its number may go.
+    plan = placing.sheet_renamed(project, "plan", "A-100", "Stueplan", view=True)
+    assert (plan["sheet_number"], plan["title"]) == ("A-100", "Stueplan")
+    assert (
+        placing.sheet_renamed(project, "plan", "", "Ground plan", view=True)["sheet_number"] == ""
+    )
+    with pytest.raises(ValueError, match="A-102 is in use"):
+        placing.sheet_renamed(project, "plan", "A-102", "Ground plan", view=True)
+    with pytest.raises(ValueError, match="First is in use"):
+        placing.sheet_renamed(project, "plan", "A-101", "First", view=True)
+    saved = dict(project, sheets=[sheet], drawings=[plan, *project["drawings"][1:]])
+    Project.model_validate(saved)
 
 
 def test_freecad_processes_get_no_keys_or_unrelated_environment():
@@ -1305,3 +1622,53 @@ def test_defines_slope_toggles_an_edge_and_refuses_roofs_that_cannot_take_it():
     every = dict(roof, gable_edges=[0, 1, 2, 3, 4])
     with pytest.raises(ValueError, match="At least one edge"):
         placing.slope_toggled(every, 5)
+
+
+def test_an_elevation_placed_in_plan_looks_at_the_side_of_the_building_facing_the_click():
+    from tetragon.view_tools import elevation_marker, view_spec
+
+    project = three_levels()
+    box = (0, 0, 6000, 4000)
+    south = placing.elevation(project, (3000, -5000), box)
+    assert (south["axis"], south["direction"], south["title"]) == ("y", -1, "Elevation 1 - a")
+    assert view_spec(south, project)["direction"] == (0, 1, 0)  # it looks north, at the south
+    assert placing.elevation_facing(box, (9000, 2500)) == (-1, 0)  # east of it: looks west
+    assert placing.elevation_facing(box, (-800, 5000)) == (0, -1)  # further north than west
+    assert placing.elevation_facing(box, (5900, 2000)) == (-1, 0)  # inside: from the nearest side
+    west = placing.elevation(
+        dict(project, drawings=[*project["drawings"], south]), (-3000, 2000), box
+    )
+    assert (west["id"], west["title"], west["axis"], west["direction"]) == (
+        "elevation_2", "Elevation 2 - a", "x", -1
+    )  # fmt: skip
+    assert view_spec(west, project)["direction"] == (1, 0, 0)  # it looks east
+    Project.model_validate(dict(project, drawings=[*project["drawings"], south, west]))
+    circle, arrow = elevation_marker((0, 0), (0, 1), 100)
+    assert len(circle) == 25 and arrow[1] == (0, 180) and arrow[0] == arrow[-1] == (-100, 0)
+
+
+def test_place_view_adds_a_view_to_a_sheet_once_as_revit_places_one_view_on_one_sheet():
+    project = three_levels()
+    project["sheets"] = [placing.new_sheet(project, ["plan"], "A-102", "Ground")]
+    assert [d["id"] for d in placing.unplaced_views(project)] == ["plan_1", "plan_2"]
+    assert placing.sheet_of_view(project, "plan")["number"] == "A-102"
+    assert placing.sheet_of_view(project, "plan_1") is None
+    # Dropped at a point; else beside the views there; kept on the paper.
+    sheet = placing.view_placed(project, "sheet_1", "plan_1", 300, 120)
+    assert sheet["views"][-1] == {"drawing": "plan_1", "x_mm": 300, "y_mm": 120}
+    beside = placing.view_placed(project, "sheet_1", "plan_1")["views"]
+    assert beside[-1]["x_mm"] > beside[0]["x_mm"]
+    assert placing.view_placed(project, "sheet_1", "plan_1", 900, -5)["views"][-1] == {
+        "drawing": "plan_1", "x_mm": 420, "y_mm": 0
+    }  # fmt: skip
+    Project.model_validate(dict(project, sheets=[sheet]))
+    with pytest.raises(ValueError, match="Ground plan is on sheet A-102 already"):
+        placing.view_placed(project, "sheet_1", "plan")
+    with pytest.raises(ValueError, match="on sheet A-102 already"):
+        placing.new_sheet(project, ["plan_1", "plan"], "A-103", "Again")
+    with pytest.raises(ValueError, match="no view"):
+        placing.view_placed(project, "sheet_1", "gone")
+    full = dict(project["sheets"][0], views=[{"drawing": f"v{i}", "x_mm": 1, "y_mm": 1}
+                                             for i in range(12)])  # fmt: skip
+    with pytest.raises(ValueError, match="12 views at most"):
+        placing.view_placed(dict(project, sheets=[full]), "sheet_1", "plan_1")

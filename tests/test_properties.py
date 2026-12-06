@@ -184,3 +184,56 @@ def test_a_roof_by_footprint_shows_its_footprint_gables_and_slope_breaks(project
     moved = dict(record, outline=[[0, 0], [8000, 0], [8000, 4000], [0, 4000]], gable_edges=[])
     assert same_type(record, moved)
     assert not same_type(record, dict(record, profile=[[1200, 2500]]))
+
+
+def test_a_views_properties_are_revits_view_scale_detail_level_view_range_and_name():
+    plan = {"title": "Ground plan", "kind": "plan", "axis": "z", "detail": "architectural"}
+    project = {
+        "storeys": [
+            {"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000},
+            {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000},
+        ],
+        "drawings": [
+            dict(plan, id="plan", position_mm=1200),
+            dict(plan, id="plan_1", title="First", position_mm=4200),
+        ],
+    }
+    plan = project["drawings"][1]  # "First", cut at 4200, 1200 above its level
+    groups = dict(properties.view_palette(plan, project))
+    rows = {r["label"]: r for rows in groups.values() for r in rows}
+    assert list(groups) == ["Graphics", "Extents", "Identity Data"]
+    assert rows["View Scale"]["value"] == 100 and "1 : 50" in rows["View Scale"]["spec"]["labels"]
+    assert rows["Detail Level"]["value"] == "architectural"
+    assert rows["Detail Level"]["spec"]["labels"] == ["Coarse", "Fine"]
+    assert rows["Associated Level"]["value"] == "First" and not rows["Associated Level"]["editable"]
+    assert rows["Cut Plane Offset"]["value"] == 1200 and rows["Cut Plane Offset"]["editable"]
+    assert rows["View Name"]["value"] == "First" and not rows["Sheet Number"]["editable"]
+    # A section has no view range to set; an odd scale is offered as it is.
+    section = {"id": "a", "title": "A", "kind": "section", "axis": "x", "scale": 75}
+    groups = dict(properties.view_palette(section, project))
+    assert "Extents" not in groups and 75 in groups["Graphics"][0]["spec"]["values"]
+
+    def edit(key, value, view="plan_1"):
+        return properties.view_edited(project, view, key, value)
+
+    assert edit("scale", 50)["scale"] == 50 and edit("detail", "outline")["detail"] == "outline"
+    assert (
+        edit("cut", "900")["position_mm"] == 3900 and edit("title", " Upper ")["title"] == "Upper"
+    )
+    for key, value, why in (
+        ("cut", 3000, "stays within First: above 0, below 3000"),
+        ("cut", 0, "stays within First"),
+        ("scale", 0, "1 : 1 to 1 : 1000"),
+        ("detail", "medium", "Coarse or Fine"),
+        ("title", "Ground plan", "in use already"),
+        ("crop", True, "no crop"),
+    ):
+        with pytest.raises(ValueError, match=why):
+            edit(key, value)
+    project["drawings"][1]["annotations"] = [
+        {"id": "n", "kind": "note", "text": "Bath", "points": [[0, 0, 0]]}
+    ]
+    with pytest.raises(ValueError, match="annotations take Fine"):
+        edit("detail", "outline")
+    with pytest.raises(ValueError, match="Only a floor plan"):
+        properties.view_edited(dict(project, drawings=[section]), "a", "cut", 100)

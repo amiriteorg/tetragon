@@ -115,6 +115,11 @@ def run(command, view=None):
 
         tetragon_sheets.new_sheet()
         return
+    if command == "Tetragon_PlaceView":
+        import tetragon_sheets
+
+        tetragon_sheets.place_view()
+        return
     if command == "Tetragon_Schedule":
         import tetragon_schedules
 
@@ -125,6 +130,11 @@ def run(command, view=None):
 
         tetragon_views.new_floor_plan()
         return
+    if command in ("Tetragon_DuplicateView", "Tetragon_DuplicateViewDetailing"):
+        import tetragon_views
+
+        tetragon_views.duplicate_view(detailing=command == "Tetragon_DuplicateViewDetailing")
+        return
     if command == "Tetragon_KeyboardShortcuts":
         KeyboardShortcuts(view).exec_()
         return
@@ -134,6 +144,7 @@ def run(command, view=None):
         "Tetragon_Window": "window",
         "Tetragon_Floor": "slab",
         "Tetragon_Roof": "roof",
+        "Tetragon_Dormer": "dormer",
         "Tetragon_Stair": "stair",
         "Tetragon_Move": "move",
         "Tetragon_Align": "align",
@@ -141,7 +152,11 @@ def run(command, view=None):
         "Tetragon_Rotate": "rotate",
         "Tetragon_Trim": "trim",
         "Tetragon_DefinesSlope": "slope",
+        "Tetragon_AttachTopBase": "attach",
+        "Tetragon_DetachTopBase": "detach",
+        "Tetragon_WallJoins": "wall_joins",
         "Tetragon_Section": "section",
+        "Tetragon_Elevation": "elevation",
         "Tetragon_Level": "level",
         "Tetragon_Grid": "grid",
         "Tetragon_Room": "room",

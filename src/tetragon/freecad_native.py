@@ -9,6 +9,8 @@ import importlib
 import json
 import math
 
+from tetragon.wall_joins import yields
+
 
 def bootstrap():
     import sys
@@ -230,7 +232,7 @@ def head_arch_shape(spec, wall, elevation, joined=None):
         if not tool.BoundBox.intersect(trimmed.BoundBox):
             continue
         for rival, rz in [(wall, elevation), *corner]:
-            if rival["id"] != other["id"] and wall_priority(rival) < wall_priority(other):
+            if rival["id"] != other["id"] and yields(other, rival):
                 cut = wall_envelope(rival, rz, walls)
                 if tool.BoundBox.intersect(cut.BoundBox):
                     tool = tool.cut(cut)
@@ -272,17 +274,12 @@ def external_sill_shape(spec, wall, elevation):
     return moved(shape, wall_transform(wall, elevation))
 
 
-def wall_priority(spec):
-    # Exterior envelopes own T/cross junctions; equal roles have stable ownership.
-    return (
-        {"exterior": 0, "unspecified": 1, "interior": 2}[spec.get("role", "unspecified")],
-        -math.dist(spec["start"], spec["end"]),
-        spec["id"],
-    )
-
-
 def wall_footprint(spec, neighbours, lower, upper):
-    """Layer footprint with a common miter plane at simple two-wall corners."""
+    """Layer footprint, its ends shaped by the walls they join (tetragon.wall_joins): a common
+    mitre plane at a mitred corner of two walls; at a butt joint, each wall running to the
+    outer face of the other, the one that butts later cut back to the other's face."""
+    from tetragon.wall_joins import corner, join
+
     length = math.dist(spec["start"], spec["end"])
     ux, uy = ((spec["end"][i] - spec["start"][i]) / length for i in range(2))
     half = spec["thickness_mm"] / 2
@@ -297,22 +294,32 @@ def wall_footprint(spec, neighbours, lower, upper):
             if math.dist(p, (ox + t * dx, oy + t * dy)) < 1e-6:
                 touching.append(other)
         cap = [x, x]
-        if len(touching) == 1 and touching[0].get("role") == spec.get("role"):
+        if len(touching) == 1:
             other = touching[0]
             other_end = next((k for k in ("start", "end") if math.dist(p, other[k]) < 1e-6), None)
             if other_end:
                 ol = math.dist(other["start"], other["end"])
                 vx, vy = ((other["end"][i] - other["start"][i]) / ol for i in range(2))
                 cross = ux * vy - uy * vx
-                if abs(cross) > 1e-8:
+                how = corner(
+                    join(spec, endpoint),
+                    join(other, other_end),
+                    other.get("role", "unspecified") == spec.get("role", "unspecified"),
+                )
+                if abs(cross) > 1e-8 and how != "none":
                     reverse = -1 if endpoint == other_end else 1
+                    # A butt joint runs to the other wall's face away from this wall's body.
+                    body = 1 if endpoint == "start" else -1
+                    outer = -1 if (-vy * ux + vx * uy) * body > 0 else 1
                     cap = []
                     for side in (-1, 1):
-                        # Intersection of corresponding outside/inside offset lines.
+                        # Where this side meets the other's corresponding side (a mitre) or
+                        # its outer face (a butt joint).
+                        offset = side * reverse if how == "miter" else outer
                         a = (p[0] - uy * half * side, p[1] + ux * half * side)
                         b = (
-                            p[0] - vy * other["thickness_mm"] / 2 * side * reverse,
-                            p[1] + vx * other["thickness_mm"] / 2 * side * reverse,
+                            p[0] - vy * other["thickness_mm"] / 2 * offset,
+                            p[1] + vx * other["thickness_mm"] / 2 * offset,
                         )
                         along = ((b[0] - a[0]) * vy - (b[1] - a[1]) * vx) / cross
                         if abs(along) > min(
@@ -480,7 +487,7 @@ def wall_shape(spec, elevation, openings, neighbours=(), arch_neighbours=None):
     if _fixed is not None and neighbours is _fixed.walls:
         near = _fixed.reaching(own)
     for other, z in near:
-        if other["id"] != spec["id"] and wall_priority(other) < wall_priority(spec):
+        if other["id"] != spec["id"] and yields(spec, other):
             reach = envelope_reach(other, z, pad)
             if any(reach[i] > own[i + 3] or own[i] > reach[i + 3] for i in range(3)):
                 continue  # The boxes cannot meet, so the exact test below would fail too.
@@ -710,9 +717,12 @@ def outline_roof_shape(spec):
     """
     import Part
 
+    from tetragon.geometry2d import offset_ring
     from tetragon.roof_skeleton import bands, height, skeleton, underside
 
-    points = [(float(x), float(y)) for x, y in spec["outline"]]
+    overhang = float(spec.get("overhang_mm") or 0)
+    # An overhang runs every edge out: the slopes start that far out and lower down.
+    points = offset_ring([(float(x), float(y)) for x, y in spec["outline"]], overhang)
     pitch = spec["pitch_deg"]
     thickness = float(spec["thickness_mm"])
     knees = [(0.0, 0.0), *((float(r), float(z)) for r, z in spec.get("profile", []))]
@@ -730,11 +740,13 @@ def outline_roof_shape(spec):
         (x1, y1), (x2, y2) = points[i], points[(i + 1) % len(points)]
         length = math.hypot(x2 - x1, y2 - y1)
         ux, uy = (x2 - x1) / length, (y2 - y1) / length
-        facets[i] = [(x, y, max(0.0, -uy * (x - x1) + ux * (y - y1))) for x, y, _ in facet]
+        facets[i] = [
+            (x, y, max(0.0, -uy * (x - x1) + ux * (y - y1)) - overhang) for x, y, _ in facet
+        ]
     tan = math.tan(math.radians(pitch))
     slopes = [(z1 - z0) / (t1 - t0) for (t0, z0), (t1, z1) in zip(knees, knees[1:], strict=False)]
     lift = thickness * math.hypot(1, max([tan, *slopes]))
-    base = -lift - 1000.0
+    base = -lift - 1000.0 - overhang * max([tan, *slopes])
 
     def mass(profile, top_tan):
         columns = []
@@ -772,19 +784,43 @@ def outline_roof_shape(spec):
     return outer.cut(lowered).removeSplitter()
 
 
+def rafter_cut(shape, spec, drip):
+    """A roof's solid (at its local origin) with Revit's Rafter Cut at its eaves: as built
+    for "plumb"; for "two_cut_plumb" everything lower than fascia_depth_mm under the top of
+    the eave at `drip` is cut off level, so the eave ends in a plumb fascia that deep and a
+    level seat back to the underside. Higher ends (a mono roof's top, gables) keep theirs."""
+    import Part
+
+    if spec.get("rafter_cut", "plumb") == "plumb":
+        return shape
+    box = shape.BoundBox
+    level = drip - spec.get("fascia_depth_mm", 20)
+    if box.ZMin >= level - 1e-6:  # the plumb cut is no deeper than the fascia
+        return shape
+    below = Part.makeBox(
+        box.XLength + 2,
+        box.YLength + 2,
+        level - box.ZMin + 1,
+        vector((box.XMin - 1, box.YMin - 1, box.ZMin - 1)),
+    )
+    return shape.cut(below).removeSplitter()
+
+
 def roof_shape(spec, elevation):
     import FreeCAD as App
 
+    placement = App.Placement(
+        vector((*spec["origin"], elevation + spec["eaves_mm"])),
+        App.Rotation(vector((0, 0, 1)), spec["rotation_deg"]),
+    )
     if spec["roof_type"] == "outline":
-        return moved(
-            outline_roof_shape(spec),
-            App.Placement(
-                vector((*spec["origin"], elevation + spec["eaves_mm"])),
-                App.Rotation(vector((0, 0, 1)), spec["rotation_deg"]),
-            ),
-        )
+        knees = spec.get("profile") or []
+        eave = math.atan2(knees[0][1], knees[0][0]) if knees else math.radians(spec["pitch_deg"])
+        drip = -float(spec.get("overhang_mm") or 0) * math.tan(eave)
+        return moved(rafter_cut(outline_roof_shape(spec), spec, drip), placement)
     length, w, o = spec["length_mm"], spec["width_mm"], spec["overhang_mm"]
     pitch = math.radians(spec["pitch_deg"])
+    drip = -o * math.tan(pitch)
     t = spec["thickness_mm"] / math.cos(pitch)
     if spec["roof_type"] == "hip":
         # Intersect orthogonal pitched envelopes to form four continuous slopes.
@@ -811,13 +847,7 @@ def roof_shape(spec, elevation):
         inner = outer.copy()
         inner.translate(vector((0, 0, -t)))
         shape = outer.cut(inner).removeSplitter()
-        return moved(
-            shape,
-            App.Placement(
-                vector((*spec["origin"], elevation + spec["eaves_mm"])),
-                App.Rotation(vector((0, 0, 1)), spec["rotation_deg"]),
-            ),
-        )
+        return moved(rafter_cut(shape, spec, drip), placement)
     if spec["roof_type"] == "flat":
         top = [(-o, 0), (w + o, 0)]
     elif spec["roof_type"] == "mono":
@@ -831,13 +861,260 @@ def roof_shape(spec, elevation):
     # Two roof slopes meet as a single closed cross-section; thickness is perpendicular.
     profile = top + [(y, z - t) for y, z in reversed(top)]
     shape = prism([(-o, y, z) for y, z in profile], (length + 2 * o, 0, 0))
-    return moved(
-        shape,
-        App.Placement(
-            vector((*spec["origin"], elevation + spec["eaves_mm"])),
-            App.Rotation(vector((0, 0, 1)), spec["rotation_deg"]),
-        ),
+    return moved(rafter_cut(shape, spec, drip), placement)
+
+
+def roof_facet(spec, host, elevation, origin, u, v):
+    """The host's top face under a dormer's front, on the host's solid as roof_shape builds it
+    (before trims and dormer openings): (face, plane point, unit normal). It must rise from the
+    dormer's edge: straight up its v, level along its u."""
+    import Part
+
+    name = f"Dormer {spec['id']} on roof {host['id']}"
+    roof = roof_shape(host, elevation)
+    box = roof.BoundBox
+    x, y = origin
+    probe = Part.makeLine(vector((x, y, box.ZMin - 10)), vector((x, y, box.ZMax + 10)))
+    hits = []
+    for face in roof.Faces:
+        b = face.BoundBox
+        if b.XMin - 1 <= x <= b.XMax + 1 and b.YMin - 1 <= y <= b.YMax + 1:
+            hits += [(vertex.Point.z, face) for vertex in probe.section(face).Vertexes]
+    if not hits:
+        raise ValueError(f"{name}: its front lies off the roof")
+    top = max(z for z, _ in hits)
+    for z, face in hits:
+        u0, u1, v0, v1 = face.ParameterRange
+        normal = face.normalAt((u0 + u1) / 2, (v0 + v1) / 2)
+        if z < top - 1e-6 or normal.z < 1e-6:
+            continue
+        across = -(normal.x * u[0] + normal.y * u[1]) / normal.z
+        rise = -(normal.x * v[0] + normal.y * v[1]) / normal.z
+        if abs(across) < 1e-6 and rise > 1e-6:
+            return face, vector((x, y, z)), normal
+    raise ValueError(
+        f"{name}: the slope under its front does not rise from edge {spec['edge']}; "
+        "move it along or in from the edge"
     )
+
+
+def facet_crossings(footprint, face):
+    """What a dormer's plan footprint crosses on its facet's boundary: "the eave", "a ridge or
+    slope break", "a hip, valley or verge"; empty when it lies on the facet."""
+    import Part
+
+    points = [p.Point for p in face.OuterWire.OrderedVertexes]
+    plan = Part.Face(Part.makePolygon([vector((p.x, p.y, 0)) for p in points + points[:1]]))
+    outside = footprint.cut(plan)
+    if outside.Area <= 1:
+        return []
+    low = min(p.z for p in points)
+    found = []
+    for a, b in zip(points, points[1:] + points[:1], strict=True):
+        edge = Part.makeLine(vector((a.x, a.y, 0)), vector((b.x, b.y, 0)))
+        if outside.distToShape(edge)[0] > 0.5:
+            continue
+        if abs(a.z - b.z) > 1:
+            found.append("a hip, valley or verge")
+        elif abs(a.z - low) <= 1:
+            found.append("the eave")
+        else:
+            found.append("a ridge or slope break")
+    return list(dict.fromkeys(found)) or ["the edge of its slope"]
+
+
+def dormer_front(spec, origin, u, v, base):
+    """The dormer's front as a wall record, for its window's joinery: its centre line from the
+    left outer corner to the right, its exterior (local -y) facing out of the roof."""
+    half, t = spec["width_mm"] / 2, spec["wall_thickness_mm"]
+
+    def at(a, b):
+        return [origin[0] + a * u[0] + b * v[0], origin[1] + a * u[1] + b * v[1]]
+
+    return {
+        "id": spec["id"] + "_front",
+        "kind": "wall",
+        "start": at(-half, t / 2),
+        "end": at(half, t / 2),
+        "thickness_mm": t,
+        "height_mm": spec["front_height_mm"],
+        "base_mm": base,
+        "layers": [],
+    }
+
+
+def dormer_geometry(spec, host, elevation):
+    """A dormer's solids and the opening it cuts in its host roof (models.Dormer): {"parts":
+    [front, left cheek, right cheek, roof, *its window's solids], "opening": a prism standing
+    through the host over the dormer's inside, "front": its front as the wall record its window
+    stands in (dormer_front), "foot": the opening's outline on the slope, "slope": the slope's
+    rise per unit run}.
+
+    The slope is the host's top face under the middle of the dormer's front (roof_facet), so the
+    dormer follows the host's built shape. In the dormer's frame (tetragon.dormers), between the
+    host's slope and the underside of the dormer's roof: the front, the cheeks behind it, and
+    the inside between them, whose foot on the slope is the opening. The dormer's roof runs back
+    until it meets the slope and is cut off there (the valleys). Its footprint, overhangs
+    included, must lie on that one facet: ValueError names the dormer, the roof and what it
+    crosses otherwise.
+    """
+    import Part
+
+    from tetragon.dormers import dormer_frame, window_record
+
+    name = f"Dormer {spec['id']} on roof {host['id']}"
+    origin, (ux, uy), (vx, vy) = dormer_frame(spec, host)
+    face, point, normal = roof_facet(spec, host, elevation, origin, (ux, uy), (vx, vy))
+    ox, oy = origin
+
+    def at(a, b, z):
+        return (ox + a * ux + b * vx, oy + a * uy + b * vy, z)
+
+    def slope(a, b):
+        """The host's top surface's height at (a, b) in the dormer's frame."""
+        x, y, _ = at(a, b, 0)
+        return point.z - (normal.x * (x - point.x) + normal.y * (y - point.y)) / normal.z
+
+    def box(a0, a1, b0, b1, z0, z1):
+        return prism(
+            [at(a0, b0, z0), at(a1, b0, z0), at(a1, b1, z0), at(a0, b1, z0)], (0, 0, z1 - z0)
+        )
+
+    def across(profile, a0, a1):  # a (v, z) profile at u = a0, run to u = a1
+        return prism([at(a0, b, z) for b, z in profile], (ux * (a1 - a0), uy * (a1 - a0), 0))
+
+    def along(profile, b0, b1):  # a (u, z) profile at v = b0, run to v = b1
+        return prism([at(a, b0, z) for a, z in profile], (vx * (b1 - b0), vy * (b1 - b0), 0))
+
+    w, h, t = spec["width_mm"] / 2, spec["front_height_mm"], spec["wall_thickness_mm"]
+    o, kind = spec["overhang_mm"], spec["roof_type"]
+    pitch = math.radians(spec["pitch_deg"])
+    tp = math.tan(pitch)
+    lift = spec["roof_thickness_mm"] / math.cos(pitch)
+    base = slope(0, 0)
+    rise = slope(0, 1000) - base  # per metre into the roof
+    ta = rise / 1000
+    plate = base + h
+    # How far back the dormer's roof runs before its top meets the slope.
+    if kind == "shed":
+        if ta <= tp + 1e-9:
+            raise ValueError(
+                f"{name}: its shed roof must be flatter than the slope "
+                f"({math.degrees(math.atan(ta)):.1f}°)"
+            )
+        depth = (h + lift) / (ta - tp)
+        peak = plate + lift + depth * tp
+    else:
+        peak = plate + (spec["roof_thickness_mm"] if kind == "flat" else lift + w * tp)
+        depth = (peak - base) / ta
+    depth += 10
+    margin = 100.0
+    low = min(base - (o + margin) * ta, plate - o * tp - 2 * lift) - 100
+    high = max(peak, base + (depth + margin) * ta) + 1000
+    # Above the slope: a prism standing on the host's plane.
+    a0, a1, b0, b1 = -w - o - margin, w + o + margin, -o - margin, depth + margin
+    floor = [at(a0, b0, slope(a0, b0)), at(a1, b0, slope(a1, b0))]
+    floor += [at(a1, b1, slope(a1, b1)), at(a0, b1, slope(a0, b1))]
+    above = prism(floor, (0, 0, high - min(p[2] for p in floor)))
+    # The dormer's roof: its mass under its top, less that mass lowered by its thickness.
+    if kind == "flat":
+        outer = box(-w - o, w + o, -o, depth, low, plate + spec["roof_thickness_mm"])
+        drop = spec["roof_thickness_mm"]
+    else:
+        drop = lift
+        if kind in ("gable", "hip"):
+
+            def top(a):
+                return plate + lift + (w - abs(a)) * tp
+
+            profile = [(-w - o, top(-w - o)), (0, top(0)), (w + o, top(w + o))]
+            outer = along([*profile, (w + o, low), (-w - o, low)], -o, depth)
+        if kind in ("shed", "hip"):
+            ends = [(-o, plate + lift - o * tp), (depth, plate + lift + depth * tp)]
+            front_slope = across([*ends, (depth, low), (-o, low)], -w - o, w + o)
+            outer = front_slope if kind == "shed" else outer.common(front_slope)
+    under = outer.copy()
+    under.translate(vector((0, 0, -drop)))
+    space = under.common(above)
+
+    def solid(shape, part):
+        solids = [s for s in shape.Solids if s.Volume > 1e-3]
+        if len(solids) != 1:
+            raise ValueError(f"{name}: its {part} did not come out as one solid")
+        return solids[0].removeSplitter()
+
+    roof = solid(outer.cut(under).common(above), "roof")
+    front = solid(box(-w, w, 0, t, low, high).common(space), "front")
+    left = solid(box(-w, -w + t, t, depth, low, high).common(space), "left cheek")
+    right = solid(box(w - t, w, t, depth, low, high).common(space), "right cheek")
+    inside = solid(box(-w + t, w - t, t, depth, low, high).common(space), "inside")
+    # The opening: the inside's foot on the slope, as a prism through the host.
+    feet = [f for f in inside.Faces if f.normalAt(*f.ParameterRange[::2]).z < -1e-6]
+    if len(feet) != 1:
+        raise ValueError(f"{name}: the opening in the roof could not be worked out")
+    ring = [p.Point for p in feet[0].OuterWire.OrderedVertexes]
+    bottom, top_z = face.BoundBox.ZMin - 1000, face.BoundBox.ZMax + 1000
+    opening = prism([(p.x, p.y, bottom) for p in ring], (0, 0, top_z - bottom))
+    # Every part must stand on this one facet.
+    hull = convex_hull([(p.X, p.Y) for s in (roof, front, left, right) for p in s.Vertexes])
+    footprint = Part.Face(Part.makePolygon([vector((x, y, 0)) for x, y in hull + hull[:1]]))
+    crossed = facet_crossings(footprint, face)
+    if crossed:
+        raise ValueError(f"{name} does not stand on one slope: it crosses {' and '.join(crossed)}")
+    window = window_record(spec)
+    wall = dormer_front(spec, origin, (ux, uy), (vx, vy), base - elevation)
+    glazing = []
+    if window:
+        if window["sill_mm"] <= t * ta:
+            raise ValueError(
+                f"{name}: its window's sill must clear the slope across its front "
+                f"(over {t * ta:.0f} mm)"
+            )
+        front = solid(front.cut(opening_cutter(window, wall, elevation)), "front")
+        glazing = opening_shape(window, wall, elevation).Solids
+    # The parts touch one another. Left as separate solids they would interfere with each other
+    # (OCC's check calls it self-intersection), and booleans with the dormer, such as the clash
+    # audit's, could then take a cheek for inside its roof; sharing the faces they touch along,
+    # they do not.
+    parts = [front, left, right, roof, *glazing]
+    _, pieces = parts[0].generalFuse(parts[1:])
+    if any(len(p) != 1 for p in pieces):
+        raise ValueError(f"{name}: its parts could not be joined")
+    return {
+        "parts": [p[0] for p in pieces],
+        "opening": opening,
+        "front": wall,
+        "foot": [(p.x, p.y, p.z) for p in ring],
+        "slope": ta,
+    }
+
+
+def convex_hull(points):
+    """The convex hull of plan points, anticlockwise (Andrew's monotone chain)."""
+    points = sorted(set((round(x, 6), round(y, 6)) for x, y in points))
+    if len(points) < 3:
+        return points
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower, upper = [], []
+    for p in points:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(points):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def dormer_shape(spec, host, elevation):
+    """A dormer's solids as one compound, in dormer_geometry's order."""
+    import Part
+
+    return Part.makeCompound(dormer_geometry(spec, host, elevation)["parts"])
 
 
 def stair_shape(spec, elevation):
@@ -1319,6 +1596,13 @@ class ElementProxy(ArchComponent.Component):
         if spec["kind"] in ("window", "door") and prop == "Specification":
             # Adding or removing a head arch changes the walls that trim it.
             refresh_head_arch_neighbours(obj.Document)
+        if spec["kind"] == "roof":
+            # Its dormers stand on its slopes: they follow it, as openings follow their wall.
+            for dormer in getattr(obj, "Openings", []):
+                dormer.HostSpecification = json.dumps(spec)
+                dormer.StoreyElevation = obj.StoreyElevation
+                dormer.touch()
+            return
         if spec["kind"] != "wall":
             return
         # Shape calculation reads parameters, never neighbour Shapes: no circular
@@ -1382,6 +1666,8 @@ class ElementProxy(ArchComponent.Component):
             "sweep": "Building Element Proxy",
             "balcony": "Building Element Proxy",
             "stair": "Stair",
+            # An assembly of walls, a roof and a window in the IFC (ifc_export.dormer_parts).
+            "dormer": "Building Element Proxy",
         }
         obj.IfcType = ifc[spec["kind"]]
 
@@ -1445,7 +1731,18 @@ class ElementProxy(ArchComponent.Component):
                 z += layer["thickness_mm"]
             obj.Shape = Part.makeCompound(shapes) if len(shapes) > 1 else shapes[0]
         elif kind == "roof":
-            obj.Shape = roof_shape(spec, elevation)
+            shape = roof_shape(spec, elevation)
+            # Each dormer on it opens the roof inside itself; the Openings links keep this live.
+            for dormer in getattr(obj, "Openings", []):
+                shape = shape.cut(dormer_opening(dormer, spec, elevation)).removeSplitter()
+            obj.Shape = shape
+        elif kind == "dormer":
+            import Part
+
+            host = json.loads(obj.HostSpecification)
+            geometry = dormer_geometry(spec, host, elevation)
+            self._opening = (dormer_key(spec, host, elevation), geometry["opening"])
+            obj.Shape = Part.makeCompound(geometry["parts"])
         elif kind == "balcony":
             obj.Shape = balcony_shape(spec, elevation)
         elif kind == "stair":
@@ -1486,6 +1783,20 @@ class ElementProxy(ArchComponent.Component):
     def loads(self, state):
         self._ready = False
         self.Type = state.get("Type", "Component") if state else "Component"
+
+
+def dormer_key(spec, host, elevation):
+    return json.dumps([spec, host, elevation], sort_keys=True)
+
+
+def dormer_opening(obj, host, elevation):
+    """The opening a dormer object cuts in its host roof: the one its last recompute made, if
+    made from these parameters, else made again."""
+    spec = obj.Proxy.current_spec(obj)
+    made = getattr(obj.Proxy, "_opening", None)
+    if made and made[0] == dormer_key(spec, host, elevation):
+        return made[1]
+    return dormer_geometry(spec, host, elevation)["opening"]
 
 
 def write_dimensions(obj, spec):
@@ -1776,7 +2087,8 @@ def build_document(project):
             )
         for spec in project["elements"]:
             link_element(objects, spec)
-            if spec["kind"] in ("window", "door"):
+            # Openings in their walls, dormers on their roofs.
+            if spec["kind"] in ("window", "door", "dormer"):
                 obj = objects[spec["id"]]
                 obj.HostSpecification = json.dumps(specs[spec["host"]])
                 host = objects[spec["host"]]
@@ -1784,6 +2096,10 @@ def build_document(project):
         refresh_head_arch_neighbours(doc)
         with fixed_parameters(doc):
             doc.recompute()
+        # A dormer that failed says why (off its slope, crossing a ridge...), naming its roof.
+        for spec in project["elements"]:
+            if spec["kind"] == "dormer" and not object_valid(objects[spec["id"]]):
+                dormer_geometry(spec, specs[spec["host"]], levels[spec["storey"]])
         # Where no listed roof lies over part of a capped wall, the wall keeps its full height
         # there: a fin that passes the validity and clash checks. Refuse it, naming the wall.
         for spec in project["elements"]:
@@ -2007,7 +2323,7 @@ def sync_document(doc, project):
         link_element(objects, specs[id])
     hosted = {}
     for spec in project["elements"]:
-        if spec["kind"] in ("window", "door"):
+        if spec["kind"] in ("window", "door", "dormer"):
             hosted.setdefault(spec["host"], []).append(objects[spec["id"]])
             if spec["id"] in written or spec["host"] in written:
                 value = json.dumps(specs[spec["host"]])
@@ -2015,7 +2331,7 @@ def sync_document(doc, project):
                 if obj.HostSpecification != value:
                     obj.HostSpecification = value
     for id, obj in objects.items():
-        if specs[id]["kind"] == "wall" and list(obj.Openings) != hosted.get(id, []):
+        if specs[id]["kind"] in ("wall", "roof") and list(obj.Openings) != hosted.get(id, []):
             obj.Openings = hosted.get(id, [])
     refresh_head_arch_neighbours(doc)
     walls = [
@@ -2053,7 +2369,14 @@ def sync_document(doc, project):
             or shape.Volume <= 0
             or not shape.isValid()
         ):
-            issues.append({"id": id, "problem": "invalid geometry"})
+            problem = "invalid geometry"
+            if specs[id]["kind"] == "dormer":
+                host = specs[specs[id]["host"]]
+                try:
+                    dormer_geometry(specs[id], host, levels[host["storey"]])
+                except ValueError as exc:
+                    problem = str(exc)
+            issues.append({"id": id, "problem": problem})
     if App.GuiUp:
         for id in written:
             style_object(objects[id])
@@ -2071,18 +2394,23 @@ def sync_document(doc, project):
     }
 
 
+def object_valid(obj):
+    shape = obj.Shape
+    return (
+        not shape.isNull()
+        and shape.isValid()
+        and bool(shape.Solids)
+        and shape.Volume > 0
+        and "Invalid" not in obj.State
+    )
+
+
 def inspect_objects(objects):
     rows = []
     invalid = []
     for id, obj in objects.items():
         shape = obj.Shape
-        valid = (
-            not shape.isNull()
-            and shape.isValid()
-            and bool(shape.Solids)
-            and shape.Volume > 0
-            and "Invalid" not in obj.State
-        )
+        valid = object_valid(obj)
         if not valid:
             invalid.append(id)
         bb = shape.BoundBox
@@ -2109,6 +2437,7 @@ def inspect_objects(objects):
 
 def style_object(obj):
     """Consistent CAD materials and restrained edges; no texture or survey claim."""
+    from tetragon.dormers import part_record
     from tetragon.render_mesh import material_role, opening_parts, own_colour
 
     spec = json.loads(obj.Specification)
@@ -2123,28 +2452,32 @@ def style_object(obj):
         "gutter": (0.39, 0.43, 0.44),
         "balcony": (0.23, 0.27, 0.28),
         "stair": (0.62, 0.47, 0.32),
+        "dormer": (0.48, 0.50, 0.52),
     }
     color = (
         (0.88, 0.87, 0.82)
         if kind == "wall" and spec.get("role") == "interior"
         else palette.get(kind, (0.65, 0.65, 0.65))
     )
-    material = spec.get("material", "").lower()
-    named_material = any(
-        name in material
-        for name in (
-            "zinc",
-            "slate",
-            "timber",
-            "wood",
-            "glass",
-            "concrete",
-            "plaster",
-            "rendered",
-            "masonry",
-            "steel",
+
+    def named(material):
+        return any(
+            name in material.lower()
+            for name in (
+                "zinc",
+                "slate",
+                "timber",
+                "wood",
+                "glass",
+                "concrete",
+                "plaster",
+                "rendered",
+                "masonry",
+                "steel",
+            )
         )
-    )
+
+    named_material = named(spec.get("material", ""))
     role_colors = {
         "zinc": (0.48, 0.50, 0.52),
         "tile": (0.29, 0.31, 0.32),
@@ -2161,9 +2494,13 @@ def style_object(obj):
     for index, solid in enumerate(solids):
         role = material_role(spec, index, len(solids))
         sill, arch = opening_parts(spec, len(solids))
-        shade = color
-        if named_material or own_colour(spec, role):
-            shade = role_colors.get(role, color)
+        own, shade, own_named = spec, color, named_material
+        if kind == "dormer":
+            # Each part as its own kind would be: the cladding, the roof, the window.
+            own = part_record(spec, index, len(solids))[0]
+            shade, own_named = palette.get(own["kind"], color), named(own["material"])
+        if own_named or own_colour(own, role):
+            shade = role_colors.get(role, shade)
         if index in (sill, arch):
             own = spec["external_sill" if index == sill else "head_arch"].get("display_color")
             shade = (
@@ -2173,8 +2510,8 @@ def style_object(obj):
                 if index == sill
                 else role_colors[role]
             )
-        elif spec.get("display_color") and not own_colour(spec, role):
-            shade = tuple(int(spec["display_color"][i : i + 2], 16) / 255 for i in (1, 3, 5))
+        elif own.get("display_color") and not own_colour(own, role):
+            shade = tuple(int(own["display_color"][i : i + 2], 16) / 255 for i in (1, 3, 5))
         colors.extend([shade] * len(solid.Faces))
     obj.ViewObject.ShapeColor = colors[0] if colors else color
     obj.ViewObject.LineColor = (0.24, 0.27, 0.28)

@@ -1,5 +1,5 @@
 """Revit's schedules (View › Schedules › Schedule/Quantities) of a Tetragon project: its doors,
-windows, walls, floors, stairs and rooms as tables, worked out from the project's records.
+windows, walls, floors, stairs, dormers and rooms as tables, worked out from the project's records.
 
 Standard library only: the FreeCAD workbench imports this module. A schedule is a view of the
 project, not saved in it (Tetragon's project format has no schedules): these are the schedules
@@ -82,6 +82,19 @@ SCHEDULES = {
             ("width_mm", "Actual Run Width", "mm", None),
         ),
     ),
+    "dormer": (
+        "Dormer Schedule",
+        (
+            ("name", "Mark", "", "instance"),
+            ("type", "Type", "", None),
+            ("level", "Level", "", None),
+            ("host", "Host", "", None),
+            ("roof_type", "Roof Type", "", None),
+            ("width_mm", "Width", "mm", "type"),
+            ("front_height_mm", "Front Height", "mm", "type"),
+            ("window", "Window", "", None),
+        ),
+    ),
     "room": (
         "Room Schedule",
         (
@@ -134,6 +147,9 @@ def _value(project, record, key, levels):
         return math.dist(record["start"], record["end"])
     if key == "risers":
         return sum(run["risers"] for run in record["runs"])
+    if key == "window" and kind == "dormer":
+        window = record.get("window")
+        return f"{window['width_mm']:g} x {window['height_mm']:g}" if window else "None"
     if key == "perimeter":
         return perimeter(record["outline"])
     if key == "area":

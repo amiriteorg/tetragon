@@ -38,6 +38,8 @@ NAMES = {
         "height_mm": ("Constraints", "Unconnected Height"),
         "cap_by": ("Constraints", "Top is Attached to"),
         "trim_by": ("Constraints", "Cut by"),
+        "start_join": ("Constraints", "Start Join"),
+        "end_join": ("Constraints", "End Join"),
         "role": ("Construction", "Function"),
         "thickness_mm": ("Construction", "Width"),
         "layers": ("Construction", "Structure"),
@@ -72,6 +74,8 @@ NAMES = {
         "outline": ("Constraints", "Footprint"),
         "gable_edges": ("Constraints", "Edges Not Defining Slope"),
         "profile": ("Construction", "Slope Breaks"),
+        "rafter_cut": ("Construction", "Rafter Cut"),
+        "fascia_depth_mm": ("Construction", "Fascia Depth"),
     },
     "balcony": {
         "origin": ("Constraints", "Origin"),
@@ -80,6 +84,23 @@ NAMES = {
         "width_mm": ("Dimensions", "Width"),
         "depth_mm": ("Dimensions", "Depth"),
         "railing_height_mm": ("Dimensions", "Railing Height"),
+    },
+    # A dormer stands on its roof's slope: where along which eave, and how far up.
+    "dormer": {
+        "edge": ("Constraints", "Eave Edge"),
+        "offset_mm": ("Constraints", "Offset along Eave"),
+        "setback_mm": ("Constraints", "Setback from Eave"),
+        "width_mm": ("Dimensions", "Width"),
+        "front_height_mm": ("Dimensions", "Front Height"),
+        "roof_type": ("Construction", "Roof Type"),
+        "pitch_deg": ("Construction", "Slope"),
+        "overhang_mm": ("Construction", "Overhang"),
+        "roof_thickness_mm": ("Construction", "Roof Thickness"),
+        "wall_thickness_mm": ("Construction", "Wall Thickness"),
+        "window": ("Construction", "Window"),
+        "material": ("Materials and Finishes", "Cladding"),
+        "roof_material": ("Materials and Finishes", "Roof Material"),
+        "roof_display_color": ("Graphics", "Roof Color"),
     },
 }
 NAMES["door"] = {**NAMES["window"]}
@@ -124,6 +145,8 @@ def type_name(element):
         return f"Floor - {norm(element['thickness_mm']):g} mm"
     if kind == "stair":
         return f"Closed timber - {norm(element['width_mm']):g} mm"
+    if kind == "dormer":
+        return f"{element['roof_type'].title()} - {norm(element['width_mm']):g} mm"
     return CATEGORIES[kind]
 
 
@@ -176,7 +199,8 @@ def palette(elements, schemas, levels, metrics=None):
         "values": [s["id"] for s in levels],
         "labels": [s["name"] for s in levels],
     }
-    hosted = kind in ("window", "door")
+    # Openings stand in their wall and dormers on their roof, on its level.
+    hosted = kind in ("window", "door", "dormer")
     add(
         "Constraints",
         LEVEL,
@@ -197,11 +221,12 @@ def palette(elements, schemas, levels, metrics=None):
             simple = spec.get("type") in ("number", "integer", "enum", "bool", "string")
             point = spec.get("type") == "list" and field in ("start", "end", "origin")
             add(group, field, label, value, mixed, spec, simple or point)
-        if hosted:
+        if kind in ("window", "door"):
             heads = {norm(e["sill_mm"] + e["height_mm"]) for e in elements}
             head = next(iter(heads)) if len(heads) == 1 else None
             spec = {"type": "number", "min": 0, "unit": "mm", "label": "Head Height"}
             add("Constraints", HEAD_HEIGHT, "Head Height", head, len(heads) > 1, spec, True)
+        if hosted:
             host, mixed = _value(elements, "host")
             add("Constraints", "host", "Host", host, mixed, None, False)
     for id in (e["id"] for e in elements):
@@ -407,3 +432,119 @@ def _stair_rows(storey_id, levels, bottom, top, count, going, width, runs, landi
             row("landings", "Landings", landings),
         ]),
     ]  # fmt: skip
+
+
+# ---------------------------------------------------------------- views
+
+# The scales Revit's View Scale offers, as Tetragon draws them (1 : n).
+VIEW_SCALES = (1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000)
+# Revit's Detail Level for Tetragon's drawing detail: outlines only, or walls' layers, door
+# swings, annotations and the rest.
+DETAIL_LEVELS = (("outline", "Coarse"), ("architectural", "Fine"))
+
+
+def view_palette(drawing, project):
+    """Revit's Properties of a view with nothing selected: [(group, [row])], rows as palette()
+    makes them. View Scale, Detail Level, a floor plan's Cut Plane Offset (its View Range) and
+    View Name are editable (view_edited)."""
+    from tetragon.placing import plan_level
+
+    def row(key, label, value, spec=None, editable=False):
+        return {"key": key, "label": label, "value": value, "mixed": False, "spec": spec,
+                "editable": editable}  # fmt: skip
+
+    scales = sorted({*VIEW_SCALES, drawing.get("scale", 100)})
+    scale = {"type": "enum", "values": scales, "labels": [f"1 : {n}" for n in scales]}
+    detail = {
+        "type": "enum",
+        "values": [value for value, _ in DETAIL_LEVELS],
+        "labels": [label for _, label in DETAIL_LEVELS],
+    }
+    groups = [
+        (
+            "Graphics",
+            [
+                row("scale", "View Scale", drawing.get("scale", 100), scale, True),
+                row("detail", "Detail Level", drawing.get("detail", "outline"), detail, True),
+            ],
+        )
+    ]
+    if drawing["kind"] == "plan":
+        level = plan_level(project["storeys"], drawing.get("position_mm", 0))
+        offset = drawing.get("position_mm", 0) - (level["elevation_mm"] if level else 0)
+        groups.append(
+            (
+                "Extents",
+                [
+                    row("level", "Associated Level", level["name"] if level else ""),
+                    row(
+                        "cut",
+                        "Cut Plane Offset",
+                        round(offset, 1),
+                        {
+                            "type": "number",
+                            "unit": "mm",
+                            "description": "View Range: the cut "
+                            "plane's height above the associated level",
+                        },
+                        True,
+                    ),  # fmt: skip
+                ],
+            )
+        )
+    groups.append(
+        (
+            "Identity Data",
+            [
+                row("title", "View Name", drawing["title"], {"type": "string"}, True),
+                row("sheet_number", "Sheet Number", drawing.get("sheet_number", "")),
+            ],
+        )
+    )
+    return groups
+
+
+def view_edited(project, drawing_id, key, value):
+    """A view's drawing with one of view_palette()'s values changed, or ValueError."""
+    from tetragon.placing import plan_level, view_renamed
+
+    drawing = next((d for d in project.get("drawings", []) if d["id"] == drawing_id), None)
+    if drawing is None:
+        raise ValueError(f"There is no view {drawing_id}")
+    if key == "title":
+        return view_renamed(project, drawing_id, str(value))
+    if key == "scale":
+        scale = int(value)
+        if not 1 <= scale <= 1000:
+            raise ValueError("A view's scale is 1 : 1 to 1 : 1000")
+        return {**drawing, "scale": scale}
+    if key == "detail":
+        if value not in dict(DETAIL_LEVELS):
+            raise ValueError(f"Detail Level is {' or '.join(n for _, n in DETAIL_LEVELS)}")
+        if value == "outline":
+            needs = (
+                "annotations" if drawing.get("annotations")
+                else f"{drawing.get('paper')} paper" if drawing.get("paper", "A3") != "A3"
+                else "presentation" if drawing.get("presentation")
+                else "kind" if drawing["kind"] in ("site", "axonometric")
+                else None
+            )  # fmt: skip
+            if needs == "kind":
+                raise ValueError("A site plan or 3D view is drawn Fine only")
+            if needs:
+                raise ValueError(f"Coarse draws outlines only: this view's {needs} take Fine")
+        return {**drawing, "detail": value}
+    if key == "cut":
+        if drawing["kind"] != "plan":
+            raise ValueError("Only a floor plan has a cut plane")
+        storeys = sorted(project["storeys"], key=lambda s: s["elevation_mm"])
+        level = plan_level(storeys, drawing.get("position_mm", 0))
+        if level is None:
+            raise ValueError("This plan has no level below its cut")
+        above = [s for s in storeys if s["elevation_mm"] > level["elevation_mm"]]
+        top = above[0]["elevation_mm"] - level["elevation_mm"] if above else level["height_mm"]
+        offset = float(value)
+        if not 0 < offset < top:
+            raise ValueError(f"The cut plane stays within {level['name']}: above 0, below {top:g}")
+        return {**drawing, "position_mm": round(level["elevation_mm"] + offset, 1)}
+    raise ValueError(f"A view has no {key} to set")

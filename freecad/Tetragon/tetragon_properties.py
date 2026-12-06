@@ -260,8 +260,11 @@ class PropertiesPalette(QtGui.QWidget):
                 session.changed.connect(self.later)
                 session.state_changed.connect(self.later)
         self.elements, self.doc_name = elements, doc.Name if doc else None
+        self.drawing = None
         editable = bool(session and session.can_edit())
         self.types.clear()
+        if not elements and self.show_view(session, editable):
+            return
         if not elements:
             self.category.setText("")
             self.edit_type.setEnabled(False)
@@ -332,7 +335,48 @@ class PropertiesPalette(QtGui.QWidget):
         else:
             self.status.setText("")
 
+    def show_view(self, session, editable):
+        """Revit's Properties with nothing selected: the view in front's, if it shows one of
+        the project's drawings. False if there is none to show."""
+        try:
+            import tetragon_views
+
+            record = tetragon_views.active_record()
+        except (ImportError, AttributeError, RuntimeError):  # FreeCAD without its main window
+            return False
+        drawing = tetragon_views.drawing_of(record) if record is not None else None
+        project = tetragon_views.project_of(record) if drawing is not None else None
+        if drawing is None or project is None:
+            return False
+        from tetragon.view_tools import VIEW_TITLES
+
+        self.drawing = drawing["id"]
+        kind = VIEW_TITLES.get(drawing["kind"], "View")
+        self.types.addItem(kind)
+        self.types.setEnabled(False)
+        self.category.setText(f"{kind}: {drawing['title']}")
+        self.edit_type.setEnabled(False)
+        groups = properties.view_palette(drawing, project)
+        self.grid.fill(groups, lambda row: editor(row, self.commit_view, editable))
+        self.status.setText("" if editable else "Go live in the project browser to edit the view.")
+        return True
+
     # ---------------------------------------------------------------- edits
+
+    def commit_view(self, row, value):
+        """A value of the view in front changed: its drawing is saved with it."""
+        if self.session is None or self.drawing is None:
+            return
+        try:
+            record = properties.view_edited(self.session.project, self.drawing, row["key"], value)
+        except (TypeError, ValueError) as exc:
+            self.reported(False, f"{exc}.")
+            return
+        self.status.setText("Saving…")
+        spec = row["spec"] or {}
+        labels = dict(zip(spec.get("values", ()), spec.get("labels", ()), strict=False))
+        shown = labels.get(value, value)
+        self.session.edit((), (), f"{row['label']} = {shown}", self.reported, drawings=[record])
 
     def commit_stair(self, row, value):
         """A stair's value changed: it is drawn again with it, keeping its runs, turns and

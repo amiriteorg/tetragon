@@ -1,6 +1,7 @@
 # Modelling details
 
-Openings, stairs, roof edges, rainwater, junctions, and reviewing a model against its sources.
+Openings, stairs, dormers, roof edges, rainwater, junctions, and reviewing a model against its
+sources.
 
 ## Opening heads and balcony dimensions
 
@@ -61,6 +62,98 @@ Regenerate the assembly when its geometry changes. The study includes 1:20 stair
 1:2 tread-detail views. These are illustrative construction details, not engineered connections,
 load calculations, fixing specifications or a regulatory compliance assessment.
 
+## Roof by Footprint: Pick Walls
+
+An outline roof's `eaves_mm` is its top at the outline, and `overhang_mm` runs every edge out
+past it with mitred corners, the slopes going on down. Gable edges overhang as verges.
+
+The workbench's Roof tool starts as Revit's Roof by Footprint does, with **Pick Walls** ticked:
+1. Click the walls around the roof in order, then press Enter.
+2. The roof's footprint lies on the walls' outer faces, every edge defining slope. It runs the
+   Options Bar's **Overhang** past them.
+3. Its underside meets the highest wall top at those faces.
+4. As Revit offers on finishing, the picked walls are attached to the roof: each is capped by
+   it (`cap_by`) and raised to reach it. Making an edge a gable afterwards (Defines Slope)
+   turns its wall into a gable.
+
+`placing.roof_by_walls` does the same for agents. Untick Pick Walls to draw a rectangle by two
+corners and a width, with its eaves at the Options Bar's height.
+
+## Rafter cut: Two Cut - Plumb eaves
+
+A sloped roof's `rafter_cut` is Revit's Rafter Cut at its eaves:
+
+- `plumb` (the default, left out of the file) cuts the slab plumb through its whole depth;
+- `two_cut_plumb` cuts it plumb for `fascia_depth_mm` (20 by default) and then level back to
+  the underside.
+
+The level seat sits flat on a cornice or the wall head, and the fascia carries the gutter. The
+cut applies to every eave of gable, hip, mono and outline roofs, profile roofs included. A
+mono roof's high end and the gable verges keep their plumb cut. A flat roof has no rafter
+cut. The workbench's Roof tool offers Rafter Cut in its Options Bar, Two Cut - Plumb first,
+and Properties shows Rafter Cut and Fascia Depth under Construction.
+
+A gutter hung on a roof's eave (the Gutter tool, or `placing.eave_gutter`) follows the cut:
+- on a fascia, its back is against the fascia and its rim at the fascia's foot;
+- under a plumb cut through the slab, a quarter of its width is tucked under the roof's edge.
+
+Gutters hung on a roof follow it when its rafter cut, pitch or overhang changes.
+
+## Dormers
+
+A dormer (kvist) is an element of its own, `kind: "dormer"`, hosted on a roof. It builds its
+front wall standing on the slope, two cheeks whose feet follow the slope and whose tops follow
+its roof, its own roof running back into the slope and cut off where it meets it (the valleys),
+an optional window centred in its front, and the opening it needs in the host roof. The roof
+links to its dormers as a wall links to its windows, so moving, resizing or deleting a dormer
+opens or closes the roof again, and changing the roof moves its dormers with it.
+
+```json
+{"kind": "dormer", "id": "k1", "storey": "loft", "host": "roof", "edge": 0,
+ "offset_mm": 4200, "setback_mm": 600, "width_mm": 2000, "front_height_mm": 1500,
+ "roof_type": "gable", "window": {"width_mm": 1200, "height_mm": 1100, "sill_mm": 250}}
+```
+
+- **Where:** `host` is a roof on the dormer's storey. `edge` is the eave it stands over: the
+  roof's footprint edges are numbered anticlockwise, edge i from point i to point i + 1. A
+  rectangular roof's footprint is (0, 0), (length, 0), (length, width), (0, width) in its own
+  frame, before the overhang: edge 0 is the eave on the origin's side, 2 the one opposite, 1
+  and 3 the ends. A gable roof's eaves are 0 and 2, a mono roof's 0, a hip roof's all four and
+  an outline roof's every edge but its `gable_edges`. `offset_mm` runs along the edge from its
+  start to the dormer's centre; `setback_mm` from the edge's line, in plan, to the front's outer
+  face (negative stands it on the overhang).
+- **Size:** `width_mm` over the cheeks' outer faces; `front_height_mm` from the front's foot,
+  where its outer face meets the roof, to its eave (the underside of its roof at the front's
+  corners); `wall_thickness_mm` for the front and cheeks.
+- **Roof:** `roof_type` `gable` (ridge running back into the slope), `hip` (hipped at the
+  front), `shed` (one slope falling to the front; it must be flatter than the host) or `flat`;
+  `pitch_deg` (left out: 35, 15 for a shed, 0 for flat), `overhang_mm` at the front and sides,
+  `roof_thickness_mm` normal to its slopes.
+- **Window:** `window` takes a window's joinery (width, height, columns, rows, frame, sash,
+  glazing bars...), centred in the front, its `sill_mm` above the front's foot. It is part of
+  the dormer because a dormer's window is always centred in its front and moves with it; its
+  checks are a Window's. Leave it out (`null`) for a closed front.
+- **Finish:** `material` is the cladding of the front and cheeks (default zinc), `roof_material`
+  the roof's; `display_color`, `roof_display_color` and the window's `display_color` are
+  illustrative swatches for each part.
+
+A dormer stands on one slope. The build works the slope out from the roof's own solid, so it
+follows any roof Tetragon builds, and refuses a dormer that would cross a ridge or slope break,
+a hip, valley or verge, or the eave, naming the dormer, its roof and what it crosses. Project
+validation already refuses a dormer on a flat roof or a gable end, an offset past the edge, a
+shed roof steeper than its host, and a window that does not fit or whose sill does not clear
+the slope across the front. A wall that runs under a dormer can name it in `cap_by` with the
+roof, and stops under the dormer's roof.
+
+In the workbench, *Dormer* (Architecture › Build) places one with a click on a roof slope, its
+front's middle at the click; the Options Bar takes its type, width, roof and window, and a
+placement the build would refuse is refused at the click with the same reason.
+
+In IFC a dormer is an `IfcElementAssembly` ("Dormer") of three `IfcWall`s (front and cheeks),
+an `IfcRoof` and an `IfcWindow` filling an opening in the front; the assembly fills an
+`IfcOpeningElement` in its host roof. Sections cut its walls and roof as they cut a roof, its
+window as joinery; renders and presentation sheets colour each part by its own material.
+
 ## Fitted roof edges
 
 `create_roof_edge_details(project_id, expected_revision, roof_id, wall_ids, projection_mm=180,
@@ -115,6 +208,17 @@ Blender 5.2 runtime) to retain stronger sky and material colours. The default re
 Use an appropriate HDRI, rotation and explicit exposure; this is illustrative lighting,
 not a geolocated solar study. Rendering records the option in its immutable report.
 
+## Wall sweeps and cornices along walls
+
+The workbench's Sweep tool works as Revit's Wall Sweep does. Pick Walls is ticked at the start:
+click the walls along the run in order and press Enter. The cornice or sweep runs on their
+exterior faces at the Options Bar's height. That face is the right of each wall's start to
+end, Tetragon's exterior side. The run turns where one face meets the next, mitred, and closes
+where the last wall meets the first. The profile projects out from the faces: a profile's +x
+lies left of its path, and the path keeps the walls on its right. Agents get the same path from
+`placing.sweep_along_walls(walls, height_mm)`. Untick Pick Walls to click a path's points
+instead.
+
 ## Gutters and downpipes
 
 `connect_gutter_downpipes(project_id, expected_revision, gutter_id, offsets_mm, terrain_mm,
@@ -138,6 +242,27 @@ underground drainage or surveyed terrain. `--terrain-elevation-m 0` sets the ill
 render ground to the same local level (CLI render units are metres). Without this option,
 the prior automatic ground-level selection is retained; the ground mesh's top now reaches
 that level instead of ending 20 mm below it.
+
+## Wall joins
+
+Each end of a wall says how it joins the walls it meets, as Revit's Wall Joins does:
+`start_join` and `end_join` take `auto` (the default, left out of the file), `miter`,
+`butt` or `none`.
+
+- **Auto** mitres a corner of two walls of one role. At a corner of an exterior and an
+  interior wall, the interior wall butts and the exterior runs through to the outside.
+- **Miter** shares one plane through the corner, at any angle.
+- **Butt** stops this wall at the other wall's face; the other runs through to the outside
+  of the corner.
+- **None** is Revit's Disallow Join: both walls end square at their end points.
+
+A corner is two walls meeting end to end, out of line. Where an end meets the middle of
+another wall (a T) or several walls, it ends square at its end point and the wall of higher
+priority keeps the overlap: exterior over unspecified over interior, then the longer wall.
+`butt` there makes this wall give way whatever the priorities. The project refuses ends that
+contradict each other at a corner (both `butt`, or `miter` against `butt`) and `miter` where
+no corner is. In the workbench, Modify › Geometry › Wall Joins sets a corner's join with a
+click; Butt again swaps the wall that runs through, as Revit's Next does.
 
 ## Explicit junctions and repeatable QA
 

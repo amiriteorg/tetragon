@@ -76,6 +76,12 @@ def register(doc, spec, view, window):
     except (ImportError, AttributeError):
         pass
     try:
+        import tetragon_level_heads
+
+        tetragon_level_heads.watch(record)  # a click on a level's head renames or moves it
+    except (ImportError, AttributeError):
+        pass
+    try:
         import tetragon_view
 
         tetragon_view.apply_navigation(doc)
@@ -505,7 +511,8 @@ def annotation_node(record):
     return group
 
 
-def text_node(point, text, size=20):
+def text_node(point, text, size=20, justification="CENTER"):
+    """Screen-sized text at a model point: centred on it, or ending at it (RIGHT)."""
     from pivy import coin
 
     group = coin.SoSeparator()
@@ -517,7 +524,7 @@ def text_node(point, text, size=20):
     lines = text.split("\n")
     words.string.setValues(0, len(lines), lines)  # a list can't be assigned
     words.spacing = 1.8  # Retina draws the default too tight
-    words.justification = coin.SoText2.CENTER
+    words.justification = getattr(coin.SoText2, justification)
     for node in (move, font, words):
         group.addChild(node)
     return group
@@ -540,6 +547,7 @@ def dashes(start, end, dash, gap):
 
 
 GRID_BUBBLE = 400  # a grid bubble's radius in a live view, mm: 4 mm at 1:100, as on paper
+LEVEL_HEAD_FONT = 22  # a level head's text, device pixels: as dimension text, to read and click
 
 
 def grid_marks(project, spec, box=None, near=None):
@@ -616,10 +624,11 @@ def datum_node(record):
     import FreeCAD as App
     from pivy import coin
 
-    from tetragon.view_tools import level_marks, room_tags
+    from tetragon.view_tools import level_heads, room_tags
 
     spec, project = record["spec"], project_of(record)
     record["grid_marks"] = []  # what it draws, for clicks on the bubbles (tetragon_grid_bubbles)
+    record["level_heads"] = []  # and its level heads, for clicks on them (tetragon_level_heads)
     if not project:
         return None
     group = coin.SoSeparator()
@@ -669,7 +678,7 @@ def datum_node(record):
         width = coin.SoDrawStyle()
         width.lineWidth = 1.5
         group.addChild(width)
-        for level, label in level_marks(project):
+        for storey_id, level, label in level_heads(project):
             ends = (
                 [(low, near, level), (high, near, level)]
                 if across_x
@@ -690,7 +699,9 @@ def datum_node(record):
             node.addChild(line)
             group.addChild(node)
             head = (ends[0][0], ends[0][1], level + 250)
-            group.addChild(text_node(head, label, 16))
+            # The head ends where its line starts, clear of the model, as Revit's.
+            group.addChild(text_node(head, label, LEVEL_HEAD_FONT, "RIGHT"))
+            record["level_heads"].append((storey_id, head, label))
         record["grid_marks"] = grid_marks(project, spec, box, near)
         add_grids(group, record["grid_marks"], across_x)
     return group if group.getNumChildren() > 2 else None
@@ -762,9 +773,21 @@ def control_bar(record):
     bar.setObjectName("TetragonViewControlBar")
     bar.setMovable(False)
     bar.setIconSize(QtCore.QSize(16, 16))
-    scale = QtGui.QLabel(f"  1 : {record['spec']['scale']}  ")
-    scale.setToolTip("View scale")
+    # Revit's View Scale pop-up: a scale chosen is saved to the view's drawing.
+    scale = QtGui.QToolButton()
+    scale.setText(f"1 : {record['spec']['scale']} ▾")
+    scale.setToolTip("View Scale")
+    scale.setAccessibleName("View Scale")
+    scale.setPopupMode(QtGui.QToolButton.InstantPopup)
+    menu = QtGui.QMenu(scale)
+    from tetragon.properties import VIEW_SCALES
+
+    for value in VIEW_SCALES:
+        menu.addAction(f"1 : {value}", lambda value=value: set_scale(record, value))
+    scale.setMenu(menu)
+    scale.setEnabled(bool(record["spec"].get("drawing")))
     bar.addWidget(scale)
+    record["scale_button"] = scale
     bar.addSeparator()
     styles = QtGui.QToolButton()
     styles.setText(f"{record['spec']['style']} ▾")
@@ -791,6 +814,32 @@ def control_bar(record):
     record["bar"] = bar
 
 
+def set_scale(record, scale):
+    """The View Control Bar's View Scale: the view's drawing saved at the scale chosen."""
+    import FreeCAD as App
+    import tetragon_place
+
+    from tetragon.properties import view_edited
+
+    drawing = drawing_of(record)
+    session = tetragon_place.session_for(App.getDocument(record["doc"]))
+    if drawing is None or session is None or not session.can_edit():
+        tetragon_place.message("Open the project live to set its views' scales.", error=True)
+        return
+    try:
+        changed = view_edited(session.project, drawing["id"], "scale", scale)
+    except ValueError as exc:
+        tetragon_place.message(f"{exc}.", error=True)
+        return
+    session.edit(
+        (),
+        (),
+        f"View Scale = 1 : {scale}",
+        lambda ok, text: tetragon_place.message(text, error=not ok),
+        drawings=[changed],
+    )
+
+
 def run(record, command):
     import FreeCADGui as Gui
 
@@ -801,11 +850,31 @@ def run(record, command):
     Gui.runCommand(command)
 
 
+def follow_drawing(record):
+    """A view's spec from its drawing as the project has it now: renamed, its tab follows; a
+    plan whose level moved, its view range. The section box stays. A view whose drawing is
+    gone from the project (an undone Duplicate View) closes, as Revit closes a deleted view."""
+    drawing = drawing_of(record)
+    if drawing is None:
+        if record["spec"].get("drawing") and project_of(record) is not None:
+            QtCore.QTimer.singleShot(0, record["window"].close)
+        return
+    spec = view_tools.view_spec(drawing, project_of(record))
+    if record["spec"].get("section_box"):
+        spec["section_box"] = record["spec"]["section_box"]
+    if spec["title"] != record["spec"]["title"]:
+        record["window"].widget().setWindowTitle(spec["title"])
+    if record.get("scale_button") is not None:
+        record["scale_button"].setText(f"1 : {spec['scale']} ▾")
+    record["spec"] = spec
+
+
 def model_changed(doc_name):
     """A live model followed a revision: cut its open views again."""
     for record in list(_views.values()):
         if record["doc"] == doc_name:
             try:
+                follow_drawing(record)
                 cut(record)
                 background(record)
             except RuntimeError:  # the view closed
@@ -882,6 +951,43 @@ class NewFloorPlan(QtGui.QDialog):
 
     def chosen(self):
         return [item.data(Qt.UserRole) for item in self.levels.selectedItems()]
+
+
+def duplicate_view(session=None, drawing_id=None, detailing=False):
+    """Revit's Duplicate View (or Duplicate with Detailing): a copy of the view in front, or
+    of `drawing_id`, saved to the project; the copy opens."""
+    import FreeCAD as App
+    import tetragon_place
+
+    from tetragon import placing
+
+    session = session or tetragon_place.session_for(App.ActiveDocument)
+    if session is None or not session.can_edit():
+        tetragon_place.message("Open a project live to duplicate its views.", error=True)
+        return None
+    if drawing_id is None:
+        record = active_record()
+        drawing_id = (record or {}).get("spec", {}).get("drawing")
+    if drawing_id is None:
+        tetragon_place.message(
+            "Open a floor plan, section or elevation to duplicate it.", error=True
+        )
+        return None
+    try:
+        copy = placing.view_duplicated(session.project, drawing_id, detailing)
+    except ValueError as exc:
+        tetragon_place.message(f"{exc}.", error=True)
+        return None
+    doc_name = session.doc_name
+
+    def done(ok, text):
+        tetragon_place.message(text, error=not ok)
+        if ok:
+            saved = next(d for d in session.project["drawings"] if d["id"] == copy["id"])
+            open_drawing(App.getDocument(doc_name), saved, session.project)
+
+    session.edit((), (), f"Duplicate View: {copy['title']}", done, drawings=[copy])
+    return copy
 
 
 def new_floor_plan(dialog=None):

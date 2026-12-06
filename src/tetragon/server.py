@@ -59,7 +59,7 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         remove_elements: list[str] | None = None,
         notes: str | None = None,
     ) -> dict:
-        """Atomically upsert whole storey/element/drawing records by ID. Unknown fields and invalid hosts fail the entire batch. Wall coordinates are centre lines; opening offset runs from wall start, sill from wall base; all elevations are storey-relative except drawing cut planes, which are absolute. Deleting a host requires removing its openings in the same batch. Historical revisions remain restorable."""
+        """Atomically upsert whole storey/element/drawing records by ID. Element kinds: wall, window, door, slab, roof, sweep, cornice, gutter, balcony, stair, dormer. Unknown fields and invalid hosts fail the entire batch. Wall coordinates are centre lines; opening offset runs from wall start, sill from wall base; all elevations are storey-relative except drawing cut planes, which are absolute. A dormer stands on a roof slope: host (the roof, same storey), edge (eave edge i runs from footprint point i to i + 1; a rectangular roof's 0 is the eave on its origin's side, 2 the opposite), offset_mm along the edge to its centre, setback_mm in from the edge to its front, width_mm, front_height_mm, roof_type gable/hip/shed/flat and an optional window centred in its front; it cuts its own opening in the roof, and the build refuses one that crosses a ridge, hip, valley or the eave. Deleting a host requires removing its openings and dormers in the same batch. Historical revisions remain restorable."""
         return service.apply(
             project_id,
             expected_revision,
@@ -88,7 +88,16 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
     @mcp.tool()
     def get_family_schema(
         kind: Literal[
-            "window", "door", "balcony", "wall", "roof", "slab", "sweep", "cornice", "gutter"
+            "window",
+            "door",
+            "balcony",
+            "wall",
+            "roof",
+            "slab",
+            "sweep",
+            "cornice",
+            "gutter",
+            "dormer",
         ],
     ) -> dict:
         """Field specs for a kind's family parameters: type, bounds, default, enum values, unit, help and whether the field is placement (chosen per instance) rather than type."""

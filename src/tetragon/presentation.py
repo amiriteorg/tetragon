@@ -157,6 +157,11 @@ def _solid_material(spec, index, count, style):
 def solid_material(spec, index, count, style):
     from tetragon.render_mesh import material_role, opening_parts
 
+    if spec["kind"] == "dormer":
+        from tetragon.dormers import part_record
+
+        return solid_material(*part_record(spec, index, count), style)
+
     sill, arch = opening_parts(spec, count)
     # A plain sill keeps its established path below; a brick or coloured one, and an arch, not.
     own = index == sill and (

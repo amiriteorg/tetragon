@@ -7,15 +7,16 @@ share these rules; FreeCAD's Python has no Pydantic.
 # Where an instance sits and what it is joined to: never part of its family's type.
 INSTANCE_FIELDS = {
     "wall": {"start", "end", "base_mm", "trim_by", "cap_by", "grid_angle_deg", "party_wall",
-             "adjacent_property"},
+             "adjacent_property", "start_join", "end_join"},
     "window": {"host", "offset_mm", "sill_mm"},
     "door": {"host", "offset_mm", "sill_mm"},
     "balcony": {"origin", "rotation_deg", "base_mm", "railing_openings"},
     "roof": {"origin", "rotation_deg", "eaves_mm", "length_mm", "width_mm", "trim_by",
-             "outline", "gable_edges"},
+             "outline", "gable_edges", "rafter_cut", "fascia_depth_mm"},
     "slab": {"outline", "base_mm", "openings", "trim_by"},
     "sweep": {"path", "trim_by", "gutter_outlets"},
     "stair": {"runs", "landings", "riser_mm"},
+    "dormer": {"host", "edge", "offset_mm", "setback_mm"},
 }  # fmt: skip
 INSTANCE_FIELDS["cornice"] = INSTANCE_FIELDS["gutter"] = INSTANCE_FIELDS["sweep"]
 IDENTITY = {"id", "name", "kind", "storey", "family", "family_revision", "evidence",

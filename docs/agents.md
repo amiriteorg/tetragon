@@ -51,6 +51,12 @@ to a proposal package, and the rules that keep the result honest.
    families for repeated joinery (`find_repeated_elements`, `save_family_from_element`,
    `place_family_instances`). Write whole records with `apply_building_changes` and the
    current `expected_revision`.
+   - **Dormers** (kviste), existing or proposed, are `dormer` elements on their roof: its
+     `host` id, the eave `edge` they stand over, their offset along it to their centre, their
+     set-back in from it, width, front height, roof type (gable, hip, shed, flat) and an
+     optional `window` centred in the front. They open the roof themselves. The build refuses
+     one that crosses a ridge, hip, valley or the eave, and says which. Fields and edge
+     numbering: `docs/modelling.md`.
 5. **Build and check.**
    - Build with `build_project(formats=["fcstd", "mesh"])` while iterating.
    - Run `audit_build_geometry` and reach zero clashes.

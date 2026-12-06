@@ -251,6 +251,10 @@ def own_colour(spec, role):
 
 def material_role(spec, index, count):
     kind = spec["kind"]
+    if kind == "dormer":
+        from tetragon.dormers import part_record
+
+        return material_role(*part_record(spec, index, count))
     material = spec.get("material", "").lower()
     if kind in ("window", "door"):
         sill, arch = opening_parts(spec, count)
@@ -374,6 +378,7 @@ def stik_mesh(solid, spec, host, elevation):
 
 
 def export_mesh(objects, project, path):
+    from tetragon.dormers import part_record
     from tetragon.opening_layout import STIK_PITCH_MM
 
     specs = {e["id"]: e for e in project["elements"]}
@@ -385,16 +390,17 @@ def export_mesh(objects, project, path):
         solids = objects[spec["id"]].Shape.Solids
         for index, solid in enumerate(solids):
             role = material_role(spec, index, len(solids))
-            # A sill or head arch takes its own colour, never the opening's.
+            # A sill or head arch takes its own colour, never the opening's; a dormer's roof
+            # and window theirs, never its cladding's.
             sill, arch = opening_parts(spec, len(solids))
+            own = spec if spec["kind"] != "dormer" else part_record(spec, index, len(solids))[0]
             color = (
                 spec["external_sill"].get("display_color")
                 if index == sill
                 else spec["head_arch"].get("display_color")
                 if index == arch
-                else spec.get("display_color")
-                if not own_colour(spec, role)
-                and not (spec.get("external_sill") and role == "stone")
+                else own.get("display_color")
+                if not own_colour(own, role) and not (own.get("external_sill") and role == "stone")
                 else None
             )
             # A brick head arch is its own mesh, with UVs for its radial joints (stik_mesh).

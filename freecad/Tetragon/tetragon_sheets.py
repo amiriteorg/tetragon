@@ -24,6 +24,7 @@ from PySide import QtCore, QtGui, QtSvg
 from tetragon import placing
 
 Qt = QtCore.Qt
+VIEW_MIME = "application/x-tetragon-view"  # a view dragged from the project browser
 # Open sheets: (document, drawing id) -> SheetWindow.
 _sheets = {}
 _state = {"timer": None}
@@ -321,6 +322,8 @@ class ComposedSheetWindow(SheetWindow):
         self.views, self.boxes, self.digest, self.svg = {}, {}, None, None
         super().__init__(session, None, parent)
         self.canvas.dragged.connect(self.moved)
+        self.canvas.dropped.connect(self.place)
+        self.canvas.setAcceptDrops(True)  # a view dragged from the project browser
         sheet = self.sheet()
         self.setWindowTitle(sheet_title(sheet) if sheet else sheet_id)
         self.setAccessibleName("Sheet of views")
@@ -424,6 +427,29 @@ class ComposedSheetWindow(SheetWindow):
 
         self.session.edit((), (), f"{sheet['number']}: {title} moved", done, sheets=[record])
 
+    def place(self, drawing_id, x=None, y=None):
+        """Revit's Place View: a view put on this sheet (where it was dropped), saved, and the
+        sheet composed again with it. A view on another sheet stays there."""
+        sheet = self.sheet()
+        if sheet is None:
+            return
+        try:
+            record = placing.view_placed(self.session.project, self.sheet_id, drawing_id, x, y)
+        except ValueError as exc:
+            self.status.setText(f"{exc}.")
+            import tetragon_place
+
+            tetragon_place.message(f"{exc}.", error=True)
+            return
+        title = next(d["title"] for d in self.session.project["drawings"] if d["id"] == drawing_id)
+        self.status.setText(f"Placing {title}…")
+
+        def done(ok, text):
+            if not ok:
+                self.status.setText(text)
+
+        self.session.edit((), (), f"{sheet['number']}: {title} placed", done, sheets=[record])
+
     def export_pdf(self, path=None):
         """Write the sheet's PDF page, as composed."""
         from types import SimpleNamespace
@@ -452,6 +478,7 @@ class SheetCanvas(QtGui.QWidget):
     place (`dragged(drawing id, its new centre x, y)` in paper mm)."""
 
     dragged = QtCore.Signal(str, float, float)
+    dropped = QtCore.Signal(str, float, float)  # a view dropped on the paper: its id, x, y mm
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -611,6 +638,38 @@ class SheetCanvas(QtGui.QWidget):
     def mouseDoubleClickEvent(self, event):
         self.fit()
 
+    def dropped_view(self, event):
+        """The view a drag carries from the project browser, if it can land here."""
+        data = event.mimeData()
+        if self.zoom is None or data is None or not data.hasFormat(VIEW_MIME):
+            return None
+        return bytes(data.data(VIEW_MIME)).decode("utf-8") or None
+
+    def dragEnterEvent(self, event):
+        try:
+            if self.dropped_view(event):
+                event.acceptProposedAction()
+        except Exception:  # an exception out of a Qt event handler can take FreeCAD down
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        try:
+            if self.dropped_view(event):
+                event.acceptProposedAction()
+        except Exception:
+            event.ignore()
+
+    def dropEvent(self, event):
+        try:
+            view = self.dropped_view(event)
+            if view is None:
+                return
+            event.acceptProposedAction()
+            x, y = self.on_paper(event.position())
+            QtCore.QTimer.singleShot(0, lambda: self.dropped.emit(view, x, y))
+        except Exception:
+            event.ignore()
+
 
 class NewSheet(QtGui.QDialog):
     """Revit's Sheet with Place View: its number (the next one), name and title block size, and
@@ -633,7 +692,8 @@ class NewSheet(QtGui.QDialog):
         form.addRow("Title block:", self.paper)
         self.views = QtGui.QListWidget()
         self.views.setAccessibleName("Views")
-        for drawing in project.get("drawings", []):
+        # Views on no other sheet: a view sits on one sheet, as in Revit.
+        for drawing in placing.unplaced_views(project):
             item = QtGui.QListWidgetItem(drawing["title"])
             item.setData(Qt.UserRole, drawing["id"])
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
@@ -674,6 +734,13 @@ def new_sheet(dialog=None):
     if not session.project.get("drawings"):
         tetragon_place.message("The project has no views to put on a sheet.", error=True)
         return None
+    if not placing.unplaced_views(session.project):
+        tetragon_place.message(
+            "Every view is on a sheet already: a view sits on one sheet. Duplicate one to place "
+            "it again.",
+            error=True,
+        )
+        return None
     dialog = dialog or NewSheet(session.project)
     if dialog.exec_() != QtGui.QDialog.Accepted or not dialog.number.text().strip():
         return None
@@ -690,3 +757,72 @@ def new_sheet(dialog=None):
 
     session.edit((), (), sheet_title(sheet), done, sheets=[sheet])
     return sheet
+
+
+class PlaceView(QtGui.QDialog):
+    """Revit's Place View: the views on no sheet, one to add to the sheet in front."""
+
+    def __init__(self, project, sheet, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Views")
+        layout = QtGui.QVBoxLayout(self)
+        layout.addWidget(QtGui.QLabel(f"Add a view to {sheet['number']} - {sheet['name']}:"))
+        self.views = QtGui.QListWidget()
+        self.views.setAccessibleName("Views")
+        for drawing in placing.unplaced_views(project):
+            item = QtGui.QListWidgetItem(drawing["title"])
+            item.setData(Qt.UserRole, drawing["id"])
+            self.views.addItem(item)
+        if self.views.count():
+            self.views.setCurrentRow(0)
+        self.views.itemDoubleClicked.connect(lambda _: self.accept())
+        layout.addWidget(self.views)
+        buttons = QtGui.QDialogButtonBox(QtGui.QDialogButtonBox.Cancel)
+        add = buttons.addButton("Add View to Sheet", QtGui.QDialogButtonBox.AcceptRole)
+        add.setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def chosen(self):
+        item = self.views.currentItem()
+        return item.data(Qt.UserRole) if item is not None else None
+
+
+def front_sheet():
+    """The sheet of views in front, or None."""
+    area = mdi()
+    front = area.activeSubWindow() if area is not None else None
+    for window in list(_sheets.values()):
+        try:
+            if isinstance(window, ComposedSheetWindow) and window.frame is front:
+                return window
+        except RuntimeError:  # its window closed
+            continue
+    return None
+
+
+def place_view(dialog=None):
+    """View › Sheet Composition › Place View: a view on no sheet added to the sheet in front."""
+    import tetragon_place
+
+    window = front_sheet()
+    if window is None:
+        tetragon_place.message(
+            "Open a sheet to place views on it: double-click it under Sheets (all).", error=True
+        )
+        return None
+    session = window.session
+    if not session.can_edit():
+        tetragon_place.message("Open the project live to place views on its sheets.", error=True)
+        return None
+    if not placing.unplaced_views(session.project):
+        tetragon_place.message(
+            "Every view is on a sheet already: a view sits on one sheet.", error=True
+        )
+        return None
+    dialog = dialog or PlaceView(session.project, window.sheet(), window)
+    if dialog.exec_() != QtGui.QDialog.Accepted or dialog.chosen() is None:
+        return None
+    window.place(dialog.chosen())
+    return dialog.chosen()

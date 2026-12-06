@@ -24,7 +24,7 @@ from pydantic_core import to_jsonable_python
 from tetragon.element_fields import IDENTITY, INSTANCE_FIELDS
 from tetragon.element_fields import norm as _norm
 from tetragon.families import DEPRECATED, DEPRECATED_ALIASES, PRESETS, builtin, catalog, instantiate
-from tetragon.models import ID, Balcony, Door, Model, Roof, Slab, Sweep, Wall, Window
+from tetragon.models import ID, Balcony, Door, Dormer, Model, Roof, Slab, Sweep, Wall, Window
 from tetragon.storage import ConflictError, Workspace, atomic_json, contained, safe_id
 
 KINDS = {
@@ -37,6 +37,7 @@ KINDS = {
     "sweep": Sweep,
     "cornice": Sweep,
     "gutter": Sweep,
+    "dormer": Dormer,
 }
 Tag = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
 MAX_LINEAGE = 8
@@ -648,6 +649,7 @@ PLACEMENT = {
     "sweep": ("path",),
     "cornice": ("path",),
     "gutter": ("path",),
+    "dormer": ("edge", "offset_mm", "setback_mm"),
 }
 # Stand-ins for required placement, so a family's own parameters validate in isolation.
 PLACEHOLDERS = {
@@ -656,10 +658,19 @@ PLACEHOLDERS = {
     "door": {"host": "preview", "offset_mm": 0},
     "roof": {"eaves_mm": 0},
     "sweep": {"path": [[0, 0, 0], [10000, 0, 0]]},
+    "dormer": {"host": "preview", "offset_mm": 0},
 }
 UNITS = {"_mm": "mm", "_percent": "%", "_deg": "deg"}
+# Revit's names for some fields' values, as Properties and Studio show them.
+ENUM_LABELS = {
+    "rafter_cut": {"plumb": "Plumb Cut", "two_cut_plumb": "Two Cut - Plumb"},
+    "start_join": {"auto": "Auto", "miter": "Miter", "butt": "Butt", "none": "Disallow Join"},
+    "end_join": {"auto": "Auto", "miter": "Miter", "butt": "Butt", "none": "Disallow Join"},
+}
 DESCRIPTIONS = {
     "material": "Material label carried into schedules and IFC",
+    "rafter_cut": "How the eave is cut: plumb through the slab, or a plumb fascia and a level seat",
+    "fascia_depth_mm": "Depth of the plumb fascia of a Two Cut - Plumb eave",
     "display_color": "Illustrative render swatch, #RRGGBB; not a material specification",
     "product": "Supplier reference; published facts stay separate from modelling assumptions",
     "width_mm": "Overall width",
@@ -710,6 +721,25 @@ DESCRIPTIONS = {
     "outline": "Closed plan outline [x, y]",
     "pitch_deg": "Roof pitch",
     "eaves_mm": "Eaves height above the storey",
+}
+# A kind's own meaning of a field, where it differs from the one above.
+KIND_DESCRIPTIONS = {
+    "dormer": {
+        "edge": "The host roof's eave edge it stands over: edge i runs from point i to i + 1",
+        "offset_mm": "Distance along the edge from its start to the dormer's centre",
+        "setback_mm": "Distance in plan from the edge's line to the front's outer face",
+        "width_mm": "Width over the cheeks' outer faces",
+        "front_height_mm": "From the front's foot on the slope to the underside of its roof",
+        "roof_type": "Gable, hip (hipped at the front), shed (falling to the front) or flat",
+        "pitch_deg": "Pitch of the dormer's roof; a shed's must be flatter than the host's",
+        "overhang_mm": "Roof overhang at the front and sides",
+        "roof_thickness_mm": "Roof thickness, normal to its slopes",
+        "wall_thickness_mm": "Front and cheek thickness",
+        "material": "Front and cheek cladding",
+        "roof_material": "Roof covering",
+        "roof_display_color": "Illustrative roof swatch, #RRGGBB; not a material specification",
+        "window": "A window centred in the front, its sill above the front's foot",
+    },
 }
 
 
@@ -781,8 +811,12 @@ def family_schema(kind):
         for suffix in UNITS:
             label = label.removesuffix(suffix)
         spec["label"] = label.replace("_", " ").capitalize()
-        spec["description"] = DESCRIPTIONS.get(name, field.description or "")
+        spec["description"] = KIND_DESCRIPTIONS.get(kind, {}).get(name) or DESCRIPTIONS.get(
+            name, field.description or ""
+        )
         spec["placement"] = name in PLACEMENT.get(kind, ())
+        if name in ENUM_LABELS and spec.get("type") == "enum":
+            spec["labels"] = [ENUM_LABELS[name].get(v, v) for v in spec["values"]]
         fields.append(spec)
     return {"kind": kind, "model": model.__name__, "fields": fields}
 

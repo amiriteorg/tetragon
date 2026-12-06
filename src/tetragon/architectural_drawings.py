@@ -477,20 +477,29 @@ def sheet(objects, drawing, project):
             for id, obj in selected.items()
             if specs[id]["kind"] == "wall" and specs[id].get("role") == "interior"
         ]
-        cuts = [
-            (
-                id,
-                obj.Shape,
-                specs[id]["kind"] in ("slab", "roof", "cornice")
-                or (
-                    specs[id]["kind"] == "sweep"
-                    and "masonry" in specs[id].get("material", "").lower()
-                ),
-            )
-            for id, obj in selected.items()
+        cuts = []
+        for id, obj in selected.items():
+            kind = specs[id]["kind"]
             # A plan draws a stair as Revit does (its symbol below), not as a cut through it.
-            if specs[id]["kind"] != "wall" and not (plan and specs[id]["kind"] == "stair")
-        ]
+            if kind == "wall" or (plan and kind == "stair"):
+                continue
+            if kind == "dormer":
+                # Its front, cheeks and roof cut as construction, its window as joinery.
+                from tetragon.dormers import PARTS
+
+                solids = obj.Shape.Solids
+                cuts.append((id, Part.makeCompound(solids[:PARTS]), True))
+                if solids[PARTS:]:
+                    cuts.append((id, Part.makeCompound(solids[PARTS:]), False))
+                continue
+            cuts.append(
+                (
+                    id,
+                    obj.Shape,
+                    kind in ("slab", "roof", "cornice")
+                    or (kind == "sweep" and "masonry" in specs[id].get("material", "").lower()),
+                )
+            )
         if partitions:
             inner = fused(partitions)
             if walls:

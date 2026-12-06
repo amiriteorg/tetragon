@@ -21,8 +21,19 @@ SHORTCUTS = (
     ("Tetragon_Floor", "Floor", "", "Sketch a floor's boundary; Enter finishes it"),
     ("Tetragon_Component", "Component", "C, M", "Place a door, window or balcony family on a wall"),
     ("Tetragon_Gutter", "Gutter", "", "A gutter along picked points; Enter finishes it"),
-    ("Tetragon_Sweep", "Sweep", "", "A cornice or sweep along picked points; Enter finishes it"),
+    (
+        "Tetragon_Sweep",
+        "Sweep",
+        "",
+        "A cornice or sweep along picked walls, or points; Enter finishes it",
+    ),
     ("Tetragon_Roof", "Roof", "", "Roof by Footprint: two corners along an edge, then its width"),
+    (
+        "Tetragon_Dormer",
+        "Dormer",
+        "",
+        "Place a dormer: click on a roof slope where its front goes; it opens the roof",
+    ),
     (
         "Tetragon_Stair",
         "Stair",
@@ -49,6 +60,26 @@ SHORTCUTS = (
     ),
     ("Tetragon_Trim", "Trim/Extend to Corner", "T, R", "Run two walls to where they meet"),
     (
+        "Tetragon_AttachTopBase",
+        "Attach Top/Base",
+        "",
+        "Attach the walls' tops to the roof, floor or sweep over them: select or click the "
+        "walls, then click it",
+    ),
+    (
+        "Tetragon_DetachTopBase",
+        "Detach Top/Base",
+        "",
+        "Detach the walls' tops from a roof, floor or sweep: the walls, then it",
+    ),
+    (
+        "Tetragon_WallJoins",
+        "Wall Joins",
+        "",
+        "Click a corner of two walls to butt, mitre or disallow their join; Butt again swaps "
+        "the wall that runs through",
+    ),
+    (
         "Tetragon_DefinesSlope",
         "Defines Slope",
         "",
@@ -73,7 +104,25 @@ SHORTCUTS = (
         "Copies of the selection in a row: the start point, then the end",
     ),
     ("Tetragon_Section", "Section", "", "Draw a section line in a plan; its view opens"),
+    (
+        "Tetragon_Elevation",
+        "Elevation",
+        "",
+        "Click in a plan where to look at the building from; its view opens",
+    ),
     ("Tetragon_FloorPlan", "Floor Plan", "", "Make a floor plan view of a level"),
+    (
+        "Tetragon_DuplicateView",
+        "Duplicate",
+        "",
+        "Duplicate the view in front, without its dimensions, notes and tags; the copy opens",
+    ),
+    (
+        "Tetragon_DuplicateViewDetailing",
+        "Duplicate with Detailing",
+        "",
+        "Duplicate the view in front with its dimensions, notes and tags; the copy opens",
+    ),
     (
         "Tetragon_Schedule",
         "Schedule/Quantities",
@@ -85,6 +134,12 @@ SHORTCUTS = (
         "Sheet",
         "",
         "Put a view on a numbered sheet; it opens drawn from the live model",
+    ),
+    (
+        "Tetragon_PlaceView",
+        "Place View",
+        "",
+        "Add a view that is on no sheet to the sheet in front; or drag one from the browser",
     ),
     (
         "Tetragon_Level",
@@ -506,6 +561,20 @@ def snap_glyph(point, what, size):
     return []
 
 
+def elevation_marker(point, look, size):
+    """Revit's elevation marker at a plan point, `size` its circle's radius, as polylines: the
+    circle and the solid arrow it points with, toward `look` (a unit plan direction)."""
+    x, y = point
+    dx, dy = look
+    circle = [
+        (x + size * math.cos(t), y + size * math.sin(t))
+        for t in (2 * math.pi * i / 24 for i in range(25))
+    ]
+    tip = (x + dx * size * 1.8, y + dy * size * 1.8)
+    left, right = (x - dy * size, y + dx * size), (x + dy * size, y - dx * size)
+    return [circle, [left, tip, right, left]]
+
+
 def polygon_area(points):
     pairs = zip(points, [*points[1:], points[0]], strict=True)
     return abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in pairs)) / 2
@@ -610,8 +679,32 @@ def datum_copied(project, kind, record, dx, dy):
 
 def level_marks(project):
     """Revit's level lines in sections and elevations: (elevation, "Name  +0.00")."""
-    marks = []
+    return [(level, label) for _, level, label in level_heads(project)]
+
+
+def level_heads(project):
+    """Revit's level heads in sections and elevations, lowest first: (storey id, the height
+    its line is drawn at, "Name  +0.00")."""
+    heads = []
     for storey in sorted(project["storeys"], key=lambda s: s["elevation_mm"]):
         level = storey["elevation_mm"] + storey.get("finished_floor_offset_mm", 0)
-        marks.append((level, f"{storey['name']}  {level / 1000:+.2f}"))
-    return marks
+        heads.append((storey["id"], level, f"{storey['name']}  {level / 1000:+.2f}"))
+    return heads
+
+
+def head_elevation(text):
+    """A level head's elevation as typed, in mm: metres as the head shows them ("+3.20",
+    "3,2", "3.2 m"), or millimetres with their unit ("3200 mm"). ValueError otherwise."""
+    value = text.strip().replace(" ", "").replace(",", ".").lower()
+    scale = 1000.0
+    if value.endswith("mm"):
+        value, scale = value[:-2], 1.0
+    elif value.endswith("m"):
+        value = value[:-1]
+    try:
+        number = float(value)
+    except ValueError:
+        raise ValueError("an elevation in metres, as the head shows it (+3.00)") from None
+    if not math.isfinite(number):
+        raise ValueError("an elevation in metres, as the head shows it (+3.00)")
+    return round(number * scale, 1)

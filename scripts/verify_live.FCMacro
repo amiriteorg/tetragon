@@ -555,6 +555,14 @@ def placing(session, doc, dock):
     path = OUTPUT / "ribbon.png"
     ribbon.grab().save(str(path))
     result["screenshots"].append(path.name)
+    for index, tab in enumerate(tabs):  # every tab's panels, as they look
+        ribbon.tabs.setCurrentIndex(index)
+        settle(150)
+        path = OUTPUT / f"ribbon-{tab.lower()}.png"
+        ribbon.grab().save(str(path))
+        result["screenshots"].append(path.name)
+    ribbon.tabs.setCurrentIndex(0)
+    settle(150)
     plan = next(r for r in tetragon_views._views.values()
                 if r["spec"]["title"] == "Floor Plan: Ground floor plan")
     Gui.getMainWindow().findChild(QtGui.QMdiArea).setActiveSubWindow(plan["window"])
@@ -568,6 +576,10 @@ def placing(session, doc, dock):
     bar = tetragon_place._state["bar"]
     check("WA starts Wall with Revit's Options Bar", tool is not None and bar.isVisible()
           and bar.title.text() == "Modify | Place Wall", {"title": bar.title.text() if bar else None})
+    listed = [bar.type.itemText(i) for i in range(bar.type.count())]
+    check("the Type Selector adds Revit's basic wall types to the project's",
+          "Interior - 100 mm Partition" in listed and "Exterior - 360 mm Masonry" in listed
+          and bar.type.findData("builtin:Interior - 100 mm Partition") >= 0, {"types": listed})
     choose_type(bar, "pl")  # Interior - 100 mm, the flats' partitions
     path = OUTPUT / "options-bar.png"
     bar.grab().save(str(path))
@@ -628,6 +640,7 @@ def placing(session, doc, dock):
     check("MD ends the tool", tetragon_place._state["tool"] is None)
     more_tools(session, doc, plan)
     defines_slope(session, plan)
+    dormer_tool(session, doc, plan)
     frame(plan, -1500, -1500, 17500, 16500)
     view_image(plan, "view-plan-placed")
 
@@ -666,6 +679,114 @@ def defines_slope(session, plan):
     tetragon_place.finish()
 
 
+def roof_by_picked_walls(session, plan):
+    """Revit's Roof by Footprint with Pick Walls: four clicks on a shed's walls and Enter make
+    a roof on their outer faces, overhanging, and attach the walls to it."""
+    from PySide6 import QtTest
+    import tetragon_place
+
+    elements = lambda: {e["id"]: e for e in session.project["elements"]}
+    storey = session.project["storeys"][0]["id"]
+    corners = [(-7000, 2000), (-3000, 2000), (-3000, 5000), (-7000, 5000)]
+    shed = [{"kind": "wall", "id": f"qa_shed_{i}", "storey": storey, "start": list(a),
+             "end": list(corners[(i + 1) % 4]), "height_mm": 2400, "thickness_mm": 200,
+             "role": "exterior"} for i, a in enumerate(corners)]
+    revision = session.project["revision"]
+    session.edit(shed, (), "QA shed walls", lambda ok, text: None)
+    saved(session, revision, "a shed's four walls are added")
+    frame(plan, -8000, 1000, -2000, 6000)
+    before = set(elements())
+    revision = session.project["revision"]
+    start_tool(session, "roof")
+    bar = tetragon_place._state["bar"]
+    choose_type(bar, "roof_main")  # pitched: the project's most common roof type is flat
+    type_value(bar, "500")  # the overhang
+    for wall in shed:
+        middle = [(a + b) / 2 for a, b in zip(wall["start"], wall["end"])]
+        click_at(plan, (*middle, 1200))
+    viewport = plan["view"].graphicsView().viewport()
+    viewport.setFocus()
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Return)
+    saved(session, revision, "four walls picked and Enter save a roof")
+    roofs = [e for id, e in elements().items() if id not in before and e["kind"] == "roof"]
+    roof = roofs[0] if len(roofs) == 1 else None
+    faces = [[-7100.0, 1900.0], [-2900.0, 1900.0], [-2900.0, 5100.0], [-7100.0, 5100.0]]
+    check("the roof's footprint is the walls' outer faces, overhanging 500",
+          roof is not None and roof["roof_type"] == "outline" and roof["overhang_mm"] == 500
+          and sorted(map(tuple, roof["outline"])) == sorted(map(tuple, faces))
+          and roof.get("rafter_cut") == "two_cut_plumb",
+          {"roof": roof and (roof["outline"], roof["overhang_mm"], roof.get("rafter_cut"))})
+    walls = [elements()[w["id"]] for w in shed]
+    check("its walls are attached to it: capped by it and raised to reach it",
+          roof is not None and all(roof["id"] in w.get("cap_by", []) and w["height_mm"] > 2400
+                                   for w in walls),
+          {"walls": [(w.get("cap_by"), w["height_mm"]) for w in walls]})
+    tetragon_place.finish()
+
+
+def dormer_tool(session, doc, plan):
+    """The Dormer tool on Defines Slope's roof by footprint, with real clicks in the plan: a
+    small flat dormer's type chosen in the Options Bar, a click on the south slope places one
+    there and the roof opens under it; widened past the hips, a click is refused with the
+    build's reason. Both dormers go again after, as the roof was."""
+    import tetragon_place
+
+    elements = lambda: {e["id"]: e for e in session.project["elements"]}
+    storey = session.project["storeys"][0]["id"]
+    template = {
+        "kind": "dormer", "id": "qa_dormer", "storey": storey, "host": "qa_footprint",
+        "edge": 2, "offset_mm": 2000, "setback_mm": 300, "width_mm": 900,
+        "front_height_mm": 400, "roof_type": "flat", "roof_thickness_mm": 100,
+        "wall_thickness_mm": 100, "overhang_mm": 50, "window": None,
+    }  # fmt: skip
+    roof = lambda: objects(doc)["qa_footprint"].Shape.Volume
+    before = roof()
+    revision = session.project["revision"]
+    session.edit([template], (), "QA dormer type", lambda ok, text: None)
+    saved(session, revision, "a dormer on the roof by footprint is added")
+    near = frame(plan, 8000, 10000, 14000, 15000)
+    start_tool(session, "dormer")
+    bar = tetragon_place._state["bar"]
+    choose_type(bar, "qa_dormer")
+    check("the Dormer tool's Options Bar: its type's width, roof and window",
+          bar.title.text() == "Modify | Place Dormer" and bar.height.text() == "900"
+          and bar.choice.currentData() == "flat" and not bar.chain.isChecked(),
+          {"title": bar.title.text(), "width": bar.height.text(),
+           "roof": bar.choice.currentData(), "window": bar.chain.isChecked()})
+    grab(bar, "options-bar-dormer")
+    taken = set(elements())
+    revision = session.project["revision"]
+    click_at(plan, (11000, 11300, 0))  # the south slope, 300 in from its eave
+    saved(session, revision, "a click on a roof slope places a dormer")
+    (placed,) = added(session, taken, "dormer")
+    check("the dormer stands over the south eave, its front's middle at the click",
+          placed["host"] == "qa_footprint" and placed["edge"] == 0
+          and abs(placed["offset_mm"] - 2000) <= near and abs(placed["setback_mm"] - 300) <= near
+          and placed["roof_type"] == "flat" and placed["width_mm"] == 900
+          and placed["window"] is None,
+          {"dormer": {k: placed[k] for k in ("host", "edge", "offset_mm", "setback_mm",
+                                             "roof_type", "width_mm", "window")},
+           "near": near})
+    wait_until(lambda: placed["id"] in objects(doc) and not session.editing, 60)
+    shape = objects(doc)[placed["id"]].Shape
+    check("the model builds it and opens the roof under both dormers",
+          shape.isValid() and len(shape.Solids) == 4 and roof() < before,
+          {"valid": shape.isValid(), "solids": len(shape.Solids), "roof": [before, roof()]})
+    type_value(bar, "3000")
+    revision = session.project["revision"]
+    click_at(plan, (11000, 11300, 0))
+    settle(1000)
+    check("a dormer wider than the slope is refused with the build's reason",
+          session.project["revision"] == revision and "does not stand on one slope"
+          in bar.status.text(), {"status": bar.status.text()})
+    tetragon_place.finish()
+    revision = session.project["revision"]
+    session.edit([], ["qa_dormer", placed["id"]], "QA dormers removed", lambda ok, text: None)
+    saved(session, revision, "the dormers are removed")
+    wait_until(lambda: not session.editing, 60)
+    check("the roof closes again", abs(roof() - before) < 1, {"roof": [before, roof()]})
+
+
 def more_tools(session, doc, plan):
     """Floor, Roof, Move, Copy, Aligned Dimension and Text with real clicks and keys: the left
     flat's floor, the bike shed's roof, the kitchen window moved and the bath's second wall."""
@@ -693,6 +814,13 @@ def more_tools(session, doc, plan):
     revision = session.project["revision"]
     start_tool(session, "roof")
     bar = tetragon_place._state["bar"]
+    check("Roof starts with Pick Walls and an Overhang, as Revit's Roof by Footprint",
+          bar.chain.isChecked() and bar.chain.text() == "Pick Walls"
+          and bar.height_label.text().strip() == "Overhang:",
+          {"pick": bar.chain.isChecked(), "number": bar.height_label.text()})
+    bar.chain.setChecked(False)  # a rectangle instead
+    check("without Pick Walls the number is the Eaves",
+          bar.height_label.text().strip() == "Eaves:", {"number": bar.height_label.text()})
     choose_type(bar, "roof_main")  # the main roof's slate, pitched
     type_value(bar, "2200")
     for point in ((1000, 11500), (5000, 11500), (3000, 14000)):
@@ -704,7 +832,13 @@ def more_tools(session, doc, plan):
           and roof["eaves_mm"] == 2200 and roof["origin"] == [1000, 11500],
           {"roof": roof and (roof["origin"], roof["length_mm"], roof["width_mm"],
                              roof["eaves_mm"])})
+    check("Rafter Cut in the Options Bar: Two Cut - Plumb, a 20 mm fascia",
+          bar.choice_label.text().strip() == "Rafter Cut:"
+          and bar.choice.currentText() == "Two Cut - Plumb" and roof is not None
+          and roof.get("rafter_cut") == "two_cut_plumb" and "fascia_depth_mm" not in roof,
+          {"choice": bar.choice.currentText(), "cut": roof and roof.get("rafter_cut")})
     tetragon_place.finish()
+    roof_by_picked_walls(session, plan)
 
     near = frame(plan, -600, 7600, 4600, 10700)
     Gui.Selection.clearSelection()
@@ -818,6 +952,9 @@ def revit_modify_and_families(session, doc, plan):
     bar = tetragon_place._state["bar"]
     wait_until(lambda: bool(tool.families), 60)
     tool.template = "masonry-cornice"
+    check("Wall Sweep starts with Pick Walls, as Revit's runs along walls",
+          bar.chain.isChecked() and bar.chain.text() == "Pick Walls", {"pick": bar.chain.isChecked()})
+    bar.chain.setChecked(False)  # by points, along the wall's top
     type_value(bar, "1800")
     click_at(plan, (0, 15000, 0))
     click_at(plan, (16000, 15000, 0))
@@ -830,6 +967,23 @@ def revit_modify_and_families(session, doc, plan):
           and coping["kind"] == "cornice"
           and coping["path"] == [[0, 15000, 1800], [16000, 15000, 1800]],
           {"coping": coping and (coping["kind"], coping["path"])})
+    # With Pick Walls: a click on the garden wall and Enter run a cornice on its face.
+    from tetragon import placing as layout
+
+    bar.chain.setChecked(True)
+    taken = set(elements())
+    revision = session.project["revision"]
+    click_at(plan, (8000, 15000, 1200))
+    picked = list(tool.walls_picked)
+    viewport.setFocus()
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Return)
+    saved(session, revision, "a click on a wall and Enter place a wall sweep on its face")
+    cornice = next(iter(added(session, taken)), None)
+    expected = layout.sweep_along_walls(picked, 1800) if len(picked) == 1 else None
+    check("the cornice runs on the garden wall's exterior face", cornice is not None
+          and expected is not None and cornice["path"] == expected
+          and abs(abs(expected[0][1] - 15000) - picked[0]["thickness_mm"] / 2) < 1e-6,
+          {"cornice": cornice and cornice["path"], "picked": [w["id"] for w in picked]})
     tetragon_place.finish()
 
     frame(plan, -800, -2500, 7600, 10800)
@@ -976,6 +1130,29 @@ def trim_and_pick(session, doc, plan):
     type_keys("R, C")
     check("RC starts the last tool again", tetragon_place._state["tool"] is not None
           and tetragon_place._state["tool"].kind == "trim")
+    tetragon_place.finish()
+
+    # Revit's Wall Joins at the pantry's corner: Butt makes the shorter wall butt, Butt again
+    # swaps the wall that runs through, Miter mitres both.
+    joins = lambda: tuple(elements()[id].get("end_join", "auto") for id in ("pantry_a", "pantry_b"))
+    start_tool(session, "wall_joins")
+    bar = tetragon_place._state["bar"]
+    check("Wall Joins shows Revit's Options Bar", bar.title.text() == "Modify | Wall Joins"
+          and bar.choice_label.text().strip() == "Configuration:",
+          {"title": bar.title.text(), "choice": bar.choice_label.text()})
+    for expected, what in ((("butt", "auto"), "a click at the corner: the shorter wall butts"),
+                           (("auto", "butt"), "Butt again swaps the wall that runs through")):
+        revision = session.project["revision"]
+        click_at(plan, (1200, 8600, 1200))
+        saved(session, revision, what)
+        check(what, joins() == expected, {"joins": joins()})
+    index = bar.choice.findData("miter")
+    bar.choice.setCurrentIndex(index)
+    bar._choice(index)
+    revision = session.project["revision"]
+    click_at(plan, (1200, 8600, 1200))
+    saved(session, revision, "Miter and a click mitre the corner")
+    check("both pantry walls are mitred", joins() == ("miter", "miter"), {"joins": joins()})
     tetragon_place.finish()
 
     # Revit's Room (RM): the pantry the two walls closed off gets a room of its own, its
@@ -2172,6 +2349,41 @@ def shortcuts():
     return rows
 
 
+def command_icons():
+    """Every Tetragon command shows its own icon in FreeCAD's menus and Customize dialog, in
+    the theme's colour: drawn at 16 and 32 px from the icons FreeCAD loaded (its actions')."""
+    names = sorted(c for c in Gui.Command.listAll() if c.startswith("Tetragon_"))
+    icons, missing, pixmaps = {}, [], set()
+    for name in names:
+        command = Gui.Command.get(name)
+        pixmaps.add(command.getInfo().get("pixmap", ""))
+        actions = command.getAction() or []
+        icon = actions[0].icon() if actions else QtGui.QIcon()
+        if icon.isNull():
+            missing.append(name)
+        else:
+            icons[name] = icon
+    check("every Tetragon command has its own icon in FreeCAD",
+          not missing and len(pixmaps) == len(names), {"missing": missing,
+          "commands": len(names), "pixmaps": len(pixmaps)})
+    themed = {str(Path(p).parent) for p in pixmaps}
+    result["command_icon_folders"] = sorted(themed)
+    columns, cell = 8, 56
+    rows = (len(icons) + columns - 1) // columns
+    palette = Gui.getMainWindow().palette()
+    image = QtGui.QImage(columns * cell * 2, rows * cell, QtGui.QImage.Format_ARGB32)
+    image.fill(palette.color(QtGui.QPalette.Window))
+    painter = QtGui.QPainter(image)
+    for index, icon in enumerate(icons.values()):
+        x, y = (index % columns) * cell * 2, (index // columns) * cell
+        icon.paint(painter, QtCore.QRect(x + 8, y + 20, 16, 16))
+        icon.paint(painter, QtCore.QRect(x + 32, y + 12, 32, 32))
+    painter.end()
+    path = OUTPUT / "command-icons.png"
+    image.save(str(path))
+    result["screenshots"].append(path.name)
+
+
 def run():
     WORKSPACE.mkdir(parents=True, exist_ok=True)
     source = WORKSPACE / "qa-live-source.json"
@@ -2224,6 +2436,7 @@ def run():
     shared = {k: v["also"] for k, v in result["shortcuts"].items() if v["also"]}
     result["shortcuts_shared"] = shared
     check("every Revit key is bound to its view command", not unbound, {"unbound": unbound})
+    command_icons()
     tetragon_live.FreeCADView().activate(doc)
     settle()
     Gui.Selection.clearSelection()
@@ -2319,6 +2532,12 @@ def run():
 
     import tetragon_views
 
+    level_head(session, doc)
+    browser_rename(session, doc)
+    duplicate_views(session, doc)
+    view_properties(session, doc)
+    elevation_tool(session, doc)
+    place_views(session, doc)
     section = next(r for r in tetragon_views._views.values() if r["spec"]["title"] == "Section: A-A")
     Gui.getMainWindow().findChild(QtGui.QMdiArea).setActiveSubWindow(section["window"])
     settle(300)
@@ -2356,6 +2575,463 @@ def run():
     settle()
     grab(dock, "browser-closed")
     result["revision_at_start"] = revision
+
+
+def level_head(session, doc):
+    """Revit's level head: a click on the 1st floor's head in the section opens its name and
+    elevation; Enter renames and moves it, its floor plan with it, and the model follows
+    without a rebuild. Ctrl+Z puts it back."""
+    from PySide6 import QtTest
+    import tetragon_views
+
+    area = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    section = next(r for r in tetragon_views._views.values() if r["spec"]["title"] == "Section: A-A")
+    area.setActiveSubWindow(section["window"])
+    section["view"].fitAll()
+    settle(500)
+    head = next(h for h in section["level_heads"] if h[0] == "first")
+    editor = lambda: section.get("head_editor")
+    click_at(section, head[1])
+    check("a click on the 1st floor's head opens its name and elevation",
+          wait_until(lambda: editor() is not None, 5) and editor().name.text() == "1st floor"
+          and editor().elevation.text() == "+3.000",
+          {"name": editor() and editor().name.text(),
+           "elevation": editor() and editor().elevation.text()})
+    grab(section["window"].widget(), "level-head-editor")
+    wall = next(e["id"] for e in session.project["elements"]
+                if e["storey"] == "first" and e["kind"] == "wall")
+    bottom = lambda: objects(doc)[wall].Shape.BoundBox.ZMin
+    low = bottom()
+    plan = next(d for d in session.project["drawings"] if d["title"] == "1st floor")
+    revision = session.project["revision"]
+    editor().name.selectAll()
+    QtTest.QTest.keyClicks(editor().name, "First floor")
+    editor().elevation.selectAll()
+    QtTest.QTest.keyClicks(editor().elevation, "3.2")
+    QtTest.QTest.keyClick(editor().elevation, QtCore.Qt.Key_Return)
+    saved(session, revision, "Enter saves the level")
+    storey = next(s for s in session.project["storeys"] if s["id"] == "first")
+    moved = next(d for d in session.project["drawings"] if d["id"] == plan["id"])
+    check("the 1st floor is First floor at +3.20, its plan renamed and cut 1200 above it",
+          storey["name"] == "First floor" and storey["elevation_mm"] == 3200
+          and moved["title"] == "First floor" and moved["position_mm"] == 4400,
+          {"storey": storey, "plan": moved})
+    check("the model follows without a rebuild: the level's walls stand 200 higher",
+          session.state == "live" and wait_until(lambda: abs(bottom() - low - 200) < 1, 60),
+          {"state": session.state, "before": low, "after": bottom()})
+    view = next((r for r in tetragon_views._views.values() if r["spec"].get("drawing") == plan["id"]), None)
+    check("its open floor plan follows: renamed, its view range 200 higher",
+          view is not None and view["window"].widget().windowTitle() == "Floor Plan: First floor"
+          and view["spec"]["cut"][1] == -4400,
+          {"title": view and view["window"].widget().windowTitle(), "cut": view and view["spec"]["cut"]})
+    words = labels(tetragon_views.datum_node(section))
+    check("the section's head reads First floor  +3.20", "First floor  +3.20" in words, {"words": words})
+    view_image(section, "view-level-head")
+    area.setActiveSubWindow(section["window"])
+    settle(300)
+    undo_key(session, "Ctrl+Z puts the level back")
+    storey = next(s for s in session.project["storeys"] if s["id"] == "first")
+    check("as it was", storey["name"] == "1st floor" and storey["elevation_mm"] == 3000
+          and wait_until(lambda: abs(bottom() - low) < 1, 60), {"storey": storey})
+
+
+def browser_row(browser, key):
+    """A browser row by its key, shown (its groups open) and current, as a click leaves it."""
+    item = next(i for i in browser.tree.findItems("*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)
+                if i.data(0, QtCore.Qt.UserRole)["key"] == key)
+    parent = item.parent()
+    while parent is not None:
+        parent.setExpanded(True)
+        parent = parent.parent()
+    browser.tree.scrollToItem(item)
+    browser.tree.setCurrentItem(item)
+    settle(200)
+    return item
+
+
+def rename_in(fill, name):
+    """Answer the Rename dialog that is about to open: `fill(dialog)`, OK; what it showed."""
+    seen = {}
+
+    def answer():
+        dialog = QtGui.QApplication.activeModalWidget()
+        if dialog is None or not hasattr(dialog, "fields"):
+            QtCore.QTimer.singleShot(200, answer)
+            return
+        seen["title"] = dialog.windowTitle()
+        seen["values"] = dialog.values()
+        fill(dialog)
+        grab(dialog, name)
+        dialog.accept()
+
+    QtCore.QTimer.singleShot(300, answer)
+    return seen
+
+
+def browser_rename(session, doc):
+    """Revit's Project Browser: a view's right-click menu opens or renames it, F2 renames a
+    sheet (Sheet Title) and a level; open views and floor plans follow. Ctrl+Z, three times,
+    puts the names back."""
+    from PySide6 import QtTest
+    import tetragon_views
+
+    browser = state["dock"].browser
+    tree = browser.tree
+    item = browser_row(browser, "view/aa")
+    point = tree.visualItemRect(item).center()
+    menu = {}
+
+    def pick():
+        popup = QtGui.QApplication.activePopupWidget()
+        if popup is None:
+            QtCore.QTimer.singleShot(200, pick)
+            return
+        menu["actions"] = [a.text() for a in popup.actions()]
+        grab(popup, "browser-menu")
+        menu["seen"] = rename_in(lambda d: d.fields[0].setText("Stair section"), "rename-view")
+        next(a for a in popup.actions() if a.text() == "Rename…").trigger()
+        popup.close()
+
+    QtCore.QTimer.singleShot(300, pick)
+    revision = session.project["revision"]
+    event = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Mouse, point, tree.viewport().mapToGlobal(point))
+    QtGui.QApplication.sendEvent(tree.viewport(), event)
+    check("a view's right-click menu offers Open, Duplicate View and Rename…",
+          menu.get("actions") == ["Open", "Duplicate View", "Rename…"], menu)
+    saved(session, revision, "Rename View saves its new name")
+    check("Rename View showed its name", menu["seen"] == {"title": "Rename View", "values": ["A-A"]},
+          menu["seen"])
+    titles = [d["title"] for d in session.project["drawings"] if d["id"] == "aa"]
+    record = next((r for r in tetragon_views._views.values() if r["spec"].get("drawing") == "aa"), None)
+    check("the section is Stair section, in the browser and on its open view's tab",
+          titles == ["Stair section"] and wait_until(lambda: any(
+              i.text(0) == "Stair section" for i in tree.findItems("*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)), 10)
+          and record is not None and record["window"].widget().windowTitle() == "Section: Stair section",
+          {"titles": titles, "tab": record and record["window"].widget().windowTitle()})
+
+    sheet = session.project["sheets"][0]
+    item = browser_row(browser, f"composed/{sheet['id']}")
+    key_target(tree)
+    seen = rename_in(lambda d: (d.fields[0].setText("A-110"), d.fields[1].setText("Plan and street")),
+                     "sheet-title")
+    revision = session.project["revision"]
+    QtTest.QTest.keyClick(tree, QtCore.Qt.Key_F2)
+    saved(session, revision, "F2 renames a sheet: Sheet Title saves")
+    renamed = next(s for s in session.project["sheets"] if s["id"] == sheet["id"])
+    check("Sheet Title showed and saved its number and name",
+          seen == {"title": "Sheet Title", "values": [sheet["number"], sheet["name"]]}
+          and (renamed["number"], renamed["name"]) == ("A-110", "Plan and street"),
+          {"seen": seen, "sheet": renamed})
+
+    roof = next(s for s in session.project["storeys"] if s["name"] == "Roof storey")
+    item = browser_row(browser, f"level/{roof['id']}")
+    key_target(tree)
+    seen = rename_in(lambda d: d.fields[0].setText("Loft"), "rename-level")
+    revision = session.project["revision"]
+    QtTest.QTest.keyClick(tree, QtCore.Qt.Key_F2)
+    saved(session, revision, "F2 renames a level")
+    storey = next(s for s in session.project["storeys"] if s["id"] == roof["id"])
+    plans = sorted(d["title"] for d in session.project["drawings"] if d["kind"] == "plan")
+    check("the roof storey is Loft, and its floor plan too",
+          seen.get("title") == "Rename Level" and storey["name"] == "Loft" and "Loft" in plans
+          and "Roof storey" not in plans, {"seen": seen, "plans": plans})
+    grab(state["dock"], "browser-renamed")
+    for what in ("Ctrl+Z takes the level's name back", "and the sheet's",
+                 "and the section's"):
+        undo_key(session, what)
+    names = (next(d["title"] for d in session.project["drawings"] if d["id"] == "aa"),
+             session.project["sheets"][0]["number"],
+             next(s["name"] for s in session.project["storeys"] if s["id"] == roof["id"]))
+    check("as they were", names == ("A-A", sheet["number"], "Roof storey"), {"names": names})
+
+
+def duplicate_views(session, doc):
+    """Revit's Duplicate View: the ribbon's Duplicate copies the plan in front without its
+    annotations, and the browser's Duplicate View > Duplicate with Detailing copies them too;
+    each copy opens. Ctrl+Z twice takes them back."""
+    from PySide6 import QtTest
+    import tetragon_views
+
+    area = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    plan = next(r for r in tetragon_views._views.values() if r["spec"].get("drawing") == "plan")
+    area.setActiveSubWindow(plan["window"])
+    settle(300)
+    notes = next(d for d in session.project["drawings"] if d["id"] == "plan")["annotations"]
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    ribbon.tabs.setCurrentIndex(2)  # View
+    settle(200)
+    (button,) = ribbon.buttons["Tetragon_DuplicateView"]
+    entries = [a.text() for a in button.menu().actions()]
+    check("Duplicate View is a split button: Duplicate, Duplicate with Detailing",
+          entries == ["Duplicate", "Duplicate with Detailing"], {"entries": entries})
+    revision = session.project["revision"]
+    QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
+    saved(session, revision, "Duplicate saves a copy of the plan in front")
+    copy = next((d for d in session.project["drawings"] if d["title"] == "Ground floor plan Copy 1"), None)
+    check("Ground floor plan Copy 1: the plan's cut, without its annotations",
+          copy is not None and copy["position_mm"] == next(
+              d for d in session.project["drawings"] if d["id"] == "plan")["position_mm"]
+          and copy["annotations"] == [] and len(notes) > 0,
+          {"copy": copy and {k: copy[k] for k in ("id", "title", "position_mm")},
+           "notes": len(notes)})
+    check("and it opens", wait_until(lambda: any(
+        r["spec"]["title"] == "Floor Plan: Ground floor plan Copy 1" for r in tetragon_views._views.values()), 20))
+
+    browser = state["dock"].browser
+    tree = browser.tree
+    item = browser_row(browser, "view/plan")
+    point = tree.visualItemRect(item).center()
+    seen = {}
+
+    def pick():
+        popup = QtGui.QApplication.activePopupWidget()
+        if popup is None:
+            QtCore.QTimer.singleShot(200, pick)
+            return
+        sub = next(a for a in popup.actions() if a.text() == "Duplicate View").menu()
+        seen["entries"] = [a.text() for a in sub.actions()]
+        next(a for a in sub.actions() if a.text() == "Duplicate with Detailing").trigger()
+        popup.close()
+
+    QtCore.QTimer.singleShot(300, pick)
+    revision = session.project["revision"]
+    event = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Mouse, point, tree.viewport().mapToGlobal(point))
+    QtGui.QApplication.sendEvent(tree.viewport(), event)
+    saved(session, revision, "the browser's Duplicate View > Duplicate with Detailing saves")
+    detailed = next((d for d in session.project["drawings"] if d["title"] == "Ground floor plan Copy 2"), None)
+    check("Ground floor plan Copy 2 keeps its dimensions and notes, and opens",
+          seen.get("entries") == ["Duplicate", "Duplicate with Detailing"]
+          and detailed is not None and detailed["annotations"] == notes
+          and wait_until(lambda: any(r["spec"]["title"] == "Floor Plan: Ground floor plan Copy 2"
+                                     for r in tetragon_views._views.values()), 20),
+          {"seen": seen, "copy": detailed and len(detailed["annotations"])})
+    record = next(r for r in tetragon_views._views.values()
+                  if r["spec"]["title"] == "Floor Plan: Ground floor plan Copy 2")
+    view_image(record, "view-duplicate-with-detailing")
+    undo_key(session, "Ctrl+Z takes the detailed copy back")
+    undo_key(session, "and the copy")
+    titles = [d["title"] for d in session.project["drawings"] if "Copy" in d["title"]]
+    tabs = lambda: [r["spec"]["title"] for r in tetragon_views._views.values() if "Copy" in r["spec"]["title"]]
+    check("no copy is left, and their views closed with them",
+          titles == [] and wait_until(lambda: not tabs(), 10), {"titles": titles, "tabs": tabs()})
+
+
+def palette_rows(palette):
+    """The Properties palette's rows: label -> its value widget."""
+    rows = {}
+    for g in range(palette.grid.topLevelItemCount()):
+        group = palette.grid.topLevelItem(g)
+        for r in range(group.childCount()):
+            rows[group.child(r).text(0)] = palette.grid.itemWidget(group.child(r), 1)
+    return rows
+
+
+def view_properties(session, doc):
+    """Revit's view properties: with nothing selected, Properties shows the floor plan in front;
+    its Cut Plane Offset moves its view range and View Scale, there or in the View Control
+    Bar, sets its scale. Ctrl+Z three times puts them back."""
+    from PySide6 import QtTest
+    import tetragon_properties
+    import tetragon_views
+
+    area = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    plan = next(d for d in session.project["drawings"] if d["title"] == "1st floor")
+    record = next(r for r in tetragon_views._views.values() if r["spec"].get("drawing") == plan["id"])
+    area.setActiveSubWindow(record["window"])
+    Gui.Selection.clearSelection()
+    wait_until(lambda: session.can_edit(), 30)
+    palette = tetragon_properties.dock().palette
+    palette.refresh()
+    rows = palette_rows(palette)
+    text = lambda name: rows[name].currentText() if isinstance(rows.get(name), QtGui.QComboBox) else (
+        rows[name].text() if name in rows else None)
+    check("with nothing selected, Properties shows the floor plan in front, as Revit's",
+          palette.category.text() == "Floor Plan: 1st floor" and text("View Scale") == "1 : 100"
+          and text("Detail Level") == "Fine" and text("Associated Level") == "1st floor"
+          and text("Cut Plane Offset") == "1200" and text("View Name") == "1st floor",
+          {"category": palette.category.text(), "rows": {k: text(k) for k in rows}})
+    grab(tetragon_properties.dock(), "properties-view")
+
+    revision = session.project["revision"]
+    field = rows["Cut Plane Offset"]
+    field.setFocus()
+    field.selectAll()
+    QtTest.QTest.keyClicks(field, "1500")
+    QtTest.QTest.keyClick(field, QtCore.Qt.Key_Return)
+    saved(session, revision, "a Cut Plane Offset typed saves")
+    moved = next(d for d in session.project["drawings"] if d["id"] == plan["id"])
+    check("the plan is cut 1500 above its level, in the open view too",
+          moved["position_mm"] == plan["position_mm"] + 300 and wait_until(
+              lambda: record["spec"]["cut"][1] == -moved["position_mm"], 10),
+          {"position": moved["position_mm"], "cut": record["spec"]["cut"]})
+
+    wait_until(lambda: session.can_edit(), 30)
+    palette.refresh()
+    box = palette_rows(palette)["View Scale"]
+    revision = session.project["revision"]
+    index = box.findData(50)
+    box.setCurrentIndex(index)
+    box.activated.emit(index)
+    saved(session, revision, "View Scale 1 : 50 chosen saves")
+    button = record["scale_button"]
+    scale = lambda: next(d for d in session.project["drawings"] if d["id"] == plan["id"])["scale"]
+    check("the plan is at 1 : 50, on its View Control Bar too",
+          scale() == 50 and wait_until(lambda: button.text() == "1 : 50 ▾", 10),
+          {"scale": scale(), "bar": button.text()})
+
+    wait_until(lambda: session.can_edit(), 30)
+    revision = session.project["revision"]
+    entries = [a.text() for a in button.menu().actions()]
+    next(a for a in button.menu().actions() if a.text() == "1 : 200").trigger()
+    saved(session, revision, "the View Control Bar's View Scale saves 1 : 200")
+    palette.refresh()
+    check("the plan is at 1 : 200, in Properties too",
+          scale() == 200 and palette_rows(palette)["View Scale"].currentText() == "1 : 200"
+          and "1 : 100" in entries, {"scale": scale(), "entries": entries})
+    view_image(record, "view-scale-1-200")
+    area.setActiveSubWindow(record["window"])
+    settle(300)
+    for what in ("Ctrl+Z takes 1 : 200 back", "and 1 : 50", "and the cut"):
+        undo_key(session, what)
+    back = next(d for d in session.project["drawings"] if d["id"] == plan["id"])
+    check("as it was", (back["scale"], back["position_mm"]) == (plan["scale"], plan["position_mm"]),
+          {"plan": {k: back[k] for k in ("scale", "position_mm")}})
+
+
+def elevation_tool(session, doc):
+    """Revit's Elevation: View > Elevation in the ground floor plan; its marker follows the
+    cursor, turned to the building; a click south of it places an elevation looking north,
+    and its view opens. Ctrl+Z takes it back and its view closes."""
+    from PySide6 import QtTest
+    import tetragon_place
+    import tetragon_views
+
+    area = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    plan = next(r for r in tetragon_views._views.values() if r["spec"].get("drawing") == "plan")
+    area.setActiveSubWindow(plan["window"])
+    frame(plan, -2000, -8000, 18000, 16500)
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    ribbon.tabs.setCurrentIndex(2)  # View
+    settle(200)
+    (button,) = ribbon.buttons["Tetragon_Elevation"]
+    QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
+    settle(300)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    check("the ribbon's Elevation starts it", tool is not None and tool.kind == "elevation"
+          and bar.title.text() == "Modify | Elevation", {"title": bar.title.text()})
+    point = (8000, -5000, 1200)
+    hover_at(plan, point)
+    lines = preview_lines(tool)
+    arrow = lines[-1] if lines else []
+    check("its marker follows the cursor, its arrow turned north to the building",
+          len(lines) == 2 and arrow and arrow[1][1] > point[1] and abs(arrow[1][0] - point[0]) < 50,
+          {"lines": len(lines), "arrow": arrow})
+    view_image(plan, "view-elevation-marker")
+    revision = session.project["revision"]
+    click_at(plan, point)
+    saved(session, revision, "a click places the elevation")
+    drawing = next((d for d in session.project["drawings"] if d["title"] == "Elevation 1 - a"), None)
+    check("Elevation 1 - a looks north at the street side", drawing is not None
+          and (drawing["kind"], drawing["axis"], drawing["direction"]) == ("elevation", "y", -1),
+          {"drawing": drawing})
+    record = lambda: next((r for r in tetragon_views._views.values()
+                           if r["spec"]["title"] == "Elevation: Elevation 1 - a"), None)
+    check("its view opens, looking north", wait_until(lambda: record() is not None, 20)
+          and [round(v, 4) for v in record()["view"].getViewDirection()] == [0.0, 1.0, 0.0],
+          {"views": [r["spec"]["title"] for r in tetragon_views._views.values()]})
+    view_image(record(), "view-new-elevation")
+    check("and the tool has ended", tetragon_place._state["tool"] is None)
+    undo_key(session, "Ctrl+Z takes the elevation back")
+    check("and its view closes", wait_until(lambda: record() is None, 10)
+          and not any(d["title"] == "Elevation 1 - a" for d in session.project["drawings"]))
+
+
+def drop_view(canvas, data, x_mm, y_mm):
+    """A view dragged from the browser and dropped on a sheet at a paper point: the events Qt
+    sends the sheet as the drag enters it and the mouse is let go. Whether it took the drag."""
+    point = QtCore.QPointF(canvas.offset.x() + x_mm * canvas.zoom,
+                           canvas.offset.y() + y_mm * canvas.zoom)
+    enter = QtGui.QDragEnterEvent(point.toPoint(), QtCore.Qt.CopyAction, data,
+                                  QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+    QtGui.QApplication.sendEvent(canvas, enter)
+    taken = enter.isAccepted()
+    drop = QtGui.QDropEvent(point, QtCore.Qt.CopyAction, data, QtCore.Qt.LeftButton,
+                            QtCore.Qt.NoModifier)
+    QtGui.QApplication.sendEvent(canvas, drop)
+    settle(300)
+    return taken
+
+
+def place_views(session, doc):
+    """Revit's Place View: with sheet A-102 in front, View > Place View lists the views on no
+    sheet and adds the one chosen; a view dragged from the browser lands where it is dropped;
+    a view already on a sheet is refused. Ctrl+Z twice takes them off."""
+    from PySide6 import QtTest
+    import tetragon_sheets
+
+    browser = state["dock"].browser
+    sheet = session.project["sheets"][0]
+    open_row(browser, f"composed/{sheet['id']}")
+    window = tetragon_sheets._sheets[(doc.Name, f"sheet:{sheet['id']}")]
+    composed = lambda n: (len(window.canvas.rects) == n
+                          and window.status.text().startswith("Drawn from revision"))
+    wait_until(lambda: composed(2), 180)
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    ribbon.tabs.setCurrentIndex(2)  # View
+    settle(200)
+    (button,) = ribbon.buttons["Tetragon_PlaceView"]
+    seen = {}
+
+    def choose():
+        dialog = QtGui.QApplication.activeModalWidget()
+        if dialog is None or not hasattr(dialog, "chosen"):
+            QtCore.QTimer.singleShot(200, choose)
+            return
+        seen["views"] = [dialog.views.item(i).text() for i in range(dialog.views.count())]
+        for i in range(dialog.views.count()):
+            if dialog.views.item(i).text() == "A-A":
+                dialog.views.setCurrentRow(i)
+        grab(dialog, "place-view")
+        dialog.accept()
+
+    QtCore.QTimer.singleShot(500, choose)
+    revision = session.project["revision"]
+    QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
+    check("Place View lists only the views on no sheet",
+          "A-A" in seen.get("views", []) and "Ground floor plan" not in seen["views"]
+          and "Street elevation" not in seen["views"], seen)
+    saved(session, revision, "Add View to Sheet saves A-A on A-102")
+    views = lambda: [v["drawing"] for v in session.project["sheets"][0]["views"]]
+    check("A-102 holds the plan, the street elevation and A-A, composed again",
+          views() == ["plan", "south", "aa"] and wait_until(lambda: composed(3), 180),
+          {"views": views(), "status": window.status.text(), "rects": len(window.canvas.rects)})
+
+    first = next(d for d in session.project["drawings"] if d["title"] == "1st floor")
+    data = browser.tree.mimeData([browser_row(browser, f"view/{first['id']}")])
+    revision = session.project["revision"]
+    taken = drop_view(window.canvas, data, 330, 200)
+    saved(session, revision, "the 1st floor plan dragged from the browser and dropped saves")
+    place = session.project["sheets"][0]["views"][-1]
+    check("it lands where it was dropped, and the sheet is composed with it",
+          taken and place["drawing"] == first["id"]
+          and abs(place["x_mm"] - 330) < 2 and abs(place["y_mm"] - 200) < 2
+          and wait_until(lambda: composed(4), 180),
+          {"taken": taken, "place": place, "rects": len(window.canvas.rects)})
+    grab(window, "sheet-views-placed")
+    revision = session.project["revision"]
+    drop_view(window.canvas, browser.tree.mimeData([browser_row(browser, "view/plan")]), 200, 100)
+    settle(500)
+    check("a view on a sheet already stays there: one sheet per view, as Revit",
+          session.project["revision"] == revision
+          and "on sheet A-102 already" in window.status.text(), {"status": window.status.text()})
+    import tetragon_views
+
+    plan = next(r for r in tetragon_views._views.values() if r["spec"].get("drawing") == "plan")
+    Gui.getMainWindow().findChild(QtGui.QMdiArea).setActiveSubWindow(plan["window"])
+    settle(300)
+    undo_key(session, "Ctrl+Z takes the dropped plan off")
+    undo_key(session, "and A-A")
+    check("A-102 is as it was", views() == ["plan", "south"], {"views": views()})
 
 
 def main():

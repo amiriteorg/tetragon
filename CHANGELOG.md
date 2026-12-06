@@ -4,6 +4,84 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
+## Unreleased
+
+### Modelling
+
+- **Wall joins** as Revit's: each wall end joins `auto`, `miter`, `butt` or `none`
+  (Disallow Join), and Modify › Geometry › Wall Joins sets a corner with a click, Butt again
+  swapping the wall that runs through. An exterior and an interior wall meeting at a corner
+  now butt, the exterior running through; the corner's outside quadrant had been left empty.
+- **Doors open to the cursor's side**, as Revit's face it: the Door tool sets a door's swing
+  from the side of the wall the cursor is on, and draws the swing while placing.
+- **Two Cut - Plumb eaves**, as Revit's Rafter Cut: `Roof.rafter_cut` and `fascia_depth_mm`
+  end every eave in a plumb fascia (20 mm by default) and a level seat back to the underside.
+  The Roof tool's Options Bar offers it first, and a gutter hung on the eave sits with its back
+  against the fascia.
+- **Wall Sweep along picked walls**, as Revit's: the Sweep tool starts with Pick Walls. Click
+  the walls along the run and Enter, and a cornice or sweep runs on their exterior faces at the
+  Options Bar's height, mitred where they meet and closed round a building
+  (`placing.sweep_along_walls`). Untick it to click points as before.
+- **Roof by Footprint with Pick Walls**, as Revit starts it: click the walls around it and
+  Enter. The roof lies on their outer faces with the Options Bar's overhang, and the walls are
+  attached to it, capped and raised, so a gable edge's wall becomes a gable. Outline roofs
+  take an overhang (`overhang_mm`), mitred at the corners.
+- **Dormers:** a `dormer` element on a roof slope: over one of its roof's eave edges, at an
+  offset along it and set back from it, with its width, front height, roof (gable, hip, shed or
+  flat, with pitch, overhang and thickness), wall thickness, cladding and roof materials, and
+  an optional window centred in its front. It builds its front, cheeks, roof and window, and
+  cuts its opening in the roof, kept live: editing, moving or deleting the dormer, or changing
+  the roof, recomputes both. On gable, hip, mono and outline roofs; a dormer that would cross a
+  ridge, hip, valley or the eave fails the build with a message naming it and its roof. In IFC
+  it is an assembly of walls, a roof and a window filling an opening in its roof. It has a
+  category, Properties, a schedule, families, and moves and mirrors with its roof. A wall may
+  be capped by a dormer.
+
+### Workbench
+
+- **A new icon set:** every command has its own icon, drawn on one 32 px grid as Revit's
+  ribbon pictograms: a wall with its layers, a door swing in a wall, a window in a wall, a roof
+  over its footprint, a room with its tag, level heads, grid bubbles. Lines take FreeCAD's text
+  colour, with one blue accent for what the command makes or acts on.
+- **Icons in FreeCAD's menus:** the view and editing commands (Wall, Move, Zoom to Fit, Hide
+  in View…) show their icons in the Tetragon menus, the Customize dialog and FreeCAD's
+  toolbars, in the theme's colour.
+- **Revit's small buttons on the ribbon:** secondary commands are small buttons, icon and name
+  in a row, three to a column, beside the large ones: the Modify panel's twelve tools in four
+  columns, Temporary Hide/Isolate, Level and Grid, Copy to Clipboard and Match Type. Large
+  buttons have 32 px icons.
+- **Attach Top/Base and Detach Top/Base**, as Revit's, in Modify › Modify Wall: select or click
+  walls, then the roof, floor or sweep over them. Attached walls are capped by it and raised to
+  reach it, so loft partitions and knee walls follow the slopes; detached, they go back to
+  their level's height (`placing.attached_tops`, `placing.detached_tops`).
+- **Revit's basic wall types** in the Wall tool's Type Selector, beside the project's own:
+  interior partitions (100 mm stud, 120 mm brick) and exterior masonry and brick cavity walls.
+- **Dormer** (Architecture › Build): click on a roof slope where a dormer's front goes. The
+  Options Bar takes its type, width, roof and window; a placement the build would refuse is
+  refused at the click with its reason.
+- **Level heads you can edit:** in a section or elevation, click a level's head to rename it or
+  type its new elevation, as in Revit. Its floor plans named after it are renamed; moved, its
+  floor plans keep their cut above it, the level below runs up to it, walls up to it keep
+  meeting it and stairs up to it climb the new height. Open views follow at once.
+- **Rename from the Project Browser:** right-click a view, sheet or level for Revit's menu (Open,
+  Rename…), or press F2. Rename View keeps names unique within a view type; Sheet Title edits a
+  sheet's number and name, the number unique; a renamed level's floor plans named after it
+  follow. Open views take the new name on their tab.
+- **Duplicate View:** View › Create › Duplicate View (a split button: Duplicate, Duplicate with
+  Detailing) copies the view in front, and the Project Browser's right-click menu copies any
+  view. Duplicate leaves the view's dimensions, notes and tags behind; with Detailing copies
+  them. The copy is named "<view> Copy 1" and opens; a view whose drawing is undone closes.
+- **View properties:** with nothing selected, Properties shows the view in front, as Revit's:
+  View Scale, Detail Level (Coarse draws outlines, Fine the rest), a floor plan's Associated
+  Level and Cut Plane Offset (its view range), View Name and Sheet Number. The View Control
+  Bar's scale is Revit's View Scale pop-up. Each change saves to the view's drawing.
+- **Elevation:** View › Create › Elevation, as Revit's: in a floor plan the elevation marker
+  follows the cursor, its arrow turned to the side of the building it would look at; a click
+  places "Elevation 1 - a" and its view opens.
+- **Place View:** View › Sheet Composition › Place View adds a view to the sheet in front, and
+  a view dragged from the Project Browser onto an open sheet lands where it is dropped. A view
+  sits on one sheet, as in Revit: Place View and New Sheet offer only the views on no sheet.
+
 ## 0.2.0 (2026-12-06)
 
 ### From an address to a model

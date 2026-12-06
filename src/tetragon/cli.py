@@ -134,7 +134,8 @@ def parser():
     c.add_argument("file", type=Path, help="Element JSON; missing placement gets stand-ins")
     c = sub.add_parser(
         "apply",
-        help="Atomically upsert elements, storeys and drawings, remove elements, set notes; "
+        help="Atomically upsert elements (wall, window, door, slab, roof, sweep, cornice, gutter, "
+        "balcony, stair, dormer), storeys and drawings, remove elements, set notes; "
         "needs --revision",
     )
     c.add_argument("id")

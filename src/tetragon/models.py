@@ -160,6 +160,9 @@ class Layer(Model):
     thickness_mm: Positive
 
 
+WallJoin = Literal["auto", "miter", "butt", "none"]
+
+
 class Wall(ElementBase):
     kind: Literal["wall"] = "wall"
     start: Point2
@@ -177,6 +180,12 @@ class Wall(ElementBase):
     # Roofs (roof or sweep elements) whose underside caps the wall: everything above it is
     # removed, so a loft partition or knee wall follows the slope. Empty keeps the flat top.
     cap_by: list[ID] = Field(default_factory=list, max_length=20)
+    # How each end joins the walls it meets, as Revit's Wall Joins (see tetragon.wall_joins):
+    # "auto" mitres a corner of two walls of one role and butts the lesser of two roles
+    # against the other; "miter"; "butt" stops this wall at the other's face; "none" is
+    # Disallow Join. Left out when auto, so older files read and write as before.
+    start_join: WallJoin = Field(default="auto", exclude_if=lambda v: v == "auto")
+    end_join: WallJoin = Field(default="auto", exclude_if=lambda v: v == "auto")
 
     @model_validator(mode="after")
     def geometry(self):
@@ -384,6 +393,8 @@ class Roof(ElementBase):
     Every edge slopes up at pitch_deg, meeting the others at hips, valleys and ridges, except
     `gable_edges` (indices: edge i runs from point i to i + 1), which stand vertical: party
     walls and gable ends. At pitch 0 it is flat. length_mm and width_mm are its extents.
+    eaves_mm is the roof's top at the outline (a wall's outer face, say); overhang_mm runs every
+    edge out past it, the slopes going on down, as Revit's Roof by Footprint overhangs.
 
     `profile` gives an outline roof slopes that change on the way up: knees [run_mm, rise_mm]
     measured in from every eave and up from it, the roof running straight from one knee to the
@@ -405,6 +416,16 @@ class Roof(ElementBase):
     outline: list[Point2] = Field(default_factory=list, max_length=200, exclude_if=lambda v: not v)
     gable_edges: list[int] = Field(default_factory=list, max_length=200, exclude_if=lambda v: not v)
     profile: list[Point2] = Field(default_factory=list, max_length=10, exclude_if=lambda v: not v)
+    # Revit's Rafter Cut at the eaves: "plumb" cuts the slab plumb through its depth; with
+    # "two_cut_plumb" the plumb cut is fascia_depth_mm deep and runs back level to the
+    # underside, a flat seat for a cornice and a fascia for the gutter. Left out at their
+    # defaults, so older files read and write as before.
+    rafter_cut: Literal["plumb", "two_cut_plumb"] = Field(
+        default="plumb", exclude_if=lambda v: v == "plumb"
+    )
+    fascia_depth_mm: Annotated[float, Field(gt=0, le=2000)] = Field(
+        default=20, exclude_if=lambda v: v == 20
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -425,6 +446,8 @@ class Roof(ElementBase):
             raise ValueError("A flat roof requires pitch_deg=0")
         if self.roof_type == "hip" and self.pitch_deg <= 0:
             raise ValueError("A hip roof requires a positive pitch")
+        if self.rafter_cut != "plumb" and self.pitch_deg == 0 and not self.profile:
+            raise ValueError("A flat roof has no rafter cut: its eave is cut plumb")
         if self.roof_type != "outline":
             if self.outline or self.gable_edges or self.profile:
                 raise ValueError("outline, gable_edges and profile belong to roof_type outline")
@@ -440,8 +463,6 @@ class Roof(ElementBase):
             run, rise = knee_run, knee_rise
         if len(self.outline) < 3:
             raise ValueError("An outline roof needs at least three points")
-        if self.overhang_mm:
-            raise ValueError("An outline roof takes no overhang yet: draw its outline at the eave")
         validate_polygon(self.outline)
         area = sum(
             a[0] * b[1] - b[0] * a[1]
@@ -736,8 +757,147 @@ class Stair(ElementBase):
         return self
 
 
+class DormerWindow(Model):
+    """A dormer's window, centred in its front (openings in dormers are centred), its sill
+    `sill_mm` above the front's base, where the front's outer face meets the roof. Its joinery
+    is a Window's, with the Window's checks."""
+
+    width_mm: Positive = 1000
+    height_mm: Positive = 1100
+    sill_mm: Annotated[float, Field(ge=0)] = 300
+    depth_mm: Positive = 100
+    frame_mm: Positive = 60
+    columns: Annotated[int, Field(ge=1, le=12)] = 2
+    rows: Annotated[int, Field(ge=1, le=12)] = 1
+    mullion_mm: Positive = 40
+    glass_mm: Positive = 24
+    sash_mm: Annotated[float, Field(ge=0, le=200)] = 0
+    sill_projection_mm: Annotated[float, Field(ge=0, le=1000)] = 40
+    row_ratios: list[Positive] | None = Field(default=None, max_length=12)
+    column_ratios: list[Positive] | None = Field(default=None, max_length=12)
+    glazing_bars: GlazingBars | None = None
+    pane_overrides: list[PaneOverride] = Field(default_factory=list, max_length=144)
+    material: str = Field(default="Timber window", max_length=80)
+    display_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
+
+    @model_validator(mode="after")
+    def joinery(self):
+        # The Window's own checks, on the window this one builds as.
+        Window.model_validate(
+            {
+                **self.model_dump(exclude={"material", "display_color"}),
+                "id": "dormer_window",
+                "storey": "dormer",
+                "host": "dormer",
+                "offset_mm": 0,
+            }
+        )
+        return self
+
+
+class Dormer(ElementBase):
+    """A dormer (kvist) on a roof slope: a front wall standing on the slope, two cheeks whose
+    feet follow the slope, its own roof running back into the slope, an opening in the host
+    roof inside it, and optionally a window centred in its front.
+
+    It stands over eave edge `edge` of roof `host` (see tetragon.dormers for the numbering: a
+    rectangular roof's edge 0 is the eave on its origin's side, 2 the one opposite), its centre
+    `offset_mm` along the edge from the edge's start, its front's outer face `setback_mm` in
+    from the edge's line, in plan. It follows its roof when the roof changes. `width_mm` runs
+    over its cheeks' outer faces; `front_height_mm` from the front's base (where its outer face
+    meets the roof) to its eave, the underside of its roof at the front's outer face corners.
+
+    Its roof: "gable" (ridge running back into the slope, a gable over the front), "hip" (a
+    gable roof hipped at the front), "shed" (one slope falling to the front, flatter than the
+    host's) or "flat", at `pitch_deg` (left out: 0 for flat, 15 for shed, 35 otherwise), with
+    `overhang_mm` at the front and sides and `roof_thickness_mm` normal to its slopes. It must
+    stand on one slope of its host: the build refuses one that crosses a ridge, hip, valley,
+    verge or the eave.
+    """
+
+    kind: Literal["dormer"] = "dormer"
+    # The front's and cheeks' cladding.
+    material: str = "Zinc cladding"
+    host: ID
+    edge: Annotated[int, Field(ge=0, le=199)] = 0
+    offset_mm: Annotated[float, Field(ge=0, le=1_000_000)]
+    setback_mm: Annotated[float, Field(ge=-5000, le=100_000)] = 500
+    width_mm: Annotated[float, Field(ge=300, le=20_000)] = 1800
+    front_height_mm: Annotated[float, Field(ge=300, le=10_000)] = 1500
+    roof_type: Literal["gable", "hip", "shed", "flat"] = "gable"
+    pitch_deg: Annotated[float, Field(ge=0, le=75)] = 35
+    overhang_mm: Annotated[float, Field(ge=0, le=2000)] = 150
+    roof_thickness_mm: Annotated[float, Field(gt=0, le=1000)] = 150
+    wall_thickness_mm: Annotated[float, Field(gt=0, le=1000)] = 150
+    roof_material: str = Field(default="Zinc roofing", max_length=80)
+    roof_display_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
+    window: DormerWindow | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def pitch_by_roof(cls, data):
+        if isinstance(data, dict) and "pitch_deg" not in data:
+            pitch = {"flat": 0, "shed": 15}.get(data.get("roof_type", "gable"), 35)
+            data = {**data, "pitch_deg": pitch}
+        return data
+
+    @model_validator(mode="after")
+    def fit(self):
+        if self.roof_type == "flat" and self.pitch_deg != 0:
+            raise ValueError("A flat dormer roof requires pitch_deg=0")
+        if self.roof_type != "flat" and self.pitch_deg <= 0:
+            raise ValueError(f"A {self.roof_type} dormer roof requires a positive pitch")
+        if self.width_mm - 2 * self.wall_thickness_mm < 100:
+            raise ValueError("A dormer's cheeks must leave at least 100 mm between them")
+        window = self.window
+        if window:
+            if window.width_mm > self.width_mm - 2 * self.wall_thickness_mm:
+                raise ValueError("A dormer's window must fit between its cheeks")
+            if window.sill_mm + window.height_mm > self.front_height_mm:
+                raise ValueError("A dormer's window must fit under its eave (front_height_mm)")
+            if window.depth_mm > self.wall_thickness_mm:
+                raise ValueError("A dormer's window frame is deeper than its front")
+        return self
+
+    def check_host(self, host):
+        """What can be checked of the dormer's place without FreeCAD; the build checks that it
+        stands on one slope (freecad_native.dormer_geometry)."""
+        from tetragon.dormers import eave_edges, host_pitch_deg, roof_edges
+
+        if not isinstance(host, Roof) or host.storey != self.storey:
+            raise ValueError(f"{self.id}: a dormer must stand on a roof on its own storey")
+        roof = host.model_dump()
+        eaves = eave_edges(roof)
+        if not eaves:
+            raise ValueError(f"{self.id}: roof {host.id} is flat; a dormer needs a slope")
+        if self.edge not in eaves:
+            raise ValueError(
+                f"{self.id}: edge {self.edge} of roof {host.id} is not an eave; "
+                f"its eaves are edges {', '.join(map(str, eaves))}"
+            )
+        (ax, ay), (bx, by) = roof_edges(roof)[self.edge]
+        if self.offset_mm > math.hypot(bx - ax, by - ay) + 1e-6:
+            raise ValueError(f"{self.id}: offset_mm runs past the end of edge {self.edge}")
+        if self.setback_mm < -host.overhang_mm - 1e-6:
+            raise ValueError(f"{self.id}: its front stands past the eave of roof {host.id}")
+        pitch = host_pitch_deg(roof)
+        if pitch is None:
+            return
+        if self.roof_type == "shed" and self.pitch_deg >= pitch:
+            raise ValueError(
+                f"{self.id}: a shed dormer's roof must be flatter than its host's {pitch:g}°"
+            )
+        rise = self.wall_thickness_mm * math.tan(math.radians(pitch))
+        if self.window and self.window.sill_mm <= rise:
+            raise ValueError(
+                f"{self.id}: the window's sill must clear the slope across the front: "
+                f"over {rise:.0f} mm"
+            )
+
+
 Element = Annotated[
-    Wall | Window | Door | Slab | Roof | Sweep | Balcony | Stair, Field(discriminator="kind")
+    Wall | Window | Door | Slab | Roof | Sweep | Balcony | Stair | Dormer,
+    Field(discriminator="kind"),
 ]
 
 
@@ -1032,12 +1192,31 @@ class Project(Model):
                 raise ValueError(f"{element.id}: duplicate capping element")
             if set(caps) - elements.keys():
                 raise ValueError(f"{element.id}: unknown capping element")
-            if any(elements[c].kind not in ("roof", "sweep", "slab") for c in caps):
-                raise ValueError(f"{element.id}: a wall is capped only by a roof, sweep or slab")
+            if any(elements[c].kind not in ("roof", "sweep", "slab", "dormer") for c in caps):
+                raise ValueError(
+                    f"{element.id}: a wall is capped only by a roof, sweep or slab, or a dormer"
+                )
             dependencies[element.id] |= set(caps)
-        # Walls also depend on their openings in the native document.
+        from tetragon.wall_joins import problems
+
+        joins = problems(
+            [
+                (wall.model_dump(), storeys[wall.storey].elevation_mm + wall.base_mm)
+                for wall in self.elements
+                if isinstance(wall, Wall) and wall.storey in storeys
+            ]
+            if any(
+                isinstance(e, Wall) and (e.start_join != "auto" or e.end_join != "auto")
+                for e in self.elements
+            )
+            else []
+        )
+        if joins:
+            raise ValueError(joins[0])
+        # Walls also depend on their openings in the native document, and roofs on their
+        # dormers.
         for element in self.elements:
-            if isinstance(element, Opening) and element.host in dependencies:
+            if isinstance(element, Opening | Dormer) and element.host in dependencies:
                 dependencies[element.host].add(element.id)
         try:
             tuple(TopologicalSorter(dependencies).static_order())
@@ -1086,6 +1265,8 @@ class Project(Model):
                 raise ValueError(f"{element.id}: unknown storey {element.storey}")
             if set(element.evidence.source_ids) - sources:
                 raise ValueError(f"{element.id}: unknown evidence source")
+            if isinstance(element, Dormer):
+                element.check_host(elements.get(element.host))
             if isinstance(element, Opening):
                 host = elements.get(element.host)
                 if not isinstance(host, Wall) or host.storey != element.storey:

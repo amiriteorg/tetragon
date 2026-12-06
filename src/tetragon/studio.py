@@ -1837,12 +1837,12 @@ FORM_SECTIONS = {
         ("Size", False, ("thickness_mm", "height_mm", "material")),
         ("Build-up", False, ("layers",)),
         ("Role", False, ("role", "party_wall", "adjacent_property")),
-        ("Junctions", True, ("cap_by", "trim_by")),
+        ("Junctions", True, ("start_join", "end_join", "cap_by", "trim_by")),
         ("Advanced", True, ("grid_angle_deg", "display_color")),
     ],
 }
 # Shown above the form (product) or only when editing one placed element.
-FAMILY_HIDDEN = {"product", "name", "trim_by", "cap_by"}
+FAMILY_HIDDEN = {"product", "name", "trim_by", "cap_by", "start_join", "end_join"}
 EDIT_HIDDEN = {"product"}
 
 
