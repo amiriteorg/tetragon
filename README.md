@@ -17,7 +17,7 @@ FreeCAD BIM modeling with an MCP server, command line and native workbench. Expl
 - IFC storeys, stable element IDs, opening/void/fill relationships, material labels, source-evidence properties and optional map conversion.
 - Datafordeler DAR/BBR v3 queries, Skråfoto image catalogue and Dataforsyningen WMS maps.
 - Hashed local references, two-point plan calibration, traced-point conversion, evidence status, atomic revisions and rollback.
-- **39 MCP tools**, a project schema resource and a reconstruction prompt. No arbitrary Python execution tool or network control port.
+- **63 MCP tools**, a project schema resource and two prompts (a fast massing from an address, a source-first reconstruction). No arbitrary Python execution tool or network control port.
 
 The [drawing study](examples/drawing-study.json) demonstrates two storeys, layered floors, cornices, external sills, a separating wall, separate site/floor views and a nine-sheet set. All its addresses and boundaries are synthetic. The [family showcase](examples/family-showcase.json) demonstrates the requested wall thicknesses, three joinery references and four balcony styles, with a 1:20 detail sheet. The [public building example](examples/courtyard-house.json) is a synthetic 35-element building-envelope study with two storeys. It has no interiors or surveyed address.
 
@@ -464,7 +464,7 @@ Unknown fields, nonfinite project values, invalid polygons/hosts, overlapping op
 
 ## Development
 
-What comes next, and why, is in [docs/roadmap.md](docs/roadmap.md).
+What comes next, and why, is in [docs/roadmap.md](docs/roadmap.md). How to contribute is in [CONTRIBUTING.md](CONTRIBUTING.md), what changed in [CHANGELOG.md](CHANGELOG.md), and how to report a vulnerability in [SECURITY.md](SECURITY.md).
 
 ```sh
 uv run ruff check src tests scripts freecad scripts/freecad-macos scripts/verify_gui.FCMacro

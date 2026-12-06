@@ -1,0 +1,75 @@
+# Changelog
+
+Notable changes, newest first. Tetragon follows semantic versioning while it is below 1.0:
+a minor version may change behaviour, and the project file format stays readable by later
+versions.
+
+## Unreleased
+
+### From an address to a model
+
+- **Heights from Danmarks Højdemodel:** `tetragon heights` / `building_heights` gives ground,
+  eave, ridge, pitch, party walls and a height profile across the building.
+  `outline-project --heights` uses them for the model's datum, storey height and party walls.
+- **Roofs over any outline:** one roof from the outline's weighted straight skeleton, with
+  hips, valleys and ridges over L, T, U, stepped and angled plans. Party walls and measured
+  high ends become gables.
+- **Profile roofs:** `Roof.profile` holds slope breaks. Mansards and roofs cut flat at the top
+  are fitted from the laser scan.
+- **A storey in the roof:** where BBR counts a storey that sits in the roof, the roof encloses
+  it.
+- **Buildings that step down:** a lower rear wing, an annex or a lower corner section under one
+  outline gets its own part, storeys and roof (`tetragon.building_parts`).
+- **Approximate roofs:** where no roof form fits the scan, the simple roof closest to it
+  stands in. It is marked approximate in the result, its evidence and a warning.
+- **Parcels** from Matriklen, in a project's own millimetres (`tetragon parcels`).
+- **Google Maps Platform, optional:** Street View toward a point (reference only) and
+  geocoding, with the user's own key. The result says whether a panorama is Google's own
+  imagery or a visitor's photo sphere.
+
+### Packages and evidence
+
+- **Proposal package:** `tetragon package` / `create_proposal_package`, and Manage › Project ›
+  Package in the workbench. It builds a project into one zip:
+  - the IFC and FreeCAD model;
+  - the drawing set and each sheet as PDF, at a scale that fits the paper;
+  - the schedules;
+  - a manifest of sources, evidence, warnings, the clash audit, the attribution and file
+    hashes.
+- **Address benchmark** (`scripts/benchmark_addresses.py`, `docs/benchmark.md`): random
+  public addresses in six Danish cities, built in FreeCAD with IFC and scored against the laser
+  scan. It compares a BBR box, a flat roof at the eave, and OpenStreetMap extrusions on the
+  same buildings.
+- **For agents:** `docs/agents.md` gives the route from an address to a package. A
+  `massing_from_address` prompt walks it, and the README lists every MCP tool.
+
+### Workbench
+
+- Installs from FreeCAD's Addon Manager (`package.xml`, a top-level `Init.py`), with a setup
+  command for Tetragon's Python environment.
+- Move (MV) and Copy (CO) for grids and room separators, and typed lengths while drawing, as
+  Revit's listening dimension.
+- An outline roof shows as Revit's roof by footprint in Properties: Footprint, Edges Not
+  Defining Slope, and Slope Breaks.
+- Snap and pick radii in screen pixels on HiDPI displays.
+
+### Fixes
+
+- IFC export keeps a roof that caps walls. FreeCAD's exporter had dropped it.
+- Outline roofs take each facet's heights from its eave line, so steep facets over ragged
+  outlines stay planar and build.
+- A sheet that fails says why, for example a view that does not fit its paper.
+- Outline edges shorter than three wall thicknesses are collapsed before walls are made.
+- Empty outline-roof fields stay out of saved projects.
+
+### Platform
+
+- FreeCAD 26.3 (OpenCASCADE 8), with FreeCAD 1.1.4 still passing.
+- `filelock` 4.3.0, clearing the advisories `pip-audit` reported.
+- MIT licence.
+
+## 0.1.0
+
+The first public version: FreeCAD BIM modelling through an MCP server, a command line and a
+native workbench, with Danish address services, hashed source evidence, atomic revisions,
+FCStd, STEP and IFC4 exports, and native drawing sheets.
