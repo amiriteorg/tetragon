@@ -1213,7 +1213,12 @@ class Tetragon:
         measured, party, plan = None, set(), None
         height_source = "given" if storey_height_mm is not None else "assumed"
         if heights:
-            from tetragon.heights import party_edges, suggested_storey_height_mm
+            from tetragon.heights import (
+                approximate_roofs,
+                open_ring,
+                party_edges,
+                suggested_storey_height_mm,
+            )
 
             # Measure on the outline the walls follow, so the roof covers every wall.
             simplified = {**outline, "ring": [[e0 + x / 1000, n0 + y / 1000] for x, y in outer]}
@@ -1305,14 +1310,49 @@ class Tetragon:
                             "stand, and the slopes enclose it"
                         )
                 else:
-                    # The top storey stands above the eave: BBR may count an attic storey, or
-                    # the storey height is a guess. Its floor would cut through the roof.
-                    measured["warnings"].append(
-                        "No roof: the top storey's floor is less than 1.5 m below the measured "
-                        "eave. BBR may count an attic storey; pass --storeys and "
-                        "--storey-height-mm, or model the roof by hand"
-                    )
-                    measured["roof_suggestion"] = None
+                    # The top storey stands above the eave: the fitted eave may stand too low
+                    # (lean-tos, bays and trees along the edges pull it down), BBR may count an
+                    # attic storey, or the storey height is a guess. The simple roofs that come
+                    # closest to the scan are tried, closest first: the first whose eave the
+                    # storeys fit under (1.5 m over the top floor) stands in, marked approximate.
+                    alternative = None
+                    for candidate, note in approximate_roofs(
+                        open_ring(simplified["ring"]),
+                        measured,
+                        grids["surface"]["grid"],
+                        measured["party_edges"],
+                        measured["ground_z"],
+                        outline.get("roof_z"),
+                    ):
+                        eave_m = candidate["eave_z"] - measured["ground_z"]
+                        height = (
+                            storey_height_mm
+                            if height_source == "given"
+                            else suggested_storey_height_mm(eave_m, count)
+                        )
+                        if height and eave_m * 1000 - (count - 1) * height >= 1500:
+                            alternative = (candidate, note, height)
+                            break
+                    if alternative:
+                        candidate, note, height = alternative
+                        if height_source != "given":
+                            storey_height_mm, height_source = height, "DHM"
+                        measured["roof_suggestion"] = candidate
+                        measured["eave_z"] = candidate["eave_z"]
+                        measured["eave_height_m"] = round(
+                            candidate["eave_z"] - measured["ground_z"], 2
+                        )
+                        measured["warnings"].append(
+                            "The fitted roof's eave stands too low for the storeys under it. "
+                            + note
+                        )
+                    else:
+                        measured["warnings"].append(
+                            "No roof: the top storey's floor is less than 1.5 m below the "
+                            "measured eave. BBR may count an attic storey; pass --storeys and "
+                            "--storey-height-mm, or model the roof by hand"
+                        )
+                        measured["roof_suggestion"] = None
             elif roof and roof["roof_type"] == "wings":
                 # Walls are capped by the roof of the wing they stand under, so split the
                 # outline where one wing's part of it ends and the next begins.

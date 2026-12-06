@@ -936,3 +936,37 @@ def test_a_building_that_steps_down_gets_a_part_and_a_roof_each(settings, monkey
     assert {tuple(v) for v in capped.values()} == {("roof_part_1",), ("roof",)}
     assert all(w.storey == "ground" for w in walls if w.cap_by == ["roof_part_1"])
     assert any(w in annex.trim_by for w in capped if capped[w] == ["roof"])
+
+
+def test_an_eave_fitted_too_low_for_the_storeys_falls_back_to_geodanmarks(
+    settings, monkeypatch, capsys
+):
+    """Three storeys (BBR) under a roof whose steep lower slope starts 2.5 m up: the fit
+    takes that for the eave, too low for three storeys, which would drop the roof. GeoDanmark's
+    roof edge stands at 7.8 m; the closest stand-in the storeys fit under is taken from it,
+    2.6 m a storey, marked approximate."""
+    import math
+
+    from test_heights import GROUND, NORTH, SOUTH
+
+    def low_start(x, y):
+        if not (700015 < x < 700025 and 6169990 < y < 6170030):
+            return GROUND
+        d = min(x - 700015, 700025 - x)
+        steep = 1.6 * math.tan(math.radians(70))
+        rise = d * math.tan(math.radians(70)) if d <= 1.6 else steep + (d - 1.6) * 0.19
+        return GROUND + 2.5 + rise
+
+    edge = GROUND + 7.8
+    ring = [[700015, 6170000, edge], [700015, 6170020, edge], [700025, 6170020, edge],
+            [700025, 6170000, edge], [700015, 6170000, edge]]  # fmt: skip
+    router = Router(neighbours=[SOUTH, NORTH], surface=low_start, ring=ring)
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "low", "--name", "Low eave", "--heights",
+    )  # fmt: skip
+    assert code == 0, result
+    assert result["roof"]["approximate"] is True
+    assert result["storey_height_mm"] == 2600 and result["storey_height_source"] == "DHM"
+    assert any("eave stands too low" in w for w in result["heights"]["warnings"])
+    assert not any(w.startswith("No roof") for w in result["heights"]["warnings"])

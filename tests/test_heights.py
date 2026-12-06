@@ -459,3 +459,21 @@ def test_measured_gable_ends_the_skeleton_declines_become_hips(monkeypatch):
     roof = building_heights(HOUSE, grid(free_gable, BOX), terrain)["roof_suggestion"]
     assert roof["roof_type"] == "outline" and roof["gable_segments"] == []
     assert tried[0].count(0) == 2 and tried[-1] == [1, 1, 1, 1]
+
+
+def test_a_roof_edge_over_the_scanned_ridge_offers_no_stand_in():
+    """GeoDanmark's roof edge 16 m up over a roof the scan has 13 m up at most: that record is
+    of another building, so no stand-in takes its eave."""
+    from tetragon.heights import approximate_roofs
+
+    def block(x, y):
+        if not (700015 < x < 700025 and 6170000 < y < 6170020):
+            return GROUND
+        return GROUND + (6.0 if min(across(x), y - 6170000, 6170020 - y) < 1.0 else 13.0)
+
+    terrain = grid(lambda x, y: GROUND, BOX)
+    measured = building_heights(HOUSE, grid(block, BOX), terrain)
+    found = approximate_roofs(
+        HOUSE, measured, grid(block, BOX), measured["party_edges"], GROUND, [GROUND + 16.0] * 4
+    )
+    assert found and all("GeoDanmark" not in warning for _, warning in found)

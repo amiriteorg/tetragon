@@ -210,7 +210,8 @@ the real one.
 | + storeys in the roof (#31) | 56 / 57 | 31 | 0.99 m | 33% | 51% |
 | + declined gables (#32) | 57 / 57 | 33 | 0.84 m | 39% | 56% |
 | + building parts (#38) | 57 / 57 | 35 | 0.76 m | 39% | 56% |
-| + approximate roofs (#41) | **57 / 57** | 35 + 16 approximate | **0.68 m** | **39%** | **59%** |
+| + approximate roofs (#41) | 57 / 57 | 35 + 16 approximate | 0.68 m | 39% | 59% |
+| + attic fallback (#42) | **57 / 57** | 35 + 19 approximate | **0.68 m** | **39%** | **65%** |
 
 "Roofed" counts wings roofs too (one in the first three runs).
 
@@ -232,6 +233,34 @@ blender-osm extrude each footprint to its `height` tag, or to its levels × abou
   These 15 are harder than the sample as a whole (Tetragon's median on all 57 is 0.84 m):
   10 of them are buildings Tetragon doesn't roof yet (stepped and mixed roofs), most of them
   city blocks of 4–7 storeys.
+
+## Roofs the attic check dropped (#42)
+
+The same 57 buildings. Where a fitted roof's eave stood too low for the storeys under it
+(lean-tos, bays and trees along the edges pull the fit down), the roof was dropped. Now the
+approximate stand-ins are tried first, closest to the scan first; the first whose eave the
+storeys fit under (a storey height from it, the top floor 1.5 m below) stands in. A
+GeoDanmark roof edge above the scanned ridge is taken for another building's record and
+offers no eave.
+
+- **Roofs:** 14 at one pitch, 18 with a profile, 3 in parts, 19 approximate, 3 none.
+- **Native builds:** 57 of 57 built, all with IFC, all clash-free.
+- **Within 1 m of the scan:** 65% of cells (was 59%); median 0.68 m and 90th percentile
+  2.09 m unchanged. Three buildings came closer (3.79 m to 0.74 m, 1.26 m to 0.72 m, 0.51 m
+  to 0.39 m), none moved away.
+
+## Against the national digital twin
+
+The Danish Agency for Climate Data (Klimadatastyrelsen, formerly SDFI) builds a national
+digital twin whose LoD2 buildings come from the same sources by a similar method: GeoDanmark
+footprints, with heights and roof shapes estimated from the elevation model. Its basic model
+was planned for production in 2025. In October 2025 Dataforsyningen's page said a nationwide
+launch awaits permanent operating funding, with a prototype area in its Labs. There is
+nothing nationwide to score on the same buildings yet, and it makes city models, not BIM:
+no storeys, walls or IFC.
+
+Sources: [Denmark's National Digital Twin (EuroSDR, January 2025)](http://eurosdr.net/sites/default/files/images/inline/9-eurosdr_20250123_denmarksdigitaltwin.pdf),
+[Dataforsyningen: Digital Tvilling](https://dataforsyningen.dk/labs/2265) (its October 2025 status, as search results quote it; the page answered 404 in December 2026).
 
 ## What "best" can and can't mean
 
