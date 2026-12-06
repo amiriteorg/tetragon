@@ -12,7 +12,7 @@ import math
 from PySide import QtCore
 
 Qt = QtCore.Qt
-PICK_PIXELS = 8  # how close to a line a click selects it (device px)
+PICK_PIXELS = 8  # how close to a line a click selects it (screen px)
 BLUE = (0.0, 0.44, 1.0)  # Revit's selection
 
 
@@ -52,7 +52,7 @@ def hit_at(record, position):
     """(kind, record) of what a click selects, or None."""
     import tetragon_views
 
-    from tetragon.view_tools import datum_at
+    from tetragon.view_tools import datum_at, screen_scale
 
     project = tetragon_views.project_of(record)
     point = plan_point(record, position)
@@ -60,7 +60,8 @@ def hit_at(record, position):
         return None
     view = record["view"]
     x, y = position
-    tolerance = math.dist(tuple(view.getPoint(x, y)), tuple(view.getPoint(x + PICK_PIXELS, y)))
+    pixels = round(PICK_PIXELS * screen_scale(view))
+    tolerance = math.dist(tuple(view.getPoint(x, y)), tuple(view.getPoint(x + pixels, y)))
     return datum_at(project, record["spec"]["level"], point, tolerance)
 
 

@@ -326,7 +326,7 @@ class LiveSession(QtCore.QObject):
                 lambda: done(
                     1,
                     "",
-                    json.dumps({"error": f"Run uv sync in {logic.REPOSITORY}, then try again."}),
+                    json.dumps({"error": logic.ENVIRONMENT_HINT}),
                 ),
             )
             return
@@ -853,7 +853,7 @@ class ProjectBrowser(QtGui.QWidget):
     def cli(self, args, done, key):
         python = logic.client_python()
         if not python.is_file():
-            self.status.setText(f"Run uv sync in {logic.REPOSITORY}, then reload.")
+            self.status.setText(logic.ENVIRONMENT_HINT)
             return
         command = logic.cli_command(python, self.workspace, *args)
         self.runner.start(command[0], command[1:], done, key=key, cwd=self.workspace)
@@ -1280,7 +1280,7 @@ class OpenProject(QtGui.QDialog):
             command = logic.cli_command(python, self.workspace, "list")
             runner.start(command[0], command[1:], self.loaded, key="open-list", cwd=self.workspace)
         else:
-            self.status.setText(f"Run uv sync in {logic.REPOSITORY}, then try again.")
+            self.status.setText(logic.ENVIRONMENT_HINT)
 
     def loaded(self, code, out, err):
         ok, data = logic.parse_cli_result(code, out, err)

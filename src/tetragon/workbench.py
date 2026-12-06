@@ -82,16 +82,11 @@ class Rebuild:
         if not path:
             return
         path = Path(path).resolve()
-        repository = Path(__file__).resolve().parents[2]
-        python = Path(
-            os.environ.get("TETRAGON_CLIENT_PYTHON", str(repository / ".venv/bin/python"))
-        )
+        from tetragon.studio import ENVIRONMENT_HINT, client_python
+
+        python = client_python()
         if not python.is_file():
-            message(
-                "Tetragon needs its Python environment",
-                "Run uv sync in the Tetragon repository, then try again.",
-                True,
-            )
+            message("Tetragon needs its Python environment", ENVIRONMENT_HINT, True)
             return
         try:
             data = json.loads(path.read_text())
@@ -287,16 +282,11 @@ class Audit:
         if not path:
             return
         path = Path(path).resolve()
-        repository = Path(__file__).resolve().parents[2]
-        python = Path(
-            os.environ.get("TETRAGON_CLIENT_PYTHON", str(repository / ".venv/bin/python"))
-        )
+        from tetragon.studio import ENVIRONMENT_HINT, client_python
+
+        python = client_python()
         if not python.is_file():
-            message(
-                "Tetragon needs its Python environment",
-                "Run uv sync in the Tetragon repository, then try again.",
-                True,
-            )
+            message("Tetragon needs its Python environment", ENVIRONMENT_HINT, True)
             return
         try:
             data = json.loads(path.read_text())
@@ -385,6 +375,105 @@ class Audit:
         layout.addWidget(buttons)
         dialog.resize(680, 520)
         dialog.exec_()
+
+
+class SetupEnvironment:
+    """Create or update the Python environment that builds, audits and the Studio run in."""
+
+    process = None
+
+    def GetResources(self):
+        return {
+            "MenuText": "Set up Python environment…",
+            "ToolTip": "Install Tetragon's Python packages (uv sync, or a venv and pip) so "
+            "builds, audits, live models and the Studio can run",
+            "Pixmap": icon("Tetragon_SetupEnvironment"),
+        }
+
+    def IsActive(self):
+        return self.process is None
+
+    def Activated(self):
+        from tetragon.studio import REPOSITORY, environment_setup
+
+        steps = environment_setup()
+        if steps is None:
+            message(
+                "Tetragon needs uv or Python 3.11+",
+                "Install uv (docs.astral.sh/uv) or Python 3.11 or newer, then try again.",
+                True,
+            )
+            return
+        core, widgets = qt()
+        answer = widgets.QMessageBox.question(
+            parent(),
+            "Set up Tetragon",
+            "This downloads Tetragon's Python packages from PyPI into "
+            f"{REPOSITORY / '.venv'} by running:\n\n"
+            + "\n".join(" ".join(step) for step in steps)
+            + "\n\nContinue?",
+        )
+        if answer != widgets.QMessageBox.Yes:
+            return
+        self.steps, self.log = list(steps), []
+        self.progress = widgets.QProgressDialog(
+            "Setting up Tetragon's Python environment…", None, 0, 0, parent()
+        )
+        self.progress.setWindowTitle("Tetragon")
+        self.progress.setMinimumDuration(0)
+        self.progress.setAutoClose(False)
+        self.next()
+
+    def next(self):
+        core, _ = qt()
+        from tetragon.studio import gui_search_path
+
+        program, *arguments = self.steps.pop(0)
+        self.log.append("$ " + " ".join([program, *arguments]))
+        self.process = core.QProcess(parent())
+        env = core.QProcessEnvironment.systemEnvironment()
+        current = [p for p in env.value("PATH", "").split(os.pathsep) if p]
+        extra = [str(p) for p in gui_search_path() if str(p) not in current]
+        env.insert("PATH", os.pathsep.join(current + extra))
+        self.process.setProcessEnvironment(env)
+        self.process.finished.connect(self.finished)
+        self.process.errorOccurred.connect(self.failed)
+        self.process.start(program, arguments)
+
+    def failed(self, error):
+        # FailedToStart (0) never emits finished; later errors are reported there.
+        if self.process is not None and error == 0:
+            self.done(f"Could not start {self.log[-1][2:]}.")
+
+    def finished(self, code, status):
+        if self.process is None:
+            return
+        for read in (self.process.readAllStandardOutput, self.process.readAllStandardError):
+            text = bytes(read()).decode(errors="replace").strip()
+            if text:
+                self.log.append(text)
+        if code:
+            self.done("A step failed:\n\n" + "\n".join(self.log)[-1500:])
+        elif self.steps:
+            self.process.deleteLater()
+            self.process = None
+            self.next()
+        else:
+            self.done(None)
+
+    def done(self, error):
+        self.progress.close()
+        if self.process is not None:
+            self.process.deleteLater()
+        self.process = None
+        if error:
+            message("Tetragon's Python environment was not set up", error, True)
+        else:
+            message(
+                "Tetragon is ready",
+                "Its Python environment is set up: builds, audits, live models and the "
+                "Studio can run now.",
+            )
 
 
 class Studio:
@@ -487,6 +576,7 @@ def register():
         "Tetragon_Inspect": Inspect(),
         "Tetragon_Audit": Audit(),
         "Tetragon_Families": Families(),
+        "Tetragon_SetupEnvironment": SetupEnvironment(),
     }
     for name, command in commands.items():
         Gui.addCommand(name, command)

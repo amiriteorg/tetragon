@@ -2,6 +2,8 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+import pytest
+
 from tetragon import view_tools, workbench
 from tetragon.element_fields import same_type
 from tetragon.models import Project
@@ -274,3 +276,59 @@ def test_standard_views_look_along_their_direction_with_z_up():
             assert math.isclose(up[1], 1, abs_tol=1e-6)  # a plan: north up
         else:
             assert up[2] > 0.5, (direction, up)  # +z up
+
+
+def test_a_moved_grid_or_separator_moves_whole_and_a_room_by_its_tag():
+    grid = {"id": "grid_1", "name": "A", "start": [0, -1500], "end": [0, 11500]}
+    assert view_tools.datum_moved("grid", grid, 250, 0) == dict(
+        grid, start=[250, -1500], end=[250, 11500]
+    )
+    separator = {"id": "s1", "storey": "ground", "start": [180, 3490], "end": [4150, 3490]}
+    moved = view_tools.datum_moved("room_separator", separator, 0, -300.0004)
+    assert moved["start"] == [180, 3190.0] and moved["end"] == [4150, 3190.0]
+    assert separator["start"] == [180, 3490]  # the record itself is left as it was
+    room = {
+        "id": "r",
+        "name": "Room 2",
+        "storey": "ground",
+        "outline": [[0, 0], [4000, 0], [4000, 2000], [0, 2000]],
+    }
+    # No tag position of its own: the tag moves from the outline's middle, the outline stays.
+    tagged = view_tools.datum_moved("room", room, 600, 0)
+    assert tagged["label_position"] == [2600, 1000] and tagged["outline"] == room["outline"]
+    assert view_tools.datum_moved("room", tagged, 0, 100)["label_position"] == [2600, 1100]
+
+
+def test_a_copied_grid_is_named_on_and_a_copied_separator_gets_an_id_of_its_own():
+    grids = [
+        {"id": "grid_1", "name": "A", "start": [0, -1500], "end": [0, 11500]},
+        {"id": "grid_2", "name": "2", "start": [15820, -1500], "end": [15820, 11500]},
+    ]
+    separators = [{"id": "separator_1", "storey": "ground", "start": [0, 0], "end": [900, 0]}]
+    project = {"grids": grids, "room_separators": separators}
+    copy = view_tools.datum_copied(project, "grid", grids[1], -4000, 0)
+    assert copy == {"id": "grid_3", "name": "3", "start": [11820, -1500], "end": [11820, 11500]}
+    assert grids[1]["start"] == [15820, -1500]  # the original stays
+    copy = view_tools.datum_copied(project, "room_separator", separators[0], 0, 500)
+    assert copy == {"id": "separator_2", "storey": "ground", "start": [0, 500], "end": [900, 500]}
+    room = {"id": "r", "name": "Hall", "storey": "ground", "outline": [[0, 0], [1, 0], [0, 1]]}
+    with pytest.raises(ValueError, match=r"Room \(RM\)"):
+        view_tools.datum_copied({"rooms": [room]}, "room", room, 0, 0)
+
+
+def test_screen_scale_counts_view_pixels_per_screen_pixel():
+    from types import SimpleNamespace
+
+    from tetragon.view_tools import screen_scale
+
+    def view(drawn, shown):
+        viewport = SimpleNamespace(width=lambda: shown)
+        return SimpleNamespace(
+            getSize=lambda: (drawn, drawn // 2),
+            graphicsView=lambda: SimpleNamespace(viewport=lambda: viewport),
+        )
+
+    assert screen_scale(view(2400, 1200)) == 2.0  # a Retina view drawn at device pixels
+    assert screen_scale(view(1200, 1200)) == 1.0
+    assert screen_scale(view(1000, 1200)) == 1.0  # never below one
+    assert screen_scale(SimpleNamespace()) == 1.0  # no such API: as before

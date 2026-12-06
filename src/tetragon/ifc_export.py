@@ -106,7 +106,8 @@ def export_ifc(doc, objects, project, path):
             "IFC_UNIT": "metre",
             "FORCE_BREP": True,
             # FreeCAD 1.1.4 macOS ships an IfcOpenShell BREP serializer that aborts on
-            # even a box. Its native faceted BREP path preserves our planar solids.
+            # even a box; 26.3's IfcOpenShell 0.9 has none (ifcopenshell.geom.serialise).
+            # FreeCAD's native faceted BREP path preserves our planar solids.
             "SERIALIZE": False,
             "STORE_UID": True,
             "FULL_PARAMETRIC": False,
@@ -290,7 +291,13 @@ def export_ifc(doc, objects, project, path):
             product.OverallHeight = spec["height_mm"] / 1000
             product.OverallWidth = spec["width_mm"] / 1000
     for storey in project["storeys"]:
-        model.by_guid(identity("storey_" + storey["id"])).Elevation = storey["elevation_mm"] / 1000
+        entity = model.by_guid(identity("storey_" + storey["id"]))
+        entity.Elevation = storey["elevation_mm"] / 1000
+        # FreeCAD 26.3 gives each storey an ElementQuantities set whose Height is 0.
+        for relation in entity.IsDefinedBy or ():
+            for quantity in getattr(relation.RelatingPropertyDefinition, "Quantities", None) or ():
+                if quantity.is_a("IfcQuantityLength") and quantity.Name == "Height":
+                    quantity.LengthValue = storey["height_mm"] / 1000
     site = project["site"]
     if site["origin_easting_m"] is not None:
         crs = model.create_entity(

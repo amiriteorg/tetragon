@@ -115,6 +115,8 @@ def create_pages(doc, objects, project, output, sheets=None):
 def write_pdf(pages, path, title):
     from PySide import QtCore, QtGui, QtSvg
 
+    from tetragon.sheet_composition import qt_text
+
     # The worker is headless; QPdfWriter needs fonts but not FreeCADGui.
     app = QtGui.QApplication.instance() or QtGui.QApplication([])
     writer = QtGui.QPdfWriter(str(path))
@@ -134,7 +136,7 @@ def write_pdf(pages, path, title):
                     raise RuntimeError("Cannot initialize PDF painter")
             elif not writer.newPage():
                 raise RuntimeError("Cannot add PDF page")
-            renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(view.Symbol.encode()))
+            renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(qt_text(view.Symbol).encode()))
             if not renderer.isValid():
                 raise ValueError("Invalid sheet SVG; PDF not published")
             renderer.render(painter, QtCore.QRectF(0, 0, width * 10, height * 10))

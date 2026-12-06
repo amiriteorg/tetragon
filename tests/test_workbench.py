@@ -102,6 +102,7 @@ def test_commands_use_custom_icons_and_register_the_studio(monkeypatch):
         "Tetragon_Inspect",
         "Tetragon_Audit",
         "Tetragon_Families",
+        "Tetragon_SetupEnvironment",
     }
     for name in names:
         resources = added[name].GetResources()

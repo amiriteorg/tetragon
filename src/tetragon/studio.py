@@ -48,6 +48,47 @@ def client_python(env=None) -> Path:
     return Path(env.get("TETRAGON_CLIENT_PYTHON") or REPOSITORY / ".venv/bin/python")
 
 
+ENVIRONMENT_HINT = (
+    "Tetragon's Python environment is missing: choose Tetragon › Set up Python environment."
+)
+
+
+# Tetragon's requires-python (pyproject.toml), checked before a venv is made from a system Python.
+SUPPORTED_PYTHON = ((3, 11), (3, 15))
+
+
+def environment_setup(repository=REPOSITORY, env=None, extra=None) -> list[list[str]] | None:
+    """The commands that create the environment client_python() expects, <repository>/.venv.
+
+    uv when it is installed (it fetches a suitable Python itself and follows uv.lock); else the
+    first Python found makes a venv, once it has passed a version check, and pip installs
+    Tetragon into it, editable, so an add-on update reaches it. None when neither exists.
+    """
+    repository = Path(repository)
+    uv = find_executable("uv", env, extra)
+    if uv:
+        return [[uv, "sync", "--frozen", "--no-dev", "--project", str(repository)]]
+    (low, high) = SUPPORTED_PYTHON
+    names = [f"python3.{minor}" for minor in range(high[1] - 1, low[1] - 1, -1)] + ["python3"]
+    for name in names:
+        python = find_executable(name, env, extra)
+        if python:
+            venv = repository / ".venv"
+            check = (
+                f"import sys; v = sys.version_info[:2]; ok = {low} <= v < {high}; "
+                "ok or print(f'Tetragon needs Python "
+                f"{low[0]}.{low[1]} to {high[0]}.{high[1] - 1}, not {{v[0]}}.{{v[1]}}: "
+                "install uv (docs.astral.sh/uv) or a supported Python', file=sys.stderr); "
+                "sys.exit(not ok)"
+            )
+            return [
+                [python, "-c", check],
+                [python, "-m", "venv", "--clear", str(venv)],
+                [str(venv / "bin/python"), "-m", "pip", "install", "--editable", str(repository)],
+            ]
+    return None
+
+
 def gui_search_path() -> list[Path]:
     # GUI apps on macOS start with a minimal PATH; CLIs live in these directories.
     home = Path.home()

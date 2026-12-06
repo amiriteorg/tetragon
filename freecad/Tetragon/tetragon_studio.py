@@ -6767,8 +6767,7 @@ class Studio(QtGui.QWidget):
                     "",
                     json.dumps(
                         {
-                            "error": "Tetragon's Python environment is missing. Run uv sync in "
-                            f"{logic.REPOSITORY}, then reopen Studio.",
+                            "error": logic.ENVIRONMENT_HINT,
                             "type": "Setup",
                         }
                     ),

@@ -12,7 +12,7 @@ import math
 from PySide import QtCore
 
 Qt = QtCore.Qt
-MIN_PIXELS = 12  # a bubble drawn smaller than this still takes a click this close (device px)
+MIN_PIXELS = 12  # a bubble drawn smaller than this still takes a click this close (screen px)
 
 
 def watch(record):
@@ -29,7 +29,10 @@ def bubble_at(record, position):
     import FreeCAD as App
     import tetragon_views
 
+    from tetragon.view_tools import screen_scale
+
     view = record["view"]
+    least = MIN_PIXELS * screen_scale(view)
     best = None
     for _, _, centre, name in record.get("grid_marks") or ():
         middle = view.getPointOnScreen(App.Vector(*centre))
@@ -42,7 +45,7 @@ def bubble_at(record, position):
             )
         )
         distance = math.dist(middle, position)
-        if distance <= max(radius, MIN_PIXELS) and (best is None or distance < best[0]):
+        if distance <= max(radius, least) and (best is None or distance < best[0]):
             best = (distance, name)
     return best[1] if best else None
 

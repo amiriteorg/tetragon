@@ -273,7 +273,9 @@ def style():
     """The checked item of FreeCAD's draw style menu."""
     actions = Gui.Command.get("Std_DrawStyle").getAction()
     text = next((a.text().replace("&", "") for a in actions if a.isChecked()), "")
-    return text.split(" ", 1)[-1] if text[:1].isdigit() else text  # "3 Wireframe"
+    # 1.1 numbers its items ("4 Hidden line"); 26.3 does not and capitalises each word.
+    text = text.split(" ", 1)[-1] if text[:1].isdigit() else text
+    return text.lower()
 
 
 def view_image(record, name):
@@ -542,6 +544,7 @@ def placing(session, doc, dock):
     """Revit's tools with real clicks on the block's ground floor, where its left flat lacks
     its kitchen wall, kitchen window and bath door: a 100 mm partition by two points (snapping
     onto the walls it meets), a window on the courtyard wall and a door in the new wall."""
+    import tetragon_dimensions
     import tetragon_place
     import tetragon_views
 
@@ -587,10 +590,16 @@ def placing(session, doc, dock):
     root = plan["view"].getSceneGraph()
     overlay, _ = tetragon_views.layers(plan["view"])
     heads = [str(root.getChild(i).getName()) for i in range(2)]
+    # The tool has left nothing behind: the overlay holds the view's own nodes and, for an
+    # element selected before the tool, its temporary dimensions. 26.3 keeps that selection
+    # through the tool's edit; 1.1 lost it when the model reloaded.
+    shown = tetragon_dimensions._state["shown"]
+    own = [*plan["nodes"], *([shown["node"]] if shown else [])]
+    left = [overlay.getChild(i) for i in range(overlay.getNumChildren())]
+    left = [n.getTypeId().getName().getString() for n in left if not any(n == o for o in own)]
     check("tools draw inside Tetragon's overlay, not the scene graph's own list",
-          heads == ["TetragonOverlay", "TetragonClips"]
-          and overlay.getNumChildren() == len(plan["nodes"]),
-          {"heads": heads, "overlay": overlay.getNumChildren(), "nodes": len(plan["nodes"])})
+          heads == ["TetragonOverlay", "TetragonClips"] and not left,
+          {"heads": heads, "left behind": left, "dimensions": shown and shown["element"]["id"]})
     revision = session.project["revision"]
     type_keys("W, N")
     click_at(plan, (1500, 10000, 1200))  # the courtyard wall, at the kitchen
@@ -1011,7 +1020,8 @@ def trim_and_pick(session, doc, plan):
     tetragon_place.finish()
 
     # Revit's selection of what FreeCAD has no objects for: a click on the separator selects
-    # it, highlighted, and the Delete key removes it; likewise Room 2 by its tag.
+    # it, highlighted, Move (MV) moves it by two clicks and the Delete key removes it; likewise
+    # Room 2 by its tag, which Move moves (the room stays where its walls are).
     tag = (*new[0]["label_position"], 1200) if new else (2100, 4200, 1200)
     for what, point, kind in (("the room separator", (2100, y, 1200), "room_separator"),
                               ("Room 2 by its tag", tag, "room")):
@@ -1021,6 +1031,31 @@ def trim_and_pick(session, doc, plan):
               and plan["datum"][0] == kind, {"datum": plan.get("datum") and plan["datum"][:2],
                                              "status": Gui.getMainWindow().statusBar().currentMessage()})
         datum_id = plan["datum"][1] if plan.get("datum") else None
+        field = view_tools.DATUM_FIELDS[kind]
+        record = lambda: next(  # noqa: E731
+            (r for r in session.project.get(field, []) if r["id"] == datum_id), {})
+        before, (dx, dy) = record(), {"room_separator": (0, -300), "room": (600, 0)}[kind]
+        revision, near = session.project["revision"], click_tolerance(plan)
+        type_keys("M, V")
+        click_at(plan, point)
+        click_at(plan, (point[0] + dx, point[1] + dy, 1200))
+        saved(session, revision, f"MV moves {what} by two clicks")
+        after = record()
+        if kind == "room":
+            moved = [a - b for a, b in zip(after.get("label_position") or (0, 0),
+                                           view_tools.tag_point(before))]
+            kept = after.get("outline") == before.get("outline")
+        else:
+            moved = [a - b for a, b in zip(after.get("start", (0, 0)), before["start"])]
+            kept = [a - b for a, b in zip(after.get("end", (0, 0)), before["end"])] == moved
+        check(f"MV moves {what}" + (", the room staying" if kind == "room" else " whole"),
+              abs(moved[0] - dx) <= near and abs(moved[1] - dy) <= near and kept,
+              {"moved": moved, "expected": (dx, dy), "tolerance": near, "kept": kept})
+        point = (point[0] + moved[0], point[1] + moved[1], 1200)
+        click_at(plan, point)
+        check(f"a click selects {what} where it moved to",
+              wait_until(lambda: plan.get("datum"), 5) and plan["datum"][1] == datum_id,
+              {"datum": plan.get("datum") and plan["datum"][:2]})
         delete_key(session, f"the Delete key deletes {what}")
         gone = {"room_separator": [s["id"] for s in session.project.get("room_separators", [])],
                 "room": [r["id"] for r in rooms()]}[kind]
@@ -1028,6 +1063,7 @@ def trim_and_pick(session, doc, plan):
               datum_id is not None and datum_id not in gone and plan.get("datum") is None,
               {"left": gone, "selected": selected and selected[:2]})
     wall_location_line(session, plan)
+    typed_length(session, plan)
     match_type(session, plan)
     selection_box(doc, plan)
     paste_to_levels(session, doc)
@@ -1133,6 +1169,45 @@ def match_type(session, plan):
     undo_key(session, "Ctrl+Z undoes the match")
     check("the garden wall is as it was", elements()["garden_wall"] == before,
           {"thickness": elements()["garden_wall"]["thickness_mm"]})
+
+
+def typed_length(session, plan):
+    """Revit's listening dimension: a wall's start clicked, the cursor pointed east, 3600 typed
+    (not FreeCAD's views 3 and 6) and Enter: the wall runs exactly 3600 east. Ctrl+Z takes it
+    back."""
+    from PySide6 import QtTest
+    import tetragon_place
+
+    elements = lambda: {e["id"]: e for e in session.project["elements"]}  # noqa: E731
+    near = frame(plan, 5000, 10800, 11000, 14400)
+    taken = set(elements())
+    type_keys("W, A")
+    tool = tetragon_place._state["tool"]
+    click_at(plan, (6000, 13000, 0))
+    hover_at(plan, (8000, 13020, 0))
+    target = key_target()
+    for digit in "3600":
+        QtTest.QTest.keyClick(target, getattr(QtCore.Qt, f"Key_{digit}"))
+        settle(100)
+    looks = [round(v, 4) for v in plan["view"].getViewDirection()]
+    check("typing 3600 while drawing gives the wall a length, not FreeCAD's views 3 and 6",
+          tool.typed == "3600" and looks == [0.0, 0.0, -1.0],
+          {"typed": tool.typed, "direction": looks,
+           "status": Gui.getMainWindow().statusBar().currentMessage()})
+    revision = session.project["revision"]
+    QtTest.QTest.keyClick(target, QtCore.Qt.Key_Return)
+    saved(session, revision, "Enter places the wall at the typed length")
+    new = [e for i, e in elements().items() if i not in taken]
+    wall = new[0] if len(new) == 1 else None
+    check("the wall runs exactly 3600 from its start, where the cursor pointed",
+          wall is not None and abs(wall["start"][0] - 6000) <= near
+          and abs(wall["start"][1] - 13000) <= near
+          and wall["end"][0] - wall["start"][0] == 3600 and wall["end"][1] == wall["start"][1],
+          {"new": [(e["id"], e.get("start"), e.get("end")) for e in new], "tolerance": near})
+    escape(plan)
+    escape(plan)
+    undo_key(session, "Ctrl+Z takes the typed wall back")
+    check("and it is gone", not set(elements()) - taken, {"left": sorted(set(elements()) - taken)})
 
 
 def wall_location_line(session, plan):
@@ -1298,8 +1373,12 @@ def grids(session, plan, section):
     # triangle; Aligned Dimension from grid A to grid 2: the first click snaps onto grid A, the
     # second, square across from it, where that line meets grid 2.
     frame(plan, -2000, -2500, 18000, 16000)
+    wait_until(lambda: session.can_edit(), 60)  # still following the rename's revision?
     type_keys("D, I")
     tool = tetragon_place._state["tool"]
+    check("DI starts Aligned Dimension", tool is not None and tool.kind == "dimension",
+          {"tool": tool and tool.kind, "state": session.state,
+           "status": Gui.getMainWindow().statusBar().currentMessage()})
     hover_at(plan, (8040, 15030, 1200))  # by the garden wall's middle, (8000, 15000)
     triangles = [line for line in preview_lines(tool) if len(line) == 4 and line[0] == line[3]
                  and abs(line[2][0] - 8000) < 1 and line[2][1] > 15000]
@@ -1322,10 +1401,27 @@ def grids(session, plan, section):
     escape(plan)
     escape(plan)
 
-    # A click on grid 2's line, out in the street, selects it; the Delete key removes it.
+    # A click on grid 2's line, out in the street, selects it; Copy (CO) by two clicks makes
+    # grid 3 four metres west, grid 2 staying, and the Delete key removes both.
     click_at(plan, (15820, -1000, 1200))
     check("a click on grid 2's line selects it", wait_until(lambda: plan.get("datum"), 5)
           and plan["datum"][:2] == ("grid", "grid_2"), {"datum": plan.get("datum") and plan["datum"][:2]})
+    revision, near = session.project["revision"], click_tolerance(plan)
+    type_keys("C, O")
+    click_at(plan, (15820, -1000, 1200))
+    click_at(plan, (11820, -1000, 1200))
+    saved(session, revision, "CO copies the selected grid by two clicks")
+    grid = {g["name"]: g for g in session.project.get("grids", [])}
+    copy = grid.get("3")
+    check("the copy is grid 3, four metres west and square as grid 2, which stays",
+          copy is not None and copy["start"][0] == copy["end"][0]
+          and abs(copy["start"][0] - 11820) <= near and grid["2"]["start"][0] == 15820
+          and [copy["start"][1], copy["end"][1]] == [grid["2"]["start"][1], grid["2"]["end"][1]],
+          {"grids": {n: (g["start"], g["end"]) for n, g in grid.items()}, "tolerance": near})
+    if copy is not None:
+        click_at(plan, (copy["start"][0], -1000, 1200))
+        delete_key(session, "the Delete key deletes grid 3")
+    click_at(plan, (15820, -1000, 1200))
     delete_key(session, "the Delete key deletes grid 2")
     names = [g["name"] for g in session.project.get("grids", [])]
     check("grid A is the grid left", names == ["A"], {"names": names})
@@ -1476,7 +1572,7 @@ def dimensions_align_and_plans(session, doc, plan):
           and abs(origin[0] + 490 - 7230) <= near,
           {"stair": stair and {k: stair[k] for k in ("runs", "landings", "riser_mm")}})
     tetragon_place.finish()
-    mode = plan["view"].getSceneGraph().getField("selectionMode").getValue()
+    mode = tetragon_views.selection_node(plan["view"]).getField("selectionMode").getValue()
     check("and selecting works again after it", mode == 1, {"mode": mode})
     # The live plan draws it as Revit does: treads, a break, dashes above, the walk line, UP.
     words = labels(tetragon_views.symbols_node(plan))
@@ -2130,12 +2226,12 @@ def run():
     missing = [c for c in needed if Gui.Command.get(c) is None]
     check("the FreeCAD commands they run exist", not missing, {"missing": missing})
     type_keys("W, F")
-    check("WF: wireframe", style() == "Wireframe", {"style": style()})
+    check("WF: wireframe", style() == "wireframe", {"style": style()})
     type_keys("H, L")
-    check("HL: hidden line", style() == "Hidden line", {"style": style()})
+    check("HL: hidden line", style() == "hidden line", {"style": style()})
     type_keys("S, D")
     check("SD: shaded (FreeCAD's as is), though a core link command shares the keys",
-          style() == "As is",
+          style() == "as is",
           {"style": style()})
     title = dialog_on_keys("V, V", "visibility-graphics")
     check("VV opens Visibility/Graphics", title == "Visibility/Graphics Overrides for "

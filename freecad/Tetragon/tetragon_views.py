@@ -171,6 +171,19 @@ def visual_style(record, name):
 OVERLAY, CLIPS = "TetragonOverlay", "TetragonClips"
 
 
+def selection_node(view):
+    """FreeCAD's selection node (SoFCUnifiedSelection), whose selectionMode field turns its
+    picking off: the scene graph's root up to 1.1; from 26.3 the root is a plain separator and
+    the selection node one of its children. None in a viewer without one."""
+    from pivy import coin  # noqa: F401  (getSceneGraph returns a pivy node)
+
+    root = view.getSceneGraph()
+    for node in (root, *(root.getChild(i) for i in range(root.getNumChildren()))):
+        if node.getField("selectionMode") is not None:
+            return node
+    return None
+
+
 def layers(view):
     """The two nodes Tetragon draws into at the head of a 3D view's scene graph, made once: an
     overlay (cut fills, symbols, labels, tool previews, temporary dimensions) and, after it, a

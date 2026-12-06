@@ -37,12 +37,12 @@ class Settings:
     )
 
     def credential(self, provider: str) -> str:
-        if provider not in ("datafordeler", "dataforsyningen"):
+        if provider not in ("datafordeler", "dataforsyningen", "google_maps"):
             raise ValueError("Unknown credential provider")
         env = (
             "TETRAGON_"
             + provider.upper()
-            + ("_API_KEY" if provider == "datafordeler" else "_TOKEN")
+            + ("_TOKEN" if provider == "dataforsyningen" else "_API_KEY")
         )
         value = os.environ.get(env, "")
         if not value:
@@ -91,6 +91,14 @@ class Settings:
         while not volume.exists() and volume != volume.parent:
             volume = volume.parent
         free_gb = round(shutil.disk_usage(volume).free / 1e9, 1)
+        # Optional keys: their absence only disables a feature, so it is not a warning.
+        optional = {}
+        for name in ("google_maps",):
+            try:
+                self.credential(name)
+                optional[name] = "configured (not yet tested)"
+            except ValueError:
+                optional[name] = "not configured"
         warnings = [
             f"{name} key: {state}" for name, state in providers.items() if "missing" in state
         ]
@@ -114,6 +122,7 @@ class Settings:
             "workspace": str(self.workspace),
             "freecad_python": str(executable) if executable else None,
             "providers": providers,
+            "optional_providers": optional,
             "platforms": "macOS/Linux",
             "transport": "MCP stdio",
             "blender": str(blender) if blender else None,

@@ -175,6 +175,45 @@ def flatten_banding(image, window):
     return result
 
 
+def flatten_tone(image, window):
+    """A linear copy of an albedo with its patchy tone evened out: each pixel scaled by the
+    image's mean luminance over a local mean about it, `window` (rows, columns) pixels across.
+    Patches of darker or lighter units, which line up into diagonal bands when the map repeats,
+    go; detail finer than the window (each unit's tone, the joints) stays. The local mean is
+    three box averages each way, each the window over the square root of 3 across: the spread
+    of one box the window across, but with a Gaussian's soft edges, so a lone dark unit leaves
+    no square halo and the joint pattern no hatching."""
+    import numpy
+
+    width, height = image.size
+    pixels = numpy.empty(width * height * 4, numpy.float32)
+    image.pixels.foreach_get(pixels)
+    rgba = pixels.reshape(height, width, 4).astype(numpy.float64)
+    rgb = rgba[..., :3]
+    if not image.is_float:
+        rgb[:] = numpy.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+
+    def average(values, size):
+        # A circular moving mean `size` (odd) rows tall, from a running sum: the map tiles, so
+        # its ends meet.
+        reach = size // 2
+        rows = len(values)
+        total = numpy.cumsum(values[numpy.arange(-reach - 1, rows + reach) % rows], axis=0)
+        return (total[size:] - total[:-size]) / size
+
+    rows, columns = (max(1, round(span / 3**0.5)) | 1 for span in window)
+    luminance = rgb @ numpy.array([0.2126, 0.7152, 0.0722])
+    local = luminance
+    for _ in range(3):
+        local = average(average(local, rows).T, columns).T
+    rgb *= (luminance.mean() / numpy.maximum(local, 1e-6))[..., None]
+    result = bpy.data.images.new(image.name + " / even tone", width, height, float_buffer=True)
+    result.colorspace_settings.name = "Linear Rec.709"
+    result.pixels.foreach_set(rgba.astype(numpy.float32).ravel())
+    result.pack()
+    return result
+
+
 def scan_tones(image):
     """Linear brick, lighter brick and joint colours of a scanned brick: the mean colours of
     the pixels around its 35th and 75th and below its 8th luminance percentiles."""
@@ -2575,13 +2614,14 @@ def street_context(
     pieces=(),
     photoreal=False,
     lib=None,
+    courtyard_ground="paving",
 ):
     """Illustrative urban foreground, kept outside the CAD collection.
 
     The road, kerb and pavement strip run in front of the facade the balconies face (their
     mean outward direction, snapped to the nearest axis; -Y without balconies). A courtyard
-    (`road` false) is paved ground only. With `pieces` (tetragon.rendering.street_layout), the
-    streets along the named facades instead."""
+    (`road` false) is paved ground only, or asphalt with `courtyard_ground` "asphalt". With
+    `pieces` (tetragon.rendering.street_layout), the streets along the named facades instead."""
     x0, y0, z0, x1, y1, _ = bounds
     ground = min(0, z0) if terrain_elevation is None else terrain_elevation
     if pieces:
@@ -2618,6 +2658,18 @@ def street_context(
         )
         grain(asphalt, mottle=0.15, scale=0.5, bump=0.5)
     paving = mats.get("paving", paving)
+    if not road and courtyard_ground == "asphalt":
+        scanned = (
+            lib.load_pbr_material(
+                "Scanned courtyard asphalt / illustrative",
+                "asphalt",
+                photoreal=True,
+                role="asphalt",
+            )
+            if photoreal and lib is not None
+            else None
+        )
+        paving = scanned or asphalt
     kerb = material("Illustrative granite kerb", (0.33, 0.34, 0.32), 0.8)
     box(
         "Illustrative urban ground",
@@ -4456,11 +4508,24 @@ def main(directory):
         mats[role] = image_material(
             "Scanned " + role + " / illustrative", spec, directory, photoreal=photoreal, role=role
         )
-        if options.get("flatten_banding") and role in ("brick", "tile", "paving"):
+        banding, tone = options.get("flatten_banding"), options.get("flatten_tone")
+        if (banding or tone) and role in ("brick", "tile", "paving"):
             node = mats[role].node_tree.nodes["Tetragon albedo"]
             original = node.image
-            # A window of about a course or slate row: a sixteenth of the map.
-            node.image = flatten_banding(original, max(1, original.size[1] // 16))
+            if banding:
+                # A window of about a course or slate row: a sixteenth of the map.
+                node.image = flatten_banding(original, max(1, original.size[1] // 16))
+            if tone:
+                banded = node.image
+                # A quarter of the map each way. A brick is about a fifth of a scanned map wide
+                # and a course a sixteenth tall, so the window holds about five bricks: a streak
+                # of several darker bricks evens out, while one brick makes up a fifth of the
+                # local mean about it and keeps most of its tone. A third of the map keeps more
+                # of each brick's tone but evens less.
+                columns, rows = banded.size
+                node.image = flatten_tone(banded, (max(1, rows // 4), max(1, columns // 4)))
+                if banded is not original:
+                    bpy.data.images.remove(banded)
             if not original.users:
                 bpy.data.images.remove(original)
     if photoreal and lib is not None:
@@ -4628,6 +4693,7 @@ def main(directory):
             options.get("street_layout") or (),
             photoreal=photoreal,
             lib=lib,
+            courtyard_ground=options.get("courtyard_ground", "paving"),
         )
         if options.get("balcony_staging"):
             balcony_summary = balcony_context(

@@ -17,7 +17,16 @@ def bootstrap():
     resources = Path(sys.executable).resolve().parent.parent
     if (resources / "lib" / "FreeCAD.so").exists():
         sys.path.insert(0, str(resources / "lib"))
+    # FreeCAD runs its start-up script in __main__'s namespace. From 26.3 it ends by deleting
+    # every module bound there, the caller's own imports included (json, math), and the helper
+    # names it used itself (Path). Put back whatever the caller had; FreeCAD's additions stay.
+    main = vars(sys.modules["__main__"]) if "FreeCAD" not in sys.modules else {}
+    caller = dict(main)
     import FreeCAD as App
+
+    for name, value in caller.items():
+        if main.get(name) is not value:
+            main[name] = value
 
     home = Path(App.getHomePath())
     for root in (home / "Mod", resources / "Mod"):
@@ -1341,7 +1350,7 @@ class ElementProxy(ArchComponent.Component):
             if cutter.Shape.isNull() or not sound(cutter):
                 raise ValueError(f"Invalid trimming shape: {cutter.TetragonId}")
             if obj.Shape.BoundBox.intersect(cutter.Shape.BoundBox):
-                obj.Shape = obj.Shape.cut(cutter.Shape).removeSplitter()
+                obj.Shape = trimmed(obj.Shape, cutter.Shape)
         if getattr(obj, "TrimBy", []) and (obj.Shape.isNull() or obj.Shape.Volume <= 0):
             raise ValueError(f"Trimming removed the entire element: {spec['id']}")
         # Older FCStd files have no CapBy property.
@@ -1399,6 +1408,21 @@ def document_walls(doc):
         and getattr(other.Proxy, "_ready", False)
         and json.loads(other.Specification)["kind"] == "wall"
     ]
+
+
+TRIM_FUZZ_MM = 1e-3
+
+
+def trimmed(shape, cutter):
+    """`shape` less `cutter` (`trim_by`). Where their faces nearly coincide, OCC 8.0 can leave a
+    sliver face whose wire crosses itself, which OCC 7.8 did not (a dormer cheek under its
+    roof: 0.55 mm²). The cut is then made again with a 1 µm fuzzy value, which merges the
+    near-coincident faces, and kept only if that result is valid; a valid plain cut is final."""
+    result = shape.cut(cutter).removeSplitter()
+    if result.isValid():
+        return result
+    fuzzy = shape.cut(cutter, TRIM_FUZZ_MM).removeSplitter()
+    return fuzzy if fuzzy.isValid() else result
 
 
 def sound(obj):

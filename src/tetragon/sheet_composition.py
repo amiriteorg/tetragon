@@ -24,6 +24,46 @@ ORIENTATION = (
     r"|<text [^>]*>local Y</text>"
 )
 VIEW_TITLE_MM = 9  # Revit's view title under each view
+_TEXT_TAG = re.compile(r"<text\b([^>]*?)(/?)>")
+_ATTRIBUTE = re.compile(r'([\w:-]+)="([^"]*)"')
+
+
+def qt_text(svg):
+    """`svg` with each <text> that sets its own font-size drawn as Qt's SVG renderer up to 6.8
+    drew every run: laid out at 100 units and scaled to its size. From 6.9 the renderer lays a run
+    out at its nominal size, and sheet text is sized in paper mm (2.4–7): there macOS's system
+    font takes its caption tracking, and a 7 mm title came out 26 % wider (Qt 6.11, FreeCAD
+    26.3). Positions scale with the glyphs, under a scale() appended to the run's transform, so
+    the run stands where it did; text without a numeric font-size is left as it is. A stroke
+    keeps its written width: 6.8 drew it inside the scaled run too, so a label's white halo
+    (paint-order="stroke", which 6.8 ignores) stays the hairline it was rather than covering
+    the glyphs."""
+
+    def number(value):
+        return format(value, ".12g")
+
+    def scaled(match):
+        if _ATTRIBUTE.sub("", match.group(1)).strip():
+            return match.group(0)  # an attribute it cannot read back as written
+        attributes = dict(_ATTRIBUTE.findall(match.group(1)))
+        try:
+            size = float(attributes["font-size"])
+            if not 0 < size < 100:
+                return match.group(0)
+            k = 100 / size
+            for name in ("x", "y", "dx", "dy"):
+                if name in attributes:
+                    values = re.split(r"[\s,]+", attributes[name].strip())
+                    attributes[name] = " ".join(number(float(v) * k) for v in values if v)
+        except (KeyError, ValueError):
+            return match.group(0)
+        attributes["font-size"] = "100"
+        attributes["transform"] = f"{attributes.get('transform', '')} scale({number(size / 100)})"
+        attributes["transform"] = attributes["transform"].strip()
+        written = " ".join(f'{name}="{value}"' for name, value in attributes.items())
+        return f"<text {written}{match.group(2)}>"
+
+    return _TEXT_TAG.sub(scaled, svg)
 
 
 def style_of(drawing):
@@ -221,7 +261,7 @@ def ink_box(svg, drawing, pixels_per_mm=2.0):
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}mm" height="{height}mm" '
         f'viewBox="0 0 {width} {height}">{head}{body}</svg>'
     )
-    renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(alone.encode("utf-8")))
+    renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(qt_text(alone).encode("utf-8")))
     painter = QtGui.QPainter(image)
     renderer.render(painter)
     painter.end()

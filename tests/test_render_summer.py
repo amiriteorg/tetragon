@@ -756,6 +756,146 @@ print("RESULT" + json.dumps(out))
     assert out["stik_on_end"] == dict(count=1, width=pytest.approx(0.066), offset=0, mean=True)
 
 
+# ---- flatten_tone: patches of darker units that line up into diagonal bands as the map repeats ----
+
+
+def test_flatten_tone_is_opt_in_and_round_trips():
+    assert RenderOptions().flatten_tone is False
+    options = RenderOptions(flatten_banding=True, flatten_tone=True)
+    assert options.flatten_tone is True
+    assert RenderOptions.model_validate_json(options.model_dump_json()) == options
+
+
+def test_flatten_tone_evens_patches_and_keeps_units_in_blender(tmp_path):
+    """flatten_tone evens a diagonal streak of darker units, which flatten_banding cannot (every
+    row and column holds the same share of it), and keeps each unit's tone, the joints and the
+    mean; it wraps, so the map still tiles. In a render it runs after flatten_banding, and with
+    neither the scanned albedo is left as it was."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+    vertices = [(x, y, z) for z in (0, 3) for y in (0, 0.3) for x in (0, 4)]
+    faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4)]
+    faces += [(2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+    mesh = dict(
+        project_id="probe",
+        project_revision=1,
+        balconies=[],
+        meshes=[dict(element_id="wall", role="brick", vertices=vertices, triangles=faces)],
+    )
+    brick = dict(albedo="brick.png", repeat_m=[1.2, 1.133])
+    assets = dict(materials=dict(brick=brick), attribution="Test brick", license="CC0")
+    common = dict(width=320, height=240, samples=8, device="cpu", context="courtyard")
+    cases = {
+        "plain": {},
+        "tone": dict(flatten_tone=True),
+        "both": dict(flatten_banding=True, flatten_tone=True),
+    }
+    for name, extra in cases.items():
+        directory = tmp_path / name
+        (directory / "assets").mkdir(parents=True)
+        (directory / "mesh.json").write_text(json.dumps(mesh))
+        options = RenderOptions(**common, **extra)
+        request = {**options.model_dump(mode="json"), "assets": assets, "balcony_layout": []}
+        (directory / "request.json").write_text(json.dumps(request))
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json
+from pathlib import Path
+import bpy, numpy
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+root = Path({str(tmp_path)!r})
+out = {{}}
+
+def image(name, tone, float_buffer=True):
+    made = bpy.data.images.new(name, tone.shape[1], tone.shape[0], float_buffer=float_buffer)
+    rgba = numpy.ones(tone.shape + (4,), numpy.float32)
+    rgba[..., :3] = tone[..., None]
+    made.pixels.foreach_set(rgba.ravel())
+    return made
+
+def luminance(made):
+    flat = numpy.empty(len(made.pixels), numpy.float32)
+    made.pixels.foreach_get(flat)
+    rgb = flat.reshape(made.size[1], made.size[0], 4)[..., :3].astype(numpy.float64)
+    return rgb @ numpy.array([0.2126, 0.7152, 0.0722])
+
+# A running bond 8 units wide and 32 courses tall (units 32 x 8 px, 2 px joints), the units
+# alternately 0.5 and 0.6, and a diagonal streak of darker units (x 0.7) across half of them,
+# wrapping over the map's edges: as the map repeats, the streaks line up into diagonal bands.
+size, unit_w, unit_h, joint_w = 256, 32, 8, 2
+y, x = numpy.mgrid[0:size, 0:size]
+course = y // unit_h
+shift = course % 2 * unit_w // 2
+unit = (x + shift) % size // unit_w
+across = (((unit + 0.5) * unit_w - shift) % size - (course + 0.5) * unit_h) / size % 1
+streak, core, clear = across < 0.5, abs(across - 0.25) < 0.06, abs(across - 0.75) < 0.06
+joint = (y % unit_h >= unit_h - joint_w) | ((x + shift) % unit_w >= unit_w - joint_w)
+light = (unit + course) % 2 == 1
+tone = numpy.where(joint, 0.15, numpy.where(light, 0.6, 0.5) * numpy.where(streak, 0.7, 1.0))
+
+def measure(lum):
+    def mean(mask):
+        return float(lum[mask & ~joint].mean())
+    return dict(streak=mean(streak) / mean(~streak), core=mean(core) / mean(clear),
+                units=mean(light) / mean(~light), joints=float(lum[joint].mean()) / mean(~joint),
+                mean=float(lum.mean()))
+
+window = (size // 4, size // 4)  # a quarter of the map, as in a render
+source = image("streak", tone)
+even = w.flatten_tone(source, window)
+out["streak"] = dict(before=measure(tone), banding=measure(luminance(w.flatten_banding(source, size // 16))),
+                     tone=measure(luminance(even)), name=even.name)
+# Flattening the map rolled over its edges gives the flattened map, rolled: it wraps.
+rolled = w.flatten_tone(image("rolled", numpy.roll(tone, (37, 53), (0, 1))), window)
+out["wrap"] = float(abs(numpy.roll(luminance(even), (37, 53), (0, 1)) - luminance(rolled)).max())
+
+# In a render: a scanned brick, flattened only when asked.
+for case in ("plain", "tone", "both"):
+    scan = image("scan", tone[:64, :64], float_buffer=False)
+    scan.filepath_raw = str(root / case / "assets" / "brick.png")
+    scan.file_format = "PNG"
+    scan.save()
+    bpy.data.images.remove(scan)
+    w.main(root / case)
+    albedo = bpy.data.objects["wall / brick"].active_material.node_tree.nodes["Tetragon albedo"]
+    out[case] = dict(albedo=albedo.image.name, images=sorted(i.name for i in bpy.data.images))
+    for collection in (bpy.data.objects, bpy.data.materials, bpy.data.lights, bpy.data.worlds,
+                       bpy.data.images):
+        for item in list(collection):
+            collection.remove(item)
+print("RESULT" + json.dumps(out))
+"""
+    )
+    out = _blender_probe(blender, probe)
+    before, banding, tone = (out["streak"][key] for key in ("before", "banding", "tone"))
+    assert before["streak"] == pytest.approx(0.7, abs=0.005)
+    assert before["core"] == pytest.approx(0.7, abs=0.005)
+    # flatten_banding leaves the streak: its rows and columns already have the same tone.
+    assert banding["streak"] == pytest.approx(before["streak"], abs=0.01)
+    assert banding["core"] == pytest.approx(before["core"], abs=0.01)
+    # flatten_tone evens it: along its middle to within 8 % of the clear units (from 30 %);
+    # over the whole streak, its edges included, to within 17 %.
+    assert tone["core"] > 0.92 and tone["streak"] > 0.83
+    # Each unit's own tone, the joints and the mean stay.
+    assert tone["units"] == pytest.approx(before["units"], rel=0.02)
+    assert tone["joints"] == pytest.approx(before["joints"], rel=0.03)
+    assert tone["mean"] == pytest.approx(before["mean"], rel=0.01)
+    # It wraps: no seam where the map repeats.
+    assert out["wrap"] < 1e-5
+    assert out["streak"]["name"] == "streak / even tone"
+    # The default leaves the scan; flatten_tone runs after flatten_banding, and neither the
+    # scan nor the banded copy stays behind once replaced.
+    assert out["plain"]["albedo"] == "brick.png"
+    assert out["tone"]["albedo"] == "brick.png / even tone"
+    assert out["both"]["albedo"] == "brick.png / even / even tone"
+    assert "brick.png" not in out["tone"]["images"]
+    assert not {"brick.png", "brick.png / even"} & set(out["both"]["images"])
+
+
 def test_explicit_camera_position_is_opt_in_and_aims_at_its_target_in_blender(tmp_path):
     """camera_location_m and camera_target_m place the camera exactly (a courtyard corner, say)
     instead of fitting a framing: converging verticals aim at the target; parallel ones keep a

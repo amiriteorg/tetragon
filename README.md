@@ -25,7 +25,7 @@ The [presentation study](examples/presentation-study.json) demonstrates an 864-e
 
 ## Setup
 
-Use Python 3.11–3.14 for Tetragon and a separate FreeCAD Python with FreeCAD, Part, BIM and TechDraw available. IFC also requires FreeCAD's IfcOpenShell. Verified here: macOS ARM64, FreeCAD 1.1.4, Python 3.11. Linux is supported by the process/file-lock implementation but untested. Windows is not supported in this version.
+Use Python 3.11–3.14 for Tetragon and a separate FreeCAD Python with FreeCAD, Part, BIM and TechDraw available. IFC also requires FreeCAD's IfcOpenShell. Verified here: macOS ARM64, FreeCAD 26.3 (OpenCASCADE 8.0.2, Python 3.13, IfcOpenShell 0.9); the suite also passes on FreeCAD 1.1.4 (OpenCASCADE 7.8.1). See [FreeCAD 26.3](#freecad-263) for what changed. Linux is supported by the process/file-lock implementation but untested. Windows is not supported in this version.
 
 ```sh
 uv sync --python 3.11 --locked
@@ -43,7 +43,7 @@ The default workspace is `~/Documents/Tetragon`. Set `--workspace` or `TETRAGON_
 
 On a new Mac (Apple silicon), in this order:
 
-1. **FreeCAD 1.1.4.** Install the official [release](https://github.com/FreeCAD/FreeCAD/releases/tag/1.1.4) into `/Applications`; Tetragon finds its Python there.
+1. **FreeCAD 26.3.** Install the official [release](https://github.com/FreeCAD/FreeCAD/releases/tag/26.3) (`FreeCAD_26.3-macOS15-arm64.dmg`) into `/Applications`; Tetragon finds its Python there.
 2. **Blender 5.2.1 LTS.** Install it into `/Applications`, or set `TETRAGON_BLENDER` to its executable.
 3. **uv**, from [docs.astral.sh/uv](https://docs.astral.sh/uv/getting-started/installation/) or `brew install uv`. Then, in the checkout:
 
@@ -74,25 +74,55 @@ packs that are present and intact. A pack that differs stops the run.
 FreeCAD uses a retained official DMG because there was insufficient disk space for a second app copy:
 
 ```text
-~/Library/Application Support/Tetragon/runtime/FreeCAD-1.1.4-arm64.dmg
+~/Library/Application Support/Tetragon/runtime/FreeCAD_26.3-macOS15-arm64.dmg
 ```
 
-`scripts/freecad-macos` verifies the image checksum before mounting and remounts after reboot. The installed `runtime/freecad-python` symlink is detected automatically; no runtime environment variable is needed on this machine. Unset a stale `TETRAGON_FREECAD_PYTHON` override. Keep this repository in place because the launcher and addon link to it.
+`scripts/freecad-macos` verifies the image checksum before mounting and remounts after reboot, each image at a mount point of its own (`runtime/mount-<image>`), so an earlier version's mount left over until reboot is never used. After a reboot the first attach takes about two minutes while macOS verifies the image, and the first launch of a new image a few more while macOS checks its code; later launches take seconds. The installed `runtime/freecad-python` symlink is detected automatically; no runtime environment variable is needed on this machine. Unset a stale `TETRAGON_FREECAD_PYTHON` override. Keep this repository in place because the launcher and addon link to it.
 
 ```sh
 scripts/freecad-macos --launch
 uv run tetragon --workspace .tetragon build demo --formats fcstd step svg ifc
 ```
 
-The launcher does not download software. On another Mac, install FreeCAD normally or retain the matching official [FreeCAD release](https://github.com/FreeCAD/FreeCAD/releases/tag/1.1.4). Expected image SHA-256: `071343b4abb70492b75c973f41eaf1d2528f9b9c7ea018d22a4f46ae14d27ac0`.
+The launcher does not download software. On another Mac, install FreeCAD normally or retain the matching official [FreeCAD release](https://github.com/FreeCAD/FreeCAD/releases/tag/26.3). Expected image SHA-256: `ae6e50eac61e826b7beb48502f612f7ab7b28c0306a79f4e6c9625f047dfbb42`.
 
 ### Native workbench
+
+**From FreeCAD's Addon Manager** (FreeCAD 1.1 or newer):
+
+1. Open **Edit › Preferences › Addon Manager**.
+2. Under **Custom repositories**, add `https://github.com/amiriteorg/tetragon` with branch `main`.
+3. Open **Tools › Addon manager**, install **Tetragon**, then restart FreeCAD.
+4. Choose the **Tetragon** workbench, then **Tetragon › Set up Python environment…**. The builds, audits, live models and the Studio run in that environment.
+   - The command uses **uv** if it's installed (`uv sync --frozen` against the add-on's `uv.lock`). Otherwise it uses the first **Python 3.11–3.14** it finds: a venv, then `pip install --editable`, so add-on updates reach the environment.
+   - It needs internet access to PyPI, and it shows the commands before running them.
+   - The environment is the add-on's own `.venv`.
+
+How FreeCAD loads it:
+
+- `package.xml` declares the workbench in `freecad/Tetragon`, so FreeCAD runs that folder's `InitGui.py`.
+- FreeCAD runs only the add-on's top-level `Init.py` at start-up. That file starts the same bootstrap, which puts the add-on's `src` on `sys.path`.
+- This was checked with FreeCAD 26.3 on an add-on folder laid out as the Addon Manager installs it.
+
+**From a checkout**, for development:
 
 ```sh
 uv run python scripts/install_workbench.py --freecad-python scripts/freecad-macos
 ```
 
-For a regular installation, pass its bundled Python. The installer detects FreeCAD's versioned user data directory and adds one reversible symlink. Restart FreeCAD and choose **Tetragon**. Its commands toggle **Tetragon Studio** and the **project browser**, open a model, build a workspace project, inspect selected element evidence and browse family parameters.
+For a regular installation, pass its bundled Python. The installer detects FreeCAD's versioned user data directory and adds one reversible symlink. FreeCAD 26.3 keeps its settings in `v26-3` folders; until its first start it reads 1.1's (`v1-1`), and that start offers to copy them, the Tetragon link included. If you start fresh instead, run the installer again. Restart FreeCAD and choose **Tetragon**. Its commands toggle **Tetragon Studio** and the **project browser**, open a model, build a workspace project, inspect selected element evidence and browse family parameters.
+
+### FreeCAD 26.3
+
+FreeCAD 26.3 (3 December 2026, the release after 1.1) builds on OpenCASCADE 8.0, Python 3.13, Qt 6.11 and IfcOpenShell 0.9. Measured on twelve case projects (17 063 elements) rebuilt under both versions:
+
+- **IFC.** The faceted bodies FreeCAD writes are closed and consistently oriented. 1.1.4 wrote 1 592 element bodies with open or wrongly oriented faces, whose volume a reader gets wrong (one 30.8 m³ roof read as 1 649 m³); 26.3 writes none. Identities, types, containment, materials and Tetragon's property sets are unchanged, and both versions' files pass schema validation. 26.3 gives each storey a Height quantity of 0; Tetragon writes the storey's height there. IfcOpenShell 0.9 has no BREP serialiser, so `SERIALIZE` stays off.
+- **Geometry.** Every element is valid, with the same volume (one of 17 063 differs, by 5 mm³). Bounding boxes of curved gutters, downpipes and handrails differ by up to 2.8 mm, so `read_build_shapes` refuses a build made by the other version and names both: after switching, build again before auditing or probing an earlier build.
+- **Booleans.** OpenCASCADE 8 waits for its thread pool in a loop, so `serial_booleans()` leaves its parallel booleans on in the GUI. Where a trim's faces nearly touch, it can leave a sliver face whose wire crosses itself (a dormer cheek under its roof); `trimmed()` then cuts again with a 1 µm fuzzy value and keeps the result only if it is valid.
+- **Room audit.** A room's overlap with the walls is now measured in full; 1.1.4's boolean against the compound of walls missed most of it, so rooms that cross a wall are now flagged `crosses_wall`.
+- **Workbench.** A 3D view's scene graph root is now a plain separator with FreeCAD's selection node as its child; `tetragon_views.selection_node()` finds it either way, so Tetragon's tools again select nothing they click. The draw styles keep their order; their labels changed case. A selection made before a tool now survives the tool's edit, so its temporary dimensions show again when the tool ends. The first start of 26.3 offers to copy 1.1's settings.
+- **Start-up.** Importing FreeCAD now deletes every module bound in `__main__`, the caller's own included; `bootstrap()` puts back what the caller had.
+- **Sheet text.** Qt 6.11's SVG renderer lays text out at its nominal size, where macOS's system font tracks a 7 mm title 26 % wider; `qt_text()` lays each run out at 100 units, as Qt 6.8 did. Qt 6.11 also warns about empty `<path d="">`, which draw nothing.
 
 ### Tetragon Studio
 
@@ -236,11 +266,48 @@ GUI QA: `scripts/freecad-macos --launch scripts/verify_live.FCMacro` drives a re
 |---|---|---|
 | `tetragon site <dar_id> [--radius 60]` | `site_overview` | Address, BBR summary, maps, outlines (address building flagged), Skråfoto list |
 | `tetragon skraafoto-view <collection> <item_id> --easting E --northing N [--height H] [--size-m 60]` | `view_skraafoto` | Building-centred JPEG |
-| `tetragon outline-project <dar_id> <project_id> --name NAME` | `create_project_from_outline` | New estimated project |
+| `tetragon heights <dar_id>` or `--easting E --northing N` | `building_heights` | Ground, eave, ridge and roof-top heights, roof form and pitch, party-wall edges, a profile across the building, both DHM grids as GeoTIFFs |
+| `tetragon parcels [<dar_id>] [--project ID] [--radius 60]` | `site_parcels` | Cadastral parcels (matrikelnummer, ejerlav, boundaries) with the address's parcel first; with a project, also in its local mm for site-plan parcel lines |
+| `tetragon outline-project <dar_id> <project_id> --name NAME [--heights]` | `create_project_from_outline` | New estimated project; `--heights` measures it in the DHM first |
+| `tetragon street-view --easting E --northing N [--height 6] [--from-easting E --from-northing N]` | `view_street_view` | Optional Google key: the nearest outdoor panorama turned toward the point, as a JPEG |
+| `tetragon geocode "<address>" [--region dk]` | `geocode_address` | Optional Google key: free-text geocoding, with EPSG:25832 coordinates inside Denmark |
 
 Images are written to `<workspace>/.cache/studio/`.
 
 - **Outlines** come from GeoDanmark (`geodkv_v001:bygning_current`) through the Datafordeler WFS. They are measured on the roof, not the wall faces.
+- **Parcels** come from Matriklen (`mat:Jordstykke_Gaeldende`) through the Datafordeler WFS, as GML in EPSG:25832. They give the registered boundary; only a surveyor (landinspektør) fixes the legal one on site.
+- **Heights** come from Danmarks Højdemodel (`dhm_overflade` and `dhm_terraen`, 0.4 m laser-scanned grids in DVR90) through the Datafordeler WCS, with the same Datafordeler key. GeoDanmark's one roof height per corner is often a chimney or a ridge seen side-on; the surface model measures the whole roof.
+  - **Ground** is the median terrain inside the outline and 3 m around it.
+  - **Roof cells** are 2 m or more above the terrain and 0.6 m or more in from the outline.
+  - **Ridge** is their 95th percentile, so chimneys don't count.
+  - **Eave and pitch** come from a line fitted to the lowest fifth of roof heights at each distance from the free edges. Edges shared with a neighbouring outline are party walls (brandmure), not eaves, so they are left out. The eave is that line at the outline.
+  - **Warnings** flag mansard and mixed roofs, which don't rise evenly, and chimneys or trees above the ridge. Read the profile in those cases.
+  - **Validation:** pitched Copenhagen blocks fit within 0.01–0.1 m RMS at 40–44°.
+- **Google Maps Platform (optional)** works with your own key. Run `tetragon configure-key google_maps` (or set `TETRAGON_GOOGLE_MAPS_API_KEY`); `doctor` lists it under `optional_providers`.
+  - **Street View** finds the panorama nearest the target point, or nearest a viewpoint you give. The metadata lookup is free. The image is turned toward the target, using the true bearing, not grid north, which is about 3° off in Copenhagen.
+  - **Reference only:** use the images to read windows, colours and plinths. Never put them in renders or deliverables, and never trace them as geometry. They stay in `.cache/studio`, and the Google Maps Platform Terms apply.
+  - **Panorama positions** can be a metre or more off, so calibrate distances on a known storey height.
+  - **Not offered:** satellite and 3D tiles, which Google refuses for EEA accounts.
+  - **Coordinates:** Tetragon converts between ETRS89 and EPSG:25832 itself (`tetragon.geodesy`, Krüger series), within 2 mm of Dataforsyningen's transformation service.
+- **`outline-project --heights`** uses those figures:
+  - The model's zero becomes the DVR90 ground (`vertical_datum: DVR90`), so context buildings stand at their true heights.
+  - The storey height becomes the eave height over the BBR storey count, unless you pass one.
+  - Walls on shared edges are marked `party_wall`.
+  - The heights are attached as `dhm-heights.json` and cited as evidence.
+  - **Roof:** the outline is split into rectangular wings (`tetragon.roof_wings`). Each wing gets a `roof` element with no extra overhang, because the outline is already the roof edge. The eave and pitch come from the DHM.
+    - **Wing order:** the deepest rectangle comes first, because it carries the highest ridge. Each further wing's ridge runs away from the wing it joins, and runs on into that wing as far as its middle, where it is trimmed. The two roofs meet in valleys.
+    - **Ends:** a party wall closes its end as a gable; so does a free end where the surface just inside stands high. Otherwise the main wing's ends are hipped.
+    - **Walls:** the top storey's walls stand to the ridge. Each is capped by the roof of the wing it stands under, plus the eave of a wing it joins. A wing roof that runs on over a wall is cut by that wall, so gables stay whole.
+    - **Edge-case fixes:**
+      - Steps under 1.2 m in a facade are taken into the roof.
+      - Edges within 8° of the main directions count as along them.
+      - Each wing reaches 30 mm past the outline, so no wall corner lies on a roof's edge.
+  - **Roof coverage:** around six Copenhagen sites, 59% of outlines run in two perpendicular directions.
+    - No roof is added, with a warning, for:
+      - angled plans;
+      - side wings narrower than 4.5 m (bays, stair towers);
+      - mansard and mixed roofs;
+      - a top storey less than 1.5 m below the eave (BBR may count an attic storey).
 - **Skråfoto images:** Dataforsyningen's thumbnail service no longer responds (HTTP 404, 2026-11-18). Tetragon reads only the required JPEG tiles of the official cloud-optimised GeoTIFFs by HTTP range requests. Header, tile and byte limits apply. Previews (`import_skraafoto_preview`) use the same reader.
 - **Pillow** is a runtime dependency for that decoding.
 - **Request logging:** `httpx` request logging is kept at WARNING in every process that imports the providers, because Datafordeler keys travel in the query string.
@@ -509,6 +576,10 @@ More opt-in finishing options, all off by default:
   drawings keep the project's colours.
 - `flatten_banding: true` evens out a scanned brick, slate or paving map's row-to-row and
   column-to-column tone, so its repeat does not stripe a tall wall; each unit keeps its own tone.
+- `flatten_tone: true` evens out the patches of darker and lighter units in a scanned brick, slate
+  or paving map, over a quarter of the map each way, so a cluster of darker bricks does not line
+  up into diagonal bands as the map repeats; each unit keeps most of its own tone, and the joints
+  stay. With `flatten_banding` too, it runs after it.
 - `stik_on_end: true` draws head arches (stik) over a scanned brick as bricks on end with radial
   joints, in tones from the scan and the arch's own swatch.
 - `camera_location_m` and `camera_target_m` (model metres, together) place a perspective camera

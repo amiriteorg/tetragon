@@ -1,6 +1,7 @@
 import io
 import json
 import logging
+import math
 import sys
 
 import httpx
@@ -63,9 +64,11 @@ def photo_with_marker():
 class Router:
     """MockTransport handler for every fixed endpoint used by the Studio backend."""
 
-    def __init__(self, cog=None, items=None, ring=None):
+    def __init__(self, cog=None, items=None, ring=None, neighbours=(), surface=None):
         self.cog = cog or photo_with_marker()
         self.items = items or {}
+        self.neighbours = list(neighbours)
+        self.surface = surface
         self.ring = ring or [
             [700015, 6170000, 21.0],
             [700015, 6170020, 21.0],
@@ -145,9 +148,25 @@ class Router:
                             },
                             "properties": {"id_lokalId": "1056850461", "status": "Anlagt"},
                         },
+                    ]
+                    + [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Polygon", "coordinates": [list(map(list, r))]},
+                            "properties": {"id_lokalId": f"10568505{i:02d}", "status": "Anlagt"},
+                        }
+                        for i, r in enumerate(self.neighbours)
                     ],
                 },
             )
+        if host == "wcs.datafordeler.dk":
+            from test_heights import GROUND, grid, tiff
+
+            assert url.params["apikey"] == KEY and "token" not in request.headers
+            bbox = tuple(map(float, url.params["BBOX"].split(",")))
+            f = self.surface if url.params["COVERAGE"] == "dhm_overflade" else None
+            g = grid(f or (lambda x, y: GROUND), bbox)
+            return httpx.Response(200, content=tiff(list(g.values), g.width, g.height))
         if host == "wms.datafordeler.dk":
             assert url.path == "/GeoDanmarkOrto/orto_foraar/1.0.0/WMS"
             assert url.params["apikey"] == KEY and "apiKey" not in url.params
@@ -656,3 +675,174 @@ def test_build_site_reference_fetch_live_unpacks_provider_responses(tmp_path):
     assert bundle["context_buildings_count"] == 1
     assert (out_dir / "ortho_ground.jpg").exists()
     assert (out_dir / "site_reference.json").exists()
+
+
+def test_heights_cli_measures_the_address_building(settings, monkeypatch, capsys):
+    from test_heights import EAVE, NORTH, PITCH, SOUTH, gable
+
+    router = Router(neighbours=[SOUTH, NORTH], surface=gable)
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "heights", DAR_ID
+    )
+    assert code == 0
+    assert result["geodanmark_id"] == "1000000460" and len(result["ring"]) == 4
+    assert result["ground_z"] == 5.0 and result["roof_form"] == "pitched"
+    assert result["pitch_deg"] == pytest.approx(PITCH, abs=1.0)
+    assert result["eave_height_m"] == pytest.approx(EAVE, abs=0.15)
+    assert result["party_edges"] == [1, 3]
+    samples = result["profile"]["samples"]
+    assert samples[0][1:] == [5.0, 5.0] and max(z for _, z, _ in samples) > 18
+    for model in ("surface", "terrain"):
+        assert open(result["files"][model], "rb").read(4) == b"II*\x00"
+        assert result["provenance"][model]["height_datum"] == "DVR90"
+    assert result["attribution"] == ATTRIBUTION
+    code, at_point = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "heights",
+        "--easting", "700020", "--northing", "6170010",
+    )  # fmt: skip
+    assert code == 0 and at_point["geodanmark_id"] == "1000000460"
+    code, error = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "heights"
+    )
+    assert code == 1 and "DAR address ID" in error["error"]
+
+
+def test_outline_project_with_heights_sets_datum_storeys_and_party_walls(
+    settings, monkeypatch, capsys
+):
+    from test_heights import NORTH, SOUTH, gable
+
+    router = Router(neighbours=[SOUTH, NORTH], surface=gable)
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "terrace", "--name", "Terrace", "--heights",
+    )  # fmt: skip
+    assert code == 0
+    assert result["storeys"] == 3 and result["walls"] == 12
+    assert result["storey_height_mm"] == 3000 and result["storey_height_source"] == "DHM"
+    assert result["party_walls"] == 6 and result["heights"]["ground_z"] == 5.0
+    project = Tetragon(settings).workspace.load("terrace")
+    assert project.site.vertical_datum == "DVR90" and project.site.origin_elevation_m == 5.0
+    assert [s.elevation_mm for s in project.storeys] == [0, 3000, 6000]
+    assert "DHM" in project.storeys[1].parameter_evidence["height_mm"].note
+    walls = [e for e in project.elements if e.kind == "wall"]
+    # The gables on y are shared with the neighbours; the eaves on x are free.
+    assert all(w.party_wall == (w.start[1] == w.end[1]) for w in walls)
+    # A 40° gable over the whole outline (the roof edge), its eave 9 m up: 3 m over the top
+    # storey's floor. The top storey's walls reach past the ridge and are capped by the roof.
+    roof = next(e for e in project.elements if e.kind == "roof")
+    assert (roof.roof_type, roof.overhang_mm, roof.storey) == ("gable", 0, "floor_2")
+    assert (roof.length_mm, roof.width_mm) == (20060, 10060)  # 30 mm past the outline
+    assert roof.eaves_mm == pytest.approx(3000, abs=150)
+    assert roof.pitch_deg == pytest.approx(40, abs=1)
+    a = math.radians(roof.rotation_deg)
+    corners = {
+        (round(roof.origin[0] + x * math.cos(a) - y * math.sin(a)),
+         round(roof.origin[1] + x * math.sin(a) + y * math.cos(a)))
+        for x, y in ((0, 0), (roof.length_mm, 0), (0, roof.width_mm), (roof.length_mm, roof.width_mm))
+    }  # fmt: skip
+    assert corners == {(-30, -30), (10030, -30), (-30, 20030), (10030, 20030)}
+    for wall in walls:
+        top = wall.storey == "floor_2"
+        assert wall.cap_by == (["roof"] if top else [])
+        assert (wall.height_mm > 7000) == top
+    assert result["roof"]["wings"] == [{"roof_type": "gable", "length_m": 20.06, "width_m": 10.06}]
+    assert "the top storey's walls capped by them" in project.notes
+    names = {r.name for r in project.references}
+    assert "dhm-heights.json" in names
+    assert "DVR90" in project.notes and "party walls" in project.notes
+    code, given = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "given", "--name", "Given", "--heights", "--storey-height-mm", "2900",
+    )  # fmt: skip
+    assert code == 0 and given["storey_height_mm"] == 2900
+    assert given["storey_height_source"] == "given"
+
+
+def test_outline_project_caps_each_wall_by_the_roof_of_its_own_wing(settings, monkeypatch, capsys):
+    from test_heights import EAVE, GROUND, PITCH
+
+    from tetragon.heights import _edge_distance
+
+    ell = [
+        (700015, 6170000), (700015, 6170020), (700025, 6170020),
+        (700025, 6170010), (700035, 6170010), (700035, 6170000),
+    ]  # fmt: skip
+
+    def surface(x, y):
+        inside = 700015 < x < 700025 and 6170000 < y < 6170020
+        inside |= 700015 < x < 700035 and 6170000 < y < 6170010
+        if not inside:
+            return GROUND
+        return GROUND + EAVE + math.tan(math.radians(PITCH)) * _edge_distance(x, y, ell)
+
+    router = Router(ring=[[x, y, 21.0] for x, y in [*ell, ell[0]]], surface=surface)
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "ell", "--name", "L", "--heights",
+    )  # fmt: skip
+    assert code == 0 and len(result["roof"]["wings"]) == 2
+    project = Tetragon(settings).workspace.load("ell")
+    roofs = {e.id: e for e in project.elements if e.kind == "roof"}
+    assert set(roofs) == {"roof", "roof_2"} and roofs["roof_2"].trim_by[0] == "roof"
+    top = [e for e in project.elements if e.kind == "wall" and e.storey == "floor_2"]
+    # The outline is split once, where the two wings' parts of it meet.
+    slab = next(e for e in project.elements if e.kind == "slab")
+    assert len(slab.outline) == 7
+
+    def under(roof, x, y):
+        a = math.radians(roof.rotation_deg)
+        dx, dy = x - roof.origin[0], y - roof.origin[1]
+        along = dx * math.cos(a) + dy * math.sin(a)
+        across = -dx * math.sin(a) + dy * math.cos(a)
+        return 0 <= along <= roof.length_mm and 0 <= across <= roof.width_mm
+
+    walls = {w.id: w for w in top}
+    for wall in top:
+        x = (wall.start[0] + wall.end[0]) / 2
+        y = (wall.start[1] + wall.end[1]) / 2
+        if under(roofs["roof"], x, y):
+            # Under the main roof: capped by it alone, so its gable stays whole, though the side
+            # wing's roof runs on above it; that roof is cut by the wall instead.
+            assert wall.cap_by == ["roof"], wall.id
+        else:
+            # The side wing's walls: capped by its roof, and by the main roof's eave at the
+            # junction where their ends reach under it.
+            assert "roof_2" in wall.cap_by and set(wall.cap_by) <= {"roof", "roof_2"}, wall.id
+            assert under(roofs["roof_2"], x, y), wall.id
+    trimmed = roofs["roof_2"].trim_by[1:]
+    assert trimmed and all(walls[w].cap_by == ["roof"] for w in trimmed)
+
+
+def test_outline_steps_shorter_than_a_wall_collapse_into_corners(settings, monkeypatch, capsys):
+    from tetragon.service import _collapse_short_edges
+
+    # A 200 mm step and a 150 mm bevel, both shorter than a 360 mm wall.
+    ring = [(0, 0), (10000, 0), (10000, 9800), (10150, 9950), (10150, 20000), (0, 20000)]
+    out = _collapse_short_edges(ring, 360)
+    lengths = [math.dist(a, b) for a, b in zip(out, out[1:] + out[:1], strict=True)]
+    assert min(lengths) >= 360 and len(out) == 5
+    # A step between parallel faces closes at its middle.
+    step = [(0, 0), (10000, 0), (10000, 5000), (10200, 5000), (10200, 10000), (0, 10000)]
+    collapsed = _collapse_short_edges(step, 360)
+    assert (10100, 5000) in collapsed and len(collapsed) == 5
+    assert _collapse_short_edges([(0, 0), (1000, 0), (1000, 1000), (0, 1000)], 360) == [
+        (0, 0), (1000, 0), (1000, 1000), (0, 1000),
+    ]  # fmt: skip
+    router = Router(
+        ring=[
+            [700015, 6170000, 21.0], [700015, 6170020, 21.0], [700025, 6170020, 21.0],
+            [700025, 6170010.2, 21.0], [700025.15, 6170010.0, 21.0], [700025.15, 6170000, 21.0],
+            [700015, 6170000, 21.0],
+        ]
+    )  # fmt: skip
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "stepped", "--name", "Stepped",
+    )  # fmt: skip
+    assert code == 0
+    project = Tetragon(settings).workspace.load("stepped")
+    walls = [e for e in project.elements if e.kind == "wall"]
+    # Outline edges under three wall thicknesses (and a metre) are gone.
+    assert all(math.dist(w.start, w.end) >= 1000 for w in walls)
+    assert check_layout(project)["valid"]

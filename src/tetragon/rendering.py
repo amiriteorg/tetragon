@@ -251,6 +251,9 @@ class RenderOptions(Model):
     view: Literal["garden", "street", "detail", "axonometric"] = "garden"
     # "courtyard" is paved ground only: no road or kerb, for balconies facing a courtyard.
     context: Literal["studio", "garden", "street", "courtyard"] = "studio"
+    # The courtyard's ground (context "courtyard"): the pack's paving slabs, or asphalt for an
+    # asphalted yard (scanned asphalt when photoreal, grained flat asphalt otherwise).
+    courtyard_ground: Literal["paving", "asphalt"] = "paving"
     width: Annotated[int, Field(ge=320, le=3840)] = 1600
     height: Annotated[int, Field(ge=240, le=2160)] = 1000
     samples: Annotated[int, Field(ge=8, le=256)] = 64
@@ -353,6 +356,11 @@ class RenderOptions(Model):
     # Even out a scanned brick, slate or paving map's row-to-row and column-to-column tone (a
     # course lighter than the next reads as stripes up a tall wall); each unit's own tone stays.
     flatten_banding: bool = False
+    # Even out the patches of darker and lighter units in a scanned brick, slate or paving map
+    # over a quarter of the map (repeated, a cluster of darker bricks lines up into diagonal
+    # bands across a wall); after flatten_banding when both are on. Each unit's own tone and the
+    # joints stay.
+    flatten_tone: bool = False
     # With a scanned brick, head arches (stik) as bricks on end with radial joints in tones
     # taken from the scan; otherwise they keep the scan's horizontal courses, as before.
     stik_on_end: bool = False

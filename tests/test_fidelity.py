@@ -1006,6 +1006,51 @@ def test_courtyard_context_paves_the_ground_without_a_road(monkeypatch):
         assert boxes == expected
 
 
+def test_an_asphalted_courtyard_lays_asphalt_not_paving(monkeypatch):
+    """An asphalted yard: courtyard_ground "asphalt" swaps the ground's paving for the
+    scanned asphalt when photoreal (grained flat asphalt otherwise); streets keep their paving."""
+    import importlib.util
+    import sys
+    from types import SimpleNamespace
+
+    import pytest
+    from pydantic import ValidationError
+
+    assert RenderOptions(context="courtyard").courtyard_ground == "paving"
+    assert (
+        RenderOptions(context="courtyard", courtyard_ground="asphalt").courtyard_ground == "asphalt"
+    )
+    with pytest.raises(ValidationError):
+        RenderOptions(context="courtyard", courtyard_ground="gravel")
+    monkeypatch.setitem(sys.modules, "bpy", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "mathutils", SimpleNamespace(Vector=object))
+    spec = importlib.util.spec_from_file_location(
+        "courtyard_asphalt_worker_test", "src/tetragon/blender_worker.py"
+    )
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    worker.material = lambda name, *args: name
+    worker.textured = lambda name, *args: name
+    worker.grain = lambda mat, *args, **kw: None
+    lib = SimpleNamespace(
+        load_pbr_material=lambda name, key, **kw: f"{name}|{key}|{kw.get('role')}"
+    )
+    mats = {"paving": "Pack paving"}
+
+    def ground(road, **kwargs):
+        grounds = {}
+        worker.box = lambda name, center, size, mat, coll: grounds.setdefault(name, mat)
+        worker.street_context((0, 0, 0, 12, 10, 20), [], None, mats, road=road, **kwargs)
+        return grounds["Illustrative urban ground"]
+
+    assert ground(False) == "Pack paving"
+    assert ground(False, courtyard_ground="asphalt") == "Illustrative asphalt"
+    scanned = ground(False, courtyard_ground="asphalt", photoreal=True, lib=lib)
+    assert scanned == "Scanned courtyard asphalt / illustrative|asphalt|asphalt"
+    # A street front keeps its pavement: the option is the courtyard's.
+    assert ground(True, courtyard_ground="asphalt") == "Pack paving"
+
+
 def test_street_runs_in_front_of_the_balcony_facade_whichever_way_it_faces(monkeypatch):
     """The road, kerb and pavement strip lie in front of the facade the balconies face (a case's
     face -X); a -Y facade keeps its earlier layout."""

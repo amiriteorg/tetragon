@@ -232,12 +232,50 @@ def parser():
     c.add_argument("project_id")
     c.add_argument("--name", required=True)
     c.add_argument("--storeys", type=int, help="Default: BBR byg054AntalEtager")
-    c.add_argument("--storey-height-mm", type=float, default=2800)
+    c.add_argument(
+        "--storey-height-mm",
+        type=float,
+        help="Default: the DHM eave height over the storeys with --heights, else 2800",
+    )
     c.add_argument("--wall-mm", type=float, default=360)
+    c.add_argument(
+        "--heights",
+        action="store_true",
+        help="Measure the building in Danmarks Højdemodel: DVR90 ground, storey height, "
+        "party walls",
+    )
+    c = sub.add_parser(
+        "parcels", help="Cadastral parcels (matrikel) around an address or a project's site"
+    )
+    c.add_argument("dar_id", nargs="?", help="DAR address ID; default the project's address")
+    c.add_argument("--project", help="Also give the rings in this project's local mm")
+    c.add_argument("--radius", type=float, default=60)
+    c = sub.add_parser(
+        "street-view",
+        help="Google Street View toward a point (reference only; needs a google_maps key)",
+    )
+    c.add_argument("--easting", type=float, required=True, help="Target, EPSG:25832")
+    c.add_argument("--northing", type=float, required=True)
+    c.add_argument("--height", type=float, default=6.0, help="Target metres above the street")
+    c.add_argument("--from-easting", type=float, help="Look for a panorama here instead")
+    c.add_argument("--from-northing", type=float)
+    c.add_argument("--radius", type=int, default=50, help="Panorama search radius in metres")
+    c.add_argument("--fov", type=float, default=60.0)
+    c.add_argument("--size-px", type=int, default=640)
+    c = sub.add_parser("geocode", help="Google geocoding, for places DAR doesn't cover")
+    c.add_argument("address")
+    c.add_argument("--region", help="Two-letter country code bias")
+    c = sub.add_parser(
+        "heights",
+        help="DHM ground, eave and ridge heights, roof pitch and party walls of a building",
+    )
+    c.add_argument("dar_id", nargs="?", help="DAR address ID; or give --easting and --northing")
+    c.add_argument("--easting", type=float)
+    c.add_argument("--northing", type=float)
     c = sub.add_parser(
         "configure-key", help="Secure terminal prompt; keys saved outside workspace with mode 0600"
     )
-    c.add_argument("provider", choices=["datafordeler", "dataforsyningen"])
+    c.add_argument("provider", choices=["datafordeler", "dataforsyningen", "google_maps"])
     c.add_argument("--from-file", type=Path)
     c = sub.add_parser("mcp-config", help="Print a client configuration without keys")
     return p
@@ -560,7 +598,25 @@ def main():
                 args.storeys,
                 args.storey_height_mm,
                 args.wall_mm,
+                args.heights,
             )
+        elif command == "parcels":
+            result = service.parcels(args.dar_id, args.project, args.radius)
+        elif command == "street-view":
+            result = service.street_view(
+                args.easting,
+                args.northing,
+                args.height,
+                args.from_easting,
+                args.from_northing,
+                args.radius,
+                args.fov,
+                args.size_px,
+            )
+        elif command == "geocode":
+            result = service.geocode(args.address, args.region)
+        elif command == "heights":
+            result = service.building_heights(args.dar_id, args.easting, args.northing)
         elif command == "configure-key":
             if args.from_file:
                 if (

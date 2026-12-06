@@ -51,10 +51,12 @@ def start(kind):
     doc = App.ActiveDocument
     session = session_for(doc)
     view = active_view()
-    try:  # a tool works on FreeCAD's selection: a selected grid, separator or room lets go
+    held = None  # a grid, separator or room selected in the plan in front: Move takes it
+    try:  # other tools work on FreeCAD's selection: a selected grid, separator or room lets go
         import tetragon_datums
         import tetragon_views
 
+        held = (tetragon_views.active_record() or {}).get("datum")
         for record in list(tetragon_views._views.values()):
             tetragon_datums.clear(record)
     except ImportError:
@@ -97,7 +99,11 @@ def start(kind):
         "text": AnnotationTool,
         "tag": AnnotationTool,
     }
-    tool = tools[kind](session, view, kind)
+    selected = tetragon_live.FreeCADView().selected_ids(session.doc_name)
+    if kind in ("move", "copy") and held is not None and not selected:
+        tool = DatumMoveTool(session, view, kind, held[:2])
+    else:
+        tool = tools[kind](session, view, kind)
     if not tool.ready():
         return None
     _state["last"] = kind
@@ -121,6 +127,8 @@ def repeat():
 
 class Tool:
     kind = None
+    typed = ""  # Revit's listening dimension: a length typed while drawing (mm)
+    cursor = None  # the last snapped point under the cursor
 
     def __init__(self, session, view, kind):
         self.session, self.view, self.kind = session, view, kind
@@ -181,7 +189,9 @@ class Tool:
         before any Coin callback sees it, so its selection node is off while a tool runs; the
         selection itself stays (Move and Copy use it)."""
         try:
-            mode = self.view.getSceneGraph().getField("selectionMode")
+            import tetragon_views
+
+            mode = tetragon_views.selection_node(self.view).getField("selectionMode")
             if on:
                 if getattr(self, "_selection_mode", None) is not None:
                     mode.setValue(self._selection_mode)
@@ -230,7 +240,8 @@ class Tool:
     def tolerance(self, position):
         """SNAP_PIXELS on screen, in mm."""
         x, y = position
-        a, b = self.view.getPoint(x, y), self.view.getPoint(x + SNAP_PIXELS, y)
+        pixels = round(SNAP_PIXELS * view_tools.screen_scale(self.view))
+        a, b = self.view.getPoint(x, y), self.view.getPoint(x + pixels, y)
         return math.dist(tuple(a), tuple(b))
 
     def walls(self):
@@ -267,6 +278,10 @@ class Tool:
             return
         if event.getKey() == coin.SoKeyboardEvent.ESCAPE:
             info.setHandled()
+            if self.typed:  # Esc drops a typed length first, as in Revit
+                self.typed = ""
+                self.prompt()
+                return
             self.escape()
         elif event.getKey() in (coin.SoKeyboardEvent.RETURN, coin.SoKeyboardEvent.PAD_ENTER):
             info.setHandled()
@@ -284,6 +299,43 @@ class Tool:
     def enter(self):
         pass
 
+    def anchor(self):
+        """The point a typed length runs from (a wall's start), or None: nothing to type."""
+        return None
+
+    def place(self, point):
+        """A click at a plan point, or a typed length's end."""
+
+    def type_key(self, text):
+        """A key typed in the view while the tool runs: digits, a decimal point and Backspace
+        make a length, as Revit's listening dimension takes one. True if taken."""
+        if self.anchor() is None:
+            return False
+        if text.isdigit():
+            self.typed += text
+        elif text in ".," and "." not in self.typed:
+            self.typed += "."
+        elif text == "\b":
+            self.typed = self.typed[:-1]
+        else:
+            return False
+        if self.typed:
+            message(f"Length: {self.typed} mm. Enter places it; Esc drops it.")
+        else:
+            self.prompt()
+        return True
+
+    def apply_typed(self):
+        """Enter after a typed length: the point that far from the anchor, where the cursor
+        points."""
+        typed, self.typed = self.typed, ""
+        try:
+            point = placing.toward(self.anchor(), self.cursor or self.anchor(), float(typed))
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.place(point)
+
     def snapped(self, position, start=None):
         """The plan point under the cursor, snapped as Revit snaps; None in a view along the
         level's plane."""
@@ -295,6 +347,7 @@ class Tool:
         grids = self.session.project.get("grids", [])
         point, self.snapped_to = placing.snap(point, self.walls(), tolerance, start, grids)
         self.mark = (point, self.snapped_to, tolerance / 2)
+        self.cursor = point
         return point
 
     def rubber_band(self, start, point, extra=()):
@@ -429,8 +482,13 @@ class WallTool(Tool):
 
     def click(self, position):
         point = self.pick(position)
-        if point is None:
-            return
+        if point is not None:
+            self.place(point)
+
+    def anchor(self):
+        return self.start_point
+
+    def place(self, point):
         if self.start_point is None:
             self.start_point = point
             self.prompt()
@@ -765,8 +823,13 @@ class MoveTool(SelectionTool):
 
     def click(self, position):
         point = self.snapped(position, self.base)
-        if point is None:
-            return
+        if point is not None:
+            self.place(point)
+
+    def anchor(self):
+        return self.base
+
+    def place(self, point):
         if self.base is None:
             self.base = point
             self.prompt()
@@ -787,6 +850,92 @@ class MoveTool(SelectionTool):
         count = len(self.ids)
         label = f"{verb} {count} element{'s' if count != 1 else ''}"
         self.session.edit(records, (), label, lambda ok, text: message(text, error=not ok))
+        self.finish()
+
+
+class DatumMoveTool(Tool):
+    """Revit's Move (MV) and Copy (CO) on a grid line, a room separation line or a room selected
+    in a plan: click the start point, then the end. A room moves by its tag (its outline is where
+    its walls are) and isn't copied; a copied grid is named on from the last grid."""
+
+    def __init__(self, session, view, kind, datum):
+        self.datum_kind, self.datum_id = datum
+        self.base = None
+        super().__init__(session, view, kind)
+
+    def record(self):
+        field = view_tools.DATUM_FIELDS[self.datum_kind]
+        rows = self.session.project.get(field, [])
+        return next((r for r in rows if r["id"] == self.datum_id), None)
+
+    def ready(self):
+        if self.record() is None:
+            message("It is gone already.", error=True)
+            return False
+        if self.kind == "copy" and self.datum_kind == "room":
+            message("Place another room with Room (RM): a room is where its walls are.", error=True)
+            return False
+        return True
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def verb(self):
+        return "Move" if self.kind == "move" else "Copy"
+
+    def name(self):
+        return view_tools.datum_name(self.datum_kind, self.record())
+
+    def prompt(self):
+        step = "the start point" if self.base is None else "the end point"
+        message(f"{self.verb()} {self.name()}: click {step}.")
+
+    def moved(self, point):
+        dx, dy = point[0] - self.base[0], point[1] - self.base[1]
+        return view_tools.datum_moved(self.datum_kind, self.record(), dx, dy)
+
+    def move(self, position):
+        point = self.snapped(position, self.base)
+        if point is None:
+            return
+        if self.base is None:
+            self.draw(cross(point))
+            return
+        lines = view_tools.datum_lines(self.datum_kind, self.moved(point))
+        if self.datum_kind == "room":  # the tag, not the room, moves
+            lines = cross(tuple(self.moved(point)["label_position"]))
+        self.rubber_band(self.base, point, lines)
+
+    def click(self, position):
+        point = self.snapped(position, self.base)
+        if point is not None:
+            self.place(point)
+
+    def anchor(self):
+        return self.base
+
+    def place(self, point):
+        if self.base is None:
+            self.base = point
+            self.prompt()
+            return
+        name, field = self.name(), view_tools.DATUM_FIELDS[self.datum_kind]
+        if self.kind == "copy":
+            dx, dy = point[0] - self.base[0], point[1] - self.base[1]
+            record = view_tools.datum_copied(
+                self.session.project, self.datum_kind, self.record(), dx, dy
+            )
+            result = f"{name} copied: {view_tools.datum_name(self.datum_kind, record)}."
+        else:
+            record, result = self.moved(point), f"{name} moved."
+
+        def done(ok, text):
+            message(text if not ok else result, error=not ok)
+
+        self.session.edit((), (), f"{self.verb()} {name}", done, **{field: [record]})
         self.finish()
 
 
@@ -1160,11 +1309,16 @@ class GridTool(Tool):
             self.draw(cross(point))
 
     def click(self, position):
+        point = self.snapped(position, self.points[0] if self.points else None)
+        if point is not None:
+            self.place(point)
+
+    def anchor(self):
+        return self.points[0] if self.points else None
+
+    def place(self, point):
         from tetragon.grids import next_name
 
-        point = self.snapped(position, self.points[0] if self.points else None)
-        if point is None:
-            return
         if not self.points:
             self.points = [point]
             self.prompt()
@@ -1314,8 +1468,13 @@ class SeparatorTool(Tool):
 
     def click(self, position):
         point = self.snapped(position, self.start_point)
-        if point is None:
-            return
+        if point is not None:
+            self.place(point)
+
+    def anchor(self):
+        return self.start_point
+
+    def place(self, point):
         if self.start_point is None:
             self.start_point = point
             self.prompt()

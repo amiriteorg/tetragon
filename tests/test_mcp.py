@@ -158,7 +158,15 @@ async def test_studio_site_tools_mirror_the_cli_without_key_arguments(tmp_path):
             },
             "create_project_from_outline": {
                 "dar_id", "project_id", "name", "storeys", "storey_height_mm", "wall_mm",
+                "heights",
             },
+            "building_heights": {"dar_id", "easting", "northing"},
+            "site_parcels": {"dar_id", "project_id", "radius_m"},
+            "view_street_view": {
+                "easting", "northing", "height_m", "from_easting", "from_northing", "radius_m",
+                "fov_deg", "size_px",
+            },
+            "geocode_address": {"address", "region"},
         }  # fmt: skip
         for name, arguments in expected.items():
             schema = tools[name].inputSchema

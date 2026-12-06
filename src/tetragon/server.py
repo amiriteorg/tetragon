@@ -683,16 +683,54 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         )
 
     @mcp.tool()
+    def site_parcels(
+        dar_id: str | None = None, project_id: str | None = None, radius_m: float = 60
+    ) -> dict:
+        """Cadastral parcels (Matriklen jordstykker: matrikelnummer, ejerlav, boundary polygons in EPSG:25832) around a DAR address or a project's site, the address's own parcel first and flagged. With project_id the rings also come in the project's local millimetres, ready for parcel lines on a site plan (party_line annotations with boundary_type parcel). The map boundary is the registered one; only a surveyor fixes the legal boundary on site."""
+        return service.parcels(dar_id, project_id, radius_m)
+
+    @mcp.tool()
+    def view_street_view(
+        easting: float,
+        northing: float,
+        height_m: float = 6.0,
+        from_easting: float | None = None,
+        from_northing: float | None = None,
+        radius_m: int = 50,
+        fov_deg: float = 60.0,
+        size_px: int = 640,
+    ) -> dict:
+        """Optional, needs the user's Google Maps Platform key (tetragon configure-key google_maps). Turn the nearest outdoor Street View panorama toward an EPSG:25832 target point (height_m above the street sets the pitch) and write the JPEG under the workspace .cache/studio. Give from_easting/from_northing to look from a chosen street position. Reference only: read windows, colours and plinths from it; never render, deliver or trace it. Street View can't see courtyards; use Skråfoto there."""
+        return service.street_view(
+            easting, northing, height_m, from_easting, from_northing, radius_m, fov_deg, size_px
+        )
+
+    @mcp.tool()
+    def geocode_address(address: str, region: str | None = None) -> dict:
+        """Optional, needs the user's Google Maps Platform key. Free-text geocoding anywhere, with EPSG:25832 coordinates added inside Denmark. In Denmark prefer search_addresses (DAR), which gives the entrance point and the BBR building."""
+        return service.geocode(address, region)
+
+    @mcp.tool()
+    def building_heights(
+        dar_id: str | None = None, easting: float | None = None, northing: float | None = None
+    ) -> dict:
+        """Measure one building in Danmarks Højdemodel (0.4 m laser-scanned surface and terrain grids, DVR90): ground level, eave, ridge and roof-top heights, roof form and pitch, which outline edges are party walls shared with neighbours, and a height profile across the building. Pass a DAR address ID, or an EPSG:25832 point inside the building. The grids are written as GeoTIFFs under the workspace .cache/studio. Estimates with warnings, not a survey: read the profile for mansard and mixed roofs."""
+        return service.building_heights(dar_id, easting, northing)
+
+    @mcp.tool()
     def create_project_from_outline(
         dar_id: str,
         project_id: str,
         name: str,
         storeys: int | None = None,
-        storey_height_mm: float = 2800,
+        storey_height_mm: float | None = None,
         wall_mm: float = 360,
+        heights: bool = False,
     ) -> dict:
-        """Create a new project bound to a DAR address from its GeoDanmark building outline: origin at the outline's south-west corner, local vertical datum, storeys from BBR unless given, exterior wall centre lines offset inward by half the wall thickness and one floor slab per storey. Attaches the outline, BBR and map as hashed references. All geometry is estimated: the outline is the roof edge including eaves, not surveyed walls."""
-        return service.outline_project(dar_id, project_id, name, storeys, storey_height_mm, wall_mm)
+        """Create a new project bound to a DAR address from its GeoDanmark building outline: origin at the outline's south-west corner, local vertical datum, storeys from BBR unless given, exterior wall centre lines offset inward by half the wall thickness and one floor slab per storey. Attaches the outline, BBR and map as hashed references. All geometry is estimated: the outline is the roof edge including eaves, not surveyed walls. heights=true also measures the building in Danmarks Højdemodel: the model's zero becomes the DVR90 ground level, the storey height becomes the eave height over the storey count (unless storey_height_mm is given; 2800 mm otherwise), and walls on outline edges shared with neighbouring buildings become party walls."""
+        return service.outline_project(
+            dar_id, project_id, name, storeys, storey_height_mm, wall_mm, heights
+        )
 
     @mcp.tool()
     def build_project(

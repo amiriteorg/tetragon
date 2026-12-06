@@ -1,0 +1,299 @@
+import io
+import math
+
+import httpx
+import pytest
+from PIL import Image
+
+from tetragon.config import Settings
+from tetragon.heights import (
+    HeightGrid,
+    building_heights,
+    min_area_rectangle,
+    open_ring,
+    party_edges,
+    profile,
+    short_axis,
+    snapped_bbox,
+    suggested_storey_height_mm,
+)
+from tetragon.providers import DanishData, ProviderError
+
+KEY = "fixture-secret-not-real"
+# A 10 x 20 m terraced house: eaves along x = 700015 and 700025, gables (party walls) on y.
+HOUSE = [(700015, 6170000), (700015, 6170020), (700025, 6170020), (700025, 6170000)]
+SOUTH = [(700015, 6169990), (700015, 6170000), (700025, 6170000), (700025, 6169990)]
+NORTH = [(700015, 6170020), (700015, 6170030), (700025, 6170030), (700025, 6170020)]
+GROUND, EAVE, PITCH = 5.0, 9.0, 40.0
+
+
+def gable(x, y, rows=(HOUSE, SOUTH, NORTH)):
+    """Surface: a 40° gable over the terrace, the eave 9 m above flat ground at 5 m."""
+    if 700015 < x < 700025 and 6169990 < y < 6170030:
+        return GROUND + EAVE + math.tan(math.radians(PITCH)) * min(x - 700015, 700025 - x)
+    return GROUND
+
+
+def grid(f, bbox, res=0.4):
+    west, south, east, north = bbox
+    width, height = round((east - west) / res), round((north - south) / res)
+    values = []
+    for row in range(height):
+        for col in range(width):
+            values.append(f(west + (col + 0.5) * res, north - (row + 0.5) * res))
+    return HeightGrid(west, north, res, width, height, tuple(values))
+
+
+def tiff(values, width, height, mode="F"):
+    image = Image.new(mode, (width, height))
+    image.putdata(values)
+    stream = io.BytesIO()
+    image.save(stream, "TIFF")
+    return stream.getvalue()
+
+
+BOX = (700011.2, 6169996.0, 700028.8, 6170024.0)
+
+
+def test_geotiff_round_trip_marks_no_data_and_finds_cells():
+    data = tiff([1.5, -9999.0, float("nan"), 2.5, 3.5, 600.0], 3, 2)
+    g = HeightGrid.from_geotiff(data, 700000.0, 6170000.8, 0.4)
+    assert (g.width, g.height) == (3, 2)
+    assert g.values == (1.5, None, None, 2.5, 3.5, None)
+    assert g.at(700000.1, 6170000.7) == 1.5
+    assert g.at(700000.1, 6170000.1) == 2.5
+    assert g.at(700000.5, 6170000.1) == 3.5
+    assert g.at(699999.9, 6170000.5) is None and g.at(700000.1, 6170001.0) is None
+    assert [round(z, 1) for _, _, z in g.cells()] == [1.5, 2.5, 3.5]
+    with pytest.raises(ValueError, match="float32"):
+        HeightGrid.from_geotiff(tiff([1, 2], 2, 1, mode="L"), 0, 0, 0.4)
+    with pytest.raises(ValueError, match="GeoTIFF"):
+        HeightGrid.from_geotiff(b"\x89PNG\r\n\x1a\n", 0, 0, 0.4)
+
+
+def test_snapped_bbox_grows_to_whole_cells():
+    assert snapped_bbox((700000.1, 6170000.3, 700010.05, 6170010.0), 0.4) == (
+        700000.0, 6170000.0, 700010.4, 6170010.0,
+    )  # fmt: skip
+    assert snapped_bbox((700000.0, 6170000.0, 700004.0, 6170004.0), 0.4) == (
+        700000.0, 6170000.0, 700004.0, 6170004.0,
+    )  # fmt: skip
+
+
+def test_gable_roof_gives_ground_eave_ridge_and_pitch():
+    h = building_heights(HOUSE, grid(gable, BOX), grid(lambda x, y: GROUND, BOX))
+    assert h["ground_z"] == GROUND and h["ground_range_z"] == [GROUND, GROUND]
+    assert h["roof_form"] == "pitched" and h["warnings"] == []
+    assert h["pitch_deg"] == pytest.approx(PITCH, abs=1.0)
+    assert h["eave_height_m"] == pytest.approx(EAVE, abs=0.15)
+    ridge = EAVE + 5 * math.tan(math.radians(PITCH))
+    assert h["ridge_height_m"] == pytest.approx(ridge, abs=0.4)
+    assert h["roof_top_height_m"] == pytest.approx(ridge, abs=0.2)
+    assert h["roof_share"] == 1.0 and h["party_edges"] == []
+
+
+def test_party_walls_are_the_edges_shared_with_neighbours():
+    closed = [*HOUSE, HOUSE[0]]
+    assert open_ring(closed) == [(float(x), float(y)) for x, y in HOUSE]
+    assert party_edges(closed, [SOUTH, NORTH]) == [1, 3]
+    assert party_edges(HOUSE, [[(700040, 6170000), (700050, 6170000), (700050, 6170010)]]) == []
+    # A neighbour that only touches a corner shares no wall.
+    corner = [(700025, 6170020), (700035, 6170020), (700035, 6170030), (700025, 6170030)]
+    assert party_edges(HOUSE, [corner]) == []
+    h = building_heights(
+        closed, grid(gable, BOX), grid(lambda x, y: GROUND, BOX), neighbours=[SOUTH, NORTH]
+    )
+    assert h["party_edges"] == [1, 3]
+    assert h["pitch_deg"] == pytest.approx(PITCH, abs=1.0)
+    assert h["eave_height_m"] == pytest.approx(EAVE, abs=0.15)
+
+
+def test_flat_and_missing_roofs():
+    flat = building_heights(
+        HOUSE,
+        grid(lambda x, y: GROUND + 12 if gable(x, y) > GROUND else GROUND, BOX),
+        grid(lambda x, y: GROUND, BOX),
+    )
+    assert flat["roof_form"] == "flat" and flat["pitch_deg"] == 0.0
+    assert flat["eave_height_m"] == flat["ridge_height_m"] == 12.0
+    bare = building_heights(HOUSE, grid(lambda x, y: GROUND, BOX), grid(lambda x, y: GROUND, BOX))
+    assert bare["roof_cells"] == 0 and bare["pitch_deg"] is None
+    assert bare["eave_height_m"] is None and "Fewer than 20 roof cells" in bare["warnings"][0]
+    with pytest.raises(ValueError, match="no data"):
+        building_heights(HOUSE, grid(gable, BOX), grid(lambda x, y: None, BOX))
+    with pytest.raises(ValueError, match="three points"):
+        building_heights(HOUSE[:2], grid(gable, BOX), grid(lambda x, y: GROUND, BOX))
+
+
+def test_a_chimney_is_reported_without_moving_the_ridge():
+    def chimney(x, y):
+        if 700019.6 < x < 700020.4 and 6170009.6 < y < 6170010.4:
+            return GROUND + 17
+        return gable(x, y)
+
+    h = building_heights(HOUSE, grid(chimney, BOX), grid(lambda x, y: GROUND, BOX))
+    assert h["ridge_height_m"] == pytest.approx(EAVE + 5 * math.tan(math.radians(PITCH)), abs=0.4)
+    assert h["roof_top_height_m"] == 17.0
+    assert any("chimneys" in w for w in h["warnings"])
+
+
+def test_short_axis_profile_and_storey_suggestion():
+    (nx, ny), width = short_axis(HOUSE)
+    assert width == 10 and abs(nx) == 1 and ny == 0
+    samples = profile(grid(gable, BOX), (700013.0, 6170010.0), (700027.0, 6170010.0))
+    assert samples[0] == [0.0, GROUND] and samples[-1][0] == 14.0
+    assert max(z for _, z in samples) == pytest.approx(GROUND + EAVE + 4.2, abs=0.2)
+    assert profile(grid(gable, BOX), (700000.0, 6170010.0), (700000.4, 6170010.0))[0][1] is None
+    assert suggested_storey_height_mm(9.0, 3) == 3000
+    assert suggested_storey_height_mm(9.04, 3) == 3010
+    assert suggested_storey_height_mm(20.0, 3) is None
+    assert suggested_storey_height_mm(None, 3) is None
+
+
+# -- provider ----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("TETRAGON_DATAFORDELER_API_KEY", KEY)
+    return Settings(workspace=tmp_path / "ws", credentials_dir=tmp_path / "creds")
+
+
+def wcs(f=gable, size=None, body=None):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        url = request.url
+        assert url.host == "wcs.datafordeler.dk" and url.path == "/DHMNedboer/dhm_wcs/1.0.0/WCS"
+        assert url.params["apikey"] == KEY and "token" not in request.headers
+        if body is not None:
+            return httpx.Response(200, content=body)
+        west, south, east, north = map(float, url.params["BBOX"].split(","))
+        width, height = int(url.params["WIDTH"]), int(url.params["HEIGHT"])
+        if size:
+            width, height = size
+        g = grid(f, (west, south, east, north))
+        values = [GROUND if v is None else v for v in g.values][: width * height]
+        values += [GROUND] * (width * height - len(values))
+        return httpx.Response(200, content=tiff(values, width, height))
+
+    return handler, seen
+
+
+def test_elevation_grid_requests_whole_dhm_cells(settings):
+    handler, seen = wcs()
+    data = DanishData(settings, httpx.MockTransport(handler))
+    result = data.elevation_grid([700011.3, 6169996.1, 700028.7, 6170023.9], "surface")
+    params = seen[0].url.params
+    assert params["COVERAGE"] == "dhm_overflade" and params["FORMAT"] == "GTiff"
+    assert params["BBOX"] == "700011.2,6169996,700028.8,6170024"
+    assert (params["WIDTH"], params["HEIGHT"]) == ("44", "70")
+    g = result["grid"]
+    assert (g.west, g.north, g.width, g.height) == (700011.2, 6170024.0, 44, 70)
+    assert g.at(700020.0, 6170010.0) == pytest.approx(gable(700020.0, 6170010.0), abs=0.2)
+    assert result["geotiff"].startswith(b"II*\x00")
+    provenance = result["provenance"]
+    assert provenance["dataset"] == "dhm_overflade" and provenance["height_datum"] == "DVR90"
+    assert KEY not in repr(provenance)
+    data.elevation_grid([700011.3, 6169996.1, 700028.7, 6170023.9], "terrain", 2)
+    assert seen[1].url.params["COVERAGE"] == "dhm_terraen"
+    assert seen[1].url.params["BBOX"] == "700010,6169996,700030,6170024"
+
+
+@pytest.mark.filterwarnings("ignore:Corrupt EXIF data")
+def test_elevation_grid_rejects_bad_input_and_responses(settings):
+    handler, _ = wcs()
+    data = DanishData(settings, httpx.MockTransport(handler))
+    box = [700011.3, 6169996.1, 700028.7, 6170023.9]
+    with pytest.raises(ValueError, match="surface or terrain"):
+        data.elevation_grid(box, "roof")
+    with pytest.raises(ValueError, match="0.4–10"):
+        data.elevation_grid(box, "surface", 0.1)
+    with pytest.raises(ValueError, match="4 million"):
+        data.elevation_grid([700000, 6170000, 701000, 6171000], "surface")
+    for body, message in (
+        (b"\x89PNG\r\n\x1a\n not a grid", "expected TIFF"),
+        (b"II*\x00 broken", "unreadable"),
+    ):
+        handler, _ = wcs(body=body)
+        with pytest.raises(ProviderError, match=message) as error:
+            DanishData(settings, httpx.MockTransport(handler)).elevation_grid(box)
+        assert KEY not in str(error.value)
+    handler, _ = wcs(size=(3, 3))
+    with pytest.raises(ProviderError, match="requested size"):
+        DanishData(settings, httpx.MockTransport(handler)).elevation_grid(box)
+
+
+# -- the roof over the outline -----------------------------------------------------------------
+
+
+def test_min_area_rectangle_turns_with_the_outline():
+    angle = math.radians(30)
+    u, v = (math.cos(angle), math.sin(angle)), (-math.sin(angle), math.cos(angle))
+    corners = [(0, 0), (20, 0), (20, 10), (0, 10)]
+    ring = [(700000 + a * u[0] + b * v[0], 6170000 + a * u[1] + b * v[1]) for a, b in corners]
+    rect = min_area_rectangle(ring)
+    assert rect["length_m"] == pytest.approx(20) and rect["width_m"] == pytest.approx(10)
+    assert rect["fill"] == pytest.approx(1.0)
+    assert rect["angle_deg"] % 180 == pytest.approx(30)
+    # The corner and axes span the outline: every point has 0 <= u <= length, 0 <= v <= width.
+    (ux, uy), (cx, cy) = rect["axis"], rect["corner"]
+    for x, y in ring:
+        along = (x - cx) * ux + (y - cy) * uy
+        across = -(x - cx) * uy + (y - cy) * ux
+        assert -1e-6 <= along <= 20 + 1e-6 and -1e-6 <= across <= 10 + 1e-6
+    ell = [(0, 0), (20, 0), (20, 10), (10, 10), (10, 20), (0, 20)]
+    assert min_area_rectangle(ell)["fill"] == pytest.approx(0.75)
+
+
+def hip(x, y):
+    if 700015 < x < 700025 and 6170000 < y < 6170020:
+        d = min(x - 700015, 700025 - x, y - 6170000, 6170020 - y)
+        return GROUND + EAVE + math.tan(math.radians(PITCH)) * d
+    return GROUND
+
+
+def free_gable(x, y):
+    return gable(x, y) if 6170000 < y < 6170020 else GROUND
+
+
+def test_roof_suggestion_reads_gable_hip_and_flat_ends():
+    terrain = grid(lambda x, y: GROUND, BOX)
+    terrace = building_heights(HOUSE, grid(gable, BOX), terrain, neighbours=[SOUTH, NORTH])
+    roof = terrace["roof_suggestion"]
+    assert roof["roof_type"] == "wings" and roof["pitch_deg"] == pytest.approx(40, abs=1)
+    (wing,) = roof["wings"]
+    assert wing["roof_type"] == "gable"
+    assert (wing["length_m"], wing["width_m"]) == (20.06, 10.06)  # 30 mm past the outline
+    assert roof["top_bound_z"] == pytest.approx(GROUND + EAVE + 5.03 * 0.839, abs=0.2)
+    free = building_heights(HOUSE, grid(free_gable, BOX), terrain)["roof_suggestion"]
+    assert free["wings"][0]["roof_type"] == "gable"
+    hipped = building_heights(HOUSE, grid(hip, BOX), terrain)
+    assert hipped["roof_suggestion"]["wings"][0]["roof_type"] == "hip"
+    assert hipped["pitch_deg"] == pytest.approx(PITCH, abs=1.5)
+    flat = building_heights(
+        HOUSE, grid(lambda x, y: GROUND + 12 if gable(x, y) > GROUND else GROUND, BOX), terrain
+    )["roof_suggestion"]
+    assert flat["pitch_deg"] == 0.0 and flat["wings"][0]["roof_type"] == "flat"
+
+
+def test_an_l_shaped_outline_gets_two_roof_wings():
+    ell = [
+        (700015, 6170000), (700015, 6170020), (700025, 6170020),
+        (700025, 6170010), (700035, 6170010), (700035, 6170000),
+    ]  # fmt: skip
+    box = (700011.2, 6169996.0, 700038.8, 6170024.0)
+
+    def surface(x, y):
+        inside = 700015 < x < 700025 and 6170000 < y < 6170020
+        inside |= 700015 < x < 700035 and 6170000 < y < 6170010
+        return GROUND + EAVE if inside else GROUND
+
+    h = building_heights(ell, grid(surface, box), grid(lambda x, y: GROUND, box))
+    roof = h["roof_suggestion"]
+    assert [w["parent"] for w in roof["wings"]] == [None, 0]
+    assert sorted((w["length_m"], w["width_m"]) for w in roof["wings"]) == [
+        (15.06, 10.06), (20.06, 10.06),
+    ]  # fmt: skip
+    assert min_area_rectangle(ell)["fill"] == pytest.approx(0.75)

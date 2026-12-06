@@ -96,7 +96,15 @@ def read_build_shapes(directory):
                 any(abs(a - b) > 1e-5 for a, b in zip(bounds, row["bounds_mm"], strict=True))
                 or abs(shape.Volume / 1e9 - row["volume_m3"]) > 1e-7
             ):
-                raise ValueError(f"Persisted geometry differs from build report: {id}")
+                # FreeCAD 26.3 (OCC 8) bounds curved faces up to 3 mm differently from 1.1.
+                import FreeCAD as App
+
+                built, here = report.get("freecad_version"), ".".join(App.Version()[:3])
+                hint = f" (built with FreeCAD {built}, read with {here}: build it again)"
+                raise ValueError(
+                    f"Persisted geometry differs from build report: {id}"
+                    + (hint if built and built != here else "")
+                )
             objects[id] = SimpleNamespace(Shape=shape)
     if set(objects) != set(expected):
         raise ValueError("Persisted native element inventory is incomplete")

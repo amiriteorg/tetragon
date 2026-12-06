@@ -18,7 +18,7 @@ from tetragon import placing
 Qt = QtCore.Qt
 BLUE = (0.0, 0.44, 1.0)
 LINE = (0.35, 0.6, 1.0)
-LABEL_PIXELS = 28  # a click this close to a number edits it (device pixels)
+LABEL_PIXELS = 28  # a click this close to a number edits it (screen pixels)
 TICK_MM = 150.0
 LABEL_LIFT_MM = 120.0
 _state = {"observer": None, "shown": None, "pending": False}
@@ -234,13 +234,16 @@ def dimension_at(shown, position):
     bottom, as Coin counts them), or None."""
     import FreeCAD as App
 
+    from tetragon.view_tools import screen_scale
+
+    scale = screen_scale(shown["view"])
     best = None
     for dim in shown["dims"]:
         x, y = label_point(dim)
         sx, sy = shown["view"].getPointOnScreen(App.Vector(x, y, shown["z"]))
         # The number stands on its point: aim a little above it.
-        distance = math.dist((sx, sy + 8), tuple(position))
-        if distance <= LABEL_PIXELS and (best is None or distance < best[0]):
+        distance = math.dist((sx, sy + 8 * scale), tuple(position))
+        if distance <= LABEL_PIXELS * scale and (best is None or distance < best[0]):
             best = (distance, dim)
     return best[1] if best else None
 

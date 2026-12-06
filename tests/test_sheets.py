@@ -165,3 +165,29 @@ def test_a_plans_orientation_mark_is_the_sheets_not_each_views():
     composed = compose(sheet, {"plan": plan}, {"plan": svg}, {"plan": (10, 10, 50, 50)},
                        {"name": "House"})  # fmt: skip
     assert composed.count("local Y") == 1 and 'd="M567,38 v-17' in composed  # A2's corner
+
+
+def test_qt_text_lays_each_run_out_at_100_units_where_it_stood():
+    from tetragon.sheet_composition import qt_text
+
+    svg = (
+        '<svg><text x="16" y="22" font-size="7" font-weight="700">Title</text>'
+        '<text transform="rotate(-90 40 50)" x="40" y="50" font-size="2.5" text-anchor="middle">'
+        "12.4 m</text>"
+        '<text x="1 2,3" dx="0.5" font-size="4" stroke="white" stroke-width="1"/>'
+        '<text x="5" y="6">no size</text><text x="5" font-size="3mm">unit</text>'
+        "<text x='5' font-size=\"3\">quoted</text></svg>"
+    )
+    out = qt_text(svg)
+    assert '<text x="228.571428571" y="314.285714286" font-size="100" font-weight="700" ' in out
+    assert 'transform="scale(0.07)">Title</text>' in out
+    # An existing transform applies first; the scale is appended after it.
+    assert ('<text transform="rotate(-90 40 50) scale(0.025)" x="1600" y="2000" font-size="100" '
+            'text-anchor="middle">12.4 m</text>') in out  # fmt: skip
+    # A halo keeps its written width, as Qt 6.8 drew it inside the scaled run.
+    assert ('<text x="25 50 75" dx="12.5" font-size="100" stroke="white" stroke-width="1" '
+            'transform="scale(0.04)"/>') in out  # fmt: skip
+    # Text without a numeric size of its own is left as it is.
+    assert '<text x="5" y="6">no size</text><text x="5" font-size="3mm">unit</text>' in out
+    assert "<text x='5' font-size=\"3\">quoted</text>" in out  # attributes it can't rewrite
+    assert qt_text(out) == out  # 100-unit runs are already laid out so

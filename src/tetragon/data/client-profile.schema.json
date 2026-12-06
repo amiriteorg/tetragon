@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/wckdboy/tetragon/client-profile.schema.json",
+  "$id": "https://github.com/amiriteorg/tetragon/client-profile.schema.json",
   "title": "Tetragon client profile",
   "description": "The identity a client's sales material carries. A profile file may name only what it changes; missing settings come from Tetragon's neutral profile (src/tetragon/data/neutral-profile.json). Relative paths are relative to the profile file's folder. Command-line flags of the sales scripts override the profile.",
   "type": "object",

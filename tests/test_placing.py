@@ -370,8 +370,14 @@ def box():
             opening("door", "d1", "n", 4000),
         ],
         "drawings": [
-            {"id": "plan", "title": "Ground plan", "kind": "plan", "axis": "z",
-             "position_mm": 1200, "detail": "architectural"},
+            {
+                "id": "plan",
+                "title": "Ground plan",
+                "kind": "plan",
+                "axis": "z",
+                "position_mm": 1200,
+                "detail": "architectural",
+            },
         ],  # fmt: skip
     }
 
@@ -509,7 +515,10 @@ def test_temporary_dimensions_of_an_opening_run_from_the_walls_beside_it_outside
     assert moved["offset_mm"] == 2000
     with pytest.raises(ValueError, match="leave its wall"):
         placing.dimension_edit(elements, before, 100)
-    assert [d["value"] for d in placing.selection_dimensions(elements, walls["ws2"])] == [1500, 1500]
+    assert [d["value"] for d in placing.selection_dimensions(elements, walls["ws2"])] == [
+        1500,
+        1500,
+    ]
     assert placing.selection_dimensions(elements, {"kind": "roof", "id": "r"}) == []
 
 
@@ -682,7 +691,11 @@ def test_sheets_number_on_from_the_commonest_prefix():
     assert placing.next_sheet_number({"drawings": drawings}) == "A-105"
     assert placing.next_sheet_number({"drawings": drawings[2:4]}) == "S-002"
     sheet = placing.on_sheet(project["drawings"][0], " A-101 ", "A2")
-    assert (sheet["sheet_number"], sheet["paper"], sheet["detail"]) == ("A-101", "A2", "architectural")
+    assert (sheet["sheet_number"], sheet["paper"], sheet["detail"]) == (
+        "A-101",
+        "A2",
+        "architectural",
+    )
     Project.model_validate(dict(project, drawings=[sheet]))
 
 
@@ -730,7 +743,9 @@ def test_a_stair_reads_back_from_its_parts_and_redraws_with_new_values():
     assert ys[1] - ys[0] == 1200 and wide["runs"][1]["rotation_deg"] == 270
     # One more riser: the last run takes it; a deeper tread lengthens each run.
     more = placing.stair_redrawn(with_stair, parts, risers=18)
-    assert [r["risers"] for r in more["runs"]] == [6, 12] and more["riser_mm"] == round(3000 / 18, 3)
+    assert [r["risers"] for r in more["runs"]] == [6, 12] and more["riser_mm"] == round(
+        3000 / 18, 3
+    )
     deep = placing.stair_redrawn(with_stair, parts, going_mm=300)
     assert deep["landings"][0]["outline"][0][1] == 500 + 6 * 300
     with pytest.raises(ValueError, match="100 to 220"):
@@ -998,13 +1013,19 @@ def test_paste_from_the_clipboard_places_copies_where_clicked_on_the_views_level
     elements = project["elements"]
     # On their own level, as Copy (CO) copies: a wall with its windows, 500 north.
     records, skipped = placing.pasted_at(project, ["i"], "ground", 0, 500)
-    assert skipped == [] and [(r["start"], r["end"]) for r in records] == [([3000, 500], [3000, 4500])]
+    assert skipped == [] and [(r["start"], r["end"]) for r in records] == [
+        ([3000, 500], [3000, 4500])
+    ]
     assert records[0]["id"] not in {e["id"] for e in elements}
     # On another level: the south wall and its windows 1000 east on the loft, the windows in
     # the wall's copy, where they were along it.
     records, skipped = placing.pasted_at(project, ["s", "ws1", "ws2"], "loft", 1000, 0)
     wall = next(r for r in records if r["kind"] == "wall")
-    assert skipped == [] and (wall["storey"], wall["start"], wall["end"]) == ("loft", [1000, 0], [7000, 0])
+    assert skipped == [] and (wall["storey"], wall["start"], wall["end"]) == (
+        "loft",
+        [1000, 0],
+        [7000, 0],
+    )
     assert sorted((r["host"], r["offset_mm"]) for r in records if r["kind"] == "window") == [
         (wall["id"], 800), (wall["id"], 4000)
     ]  # fmt: skip
@@ -1029,7 +1050,12 @@ def test_paste_from_the_clipboard_places_copies_where_clicked_on_the_views_level
 
 def test_the_paste_preview_outlines_walls_jambs_and_outlines():
     project = box()
-    floor = {"kind": "slab", "id": "f", "storey": "ground", "outline": [[0, 0], [6000, 0], [6000, 4000]]}
+    floor = {
+        "kind": "slab",
+        "id": "f",
+        "storey": "ground",
+        "outline": [[0, 0], [6000, 0], [6000, 4000]],
+    }
     lines = placing.plan_outlines(project["elements"] + [floor], ["i", "ws1", "f"])
     assert lines[0] == [(2950, 0), (2950, 4000), (3050, 4000), (3050, 0), (2950, 0)]
     assert lines[1:3] == [[(800, 150), (800, -150)], [(1800, 150), (1800, -150)]]
@@ -1101,7 +1127,12 @@ def test_rooms_are_named_on_and_one_goes_in_each_space():
     square = [[0, 0], [4000, 0], [4000, 4000], [0, 4000]]
     assert placing.inside(square, (2000, 2000)) and not placing.inside(square, (5000, 2000))
     # A room whose tag stands in the space is there already; one tagged elsewhere is not.
-    kitchen = {"name": "Kitchen", "storey": "ground", "outline": square, "label_position": [1000, 1000]}
+    kitchen = {
+        "name": "Kitchen",
+        "storey": "ground",
+        "outline": square,
+        "label_position": [1000, 1000],
+    }
     middle = {"name": "Bath", "storey": "ground", "outline": [[5000, 0], [6000, 0], [6000, 1000]]}
     assert placing.room_in([kitchen], "ground", square) is kitchen
     assert placing.room_in([kitchen], "loft", square) is None
@@ -1139,3 +1170,14 @@ def test_a_click_in_a_section_picks_the_nearest_level_line_within_reach():
     assert placing.level_at(project, 5950, 100)["id"] == "second"
     assert placing.level_at(project, 4500, 100) is None
     assert placing.level_at(project, -80, 100)["id"] == "ground"
+
+
+def test_a_typed_length_runs_from_the_start_toward_the_cursor():
+    """Revit's listening dimension: a wall typed 3600 long runs that far where the cursor
+    points."""
+    assert placing.toward((1000, 2000), (1000, 2600), 3600) == (1000, 5600)
+    assert placing.toward((0, 0), (300, 400), 1000) == (600, 800)
+    with pytest.raises(ValueError, match="Point the way"):
+        placing.toward((0, 0), (0, 0), 100)
+    with pytest.raises(ValueError, match="above 0"):
+        placing.toward((0, 0), (1, 0), 0)

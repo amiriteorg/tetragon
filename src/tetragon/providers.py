@@ -24,6 +24,24 @@ for _logger in ("httpx", "httpcore"):
 SKRAAFOTO_API = "https://api.dataforsyningen.dk/rest/skraafoto_api/v2"
 SKRAAFOTO_CDN = "skraafoto-cdn.dataforsyningen.dk"
 GEODANMARK_WFS = "https://wfs.datafordeler.dk/GEODKV/GEODKV_WFS/1.0.0/WFS"
+MATRIKEL_WFS = "https://wfs.datafordeler.dk/MATRIKLEN2/MatGaeldendeOgForeloebigWFS/1.0.0/WFS"
+GML = {
+    "wfs": "http://www.opengis.net/wfs/2.0",
+    "gml": "http://www.opengis.net/gml/3.2",
+    "mat": "http://data.gov.dk/schemas/matrikel/1",
+}
+PARCEL_NOTE = (
+    "Cadastral parcels (jordstykker) from Matriklen. The map boundary is the registered "
+    "matrikelskel; only a licensed surveyor (landinspektør) fixes a legal boundary on site."
+)
+DHM_WCS = "https://wcs.datafordeler.dk/DHMNedboer/dhm_wcs/1.0.0/WCS"
+# Danmarks Højdemodel coverages: the surface model (roofs, trees) and the terrain model.
+DHM_COVERAGES = {"surface": "dhm_overflade", "terrain": "dhm_terraen"}
+IMAGE_SIGNATURES = {
+    "png": (b"\x89PNG\r\n\x1a\n",),
+    "jpeg": (b"\xff\xd8\xff",),
+    "tiff": (b"II*\x00", b"MM\x00*"),
+}
 EPSG_25832_URN = "urn:ogc:def:crs:EPSG::25832"
 COLLECTION_ID = re.compile(r"skraafotos[0-9]{4}")
 ITEM_ID = re.compile(r"[0-9]{4}(?:_[0-9]{1,8}){5}(?:_[0-9]{1,4}mm)?")
@@ -181,12 +199,19 @@ class DanishData:
         image_format="png",
         key_param="apiKey",
         token_in_query=False,
+        xml=False,
     ):
-        if image_format not in ("png", "jpeg"):
+        if image_format not in IMAGE_SIGNATURES:
             raise ValueError("Unsupported provider image format")
         key = self.settings.credential(provider)
         headers = {
-            "Accept": "image/" + image_format if binary else "application/json",
+            "Accept": (
+                "image/" + image_format
+                if binary
+                else "application/gml+xml, application/xml"
+                if xml
+                else "application/json"
+            ),
             "User-Agent": "Tetragon/0.1",
         }
         params = dict(params or {})
@@ -223,10 +248,12 @@ class DanishData:
                         chunks.append(chunk)
                     raw = b"".join(chunks)
             if binary:
-                signature = b"\x89PNG\r\n\x1a\n" if image_format == "png" else b"\xff\xd8\xff"
-                if not raw.startswith(signature):
+                if not raw.startswith(IMAGE_SIGNATURES[image_format]):
                     raise ProviderError(f"{provider}: expected {image_format.upper()} image")
                 return raw
+            if xml:
+                # Providers may echo the request; the key never leaves this method.
+                return raw.decode("utf-8").replace(key, "")
             data = json.loads(raw)
             # Providers may reflect credential-bearing links in payloads. Remove the value everywhere.
             return redact_payload(data, key)
@@ -578,6 +605,152 @@ class DanishData:
             "height_m": height,
             "size_px": list(image.size),
             "note": VIEW_NOTE,
+        }
+
+    def parcels(self, bbox: list[float], limit: int = 50):
+        """Current cadastral parcels (Matriklen jordstykker) intersecting an EPSG:25832 bbox."""
+        import xml.etree.ElementTree as ET
+
+        bbox = _danish_bbox(bbox, 1000)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValueError("Parcel limit must be 1–500")
+        text = self._request(
+            "datafordeler",
+            MATRIKEL_WFS,
+            params={
+                "SERVICE": "WFS",
+                "VERSION": "2.0.0",
+                "REQUEST": "GetFeature",
+                "typeNames": "mat:Jordstykke_Gaeldende",
+                "srsName": EPSG_25832_URN,
+                "bbox": ",".join(f"{v:.3f}".rstrip("0").rstrip(".") for v in bbox)
+                + ","
+                + EPSG_25832_URN,
+                "count": limit,
+            },
+            key_param="apikey",
+            xml=True,
+        )
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError:
+            raise ProviderError("Matriklen WFS returned unreadable XML") from None
+        if root.tag != f"{{{GML['wfs']}}}FeatureCollection":
+            raise ProviderError("Matriklen WFS returned an error instead of parcels")
+
+        def ring(node):
+            values = (node.findtext("gml:LinearRing/gml:posList", "", GML) or "").split()
+            numbers = [float(v) for v in values]
+            points = [[numbers[i], numbers[i + 1]] for i in range(0, len(numbers) - 1, 2)]
+            if len(points) > 1 and points[0] == points[-1]:
+                points.pop()
+            return points
+
+        features = []
+        for member in root.findall("wfs:member", GML):
+            feature = next(iter(member), None)
+            if feature is None:
+                continue
+            fields = {
+                child.tag.split("}")[-1]: (child.text or "").strip()
+                for child in feature
+                if child.tag.startswith(f"{{{GML['mat']}}}") and len(child) == 0
+            }
+            polygons = []
+            for polygon in feature.iter(f"{{{GML['gml']}}}Polygon"):
+                exterior = polygon.find("gml:exterior", GML)
+                outer = ring(exterior) if exterior is not None else []
+                if len(outer) >= 3:
+                    holes = [ring(i) for i in polygon.findall("gml:interior", GML)]
+                    polygons.append({"exterior": outer, "holes": [h for h in holes if len(h) >= 3]})
+            if not fields.get("id.lokalId") or not polygons:
+                continue
+            area = fields.get("registreretAreal")
+            features.append(
+                {
+                    "id": fields["id.lokalId"],
+                    "matrikelnummer": fields.get("matrikelnummer"),
+                    "ejerlavskode": fields.get("ejerlavskode"),
+                    "kommunekode": fields.get("kommunekode"),
+                    "registered_area_m2": int(area) if area and area.isdigit() else None,
+                    "polygons": polygons,
+                }
+            )
+        matched = root.get("numberMatched")
+        return {
+            "features": features,
+            "provenance": {
+                "provider": "Datafordeler Matriklen",
+                "dataset": "mat:Jordstykke_Gaeldende",
+                "endpoint": MATRIKEL_WFS,
+                "retrieved_at": datetime.now(UTC).isoformat(),
+                "bbox": bbox,
+                "bbox_crs": "EPSG:25832",
+                "number_matched": int(matched) if matched and matched.isdigit() else None,
+                "has_more": bool(matched and matched.isdigit() and int(matched) > len(features)),
+                "note": PARCEL_NOTE,
+            },
+        }
+
+    def elevation_grid(self, bbox: list[float], model: str = "surface", resolution_m: float = 0.4):
+        """A Danmarks Højdemodel grid (DVR90 m) over an EPSG:25832 bbox, grown to whole cells.
+
+        model: "surface" (roofs, trees, chimneys) or "terrain" (bare earth). 0.4 m is the DHM's
+        own cell size; coarser grids are resampled by the service (nearest neighbour).
+        """
+        from tetragon.heights import HeightGrid, snapped_bbox
+
+        if model not in DHM_COVERAGES:
+            raise ValueError("Height model must be surface or terrain")
+        if (
+            isinstance(resolution_m, bool)
+            or not isinstance(resolution_m, (int, float))
+            or not 0.4 <= resolution_m <= 10
+        ):
+            raise ValueError("Height grid resolution must be 0.4–10 m")
+        e0, n0, e1, n1 = snapped_bbox(_danish_bbox(bbox, 1000), resolution_m)
+        width, height = round((e1 - e0) / resolution_m), round((n1 - n0) / resolution_m)
+        if width * height > 4_000_000:
+            raise ValueError("Height grid is limited to 4 million cells; use a coarser resolution")
+        raw = self._request(
+            "datafordeler",
+            DHM_WCS,
+            params={
+                "SERVICE": "WCS",
+                "VERSION": "1.0.0",
+                "REQUEST": "GetCoverage",
+                "COVERAGE": DHM_COVERAGES[model],
+                "CRS": "EPSG:25832",
+                "BBOX": ",".join(f"{v:.3f}".rstrip("0").rstrip(".") for v in (e0, n0, e1, n1)),
+                "WIDTH": width,
+                "HEIGHT": height,
+                "FORMAT": "GTiff",
+            },
+            binary=True,
+            image_format="tiff",
+            key_param="apikey",
+        )
+        try:
+            grid = HeightGrid.from_geotiff(raw, e0, n1, resolution_m)
+        except (OSError, ValueError) as exc:
+            raise ProviderError(f"DHM: unreadable height grid ({type(exc).__name__})") from None
+        if (grid.width, grid.height) != (width, height):
+            raise ProviderError("DHM: the height grid does not match the requested size")
+        return {
+            "grid": grid,
+            "geotiff": raw,
+            "provenance": {
+                "provider": "Datafordeler Danmarks Højdemodel",
+                "dataset": DHM_COVERAGES[model],
+                "endpoint": DHM_WCS,
+                "retrieved_at": datetime.now(UTC).isoformat(),
+                "bbox": [e0, n0, e1, n1],
+                "bbox_crs": "EPSG:25832",
+                "resolution_m": resolution_m,
+                "height_datum": "DVR90",
+                "note": "Airborne laser scanning; the surface model includes trees and "
+                "chimneys, the terrain model is interpolated under buildings.",
+            },
         }
 
     def map_image(self, bbox: list[float], width=1200, height=1200, layer="basis"):

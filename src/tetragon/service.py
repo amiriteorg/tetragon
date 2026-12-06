@@ -11,6 +11,7 @@ from uuid import UUID
 
 from tetragon.config import Settings
 from tetragon.engine import build
+from tetragon.google_maps import GoogleMaps
 from tetragon.models import (
     Calibration,
     Drawing,
@@ -18,6 +19,7 @@ from tetragon.models import (
     Evidence,
     Opening,
     Project,
+    Roof,
     Site,
     Slab,
     Storey,
@@ -160,6 +162,85 @@ def _clean_ring(points, tolerance_mm=5.0):
     return ring if _area(ring) > 0 else ring[::-1]
 
 
+def _collapse_short_edges(ring, minimum):
+    """The ring with every edge shorter than `minimum` (local mm) collapsed into the corner
+    where its neighbours meet, or into its midpoint where they run parallel. GeoDanmark outlines
+    carry 150-300 mm steps and pointed bays of a metre or less: a wall shorter than its own
+    thickness has no solid, and short walls at sharp turns mitre away to nothing."""
+    ring = [(float(x), float(y)) for x, y in ring]
+    while len(ring) > 3:
+        n = len(ring)
+        lengths = [math.dist(ring[i], ring[(i + 1) % n]) for i in range(n)]
+        i = min(range(n), key=lengths.__getitem__)
+        if lengths[i] >= minimum:
+            break
+        p0, p1, p2, p3 = ring[i - 1], ring[i], ring[(i + 1) % n], ring[(i + 2) % n]
+        point = ((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2)
+        d1 = (p1[0] - p0[0], p1[1] - p0[1])
+        d2 = (p3[0] - p2[0], p3[1] - p2[1])
+        denominator = d1[0] * d2[1] - d1[1] * d2[0]
+        if abs(denominator) > 1e-9:
+            t = ((p2[0] - p0[0]) * d2[1] - (p2[1] - p0[1]) * d2[0]) / denominator
+            corner = (p0[0] + t * d1[0], p0[1] + t * d1[1])
+            if math.dist(corner, point) <= 2 * minimum:
+                point = corner
+        ring[i] = point
+        del ring[(i + 1) % n]
+    return [(round(x), round(y)) for x, y in ring]
+
+
+def _split_ring(ring, parts, keep_mm=600):
+    """The ring with a vertex added wherever an edge crosses a side of one of the parts (local
+    mm), unless that lands within keep_mm of a vertex (no wall shorter than that is made)."""
+    out = []
+    for i, p in enumerate(ring):
+        q = ring[(i + 1) % len(ring)]
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        length = math.hypot(dx, dy)
+        cuts = []
+        for part in parts:
+            for a, b in zip(part, part[1:] + part[:1], strict=True):
+                ex, ey = b[0] - a[0], b[1] - a[1]
+                denominator = dx * ey - dy * ex
+                if abs(denominator) < 1e-9:
+                    continue
+                t = ((a[0] - p[0]) * ey - (a[1] - p[1]) * ex) / denominator
+                u = ((a[0] - p[0]) * dy - (a[1] - p[1]) * dx) / denominator
+                if -1e-6 <= u <= 1 + 1e-6 and keep_mm < t * length < length - keep_mm:
+                    cuts.append(t)
+        out.append(p)
+        last = 0.0
+        for t in sorted(cuts):
+            if (t - last) * length >= keep_mm:
+                out.append((round(p[0] + dx * t, 1), round(p[1] + dy * t, 1)))
+                last = t
+    return out
+
+
+def _wing_rectangle(wing, e0, n0):
+    """A roof wing's rectangle in local mm: (origin, unit axis, length, width)."""
+    a = math.radians(wing["angle_deg"])
+    origin = ((wing["corner"][0] - e0) * 1000, (wing["corner"][1] - n0) * 1000)
+    return origin, (math.cos(a), math.sin(a)), wing["length_m"] * 1000, wing["width_m"] * 1000
+
+
+def _in_rectangle(point, rectangle, slack=1.0):
+    (ox, oy), (ux, uy), length, width = rectangle
+    dx, dy = point[0] - ox, point[1] - oy
+    along, across = dx * ux + dy * uy, -dx * uy + dy * ux
+    return -slack <= along <= length + slack and -slack <= across <= width + slack
+
+
+def _nearest_part(point, parts):
+    """The index of the part (a polygon) containing the point, else of the nearest one."""
+    from tetragon.heights import _edge_distance
+
+    for k, part in enumerate(parts):
+        if _inside(point[0], point[1], part):
+            return k
+    return min(range(len(parts)), key=lambda k: _edge_distance(*point, parts[k]))
+
+
 def _offset_inward(ring, distance):
     """Offset a counter-clockwise ring inward; every edge must keep its direction."""
     lines = []
@@ -191,6 +272,7 @@ class Tetragon:
         self.settings = settings or Settings()
         self.workspace = Workspace(self.settings.workspace, self.settings.source_roots)
         self.data = DanishData(self.settings)
+        self.maps = GoogleMaps(self.settings)
 
     def create(self, project_id: str, name: str, address: str = "") -> Project:
         return self.workspace.save(Project(id=project_id, name=name, site=Site(address=address)))
@@ -546,16 +628,231 @@ class Tetragon:
             "note": view["note"],
         }
 
+    def _address_outline(self, dar_id: str, radius_m: float = 60):
+        """The address building's GeoDanmark outline, the outlines around it and the address."""
+        detail = self.data.address_detail(dar_id)
+        site = detail["site"]
+        geodanmark_id = detail["address"].get("geoDanmarkBygning")
+        if not geodanmark_id:
+            raise ValueError("The address has no GeoDanmark building")
+        easting, northing = site["origin_easting_m"], site["origin_northing_m"]
+        found = self.data.building_outlines(
+            [easting - radius_m, northing - radius_m, easting + radius_m, northing + radius_m],
+            limit=500,
+        )
+        outline = next((o for o in found["features"] if o["id"] == geodanmark_id), None)
+        if outline is None:
+            raise ValueError(
+                f"The address building's GeoDanmark outline is not within {radius_m:g} m"
+            )
+        return detail, outline, found
+
+    def parcels(
+        self, dar_id: str | None = None, project_id: str | None = None, radius_m: float = 60
+    ):
+        """Cadastral parcels around an address, or a project's site, its own parcel flagged.
+
+        With a project, every ring is also given in the project's local millimetres (origin and
+        north angle applied), ready for a site plan's parcel lines.
+        """
+        if (
+            isinstance(radius_m, bool)
+            or not isinstance(radius_m, (int, float))
+            or not 10 <= radius_m <= 500
+        ):
+            raise ValueError("Parcel radius must be 10–500 metres")
+        site = self.workspace.load(project_id).site if project_id else None
+        if site is not None and site.origin_easting_m is None:
+            raise ValueError("The project's site has no origin: bind its address first")
+        if dar_id is None and site is not None:
+            dar_id = site.dar_id
+        if dar_id is not None:
+            detail = self.data.address_detail(dar_id)["site"]
+            centre = (detail["origin_easting_m"], detail["origin_northing_m"])
+            own = detail.get("parcel_id")
+        elif site is not None:
+            centre, own = (site.origin_easting_m, site.origin_northing_m), site.parcel_id
+        else:
+            raise ValueError("Pass a DAR address ID, or a project with an address or a site origin")
+        e, n = centre
+        found = self.data.parcels([e - radius_m, n - radius_m, e + radius_m, n + radius_m], 200)
+        local = None
+        if site is not None:
+            a = math.radians(site.north_angle_deg)
+            ca, sa = math.cos(a), math.sin(a)
+
+            def local(point):
+                dx = (point[0] - site.origin_easting_m) * 1000
+                dy = (point[1] - site.origin_northing_m) * 1000
+                return [round(ca * dx + sa * dy, 1), round(-sa * dx + ca * dy, 1)]
+
+        rows = []
+        for parcel in found["features"]:
+            row = {**parcel, "is_address_parcel": bool(own) and parcel["id"] == own}
+            if local is not None:
+                row["polygons_local_mm"] = [
+                    {
+                        "exterior": [local(p) for p in polygon["exterior"]],
+                        "holes": [[local(p) for p in hole] for hole in polygon["holes"]],
+                    }
+                    for polygon in parcel["polygons"]
+                ]
+            rows.append(row)
+        rows.sort(key=lambda r: not r["is_address_parcel"])
+        return {
+            "parcels": rows,
+            "address_parcel": own,
+            "provenance": found["provenance"],
+            "attribution": ATTRIBUTION,
+        }
+
+    def street_view(
+        self,
+        easting: float,
+        northing: float,
+        height_m: float = 6.0,
+        from_easting: float | None = None,
+        from_northing: float | None = None,
+        radius_m: int = 50,
+        fov_deg: float = 60.0,
+        size_px: int = 640,
+    ):
+        """A Google Street View JPEG aimed at an EPSG:25832 point, for reference only.
+
+        The nearest outdoor panorama to (from_easting, from_northing), or to the target when no
+        viewpoint is given, is turned toward the target; height_m is the target's height above
+        the street, which sets the pitch from the 2.5 m camera.
+        """
+        from tetragon.geodesy import azimuth_deg, from_utm32, to_utm32
+        from tetragon.google_maps import TERMS
+
+        if (from_easting is None) != (from_northing is None):
+            raise ValueError("Give both from_easting and from_northing, or neither")
+        if not (math.isfinite(height_m) and -20 <= height_m <= 200):
+            raise ValueError("Target height must be -20–200 m above the street")
+        maps = self.maps
+        target = from_utm32(easting, northing)
+        search = from_utm32(from_easting, from_northing) if from_easting is not None else target
+        pano = maps.streetview_metadata(*search, radius_m=radius_m)
+        if pano is None:
+            raise ValueError(f"No outdoor Street View panorama within {radius_m} m")
+        camera = (pano["latitude"], pano["longitude"])
+        cam_e, cam_n = to_utm32(*camera)
+        distance = math.hypot(easting - cam_e, northing - cam_n)
+        heading = azimuth_deg(camera, target)
+        pitch = math.degrees(math.atan2(height_m - 2.5, max(distance, 0.1)))
+        jpeg = maps.streetview_image(pano["pano_id"], heading, pitch, fov_deg, size_px)
+        key = json.dumps([pano["pano_id"], round(heading, 2), round(pitch, 2), fov_deg, size_px])
+        name = f"streetview-{hashlib.sha256(key.encode()).hexdigest()[:16]}.jpg"
+        return {
+            "image": self._cache(name, jpeg),
+            "pano_id": pano["pano_id"],
+            "date": pano["date"],
+            "copyright": pano["copyright"],
+            "camera": {"easting": round(cam_e, 2), "northing": round(cam_n, 2)},
+            "distance_m": round(distance, 1),
+            "heading_deg": round(heading, 1),
+            "pitch_deg": round(pitch, 1),
+            "fov_deg": fov_deg,
+            "terms": TERMS,
+            "note": "Panorama positions can be a metre or more off: calibrate distances on a "
+            "known storey height before reading positions from the image.",
+        }
+
+    def geocode(self, address: str, region: str | None = None):
+        """Google geocoding with EPSG:25832 coordinates added for results inside Denmark."""
+        from tetragon.geodesy import to_utm32
+
+        result = self.maps.geocode(address, region)
+        for row in result["results"]:
+            if 54.4 <= row["latitude"] <= 57.9 and 7.9 <= row["longitude"] <= 15.3:
+                e, n = to_utm32(row["latitude"], row["longitude"])
+                row["easting"], row["northing"] = round(e, 2), round(n, 2)
+        return result
+
+    def building_heights(
+        self,
+        dar_id: str | None = None,
+        easting: float | None = None,
+        northing: float | None = None,
+        _found=None,
+    ):
+        """Ground, eave and ridge heights, roof pitch and party walls of one building from the DHM.
+
+        Pass a DAR address ID, or an EPSG:25832 point inside the building's GeoDanmark outline.
+        """
+        if _found is not None:
+            outline, found = _found
+        elif dar_id is not None:
+            _, outline, found = self._address_outline(dar_id)
+        elif easting is not None and northing is not None:
+            found = self.data.building_outlines(
+                [easting - 60, northing - 60, easting + 60, northing + 60], limit=500
+            )
+            outline = next(
+                (o for o in found["features"] if _inside(easting, northing, o["ring"])), None
+            )
+            if outline is None:
+                raise ValueError("No GeoDanmark building outline contains the point")
+        else:
+            raise ValueError("Pass a DAR address ID or an easting and northing")
+        from tetragon.heights import building_heights, open_ring, profile, short_axis
+
+        ring = open_ring(outline["ring"])
+        xs, ys = [x for x, _ in ring], [y for _, y in ring]
+        bbox = [min(xs) - 4, min(ys) - 4, max(xs) + 4, max(ys) + 4]
+        grids = {model: self.data.elevation_grid(bbox, model) for model in ("surface", "terrain")}
+        neighbours = [o["ring"] for o in found["features"] if o is not outline]
+        heights = building_heights(
+            ring, grids["surface"]["grid"], grids["terrain"]["grid"], neighbours=neighbours
+        )
+        (nx, ny), width = short_axis(ring)
+        cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+        half = width / 2 + 3
+        start = (cx - nx * half, cy - ny * half)
+        end = (cx + nx * half, cy + ny * half)
+        surface = profile(grids["surface"]["grid"], start, end)
+        terrain = profile(grids["terrain"]["grid"], start, end)
+        files = {
+            model: self._cache(f"dhm-{outline['id']}-{model}.tif", grids[model]["geotiff"])
+            for model in grids
+        }
+        return {
+            "geodanmark_id": outline["id"],
+            "ring": [[round(x, 3), round(y, 3)] for x, y in ring],
+            "geodanmark_roof_z": outline.get("roof_z"),
+            **heights,
+            "profile": {
+                "note": "Across the outline's narrowest width, through its vertex centroid; "
+                "[distance_m, surface_z, terrain_z] every 0.4 m, DVR90.",
+                "start": [round(v, 3) for v in start],
+                "end": [round(v, 3) for v in end],
+                "samples": [[d, z, t] for (d, z), (_, t) in zip(surface, terrain, strict=True)],
+            },
+            "files": files,
+            "provenance": {
+                "outline": found["provenance"],
+                "surface": grids["surface"]["provenance"],
+                "terrain": grids["terrain"]["provenance"],
+            },
+            "attribution": ATTRIBUTION,
+        }
+
     def outline_project(
         self,
         dar_id: str,
         project_id: str,
         name: str,
         storeys: int | None = None,
-        storey_height_mm: float = 2800,
+        storey_height_mm: float | None = None,
         wall_mm: float = 360,
+        heights: bool = False,
     ):
-        """Create a new estimated project from the address building's GeoDanmark outline."""
+        """Create a new estimated project from the address building's GeoDanmark outline.
+
+        heights=True measures the building in the DHM: the storey height becomes the eave height
+        over the storey count (unless given) and walls on shared outline edges become party walls.
+        """
         path = contained(
             self.workspace.root, self.workspace.project_dir(project_id) / "project.json"
         )
@@ -565,22 +862,15 @@ class Tetragon:
             isinstance(storeys, bool) or not isinstance(storeys, int) or not 1 <= storeys <= 50
         ):
             raise ValueError("Storeys must be 1–50")
-        if not (math.isfinite(storey_height_mm) and 2000 <= storey_height_mm <= 6000):
+        if storey_height_mm is not None and not (
+            math.isfinite(storey_height_mm) and 2000 <= storey_height_mm <= 6000
+        ):
             raise ValueError("Storey height must be 2000–6000 mm")
         if not (math.isfinite(wall_mm) and 100 <= wall_mm <= 1000):
             raise ValueError("Wall thickness must be 100–1000 mm")
-        detail = self.data.address_detail(dar_id)
+        detail, outline, found = self._address_outline(dar_id)
         site = detail["site"]
-        geodanmark_id = detail["address"].get("geoDanmarkBygning")
-        if not geodanmark_id:
-            raise ValueError("The address has no GeoDanmark building")
-        easting, northing = site["origin_easting_m"], site["origin_northing_m"]
-        found = self.data.building_outlines(
-            [easting - 60, northing - 60, easting + 60, northing + 60], limit=500
-        )
-        outline = next((o for o in found["features"] if o["id"] == geodanmark_id), None)
-        if outline is None:
-            raise ValueError("The address building's GeoDanmark outline is not within 60 m")
+        geodanmark_id = outline["id"]
         bbr = self.data.building(site["bbr_id"]) if site.get("bbr_id") else None
         record = bbr["results"][0] if bbr and bbr["results"] else {}
         count = storeys if storeys is not None else record.get("byg054AntalEtager")
@@ -590,11 +880,66 @@ class Tetragon:
         e0 = min(x for x, _ in outline["ring"])
         n0 = min(y for _, y in outline["ring"])
         outer = _clean_ring(
-            [(round((x - e0) * 1000), round((y - n0) * 1000)) for x, y in outline["ring"]]
+            _collapse_short_edges(
+                _clean_ring(
+                    [(round((x - e0) * 1000), round((y - n0) * 1000)) for x, y in outline["ring"]]
+                ),
+                max(1000, 3 * wall_mm),
+            )
         )
         centre = _offset_inward(outer, wall_mm / 2)
         validate_polygon(outer)
         validate_polygon(centre)
+        measured, party = None, set()
+        height_source = "given" if storey_height_mm is not None else "assumed"
+        if heights:
+            from tetragon.heights import party_edges, suggested_storey_height_mm
+
+            # Measure on the outline the walls follow, so the roof covers every wall.
+            simplified = {**outline, "ring": [[e0 + x / 1000, n0 + y / 1000] for x, y in outer]}
+            measured = self.building_heights(
+                _found=(
+                    simplified,
+                    {
+                        **found,
+                        "features": [simplified if o is outline else o for o in found["features"]],
+                    },
+                )
+            )
+            if storey_height_mm is None:
+                storey_height_mm = suggested_storey_height_mm(measured["eave_height_m"], count)
+                if storey_height_mm is not None:
+                    height_source = "DHM"
+            roof = measured.get("roof_suggestion")
+            top_floor = (count - 1) * (storey_height_mm or 2800)
+            if roof and (roof["eave_z"] - measured["ground_z"]) * 1000 - top_floor < 1500:
+                # The top storey stands at or above the eave: BBR may count an attic storey, or
+                # the storey height is a guess. Its walls would stand above a roof at the eave.
+                measured["warnings"].append(
+                    "No roof: the top storey's floor is less than 1.5 m below the measured eave. "
+                    "BBR may count an attic storey; pass --storeys and --storey-height-mm, or "
+                    "model the roof by hand"
+                )
+                measured["roof_suggestion"] = None
+            elif roof:
+                # Walls are capped by the roof of the wing they stand under, so split the
+                # outline where one wing's part of it ends and the next begins.
+                outer = _split_ring(
+                    outer,
+                    [
+                        [((x - e0) * 1000, (y - n0) * 1000) for x, y in wing["own"]]
+                        for wing in roof["wings"]
+                    ],
+                )
+                centre = _offset_inward(outer, wall_mm / 2)
+            party = set(
+                party_edges(
+                    [(e0 + x / 1000, n0 + y / 1000) for x, y in outer],
+                    [o["ring"] for o in found["features"] if o is not outline],
+                )
+            )
+        if storey_height_mm is None:
+            storey_height_mm = 2800
         project = Project(
             id=project_id,
             name=name,
@@ -602,7 +947,8 @@ class Tetragon:
                 address=site["address"],
                 origin_easting_m=e0,
                 origin_northing_m=n0,
-                vertical_datum="local",
+                origin_elevation_m=measured["ground_z"] if measured else 0,
+                vertical_datum="DVR90" if measured else "local",
                 dar_id=site["dar_id"],
                 bbr_id=site["bbr_id"],
                 parcel_id=site["parcel_id"],
@@ -638,6 +984,17 @@ class Tetragon:
                     "Registry snapshot; storey count and areas are not survey dimensions",
                 ).id
             )
+        if measured:
+            sources.append(
+                self.workspace.attach_bytes(
+                    project,
+                    json.dumps(measured, ensure_ascii=False, indent=2).encode(),
+                    "dhm-heights.json",
+                    "api",
+                    "Danmarks Højdemodel ground, eave and ridge heights and roof pitch; estimates "
+                    "from airborne laser scanning, not a survey",
+                ).id
+            )
         half = max(max(x for x, _ in outer), max(y for _, y in outer)) / 2000 + 20
         mid_e, mid_n = e0 + max(x for x, _ in outer) / 2000, n0 + max(y for _, y in outer) / 2000
         map_bbox = [mid_e - half, mid_n - half, mid_e + half, mid_n + half]
@@ -649,7 +1006,19 @@ class Tetragon:
             f"Dataforsyningen WMS forvaltning2/basis_kort; EPSG:25832 bbox {map_bbox}; 1200×1200 px",
         )
         evidence = Evidence(status="estimated", source_ids=sources, note=OUTLINE_NOTE)
-        assumed = Evidence(status="estimated", source_ids=sources[1:], note="Assumed storey height")
+        assumed = {
+            "assumed": Evidence(
+                status="estimated",
+                source_ids=sources[1:2] if bbr else [],
+                note="Assumed storey height",
+            ),
+            "given": Evidence(status="estimated", source_ids=[], note="Given storey height"),
+            "DHM": Evidence(
+                status="estimated",
+                source_ids=sources[-1:],
+                note="DHM eave height over the storey count; includes the plinth and cornice",
+            ),
+        }[height_source]
         levels, elements = [], []
         for index in range(count):
             storey_id = "ground" if index == 0 else f"floor_{index}"
@@ -682,17 +1051,117 @@ class Tetragon:
                         height_mm=storey_height_mm - SLAB_MM,
                         thickness_mm=wall_mm,
                         role="exterior",
+                        party_wall=i in party,
                         evidence=evidence,
                     )
                 )
+        roof = (measured or {}).get("roof_suggestion")
+        roof_ids = []
+        if roof:
+            # The GeoDanmark outline is the roof edge, so the wings cover it with no further
+            # overhang. A wing that runs into another is trimmed by it, so the two meet in
+            # valleys without overlapping; the top storey's walls stand to the roofs' top and
+            # are capped by them, filling gables and meeting the eaves.
+            top = levels[-1]
+            ground = measured["ground_z"]
+            roof_ids = ["roof" if k == 0 else f"roof_{k + 1}" for k in range(len(roof["wings"]))]
+            for k, wing in enumerate(roof["wings"]):
+                elements.append(
+                    Roof(
+                        id=roof_ids[k],
+                        storey=top.id,
+                        origin=(
+                            round((wing["corner"][0] - e0) * 1000),
+                            round((wing["corner"][1] - n0) * 1000),
+                        ),
+                        length_mm=round(wing["length_m"] * 1000),
+                        width_mm=round(wing["width_m"] * 1000),
+                        eaves_mm=round((roof["eave_z"] - ground) * 1000 - top.elevation_mm),
+                        pitch_deg=0 if wing["roof_type"] == "flat" else roof["pitch_deg"],
+                        roof_type=wing["roof_type"],
+                        overhang_mm=0,
+                        rotation_deg=wing["angle_deg"],
+                        trim_by=[roof_ids[wing["parent"]]] if wing["trim"] else [],
+                        evidence=Evidence(
+                            status="estimated",
+                            source_ids=sources[:1] + sources[-1:],
+                            note="Roof from the DHM: eave height and pitch fitted to the "
+                            "laser-scanned surface, ends from party walls and the surface, "
+                            "wings over the GeoDanmark outline",
+                        ),
+                    )
+                )
+            reach = (roof["top_bound_z"] - ground) * 1000 - top.elevation_mm + 500
+            owns = [
+                [((x - e0) * 1000, (y - n0) * 1000) for x, y in wing["own"]]
+                for wing in roof["wings"]
+            ]
+            # Each wing's whole roof, its run into its parent included, in local mm.
+            spans = [_wing_rectangle(wing, e0, n0) for wing in roof["wings"]]
+            parents = [wing["parent"] for wing in roof["wings"]]
+
+            def line(k):
+                """Wing k and the wings it runs into, nearest first."""
+                out = []
+                while k is not None:
+                    out.append(k)
+                    k = parents[k]
+                return out
+
+            roofs_by_id = {e.id: e for e in elements if isinstance(e, Roof)}
+            for element in elements:
+                if not (isinstance(element, Wall) and element.storey == top.id):
+                    continue
+                element.height_mm = round(max(element.height_mm, reach))
+                (x1, y1), (x2, y2) = element.start, element.end
+                length = math.hypot(x2 - x1, y2 - y1)
+                inset = min(wall_mm / length, 0.5) if length else 0.5
+                # The wings whose part of the outline the wall stands in, one wall thickness in
+                # from its ends (at a corner its end reaches that far into the next part).
+                own = {
+                    _nearest_part((x1 + (x2 - x1) * t, y1 + (y2 - y1) * t), owns)
+                    for t in (inset, 0.5, 1 - inset)
+                }
+                samples = [
+                    (x1 + (x2 - x1) * t, y1 + (y2 - y1) * t) for t in (0, 0.25, 0.5, 0.75, 1)
+                ]
+                caps = set(own)
+                for k in own:
+                    # A wing it joins reaches over its end at the junction: capped by that too.
+                    for a in line(k)[1:]:
+                        if any(_in_rectangle(q, spans[a]) for q in samples):
+                            caps.add(a)
+                element.cap_by = [roof_ids[k] for k in sorted(caps)]
+                # A wing that runs on into this one passes through the wall above its own
+                # roof: that roof is cut by the wall, which keeps its full height (the gable).
+                for d in range(len(spans)):
+                    if d not in caps and any(k in line(d) for k in own):
+                        if any(_in_rectangle(q, spans[d]) for q in samples):
+                            roofs_by_id[roof_ids[d]].trim_by.append(element.id)
         project.storeys, project.elements = levels, elements
         project.notes = (
             f"Created from GeoDanmark building {geodanmark_id}"
             + (f" and BBR building {site['bbr_id']}" if bbr else "")
             + f": {count} storeys ({'given' if storeys is not None else 'BBR byg054AntalEtager'}), "
-            f"{storey_height_mm:g} mm storey height, {wall_mm:g} mm exterior walls, "
-            f"{SLAB_MM} mm slabs. {OUTLINE_NOTE}"
+            f"{storey_height_mm:g} mm storey height ({height_source}), {wall_mm:g} mm exterior "
+            f"walls, {SLAB_MM} mm slabs. {OUTLINE_NOTE}"
         )
+        if measured:
+            project.notes += (
+                f" DHM: ground {measured['ground_z']} m DVR90 (the model's zero), eave "
+                f"{measured['eave_height_m']} m, ridge {measured['ridge_height_m']} m above ground, "
+                f"roof {measured['roof_form']}"
+                + (f" at about {measured['pitch_deg']}°" if measured["pitch_deg"] else "")
+                + f"; {len(party)} walls on shared outline edges marked as party walls."
+                + (
+                    f" Roof: {len(roof_ids)} wing(s) at {roof['pitch_deg']}°, eave "
+                    f"{round(roof['eave_z'] - measured['ground_z'], 2)} m, the top storey's "
+                    "walls capped by them."
+                    if roof
+                    else " No roof: the outline or the roof shape doesn't suit rectangular "
+                    "roof wings; see dhm-heights.json."
+                )
+            )
         project = Project.model_validate(project.model_dump())
         from tetragon.layout import check_layout
 
@@ -701,12 +1170,42 @@ class Tetragon:
             raise ValueError("Generated layout failed its check")
         saved = self.workspace.save(project)
         walls = sum(1 for e in saved.elements if isinstance(e, Wall))
-        return {
+        result = {
             "project_id": saved.id,
             "revision": saved.revision,
             "storeys": len(saved.storeys),
             "walls": walls,
         }
+        if measured is not None:
+            result["storey_height_mm"] = storey_height_mm
+            result["storey_height_source"] = height_source
+            result["party_walls"] = sum(
+                1 for e in saved.elements if isinstance(e, Wall) and e.party_wall
+            )
+            result["heights"] = {
+                key: measured[key]
+                for key in (
+                    "ground_z",
+                    "eave_height_m",
+                    "ridge_height_m",
+                    "roof_top_height_m",
+                    "pitch_deg",
+                    "roof_form",
+                    "warnings",
+                )
+            }
+            result["roof"] = (
+                None
+                if roof is None
+                else {
+                    "pitch_deg": roof["pitch_deg"],
+                    "wings": [
+                        {k: w[k] for k in ("roof_type", "length_m", "width_m")}
+                        for w in roof["wings"]
+                    ],
+                }
+            )
+        return result
 
     def inspect(self, project_id: str):
         project = self.workspace.load(project_id)

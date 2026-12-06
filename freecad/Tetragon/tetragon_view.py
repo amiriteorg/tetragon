@@ -341,6 +341,16 @@ class EditingKeys(QtCore.QObject):
         kind = event.type()
         if kind not in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
             return False
+        tool = typing_tool(event)
+        if tool is not None:  # a length typed while drawing: not FreeCAD's 1, 2, 3 views
+            if kind == QtCore.QEvent.ShortcutOverride:
+                event.accept()
+                return True
+            if event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+                tool.apply_typed()
+                return True
+            text = "\b" if event.key() == QtCore.Qt.Key_Backspace else event.text()
+            return tool.type_key(text)
         command = self.COMMANDS.get(event.key())
         if command is None or event.modifiers() != QtCore.Qt.ControlModifier:
             return False
@@ -352,6 +362,32 @@ class EditingKeys(QtCore.QObject):
         if not event.isAutoRepeat():
             run(command)
         return True
+
+
+TYPED_KEYS = {
+    *(getattr(QtCore.Qt, f"Key_{n}") for n in range(10)),
+    QtCore.Qt.Key_Period,
+    QtCore.Qt.Key_Comma,
+    QtCore.Qt.Key_Backspace,
+}
+
+
+def typing_tool(event):
+    """The placing tool a key goes to as a typed length (Revit's listening dimension): a digit,
+    a decimal point or Backspace while a tool has its first point, or Enter after one; with
+    the focus in a live model's view, not a text field. None otherwise."""
+    import tetragon_place
+
+    tool = tetragon_place._state.get("tool")
+    if tool is None or tool.anchor() is None:
+        return None
+    if event.modifiers() & ~QtCore.Qt.KeypadModifier:
+        return None
+    key = event.key()
+    enter = key in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter) and tool.typed
+    if key not in TYPED_KEYS and not enter:
+        return None
+    return tool if live_view_focused() else None
 
 
 def live_view_focused():

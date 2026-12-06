@@ -467,6 +467,22 @@ def box_edges(box):
 # ---------------------------------------------------------------- datums and tags
 
 
+def screen_scale(view) -> float:
+    """The 3D view's pixels per screen pixel: 2 on a HiDPI display where FreeCAD renders the
+    view at the display's resolution (26.3 does; 1.1 drew it at screen pixels), else 1.
+
+    Click positions and getPoint() count the view's own pixels, so a tolerance meant on screen
+    (a snap or pick radius) is multiplied by this; without it, those radii halved on Retina
+    screens under 26.3 and snaps that worked in 1.1 stopped catching.
+    """
+    try:
+        width = view.getSize()[0]
+        screen = view.graphicsView().viewport().width()
+        return max(1.0, float(width) / max(1, screen))
+    except Exception:
+        return 1.0
+
+
 def snap_glyph(point, what, size):
     """Revit's snap mark at a snapped plan point, `size` from its middle to its edge, as
     polylines: a square at an end, a triangle at a midpoint, a cross where lines cross and an
@@ -556,6 +572,34 @@ def datum_lines(kind, record):
         outline = [tuple(p) for p in record["outline"]]
         return [outline + outline[:1]]
     return [[tuple(record["start"]), tuple(record["end"])]]
+
+
+def datum_moved(kind, record, dx, dy):
+    """A datum or room moved as Revit's Move (MV) moves it: a grid or a room separation line
+    whole, a room by its tag (a room's outline is where its walls are)."""
+
+    def shifted(point):
+        return [round(point[0] + dx, 3), round(point[1] + dy, 3)]
+
+    if kind == "room":
+        return dict(record, label_position=shifted(tag_point(record)))
+    return dict(record, start=shifted(record["start"]), end=shifted(record["end"]))
+
+
+def datum_copied(project, kind, record, dx, dy):
+    """Revit's Copy (CO) of a grid or a room separation line: the line moved, as a new one. A
+    grid is named on from the last grid, as a new grid is (2 gives 3, A gives B)."""
+    from tetragon.grids import next_name
+    from tetragon.placing import new_id
+
+    if kind == "room":
+        raise ValueError("Place another room with Room (RM): a room is where its walls are")
+    rows = project.get(DATUM_FIELDS[kind], [])
+    prefix = "grid" if kind == "grid" else "separator"
+    copy = dict(datum_moved(kind, record, dx, dy), id=new_id(rows, prefix))
+    if kind == "grid":
+        copy["name"] = next_name(rows)
+    return copy
 
 
 def level_marks(project):

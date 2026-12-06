@@ -12,11 +12,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The official image, as released (github.com/FreeCAD/FreeCAD/releases/tag/26.3), and its SHA-256.
+IMAGE = "FreeCAD_26.3-macOS15-arm64.dmg"
+SHA256 = "ae6e50eac61e826b7beb48502f612f7ab7b28c0306a79f4e6c9625f047dfbb42"
+
 
 def main():
     root = Path.home() / "Library/Application Support/Tetragon/runtime"
-    dmg = root / "FreeCAD-1.1.4-arm64.dmg"
-    mount = root / "mount"
+    dmg = root / IMAGE
+    # One mount point per image: an earlier version's image may still be mounted until reboot.
+    mount = root / ("mount-" + Path(IMAGE).stem)
     binary = mount / "FreeCAD.app/Contents/Resources/bin"
     if sys.platform != "darwin":
         raise ValueError(
@@ -33,8 +38,7 @@ def main():
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                     digest.update(chunk)
                 checksum = digest.hexdigest()
-            expected = "071343b4abb70492b75c973f41eaf1d2528f9b9c7ea018d22a4f46ae14d27ac0"
-            if checksum != expected:
+            if checksum != SHA256:
                 raise ValueError("FreeCAD image checksum mismatch; no code launched")
             mount.mkdir(exist_ok=True)
             subprocess.run(
@@ -49,7 +53,7 @@ def main():
                 ],
                 check=True,
                 stdout=subprocess.DEVNULL,
-                timeout=60,
+                timeout=300,  # the first attach verifies the image: 1 min 44 s for 26.3 here
             )
     args = sys.argv[1:]
     program = binary / "python"

@@ -17,6 +17,67 @@ from tetragon.storage import Workspace
 pytestmark = pytest.mark.freecad
 
 
+def test_bootstrap_keeps_the_callers_namespace(settings):
+    """FreeCAD runs its start-up script in __main__. 26.3's then deletes every module bound
+    there, the caller's imports included, and the helper names it used itself (Path)."""
+    runtime_check(settings, r'''
+import json, math, sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap
+def utils(): return 'mine'
+names = dict(json=json, math=math, sys=sys, Path=Path, utils=utils)
+App = bootstrap()
+for name, value in names.items():
+    assert globals().get(name) is value, f'import FreeCAD removed or replaced {name}'
+assert App.Version()[0] and bootstrap() is App
+''')
+
+
+def test_a_trim_whose_faces_nearly_touch_stays_valid(settings):
+    """A dormer cheek under its dormer roof (local mm, a floor at 8400): OCC 8.0's plain cut
+    left a 0.55 mm² face whose wire crosses itself; 7.8's was valid. The roof only touches."""
+    runtime_check(settings, r'''
+from tetragon.freecad_native import bootstrap, sweep_shape, trimmed
+bootstrap()
+cheek = dict(path=[[40857.832, 15607.906, 0.0], [40880.6974, 15663.3783, 0.0]],
+    profile=[[851.0, 1533.779], [2656.4, 3108.256], [2656.4, 3228.256], [851.0, 3228.256]])
+roof = dict(path=[[40392.8119, 15713.055, 3275.0753], [40396.7824, 15722.6876, 3215.9868]],
+    profile=[[0.0, 0.0], [-0.0, 1045.889], [2448.34, 1045.889], [2240.086, 0.0]])
+raw, cutter = sweep_shape(cheek, 8400.0), sweep_shape(roof, 8400.0)
+assert raw.BoundBox.intersect(cutter.BoundBox)
+shape = trimmed(raw, cutter)
+assert shape.isValid() and len(shape.Solids) == 1, 'Trim left an invalid cheek'
+assert abs(shape.Volume - raw.Volume) < 1, shape.Volume - raw.Volume
+''')
+
+
+def test_sheet_text_keeps_its_width_whatever_size_qt_lays_it_out_at(settings):
+    """Qt's SVG renderer laid each run out at 100 units up to 6.8 and at its nominal size from
+    6.9; at a sheet's 7 mm, macOS's system font then tracks a title 26 % wider (FreeCAD 26.3).
+    qt_text() restores the 100-unit layout: a 7 mm run inks what a 100-unit one scaled does."""
+    out = runtime_check(settings, r'''
+from tetragon.freecad_native import bootstrap
+bootstrap()
+from PySide import QtCore, QtGui, QtSvg
+from tetragon.sheet_composition import qt_text
+app = QtGui.QApplication.instance() or QtGui.QApplication([])
+T = 'Facader mod Testervej (69 og 67A), med nye altaner'
+def width(body):
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="420mm" height="30mm" viewBox="0 0 420 30">{body}</svg>'
+    image = QtGui.QImage(4200, 300, QtGui.QImage.Format_ARGB32)
+    image.fill(QtCore.Qt.white)
+    painter = QtGui.QPainter(image)
+    QtSvg.QSvgRenderer(QtCore.QByteArray(svg.encode())).render(painter, QtCore.QRectF(0, 0, 4200, 300))
+    painter.end()
+    inked = [x for x in range(0, 4200, 2) if any(image.pixelColor(x, y).lightness() < 128 for y in range(100, 260, 4))]
+    return inked[-1] - inked[0]
+small = width(qt_text(f'<text x="16" y="22" font-family="sans-serif" font-size="7" font-weight="700">{T}</text>'))
+large = width(f'<g transform="scale(0.07)"><text x="228.57" y="314.29" font-family="sans-serif" font-size="100" font-weight="700">{T}</text></g>')
+assert abs(small - large) <= 0.01 * large, (small, large)
+print(small, large)
+''')
+    assert out.strip()
+
 def test_danish_joinery_native_unequal_panes_bars_and_panel_leaves(settings):
     runtime_check(settings, r'''
 from tetragon.freecad_native import bootstrap, opening_shape
@@ -312,6 +373,81 @@ assert other.isValid() and abs(other.Volume-volume)<1e-3
 App.closeDocument(App.ActiveDocument.Name) if App.ActiveDocument else None
 """,
         json.dumps(spec),
+    )
+
+
+def test_roof_wings_over_an_l_meet_without_overlap_and_cap_its_walls(settings):
+    """An L-shaped house roofed by tetragon.roof_wings: the side wing runs into the main wing
+    and is trimmed by it, and the top storey's walls are capped by both roofs."""
+    import math
+
+    from tetragon.roof_wings import wings
+
+    outline = [(0, 0), (20, 0), (20, 10), (10, 10), (10, 20), (0, 20)]  # metres
+    parts, reason = wings(outline, axis=(1, 0))
+    assert reason is None and len(parts) == 2
+    ids = ["roof", "roof_2"]
+    centre = [(180, 180), (19820, 180), (19820, 9820), (9820, 9820), (9820, 19820), (180, 19820)]
+    elements = [
+        {
+            "id": f"wall_{i}",
+            "kind": "wall",
+            "storey": "top",
+            "start": list(a),
+            "end": list(centre[(i + 1) % len(centre)]),
+            "height_mm": 8000,
+            "thickness_mm": 360,
+            "role": "exterior",
+            "cap_by": ids,
+        }
+        for i, a in enumerate(centre)
+    ]
+    for k, wing in enumerate(parts):
+        elements.append(
+            {
+                "id": ids[k],
+                "kind": "roof",
+                "storey": "top",
+                "origin": [wing["corner"][0] * 1000, wing["corner"][1] * 1000],
+                "length_mm": wing["length_m"] * 1000,
+                "width_mm": wing["width_m"] * 1000,
+                "eaves_mm": 2800,
+                "pitch_deg": 40,
+                "roof_type": wing["roof_type"],
+                "overhang_mm": 0,
+                "rotation_deg": math.degrees(math.atan2(wing["axis"][1], wing["axis"][0])),
+                "trim_by": [ids[wing["parent"]]] if wing["trim"] else [],
+            }
+        )
+    project = Project.model_validate(
+        {
+            "id": "wings",
+            "name": "Roof wings",
+            "storeys": [{"id": "top", "name": "Top", "elevation_mm": 0, "height_mm": 3000}],
+            "elements": elements,
+        }
+    )
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd"])
+    assert result["valid"], result
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App=bootstrap(); doc=App.openDocument(sys.argv[1]); doc.recompute()
+main,side=doc.getObject('Tg_roof'),doc.getObject('Tg_roof_2')
+assert main.Shape.common(side.Shape).Volume < 1, 'the side wing overlaps the main roof'
+top=max(main.Shape.BoundBox.ZMax,side.Shape.BoundBox.ZMax)
+for i in range(6):
+  wall=doc.getObject('Tg_wall_%d'%i).Shape
+  assert wall.isValid() and wall.Volume>0
+  assert wall.BoundBox.ZMax < top, 'wall %d stands above the roofs'%i
+  assert wall.common(main.Shape).Volume < 1 and wall.common(side.Shape).Volume < 1
+App.closeDocument(doc.Name)
+""",
+        Path(result["directory"]) / "building.FCStd",
     )
 
 
@@ -654,6 +790,10 @@ ifcopenshell.validate.validate(model, logger)
 assert not logger.statements, logger.statements
 assert calculate_unit_scale(model) == 1.0
 assert len(model.by_type('IfcBuildingStorey')) == 1
+storey = model.by_type('IfcBuildingStorey')[0]
+heights = [q.LengthValue for r in storey.IsDefinedBy
+           for q in getattr(r.RelatingPropertyDefinition, 'Quantities', ()) if q.Name == 'Height']
+assert heights in ([], [3.0]), heights  # FreeCAD 26.3 writes a storey Height of 0
 wall = model.by_type('IfcWall')[0]
 window = model.by_type('IfcWindow')[0]
 assert wall.GlobalId == ifcopenshell.guid.compress(uuid.uuid5(uuid.NAMESPACE_URL, 'tetragon:test:wall').hex)

@@ -468,7 +468,10 @@ class SheetCanvas(QtGui.QWidget):
         self.setAccessibleName("Sheet canvas")
 
     def set_svg(self, svg, paper):
-        renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(svg))
+        from tetragon.sheet_composition import qt_text
+
+        text = svg.decode("utf-8") if isinstance(svg, bytes) else svg
+        renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(qt_text(text).encode("utf-8")))
         if not renderer.isValid():
             return
         first = self.renderer is None or paper != self.paper

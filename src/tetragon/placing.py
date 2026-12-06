@@ -99,6 +99,23 @@ def snap(point, walls, tolerance_mm, start=None, grids=()):
     return (round(x / GRID_MM) * GRID_MM, round(y / GRID_MM) * GRID_MM), "increment"
 
 
+def toward(start, cursor, length):
+    """Revit's listening dimension: the point `length` from `start` toward `cursor` (where the
+    cursor points, angle snap included), to 0.001 mm. ValueError if the cursor is on the start
+    or the length isn't positive."""
+    span = math.dist(start, cursor)
+    if span < 1e-6:
+        raise ValueError("Point the way first, then type the length.")
+    if not length > 0:
+        raise ValueError("Type a length above 0.")
+    return tidy(
+        (
+            start[0] + (cursor[0] - start[0]) * length / span,
+            start[1] + (cursor[1] - start[1]) * length / span,
+        )
+    )
+
+
 def segment_crossing(a, b):
     """Where two line segments ((x, y), (x, y)) cross, their ends included; None if they are
     parallel or don't reach each other."""
