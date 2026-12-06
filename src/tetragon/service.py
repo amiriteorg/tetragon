@@ -1120,7 +1120,11 @@ class Tetragon:
             _grids.update(grids)
         neighbours = [o["ring"] for o in found["features"] if o is not outline]
         heights = building_heights(
-            ring, grids["surface"]["grid"], grids["terrain"]["grid"], neighbours=neighbours
+            ring,
+            grids["surface"]["grid"],
+            grids["terrain"]["grid"],
+            neighbours=neighbours,
+            edge_z=outline.get("roof_z"),
         )
         (nx, ny), width = short_axis(ring)
         cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
@@ -1224,7 +1228,8 @@ class Tetragon:
                 ),
                 _grids=grids,
             )
-            if measured["roof_suggestion"] is None and measured["roof_cells"] >= 20:
+            whole = measured["roof_suggestion"]
+            if (whole is None or whole.get("approximate")) and measured["roof_cells"] >= 20:
                 # Roofs at different heights under one outline, which no roof over the whole
                 # outline fits: a part each, measured alone. They replace the whole outline's
                 # measurement only once each part has its storeys and the model is sound.
@@ -1498,10 +1503,16 @@ class Tetragon:
                     evidence=Evidence(
                         status="estimated",
                         source_ids=sources[:1] + sources[-1:],
-                        note="Roof from the DHM over the GeoDanmark outline (its straight "
-                        "skeleton): eave height, pitch and any change of slope (profile) fitted "
-                        "to the laser-scanned surface, party walls and measured high ends as "
-                        "gables",
+                        note=(
+                            "Approximate roof: no roof form fits the laser-scanned surface "
+                            "evenly, so the simple roof (flat, or hipped to the measured ridge) "
+                            "that comes closest to it stands in; model the real roof"
+                            if roof.get("approximate")
+                            else "Roof from the DHM over the GeoDanmark outline (its straight "
+                            "skeleton): eave height, pitch and any change of slope (profile) "
+                            "fitted to the laser-scanned surface, party walls and measured high "
+                            "ends as gables"
+                        ),
                     ),
                 )
             )
@@ -1671,6 +1682,7 @@ class Tetragon:
                     "roof_type": "outline",
                     "pitch_deg": roof["pitch_deg"],
                     **({"profile": roof["profile"]} if roof.get("profile") else {}),
+                    **({"approximate": True} if roof.get("approximate") else {}),
                 }
                 if roof["roof_type"] == "outline"
                 else {

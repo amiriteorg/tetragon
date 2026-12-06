@@ -484,10 +484,13 @@ def building_heights(
     neighbours=(),
     inset_m: float = 0.6,
     min_roof_m: float = 2.0,
+    edge_z=None,
 ) -> dict:
     """Ground, eave, ridge and pitch of one building from the DHM grids.
 
     ring: the GeoDanmark outline (roof edge) as EPSG:25832 [easting, northing] pairs.
+    edge_z: the outline's own roof-edge heights (GeoDanmark's 3D outline), DVR90; where no
+    roof form fits the scan, they offer an eave for an approximate roof.
     neighbours: the outlines around it. Edges shared with them are party walls, and the roof's
     rise is measured from the free edges (the eaves) only.
     """
@@ -584,7 +587,88 @@ def building_heights(
     result["roof_suggestion"], note = _roof_suggestion(ring, result, surface, shared, inset_m)
     if note:
         result["warnings"].append(note)
+    if result["roof_suggestion"] is None:
+        _approximate_roof(ring, result, surface, shared, ground, edge_z)
     return _heights_above(result, ground)
+
+
+def _approximate_roof(ring, result, surface, shared, ground, edge_z):
+    """Where no roof form fits the scan, the simple roof that comes closest to it: flat, or
+    hipped up to the measured ridge and cut flat there, each at either eave (the edge band's,
+    or the median of GeoDanmark's roof-edge heights). The one a median of the surface's cells
+    lies closest to stands in, marked approximate, its eave becoming the building's."""
+    from tetragon.roof_skeleton import _area as signed_area
+    from tetragon.roof_skeleton import height, skeleton
+
+    points = open_ring(ring)
+    oriented = points if signed_area(points) > 0 else points[::-1]
+    cells = [(x, y, z) for x, y, z in surface.cells() if _inside(x, y, oriented)]
+    ridge = result["ridge_z"]
+    if len(cells) < 20 or ridge is None:
+        return
+    eaves = {}
+    if result["eave_z"] is not None:
+        eaves["the edge band"] = result["eave_z"]
+    if edge_z:
+        eaves["GeoDanmark's roof edge"] = statistics.median(edge_z)
+    edges = _edges(oriented)
+    party = [_edges(points)[i] for i in shared]
+    gables = sorted(party_edges(oriented, [[a, b] for a, b in party])) if party else []
+    facets = skeleton(oriented, [0 if i in gables else 1 for i in range(len(edges))])
+    candidates = []
+    for source, eave in eaves.items():
+        if eave - ground < 2.0:
+            continue
+        error = statistics.median(abs(eave - z) for *_, z in cells)
+        candidates.append((error, source, eave, 0.0, [(0.0, 0.0)], "flat"))
+        if facets is None or ridge - eave < 0.5:
+            continue
+        t_max = max(t for f in facets.values() for *_, t in f)
+        if t_max <= 0:
+            continue
+        tan = min(math.tan(math.radians(60)), (ridge - eave) / t_max)
+        knees, top, _ = _capped([(0.0, 0.0)], tan, t_max, ridge - eave)
+        polygons = []
+        for i, facet in facets.items():
+            (x1, y1), (x2, y2) = oriented[i], oriented[(i + 1) % len(oriented)]
+            length = math.hypot(x2 - x1, y2 - y1)
+            polygons.append(([(x, y) for x, y, _ in facet], x1, y1, (x2 - x1) / length, (y2 - y1) / length))
+        errors = []
+        for x, y, z in cells:
+            for polygon, x1, y1, ux, uy in polygons:
+                if _inside(x, y, polygon):
+                    errors.append(abs(eave + height(-uy * (x - x1) + ux * (y - y1), knees, top) - z))
+                    break
+        if errors:
+            candidates.append((statistics.median(errors), source, eave, tan, knees, "hipped"))
+    if not candidates:
+        return
+    error, source, eave, tan, knees, form = min(candidates)
+    pitch = round(math.degrees(math.atan(tan)), 1)
+    suggestion = {
+        "roof_type": "outline",
+        "pitch_deg": pitch if len(knees) == 1 else 0.0,
+        "eave_z": round(eave, 2),
+        "gable_segments": [
+            [[round(v, 3) for v in edges[i][0]], [round(v, 3) for v in edges[i][1]]]
+            for i in gables
+        ]
+        if form == "hipped"
+        else [],
+        "top_bound_z": round(max(ridge, eave), 2),
+        "approximate": True,
+    }
+    if form == "hipped" and len(knees) > 1:
+        suggestion["profile"] = [[round(d, 3), round(rise, 3)] for d, rise in knees[1:]]
+        suggestion["pitch_deg"] = 0.0
+    result.update(roof_form="approximate", eave_z=round(eave, 2), roof_suggestion=suggestion)
+    result["warnings"].append(
+        f"No roof form fits the scan evenly: an approximate {form} roof stands in, its eave at "
+        f"{eave - ground:.1f} m ({source})"
+        + (f" rising to the ridge at {ridge - ground:.1f} m" if form == "hipped" else "")
+        + f", a median {error:.2f} m from the scanned surface. Model the real roof from the "
+        "profile and the photos."
+    )
 
 
 def _profiled(result, envelope, better_than=None):

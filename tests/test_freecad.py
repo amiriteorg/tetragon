@@ -632,6 +632,38 @@ def test_a_sheet_too_small_for_its_view_says_so(settings, project_data):
         build(settings, ws, project, ["pdf"])
 
 
+def test_a_steep_roof_over_a_ragged_outline_has_planar_facets(settings):
+    """A roof over an eleven-corner outline with a gable along one side: the skeleton's sweep
+    times are true only to its tolerance, millimetres on a 33 m plan, which bent a facet's top
+    out of plane, so OCC made no face of it (at 29°, 45° and 60°). Heights come from each
+    facet's eave line now, and the roof is one valid solid."""
+    import json
+
+    from tetragon.models import Roof
+
+    # A real GeoDanmark outline, in local mm: rounded to whole metres it builds either way.
+    outline = [
+        (33035.5, 13373.4), (30485.4, 13893.4), (31515.4, 18893.3), (26396.7, 19955.5),
+        (25366.7, 14955.5), (2596.7, 19665.4), (2140.7, 17476.4), (-36.1, 8056.9),
+        (1834.5, 7666.8), (1474.4, 5956.8), (30243.3, -35.5),
+    ]  # fmt: skip
+    spec = Roof(
+        id="r", storey="g", roof_type="outline", outline=outline, gable_edges=[10],
+        eaves_mm=0, pitch_deg=29, thickness_mm=200, overhang_mm=0, length_mm=1, width_mm=1,
+    ).model_dump(mode="json")  # fmt: skip
+    runtime_check(
+        settings,
+        """
+import json,sys
+from tetragon.freecad_native import bootstrap,roof_shape
+App=bootstrap()
+shape=roof_shape(json.loads(sys.argv[1]),0)
+assert shape.isValid() and len(shape.Solids)==1, shape.ShapeType
+""",
+        json.dumps(spec),
+    )
+
+
 def test_detailed_stair_levels_supports_and_flush_balcony_transition(settings):
     runtime_check(
         settings,

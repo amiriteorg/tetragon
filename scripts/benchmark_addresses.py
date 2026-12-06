@@ -6,7 +6,8 @@ heights, roof over the outline). It then measures the result:
 
 - **Coverage:** whether a project came out, and with which roof: over the outline at one
   pitch (outline), over it with slopes that change (profile), a roof per part of a stepped
-  building (parts), wings, or none.
+  building (parts), an approximate stand-in where no roof form fits (approximate), wings, or
+  none.
 - **Roof accuracy:** the model's top surface against the DHM surface model (0.4 m laser-scanned
   grid), cell by cell inside the outline. The comparison is with two simpler models of the same
   footprint: a box of BBR storeys at 2.8 m, which is Tetragon without --heights, and a flat
@@ -362,6 +363,8 @@ def run(service, dar_id, project_id, osm=None):
         warnings=measured.get("warnings", []),
     )
     row["roof"], row["accuracy"] = accuracy(service, project, measured, count, osm)
+    if (result.get("roof") or {}).get("approximate"):
+        row["roof"] = "approximate"  # a stand-in where no roof form fits the scan
     return row
 
 

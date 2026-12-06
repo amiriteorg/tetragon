@@ -180,6 +180,27 @@ to 3.93 m. One mixed roof that had been read as a level "profile" now gets no ro
 2.92 m). Most of the 22 roofless buildings are stepped or mixed: the parts declined (a covered
 courtyard, a boundary that isn't one line across, a part under 25 m²), or no roof fits a part.
 
+## An approximate roof where none fits (#41)
+
+The same 57 buildings. Where no roof form fits the scan and no parts are found, a simple
+stand-in is chosen, closest to the scanned surface: flat, or hipped up to the measured ridge
+and cut flat there, at either the scan's edge-band eave or GeoDanmark's roof-edge eave. It is
+marked approximate. Building it showed that the skeleton's millimetre noise could bend a
+steep facet out of plane; #40 takes each facet's heights from its eave line.
+
+- **Roofs:** 14 at one pitch, 18 with a profile, 3 in parts, 16 approximate, 6 none (5 of
+  them attics whose top storey stands above the stand-in's eave).
+- **Native builds:** 57 of 57 built, all with IFC, all clash-free.
+
+| Model | Median abs. error | 90th percentile | Cells within 0.5 m | Within 1 m |
+|---|---|---|---|---|
+| Tetragon (`--heights`) | **0.68 m** (was 0.76) | **2.09 m** (was 2.51) | 39% | **59%** (was 56%) |
+
+15 buildings came closer to the scan and none moved away: a church from 16.97 m to 1.22 m, a
+cathedral from 16.24 m to 4.21 m, city blocks from 8.60 m to 1.99 m and 7.67 m to 2.05 m. The
+16 approximate roofs lie a median 1.60 m from the scan: closer than no roof, not a model of
+the real one.
+
 ## Summary of the runs
 
 | Run | Built with IFC, clash-free | Roofed | Median abs. error | Within 0.5 m | Within 1 m |
@@ -188,7 +209,8 @@ courtyard, a boundary that isn't one line across, a part under 25 m²), or no ro
 | + profile roofs (#30) | 56 / 57 | 28 | 1.01 m | 27% | 48% |
 | + storeys in the roof (#31) | 56 / 57 | 31 | 0.99 m | 33% | 51% |
 | + declined gables (#32) | 57 / 57 | 33 | 0.84 m | 39% | 56% |
-| + building parts (#38) | **57 / 57** | **35** | **0.76 m** | **39%** | **56%** |
+| + building parts (#38) | 57 / 57 | 35 | 0.76 m | 39% | 56% |
+| + approximate roofs (#41) | **57 / 57** | 35 + 16 approximate | **0.68 m** | **39%** | **59%** |
 
 "Roofed" counts wings roofs too (one in the first three runs).
 

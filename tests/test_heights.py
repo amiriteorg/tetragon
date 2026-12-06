@@ -371,7 +371,8 @@ def test_a_roof_cut_flat_at_the_top_stops_at_the_ridge():
 
 
 def test_a_step_is_not_fitted_as_a_slope():
-    """A low band along the eaves then a jump: no slope under 75° fits it, so no roof."""
+    """A low band along the eaves then a jump: no slope under 75° fits it, so no roof form
+    is fitted; an approximate roof stands in, marked as such."""
 
     def stepped(x, y):
         if gable(x, y) == GROUND:
@@ -380,8 +381,32 @@ def test_a_step_is_not_fitted_as_a_slope():
 
     terrain = grid(lambda x, y: GROUND, BOX)
     measured = building_heights(HOUSE, grid(stepped, BOX), terrain, neighbours=[SOUTH, NORTH])
-    assert measured["roof_suggestion"] is None
-    assert measured["roof_form"] != "profile"
+    assert measured["roof_form"] == "approximate"
+    assert measured["roof_suggestion"]["approximate"] is True
+
+
+def test_no_roof_form_gets_the_simple_roof_closest_to_the_scan():
+    """A flat-topped block 13 m up with a low band round its edges: no roof form fits. Of the
+    stand-ins, a flat roof at GeoDanmark's roof edge (13 m) lies closest to the scan, closer
+    than any at the low edge band; it becomes the eave, marked approximate."""
+
+    def block(x, y):
+        if not (700015 < x < 700025 and 6170000 < y < 6170020):
+            return GROUND
+        d = min(across(x), y - 6170000, 6170020 - y)
+        return GROUND + (6.0 if d < 1.0 else 13.0)
+
+    terrain = grid(lambda x, y: GROUND, BOX)
+    measured = building_heights(
+        HOUSE, grid(block, BOX), terrain, edge_z=[GROUND + 13.0] * 4
+    )
+    roof = measured["roof_suggestion"]
+    assert roof["approximate"] and roof["pitch_deg"] == 0 and "profile" not in roof
+    assert measured["eave_height_m"] == pytest.approx(13.0, abs=0.05)
+    assert any("approximate flat roof" in w and "GeoDanmark" in w for w in measured["warnings"])
+    # Without GeoDanmark's heights, only the edge band's eave is on offer.
+    alone = building_heights(HOUSE, grid(block, BOX), terrain)
+    assert alone["roof_suggestion"] is None or alone["eave_height_m"] != pytest.approx(13.0)
 
 
 def declining(monkeypatch, refuse):

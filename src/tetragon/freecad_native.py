@@ -697,6 +697,14 @@ def outline_roof_shape(spec):
     facets = skeleton(points, weights)
     if facets is None:
         raise ValueError(f"Roof {spec['id']}: its facets over the outline could not be worked out")
+    # A facet's sweep time is its distance from its eave line, true to the skeleton's
+    # tolerance (millimetres on a large plan). Taken exactly from the line, every facet's top
+    # is a plane, which OCC needs to make a face of it at any pitch.
+    for i, facet in facets.items():
+        (x1, y1), (x2, y2) = points[i], points[(i + 1) % len(points)]
+        length = math.hypot(x2 - x1, y2 - y1)
+        ux, uy = (x2 - x1) / length, (y2 - y1) / length
+        facets[i] = [(x, y, max(0.0, -uy * (x - x1) + ux * (y - y1))) for x, y, _ in facet]
     tan = math.tan(math.radians(pitch))
     slopes = [(z1 - z0) / (t1 - t0) for (t0, z0), (t1, z1) in zip(knees, knees[1:], strict=False)]
     lift = thickness * math.hypot(1, max([tan, *slopes]))
