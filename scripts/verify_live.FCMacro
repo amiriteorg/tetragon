@@ -627,6 +627,7 @@ def placing(session, doc, dock):
     type_keys("M, D")
     check("MD ends the tool", tetragon_place._state["tool"] is None)
     more_tools(session, doc, plan)
+    defines_slope(session, plan)
     frame(plan, -1500, -1500, 17500, 16500)
     view_image(plan, "view-plan-placed")
 
@@ -634,6 +635,35 @@ def placing(session, doc, dock):
 def saved(session, revision, what):
     check(what, wait_until(lambda: session.project["revision"] > revision, 60),
           {"status": sys.modules["tetragon_place"]._state["bar"].status.text()})
+
+
+def defines_slope(session, plan):
+    """Revit's Defines Slope on a roof by footprint, with real clicks: a click on an edge makes
+    it a gable, a second makes it slope again."""
+    import tetragon_place
+
+    elements = lambda: {e["id"]: e for e in session.project["elements"]}
+    storey = session.project["storeys"][0]["id"]
+    footprint = {
+        "kind": "roof", "id": "qa_footprint", "storey": storey, "roof_type": "outline",
+        "outline": [[9000, 11000], [13000, 11000], [13000, 14000], [9000, 14000]],
+        "eaves_mm": 2400, "pitch_deg": 35, "overhang_mm": 0, "length_mm": 1, "width_mm": 1,
+    }
+    revision = session.project["revision"]
+    session.edit([footprint], (), "QA roof by footprint", lambda ok, text: None)
+    saved(session, revision, "a roof by footprint is added")
+    frame(plan, 8000, 10000, 14000, 15000)
+    start_tool(session, "slope")
+    for gables, what in (([1], "stands as a gable"), ([], "defines the slope again")):
+        revision = session.project["revision"]
+        click_at(plan, (13000, 12500, 0))  # the east edge, edge 2
+        saved(session, revision, f"a click on the east edge: it {what}")
+        roof = elements().get("qa_footprint")
+        # A roof with no gables is saved without the field.
+        check(f"the roof by footprint's east edge {what}", roof is not None
+              and roof.get("gable_edges", []) == gables,
+              {"gables": roof and roof.get("gable_edges", [])})
+    tetragon_place.finish()
 
 
 def more_tools(session, doc, plan):

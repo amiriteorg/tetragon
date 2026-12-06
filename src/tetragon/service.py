@@ -321,8 +321,9 @@ def _masked(grid, segments, distance):
 
 def _part_storeys(plan, count, storey_height_mm, measured):
     """Each part's storey count: the tallest has the building's; a lower part as many as stand
-    1.2 m under its eave. None when a lower part reaches the tallest's count, or a lower part
-    has more storeys than a taller one cut after it."""
+    1.2 m under its eave. Returns (plan, notes), the notes for the measurement's warnings once
+    the parts are accepted; plan is None when a lower part reaches the tallest's count, or a
+    lower part has more storeys than a taller one cut after it."""
     ground = measured["ground_z"]
     for part in plan[:-1]:
         eave = part["measured"]["eave_height_m"] * 1000
@@ -330,24 +331,25 @@ def _part_storeys(plan, count, storey_height_mm, measured):
     plan[-1]["storeys"] = count
     counts = [part["storeys"] for part in plan]
     if counts[-2] >= count or any(a > b for a, b in zip(counts, counts[1:], strict=False)):
-        return None
+        return None, []
+    notes = []
     main = plan[-1]
     if main["roof"] and (main["roof"]["eave_z"] - ground) * 1000 - (
         count - 1
     ) * storey_height_mm < 1500:
         main["roof"] = None
-        measured["warnings"].append(
+        notes.append(
             "The tallest part gets no roof: its top storey's floor is less than 1.5 m below its "
             "measured eave"
         )
-    measured["warnings"].append(
+    notes.append(
         "The roof steps down: the outline is split into "
         f"{len(plan)} parts ({', '.join(str(p['storeys']) for p in plan)} storeys), each with "
         "its own roof where one fits"
     )
     for i, part in enumerate(plan):
-        measured["warnings"] += [f"Part {i + 1}: {w}" for w in part["measured"]["warnings"]]
-    return plan
+        notes += [f"Part {i + 1}: {w}" for w in part["measured"]["warnings"]]
+    return plan, notes
 
 
 def _part_elements(
@@ -1243,7 +1245,7 @@ class Tetragon:
                     height = storey_height_mm or suggested_storey_height_mm(
                         plan[-1]["measured"]["eave_height_m"], count
                     )
-                    plan = _part_storeys(plan, count, height or 2800, measured)
+                    plan, notes = _part_storeys(plan, count, height or 2800, measured)
                 if plan:
                     # A dry run of the model: it declines (ValueError) where a capped wall
                     # would stand out from under its roof; the whole outline is modelled then.
@@ -1264,12 +1266,9 @@ class Tetragon:
                         )
                     except ValueError:
                         plan = None
-                        measured["warnings"] = [
-                            w for w in measured["warnings"] if not w.startswith("Part ")
-                            and not w.startswith("The roof steps down")
-                        ]
                 if plan:
                     measured["roof_suggestion"] = None
+                    measured["warnings"] += notes
             roof = measured.get("roof_suggestion")
             eave_mm = lift_mm = None
             if roof:
@@ -1348,8 +1347,10 @@ class Tetragon:
                         )
                     else:
                         measured["warnings"].append(
-                            "No roof: the top storey's floor is less than 1.5 m below the "
-                            "measured eave. BBR may count an attic storey; pass --storeys and "
+                            "No roof"
+                            + (", not even the approximate one" if roof.get("approximate") else "")
+                            + ": the top storey's floor is less than 1.5 m below the measured "
+                            "eave. BBR may count an attic storey; pass --storeys and "
                             "--storey-height-mm, or model the roof by hand"
                         )
                         measured["roof_suggestion"] = None

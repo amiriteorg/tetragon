@@ -18,6 +18,7 @@ RIBBON = (
                     ("Tetragon_Window", "Window", "ribbon-window"),
                     ("Tetragon_Floor", "Floor", "ribbon-floor"),
                     ("Tetragon_Roof", "Roof", "ribbon-roof"),
+                    ("Tetragon_DefinesSlope", "Defines\nSlope", "ribbon-defines-slope"),
                     ("Tetragon_Component", "Component", "ribbon-component"),
                     ("Tetragon_Gutter", "Gutter", "ribbon-gutter"),
                     ("Tetragon_Sweep", "Sweep", "ribbon-sweep"),

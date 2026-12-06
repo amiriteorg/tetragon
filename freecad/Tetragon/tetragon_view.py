@@ -140,6 +140,7 @@ def run(command, view=None):
         "Tetragon_Copy": "copy",
         "Tetragon_Rotate": "rotate",
         "Tetragon_Trim": "trim",
+        "Tetragon_DefinesSlope": "slope",
         "Tetragon_Section": "section",
         "Tetragon_Level": "level",
         "Tetragon_Grid": "grid",

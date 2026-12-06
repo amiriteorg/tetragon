@@ -1281,3 +1281,27 @@ def test_mirroring_an_outline_roof_keeps_it_anticlockwise_with_its_gables():
     assert sorted(ends) == ["x", "y"]
     xs = {checked.outline[i][0] for i in checked.gable_edges}
     assert -21000 in xs
+
+
+def test_a_click_finds_the_nearest_edge_of_a_roof_by_footprint():
+    roof = outline_roof(origin=(1000, 0))
+    others = [dict(roof, id="other", roof_type="gable", outline=[], gable_edges=[])]
+    # Edge 2 runs from (20000, 10000) to (10000, 10000), moved 1000 east: (21000 → 11000, 10000).
+    assert placing.footprint_edge([*others, roof], (15000, 10050), 100) == (roof, 2)
+    assert placing.footprint_edge([roof], (15000, 10500), 100) is None
+    turned = outline_roof(rotation_deg=90)
+    # Turned 90° about its origin, edge 0 (along +x) runs along +y.
+    assert placing.footprint_edge([turned], (-20, 5000), 50) == (turned, 0)
+
+
+def test_defines_slope_toggles_an_edge_and_refuses_roofs_that_cannot_take_it():
+    roof = outline_roof()  # gables on edges 1 and 4
+    sloping = placing.slope_toggled(roof, 1)
+    assert sloping["gable_edges"] == [4]
+    gabled = placing.slope_toggled(roof, 0)
+    assert gabled["gable_edges"] == [0, 1, 4]
+    with pytest.raises(ValueError, match="flat roof"):
+        placing.slope_toggled(dict(roof, pitch_deg=0), 0)
+    every = dict(roof, gable_edges=[0, 1, 2, 3, 4])
+    with pytest.raises(ValueError, match="At least one edge"):
+        placing.slope_toggled(every, 5)

@@ -81,6 +81,7 @@ def start(kind):
         "paste": PasteTool,
         "rotate": RotateTool,
         "trim": TrimTool,
+        "slope": SlopeTool,
         "section": SectionTool,
         "grid": GridTool,
         "room": RoomTool,
@@ -1209,6 +1210,59 @@ class TrimTool(Tool):
             self.prompt()
         else:
             self.finish()
+
+
+class SlopeTool(Tool):
+    """Revit's Defines Slope for a roof by footprint (Edit Footprint): click an edge of an
+    outline roof to make it slope up from its eave, or stand as a gable; Esc to finish."""
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        message(
+            "Defines Slope: click an edge of a roof by footprint to make it slope, or stand as "
+            "a gable."
+        )
+
+    def edge_at(self, position):
+        point = self.plan_point(position)
+        if point is None:
+            return None
+        return placing.footprint_edge(self.known(), point, 2 * self.tolerance(position))
+
+    def move(self, position):
+        found = self.edge_at(position)
+        if found is None:
+            self.draw([])
+            return
+        roof, index = found
+        ring = placing.footprint(roof)
+        self.draw([[ring[index], ring[(index + 1) % len(ring)]]])
+
+    def click(self, position):
+        found = self.edge_at(position)
+        if found is None:
+            message("Click on an edge of a roof by footprint.", error=True)
+            return
+        roof, index = found
+        try:
+            record = placing.slope_toggled(roof, index)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        name = roof.get("name") or roof["id"]
+        what = "stands as a gable" if index in record["gable_edges"] else "defines the slope"
+        self.session.edit(
+            [record],
+            (),
+            f"Defines Slope {name} edge {index + 1}",
+            lambda ok, text: message(f"Edge {index + 1} of {name} {what}." if ok else text,
+                                     error=not ok),
+        )
 
 
 class SectionTool(Tool):
@@ -2526,6 +2580,7 @@ class OptionsBar(QtGui.QToolBar):
             "copy": "Copy",
             "rotate": "Rotate",
             "trim": "Trim/Extend to Corner",
+            "slope": "Defines Slope",
             "section": "Section",
             "grid": "Place Grid",
             "room": "Place Room",

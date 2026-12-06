@@ -136,3 +136,23 @@ def test_edges_offset_each_by_its_own_distance_and_the_step_is_masked():
     empty = {flat.centre(c, r)[0] - X0 for r in range(flat.height) for c in range(flat.width)
              if masked.values[r * flat.width + c] is None}  # fmt: skip
     assert min(empty) == pytest.approx(0.8 + 0.2) and max(empty) == pytest.approx(3.2 - 0.2)
+
+
+def test_parts_storeys_leave_the_measurements_warnings_alone():
+    """The parts' notes come back to the caller, which adds them only once the parts are
+    accepted: a plan the dry run declines leaves no "tallest part" or "Part 2" warnings."""
+    from tetragon.service import _part_storeys
+
+    measured = {"ground_z": 5.0, "warnings": ["Measured"]}
+
+    def part(eave_m, roof=None, warnings=()):
+        return {"measured": {"eave_height_m": eave_m, "warnings": list(warnings)}, "roof": roof}
+
+    plan = [part(4.0, warnings=["low"]), part(9.0, roof={"eave_z": 5.0 + 9.0})]
+    plan, notes = _part_storeys(plan, 3, 4000, measured)
+    assert [p["storeys"] for p in plan] == [1, 3]
+    assert measured["warnings"] == ["Measured"]
+    assert any("steps down" in n for n in notes) and "Part 1: low" in notes
+    # 4 m storeys put the top floor 8 m up, 1 m under the tallest part's eave: no roof.
+    assert plan[-1]["roof"] is None and any("tallest part gets no roof" in n for n in notes)
+    assert _part_storeys([part(9.0), part(9.0)], 3, 3000, measured) == (None, [])

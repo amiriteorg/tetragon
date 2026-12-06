@@ -49,6 +49,12 @@ SHORTCUTS = (
     ),
     ("Tetragon_Trim", "Trim/Extend to Corner", "T, R", "Run two walls to where they meet"),
     (
+        "Tetragon_DefinesSlope",
+        "Defines Slope",
+        "",
+        "Click an edge of a roof by footprint to make it slope, or stand as a gable",
+    ),
+    (
         "Tetragon_Offset",
         "Offset",
         "O, F",

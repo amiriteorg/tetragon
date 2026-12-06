@@ -1656,6 +1656,54 @@ def planned_levels(project):
 # ---------------------------------------------------------------- roof gutters
 
 
+def footprint(roof):
+    """A roof by footprint's outline in plan (its origin and rotation applied)."""
+    a = math.radians(roof.get("rotation_deg", 0))
+    c, s = math.cos(a), math.sin(a)
+    ox, oy = roof["origin"]
+    return [(ox + c * x - s * y, oy + s * x + c * y) for x, y in roof["outline"]]
+
+
+def footprint_edge(elements, point, tolerance):
+    """The edge of a roof by footprint (an outline roof) nearest a plan point and within
+    `tolerance` of it: (roof, edge index; edge i runs from point i to i + 1) or None."""
+    best = None
+    for roof in elements:
+        if roof["kind"] != "roof" or roof.get("roof_type") != "outline":
+            continue
+        ring = footprint(roof)
+        for i, a in enumerate(ring):
+            b = ring[(i + 1) % len(ring)]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            length = dx * dx + dy * dy
+            t = max(0.0, min(1.0, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length))
+            d = math.hypot(point[0] - a[0] - t * dx, point[1] - a[1] - t * dy)
+            if d <= tolerance and (best is None or d < best[0]):
+                best = (d, roof, i)
+    return None if best is None else best[1:]
+
+
+def slope_toggled(roof, index):
+    """The roof by footprint with one edge toggled, as Revit's Defines Slope does: an edge
+    that sloped up from its eave stands as a gable, a gable slopes. Raises ValueError where the
+    roof can't take it: a flat roof, no edge left sloping, or slopes that would not meet."""
+    from tetragon.roof_skeleton import skeleton
+
+    if roof.get("pitch_deg", 0) == 0 and not roof.get("profile"):
+        raise ValueError("A flat roof has no slopes: give it a slope first")
+    count = len(roof["outline"])
+    gables = set(roof.get("gable_edges", [])) ^ {index}
+    if len(gables) == count:
+        raise ValueError("At least one edge must define the roof's slope")
+    points = [(float(x), float(y)) for x, y in roof["outline"]]
+    if skeleton(points, [0.0 if i in gables else 1.0 for i in range(count)]) is None:
+        raise ValueError(
+            f"The roof's slopes would not meet with edge {index + 1} "
+            + ("as a gable" if index in gables else "sloping")
+        )
+    return {**roof, "gable_edges": sorted(gables)}
+
+
 def roof_eaves(roof):
     """A roof's eave edges, which Revit's Roof: Gutter picks: where its slopes end low. A
     gable has two (its long sides), a mono-pitch roof one, a hip or flat roof four, an outline
