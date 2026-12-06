@@ -38,6 +38,9 @@ to a proposal package, and the rules that keep the result honest.
      its registered boundary. `site_parcels` gives the plot and its neighbours in the project's
      own millimetres.
    - `site_overview` and `collect_site_context` give BBR, the map and neighbouring outlines.
+   - `site_planning` gives the local plan and municipal plan area at the address (Plandata.dk:
+     plot ratio, max storeys and height, and the plan's PDF); the project keeps them and the
+     package names them. Check a proposal against the plan's own text.
    - `view_skraafoto` crops oblique aerial photos around a point; use them to read facades and
      roofs.
    - `view_street_view` (Google Maps Platform key, optional) looks from a street position you

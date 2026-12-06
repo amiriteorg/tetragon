@@ -267,6 +267,11 @@ def parser():
     c.add_argument("--project", help="Also give the rings in this project's local mm")
     c.add_argument("--radius", type=float, default=60)
     c = sub.add_parser(
+        "planning", help="The local plans and municipal plan areas at an address (Plandata.dk)"
+    )
+    c.add_argument("dar_id", nargs="?", help="DAR address ID; default the project's address")
+    c.add_argument("--project", help="Use this project's address")
+    c = sub.add_parser(
         "street-view",
         help="Google Street View toward a point (reference only; needs a google_maps key)",
     )
@@ -626,6 +631,8 @@ def main():
             )
         elif command == "parcels":
             result = service.parcels(args.dar_id, args.project, args.radius)
+        elif command == "planning":
+            result = service.site_planning(args.dar_id, args.project)
         elif command == "street-view":
             result = service.street_view(
                 args.easting,

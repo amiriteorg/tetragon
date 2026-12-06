@@ -43,6 +43,16 @@ IMAGE_SIGNATURES = {
     "tiff": (b"II*\x00", b"MM\x00*"),
 }
 EPSG_25832_URN = "urn:ogc:def:crs:EPSG::25832"
+# Plandata.dk's open WFS (no key): adopted local plans and municipal plan framework areas.
+PLANDATA_WFS = "https://geoserver.plandata.dk/geoserver/wfs"
+PLAN_LAYERS = {
+    "local_plans": "pdk:theme_pdk_lokalplan_vedtaget",
+    "municipal_frameworks": "pdk:theme_pdk_kommuneplanramme_vedtaget_v",
+}
+PLAN_NOTE = (
+    "Plandata.dk's register of adopted plans; the plan's own text (doklink) governs, and a "
+    "register field left empty means the plan sets it in its text or not at all"
+)
 COLLECTION_ID = re.compile(r"skraafotos[0-9]{4}")
 ITEM_ID = re.compile(r"[0-9]{4}(?:_[0-9]{1,8}){5}(?:_[0-9]{1,4}mm)?")
 MAP_LAYERS = {
@@ -85,6 +95,31 @@ def _danish_bbox(bbox, max_axis_m: float):
     if x2 - x1 > max_axis_m or y2 - y1 > max_axis_m:
         raise ValueError(f"Bounding box is limited to {max_axis_m:g} m per axis")
     return [float(v) for v in bbox]
+
+
+def _contains(geometry, x, y) -> bool:
+    """Whether a GeoJSON Polygon or MultiPolygon contains the point (holes excluded)."""
+
+    def inside(ring):
+        hit = False
+        for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1], strict=True):
+            if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+                hit = not hit
+        return hit
+
+    kind, coordinates = geometry.get("type"), geometry.get("coordinates") or []
+    polygons = [coordinates] if kind == "Polygon" else coordinates if kind == "MultiPolygon" else []
+    for polygon in polygons:
+        rings = [[tuple(p[:2]) for p in ring] for ring in polygon]
+        if rings and inside(rings[0]) and not any(inside(hole) for hole in rings[1:]):
+            return True
+    return False
+
+
+def _plan_date(value):
+    """Plandata's yyyymmdd integer as an ISO date, or None."""
+    text = str(value or "")
+    return f"{text[:4]}-{text[4:6]}-{text[6:8]}" if len(text) == 8 and text.isdigit() else None
 
 
 def _cdn_url(data_url) -> str:
@@ -200,10 +235,11 @@ class DanishData:
         key_param="apiKey",
         token_in_query=False,
         xml=False,
+        keyless=False,
     ):
         if image_format not in IMAGE_SIGNATURES:
             raise ValueError("Unsupported provider image format")
-        key = self.settings.credential(provider)
+        key = None if keyless else self.settings.credential(provider)
         headers = {
             "Accept": (
                 "image/" + image_format
@@ -215,7 +251,9 @@ class DanishData:
             "User-Agent": "Tetragon/0.1",
         }
         params = dict(params or {})
-        if provider == "datafordeler" or token_in_query:
+        if keyless:
+            pass  # an open service: no credential travels
+        elif provider == "datafordeler" or token_in_query:
             params[key_param] = key
         else:
             headers["token"] = key
@@ -253,10 +291,11 @@ class DanishData:
                 return raw
             if xml:
                 # Providers may echo the request; the key never leaves this method.
-                return raw.decode("utf-8").replace(key, "")
+                text = raw.decode("utf-8")
+                return text if key is None else text.replace(key, "")
             data = json.loads(raw)
             # Providers may reflect credential-bearing links in payloads. Remove the value everywhere.
-            return redact_payload(data, key)
+            return data if key is None else redact_payload(data, key)
         except (httpx.HTTPError, ValueError) as exc:
             # Do not interpolate network exceptions: they can contain credential-bearing URLs.
             raise ProviderError(
@@ -606,6 +645,65 @@ class DanishData:
             "size_px": list(image.size),
             "note": VIEW_NOTE,
         }
+
+    def planning(self, easting: float, northing: float):
+        """The adopted local plans and municipal plan framework areas (Plandata.dk) that
+        contain an EPSG:25832 point: each plan's number, name, municipality, use, status,
+        adoption date, document link and the limits its register gives (plot ratio, storeys,
+        height). Plandata's WFS is open; no credential travels."""
+        x1, y1, x2, y2 = _danish_bbox([easting - 1, northing - 1, easting + 1, northing + 1], 10)
+        result = {}
+        for key, layer in PLAN_LAYERS.items():
+            data = self._request(
+                "plandata",
+                PLANDATA_WFS,
+                params={
+                    "service": "WFS",
+                    "version": "2.0.0",
+                    "request": "GetFeature",
+                    "typeNames": layer,
+                    "outputFormat": "application/json",
+                    "srsName": "EPSG:25832",
+                    "bbox": f"{x1:.2f},{y1:.2f},{x2:.2f},{y2:.2f},EPSG:25832",
+                    "count": 20,
+                },
+                keyless=True,
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("features"), list):
+                raise ProviderError("Plandata WFS returned no feature collection")
+            rows = []
+            for feature in data["features"]:
+                if not _contains(feature.get("geometry") or {}, easting, northing):
+                    continue
+                p = feature.get("properties") or {}
+                rows.append(
+                    {
+                        "plan_id": p.get("planid"),
+                        "number": p.get("plannr"),
+                        "name": p.get("plannavn"),
+                        "municipality": p.get("kommunenavn") or p.get("komnr"),
+                        "use": p.get("anvendelsegenerel"),
+                        "status": p.get("status") or p.get("planstatus"),
+                        "adopted": _plan_date(p.get("datovedt")),
+                        "in_force": _plan_date(p.get("datoikraft")),
+                        "document": p.get("doklink"),
+                        "plot_ratio_pct": p.get("bebygpct"),
+                        "max_storeys": p.get("maxetager"),
+                        "max_height_m": p.get("maxbygnhjd"),
+                        "zone": p.get("zone") or p.get("fremtidigzonestatus"),
+                    }
+                )
+            result[key] = rows
+        result["provenance"] = {
+            "provider": "Plandata.dk",
+            "endpoint": PLANDATA_WFS,
+            "layers": dict(PLAN_LAYERS),
+            "retrieved_at": datetime.now(UTC).isoformat(),
+            "point": [easting, northing],
+            "point_crs": "EPSG:25832",
+            "note": PLAN_NOTE,
+        }
+        return result
 
     def parcels(self, bbox: list[float], limit: int = 50):
         """Current cadastral parcels (Matriklen jordstykker) intersecting an EPSG:25832 bbox."""

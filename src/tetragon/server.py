@@ -701,6 +701,11 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         return service.parcels(dar_id, project_id, radius_m)
 
     @mcp.tool()
+    def site_planning(dar_id: str | None = None, project_id: str | None = None) -> dict:
+        """The plans governing a DAR address or a project's site, from Plandata.dk's open register: adopted local plans (lokalplaner) and municipal plan framework areas (kommuneplanrammer) containing the address point, each with its number, name, use, adoption date, document link and the limits the register gives (plot ratio, max storeys, max height). Empty limits mean the plan sets them in its text or not at all; the plan's own text governs. create_project_from_outline keeps them (plandata.json) and the proposal package names them."""
+        return service.site_planning(dar_id, project_id)
+
+    @mcp.tool()
     def view_street_view(
         easting: float,
         northing: float,

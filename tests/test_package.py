@@ -164,3 +164,38 @@ def test_plans_and_elevations_each_get_the_largest_scale_that_fits(project_data)
     views = {v["kind"]: v["scale"] for v in standard_views(block, scales, "A3")}
     assert views == {"site": 200, "plan": 200, "elevation": 100, "section": 100}
     assert {v["scale"] for v in standard_views(block, 100, "A3")} == {100}
+
+
+def test_a_package_names_the_plans_governing_the_site(tmp_path, project_data):
+    """plandata.json's plans reach the manifest (planning) and the README, with their
+    limits and documents; the plans' own text governs."""
+    service = Tetragon(Settings(workspace=tmp_path / "ws", credentials_dir=tmp_path / "creds"))
+    project = Project.model_validate(project_data)
+    service.workspace.save(project)
+    loaded = service.workspace.load(project.id)
+    plans = {
+        "local_plans": [{"number": "123", "name": "Testkvarteret", "max_height_m": 12,
+                         "max_storeys": 3, "plot_ratio_pct": None,
+                         "document": "https://dokument.plandata.dk/20_1_test.pdf"}],
+        "municipal_frameworks": [{"number": "1.B.2", "name": "Kommuneplan 2025",
+                                  "plot_ratio_pct": 110, "max_storeys": 4,
+                                  "max_height_m": None, "document": None}],
+        "provenance": {"note": "the plan's own text governs"},
+    }  # fmt: skip
+    service.workspace.attach_bytes(
+        loaded, json.dumps(plans).encode(), "plandata.json", "api", "Plandata.dk"
+    )
+    service.workspace.save(loaded, expected_revision=loaded.revision)
+    stand_in(service, tmp_path, [])
+    result = service.package(project.id, sheets=False)
+    folder = Path(result["directory"])
+    manifest = json.loads((folder / "manifest.json").read_text())
+    assert manifest["planning"]["local_plans"][0]["number"] == "123"
+    assert manifest["planning"]["municipal_frameworks"][0]["plot_ratio_pct"] == 110
+    readme = (folder / "README.txt").read_text()
+    assert (
+        "Local plan 123 Testkvarteret (max 12 m, max 3 storeys): "
+        "https://dokument.plandata.dk/20_1_test.pdf" in readme
+    )
+    assert "Municipal plan area 1.B.2 Kommuneplan 2025 (max 4 storeys, plot ratio 110%)" in readme
+    assert "The plans' own text governs." in readme

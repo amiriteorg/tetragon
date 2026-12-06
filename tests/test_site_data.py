@@ -61,12 +61,47 @@ def photo_with_marker():
     return make_cog(pyramid(image, 4))
 
 
+def plan_feature(geometry, **properties):
+    return {"type": "Feature", "geometry": geometry, "properties": properties}
+
+
+# Plandata.dk's layers round the terrace house (700015–700025 × 6170000–6170020): a local plan
+# containing it, one beside it, and a municipal plan framework area.
+_AROUND = [[[699990, 6169990], [700050, 6169990], [700050, 6170050], [699990, 6170050]]]
+_BESIDE = [[[700100, 6169990], [700150, 6169990], [700150, 6170050], [700100, 6170050]]]
+PLANS = {
+    "pdk:theme_pdk_lokalplan_vedtaget": {
+        "type": "FeatureCollection",
+        "features": [
+            plan_feature(
+                {"type": "Polygon", "coordinates": _AROUND}, planid=1, plannr="123",
+                plannavn="Testkvarteret", kommunenavn="Frederiksberg", status="V",
+                anvendelsegenerel="Boligområde", datovedt=20100315, datoikraft=20100401,
+                doklink="https://dokument.plandata.dk/20_1_test.pdf", bebygpct=None,
+                maxetager=3, maxbygnhjd=12,
+            ),
+            plan_feature({"type": "Polygon", "coordinates": _BESIDE}, plannr="999"),
+        ],
+    },
+    "pdk:theme_pdk_kommuneplanramme_vedtaget_v": {
+        "type": "FeatureCollection",
+        "features": [
+            plan_feature(
+                {"type": "MultiPolygon", "coordinates": [_AROUND]}, planid=2, plannr="1.B.2",
+                plannavn="Kommuneplan 2025", komnr=147, planstatus="V", bebygpct=110,
+                maxetager=4, maxbygnhjd=None, fremtidigzonestatus="Byzone",
+            )
+        ],
+    },
+}  # fmt: skip
+
+
 class Router:
     """MockTransport handler for every fixed endpoint used by the Studio backend."""
 
     def __init__(
         self, cog=None, items=None, ring=None, neighbours=(), surface=None, storeys=3,
-        parcels=True,
+        parcels=True, plans=True,
     ):  # fmt: skip
         self.storeys = storeys  # BBR's storey count; None: BBR has none
         self.cog = cog or photo_with_marker()
@@ -84,6 +119,8 @@ class Router:
         # Matriklen's parcels (test_parcels' collection, the address's 100027707 round the
         # terrace house), or an outage where False.
         self.parcels = parcels
+        # Plandata.dk's open register (PLANS, round the terrace house), or an outage where False.
+        self.plans = plans
 
     def __call__(self, request):
         self.seen.append(request)
@@ -130,6 +167,11 @@ class Router:
                 entity = "BBR_Bygning"
             page = {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}
             return httpx.Response(200, json={"data": {entity: page}})
+        if host == "geoserver.plandata.dk":
+            assert "apikey" not in str(url).lower() and "token" not in request.headers
+            if not self.plans:
+                return httpx.Response(503, text="unavailable")
+            return httpx.Response(200, json=PLANS[url.params["typeNames"]])
         if host == "wfs.datafordeler.dk" and url.path.startswith("/MATRIKLEN2/"):
             from test_parcels import COLLECTION
 
@@ -577,7 +619,8 @@ def test_outline_project_cli_creates_a_valid_estimated_project(settings, monkeyp
     assert {tuple(p) for p in slabs[0].outline} == {(0, 0), (10000, 0), (10000, 20000), (0, 20000)}
     names = {r.name: r for r in project.references}
     assert set(names) == {
-        "geodanmark-outline.json", "bbr.json", "site-map.png", "matrikel-parcel.json"
+        "geodanmark-outline.json", "bbr.json", "site-map.png", "matrikel-parcel.json",
+        "plandata.json",
     }  # fmt: skip
     parcel = json.loads(
         (settings.workspace / "jm4" / names["matrikel-parcel.json"].relative_path).read_text()
@@ -897,6 +940,61 @@ def test_without_matriklen_the_project_is_made_without_its_plot(settings, monkey
     assert any("Matriklen gave no parcels" in w for w in result["warnings"])
     project = Tetragon(settings).workspace.load("noplot")
     assert "matrikel-parcel.json" not in {r.name for r in project.references}
+
+
+def test_the_plans_at_an_address_come_from_plandata(settings, monkeypatch, capsys):
+    """site_planning: the local plan and the municipal plan area containing the address
+    point, not the plan beside it, with their limits and dates; no credential travels."""
+    router = Router()
+    service = service_with(settings, router)
+    plans = service.site_planning(DAR_ID)
+    (local,) = plans["local_plans"]
+    assert (local["number"], local["name"], local["municipality"]) == (
+        "123",
+        "Testkvarteret",
+        "Frederiksberg",
+    )
+    assert (local["max_height_m"], local["max_storeys"], local["plot_ratio_pct"]) == (12, 3, None)
+    assert (local["adopted"], local["in_force"]) == ("2010-03-15", "2010-04-01")
+    assert local["document"] == "https://dokument.plandata.dk/20_1_test.pdf"
+    (area,) = plans["municipal_frameworks"]
+    assert (area["number"], area["plot_ratio_pct"], area["status"], area["zone"]) == (
+        "1.B.2",
+        110,
+        "V",
+        "Byzone",
+    )
+    assert plans["provenance"]["provider"] == "Plandata.dk"
+    assert any(r.url.host == "geoserver.plandata.dk" for r in router.seen)
+
+
+def test_a_project_keeps_its_plans_and_says_where_it_stands_above_them(
+    settings, monkeypatch, capsys
+):
+    """outline-project keeps the plans (plandata.json); the terrace house's ridge, about 13 m
+    up, stands above its local plan's 12 m, which a warning says. Without Plandata the
+    project is made without them, with a warning."""
+    from test_heights import NORTH, SOUTH, gable
+
+    code, result = run_cli(
+        monkeypatch, capsys, Router(neighbours=[SOUTH, NORTH], surface=gable),
+        "--workspace", str(settings.workspace), "outline-project", DAR_ID, "planned",
+        "--name", "Planned", "--heights",
+    )  # fmt: skip
+    assert code == 0, result
+    assert any(
+        "above local plan 123's maximum height of 12 m" in w for w in result["heights"]["warnings"]
+    )
+    project = Tetragon(settings).workspace.load("planned")
+    assert "plandata.json" in {r.name for r in project.references}
+    code, result = run_cli(
+        monkeypatch, capsys, Router(plans=False), "--workspace", str(settings.workspace),
+        "outline-project", DAR_ID, "unplanned", "--name", "Unplanned",
+    )  # fmt: skip
+    assert code == 0, result
+    assert any("Plandata.dk gave no plans" in w for w in result["warnings"])
+    project = Tetragon(settings).workspace.load("unplanned")
+    assert "plandata.json" not in {r.name for r in project.references}
 
 
 def test_outline_steps_shorter_than_a_wall_collapse_into_corners(settings, monkeypatch, capsys):

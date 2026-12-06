@@ -322,6 +322,35 @@ def _masked(grid, segments, distance):
     return replace(grid, values=tuple(values))
 
 
+def _planning_lines(planning):
+    """The package README's lines for the plans governing the site (plandata.json)."""
+    if not planning:
+        return []
+    lines = []
+    for key, kind in (
+        ("local_plans", "Local plan"),
+        ("municipal_frameworks", "Municipal plan area"),
+    ):
+        for plan in planning.get(key, []):
+            limits = ", ".join(
+                text
+                for value, text in (
+                    (plan.get("max_height_m"), f"max {plan.get('max_height_m')} m"),
+                    (plan.get("max_storeys"), f"max {plan.get('max_storeys')} storeys"),
+                    (plan.get("plot_ratio_pct"), f"plot ratio {plan.get('plot_ratio_pct')}%"),
+                )
+                if value is not None
+            )
+            lines.append(
+                f"{kind} {plan.get('number')} {plan.get('name') or ''}".rstrip()
+                + (f" ({limits})" if limits else "")
+                + (f": {plan['document']}" if plan.get("document") else "")
+            )
+    if not lines:
+        return ["No adopted local plan or municipal plan area at the address (Plandata.dk)."]
+    return lines + ["The plans' own text governs."]
+
+
 def _slopes_in_words(roof):
     """A roof suggestion's slopes for the project notes (its profile in metres): 'at 45°',
     'at 70°, then 20°', or 'at 60°, flat 2.2 m above the eave' for one cut flat at the top."""
@@ -1118,6 +1147,23 @@ class Tetragon:
             )
         return detail, outline, found
 
+    def site_planning(self, dar_id: str | None = None, project_id: str | None = None):
+        """The adopted local plans (lokalplaner) and municipal plan framework areas
+        (kommuneplanrammer) that govern an address or a project's site, from Plandata.dk:
+        each plan's number, name, use, adoption date, document and the limits its register
+        gives (plot ratio, storeys, height). The plan's own text governs."""
+        site = self.workspace.load(project_id).site if project_id else None
+        if dar_id is None and site is not None:
+            dar_id = site.dar_id
+        if dar_id is not None:
+            detail = self.data.address_detail(dar_id)["site"]
+            point = (detail["origin_easting_m"], detail["origin_northing_m"])
+        elif site is not None and site.origin_easting_m is not None:
+            point = (site.origin_easting_m, site.origin_northing_m)
+        else:
+            raise ValueError("Pass a DAR address ID, or a project with an address or a site origin")
+        return self.data.planning(*point)
+
     def parcels(
         self, dar_id: str | None = None, project_id: str | None = None, radius_m: float = 60
     ):
@@ -1676,6 +1722,38 @@ class Tetragon:
             "image",
             f"Dataforsyningen WMS forvaltning2/basis_kort; EPSG:25832 bbox {map_bbox}; 1200×1200 px",
         )
+        # The plans governing the address (Plandata.dk), for the package: kept where the open
+        # service answers, else the project is made without them, with a warning.
+        planning_warning = None
+        try:
+            plans = self.data.planning(site["origin_easting_m"], site["origin_northing_m"])
+        except ProviderError as error:
+            plans, planning_warning = (
+                None,
+                (f"Plandata.dk gave no plans ({error}): the package names no local plan"),
+            )
+        if plans is not None:
+            self.workspace.attach_bytes(
+                project,
+                json.dumps(plans, ensure_ascii=False, indent=2).encode(),
+                "plandata.json",
+                "api",
+                "Plandata.dk: the adopted local plans and municipal plan framework areas at the "
+                "address; the plans' own text governs",
+            )
+            limits = [
+                (p["max_height_m"], p["number"])
+                for p in plans["local_plans"]
+                if isinstance(p.get("max_height_m"), (int, float))
+            ]
+            if measured and measured.get("ridge_height_m") is not None and limits:
+                height, number = min(limits)
+                if measured["ridge_height_m"] > height + 0.5:
+                    planning_warning = (
+                        f"The building's ridge stands {measured['ridge_height_m']:.1f} m up, above "
+                        f"local plan {number}'s maximum height of {height:g} m: check the plan's "
+                        "text before adding to it"
+                    )
         # The address's registered parcel (Matriklen), for the site plan's plot boundary. A
         # project is made without it where Matriklen can't give it, with a warning.
         parcel_warning = None
@@ -2034,11 +2112,11 @@ class Tetragon:
                 if plan
                 else _roof_summary(roof)
             )
-            notes = [n for n in (corners_note, parcel_warning) if n]
+            notes = [n for n in (corners_note, parcel_warning, planning_warning) if n]
             if notes:
                 result["heights"]["warnings"] = [*notes, *result["heights"]["warnings"]]
-        elif corners_note or parcel_warning:
-            result["warnings"] = [n for n in (corners_note, parcel_warning) if n]
+        elif corners_note or parcel_warning or planning_warning:
+            result["warnings"] = [n for n in (corners_note, parcel_warning, planning_warning) if n]
         return result
 
     def inspect(self, project_id: str):
@@ -2140,17 +2218,22 @@ class Tetragon:
         danish = any(r.kind == "api" for r in project.references)
         # The laser-scan measurement's own warnings (an approximate roof, an estimated storey
         # count, corners cut): the reader of a package needs them as much as the build's.
-        measured = []
+        measured, planning = [], None
         folder = self.workspace.project_dir(project_id)
         for reference in project.references:
+            if reference.name not in ("dhm-heights.json", "plandata.json"):
+                continue
+            try:
+                data = json.loads(contained(folder, folder / reference.relative_path).read_text())
+            except (OSError, ValueError):
+                continue
             if reference.name == "dhm-heights.json":
-                try:
-                    data = json.loads(
-                        contained(folder, folder / reference.relative_path).read_text()
-                    )
-                except (OSError, ValueError):
-                    continue
                 measured += [f"Laser scan: {w}" for w in data.get("warnings", [])]
+            else:
+                planning = {
+                    key: data.get(key, []) for key in ("local_plans", "municipal_frameworks")
+                }
+                planning["note"] = (data.get("provenance") or {}).get("note")
         manifest = {
             "package": built["build_id"],
             "project": {
@@ -2163,6 +2246,7 @@ class Tetragon:
             "site": project.site.model_dump(mode="json"),
             "evidence": evidence,
             "warnings": [*built.get("warnings", []), *measured],
+            **({"planning": planning} if planning is not None else {}),
             "audit": {
                 "status": audit["status"],
                 "pairs_checked": audit["pairs_checked"],
@@ -2192,6 +2276,7 @@ class Tetragon:
             f"Elements: {', '.join(f'{n} {k}' for k, n in sorted(evidence.items())) or 'none'}.",
             f"Clash audit: {audit['clash_count']} clashes in {audit['pairs_checked']} pairs.",
             *[f"Note: {w}" for w in manifest["warnings"]],
+            *_planning_lines(planning),
             manifest["note"],
             *manifest["attribution"],
         ]

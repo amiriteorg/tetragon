@@ -36,6 +36,10 @@ versions.
   them has its pitch and flat top fitted to the scan. Where the eave was fitted to a low band
   round a taller core, too low for BBR's storeys, a flat roof at the scan's upper level stands
   in rather than none.
+- **Plans** from Plandata.dk's open register (`tetragon planning` / `site_planning`): the
+  adopted local plans and municipal plan framework areas at an address, with their limits
+  (plot ratio, storeys, height) and documents. A project made from an address keeps them,
+  warns where the building stands above a local plan's height, and its package names them.
 - **Parcels** from Matriklen, in a project's own millimetres (`tetragon parcels`). A project made
   from an address keeps its parcel, and the standard site plan draws the registered plot
   boundary at a scale the plot fits.
