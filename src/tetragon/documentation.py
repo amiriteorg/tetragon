@@ -186,11 +186,14 @@ def opening_schedule(project: Project) -> dict:
 
 
 def standard_views(
-    project: Project, scale=100, paper="A1", prefix="A", presentation=None
+    project: Project, scale=100, paper="A1", prefix="A", presentation=None, parcel=None
 ) -> list[dict]:
     """The standard view set. `scale` is one denominator for every view, or
-    {"plan": ..., "elevation": ...}: the site plan and plans at the first, elevations,
-    sections and the model view at the second."""
+    {"plan": ..., "elevation": ..., "site": ...}: plans (and the site plan, unless "site" is
+    given) at the first, elevations, sections and the model view at the second.
+
+    parcel ({"points": closed [[x, y], ...], "label", "source_id"}) draws the address's
+    registered plot boundary on the site plan."""
     points = [p for e in project.elements if isinstance(e, Wall) for p in (e.start, e.end)]
     if not points:
         raise ValueError("Add walls before generating a view set")
@@ -198,6 +201,7 @@ def standard_views(
     plan_scale, elevation_scale = (
         (scale["plan"], scale["elevation"]) if isinstance(scale, dict) else (scale, scale)
     )
+    site_scale = scale.get("site", plan_scale) if isinstance(scale, dict) else scale
     common = {
         "scale": elevation_scale,
         "paper": paper,
@@ -208,7 +212,7 @@ def standard_views(
         {
             **common,
             "id": "site_plan",
-            "scale": plan_scale,
+            "scale": site_scale,
             "title": "Site plan - local coordinates",
             "kind": "site",
             "axis": "z",
@@ -216,6 +220,22 @@ def standard_views(
             "show_sill_heights": False,
         }
     ]
+    if parcel is not None:
+        views[0]["annotations"] = [
+            {
+                "id": "parcel_boundary",
+                "kind": "party_line",
+                "boundary_type": "parcel",
+                "points": [[x, y, 0] for x, y in parcel["points"]],
+                "text": parcel["label"],
+                "evidence": {
+                    "status": "documented",
+                    "source_ids": [parcel["source_id"]],
+                    "note": "Matriklen's registered boundary; only a surveyor fixes the legal "
+                    "one on site",
+                },
+            }
+        ]
     for i, s in enumerate(sorted(project.storeys, key=lambda s: s.elevation_mm)):
         views.append(
             {

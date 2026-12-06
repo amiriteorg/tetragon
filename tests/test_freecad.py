@@ -667,6 +667,24 @@ def test_an_outline_with_a_slit_builds_clash_free_to_ifc(settings, monkeypatch):
     assert service.audit_build("slit")["clash_count"] == 0
 
 
+def test_a_site_plan_with_the_addresss_parcel_builds(settings, monkeypatch):
+    """test_site_data's terrace house from outline-project, its Matriklen parcel kept: the
+    standard site plan draws the registered boundary and builds to PDF with the other sheets."""
+    from test_site_data import DAR_ID, KEY, TOKEN, Router, service_with
+
+    monkeypatch.setenv("TETRAGON_DATAFORDELER_API_KEY", KEY)
+    monkeypatch.setenv("TETRAGON_DATAFORSYNINGEN_TOKEN", TOKEN)
+    service = service_with(settings, Router())
+    service.outline_project(DAR_ID, "plot", "Plot")
+    service.create_sheets("plot", 0, scale=200, paper="A3")
+    project = service.workspace.load("plot")
+    site = next(d for d in project.drawings if d.kind == "site")
+    assert [a.boundary_type for a in site.annotations] == ["parcel"]
+    result = build(settings, service.workspace, project, ["pdf"])
+    sheets = {Path(p).name for p in result["exports"]}
+    assert "site_plan.pdf" in sheets and "drawing-set.pdf" in sheets
+
+
 def test_a_proposal_package_builds_and_zips_the_model_and_drawing_set(settings, project_data):
     """The test building packaged for real: FreeCAD builds it with the standard views, the
     audit finds no clash, and the zip holds the IFC, the drawing set and a manifest whose

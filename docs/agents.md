@@ -34,7 +34,9 @@ to a proposal package, and the rules that keep the result honest.
    `profile` across the building, then model the roof from it and the photos, or pass `storeys`
    and `storey_height_mm`.
 3. **The site.**
-   - `site_parcels` gives the plot (Matriklen) in the project's own millimetres.
+   - The address's plot (Matriklen) comes with the project, and the standard site plan draws
+     its registered boundary. `site_parcels` gives the plot and its neighbours in the project's
+     own millimetres.
    - `site_overview` and `collect_site_context` give BBR, the map and neighbouring outlines.
    - `view_skraafoto` crops oblique aerial photos around a point; use them to read facades and
      roofs.

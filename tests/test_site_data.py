@@ -64,7 +64,10 @@ def photo_with_marker():
 class Router:
     """MockTransport handler for every fixed endpoint used by the Studio backend."""
 
-    def __init__(self, cog=None, items=None, ring=None, neighbours=(), surface=None, storeys=3):
+    def __init__(
+        self, cog=None, items=None, ring=None, neighbours=(), surface=None, storeys=3,
+        parcels=True,
+    ):  # fmt: skip
         self.storeys = storeys  # BBR's storey count; None: BBR has none
         self.cog = cog or photo_with_marker()
         self.items = items or {}
@@ -78,6 +81,9 @@ class Router:
             [700015, 6170000, 21.0],
         ]  # Clockwise on purpose.
         self.seen = []
+        # Matriklen's parcels (test_parcels' collection, the address's 100027707 round the
+        # terrace house), or an outage where False.
+        self.parcels = parcels
 
     def __call__(self, request):
         self.seen.append(request)
@@ -124,6 +130,13 @@ class Router:
                 entity = "BBR_Bygning"
             page = {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}
             return httpx.Response(200, json={"data": {entity: page}})
+        if host == "wfs.datafordeler.dk" and url.path.startswith("/MATRIKLEN2/"):
+            from test_parcels import COLLECTION
+
+            assert url.params["typeNames"] == "mat:Jordstykke_Gaeldende"
+            if not self.parcels:
+                return httpx.Response(503, text="unavailable")
+            return httpx.Response(200, text=COLLECTION)
         if host == "wfs.datafordeler.dk":
             assert url.path == "/GEODKV/GEODKV_WFS/1.0.0/WFS"
             assert url.params["apikey"] == KEY and "apiKey" not in url.params
@@ -563,7 +576,14 @@ def test_outline_project_cli_creates_a_valid_estimated_project(settings, monkeyp
     assert len(slabs) == 3
     assert {tuple(p) for p in slabs[0].outline} == {(0, 0), (10000, 0), (10000, 20000), (0, 20000)}
     names = {r.name: r for r in project.references}
-    assert set(names) == {"geodanmark-outline.json", "bbr.json", "site-map.png"}
+    assert set(names) == {
+        "geodanmark-outline.json", "bbr.json", "site-map.png", "matrikel-parcel.json"
+    }  # fmt: skip
+    parcel = json.loads(
+        (settings.workspace / "jm4" / names["matrikel-parcel.json"].relative_path).read_text()
+    )
+    assert parcel["parcel"]["matrikelnummer"] == "1a"
+    assert parcel["exterior_local_mm"] == [[-5000, 0], [15000, 0], [15000, 25000], [-5000, 25000]]
     outline_id = names["geodanmark-outline.json"].id
     for element in project.elements:
         assert element.evidence.status == "estimated"
@@ -836,6 +856,47 @@ def test_outline_project_caps_each_wall_by_the_roof_of_its_own_wing(settings, mo
             assert under(roofs["roof_2"], x, y), wall.id
     trimmed = roofs["roof_2"].trim_by[1:]
     assert trimmed and all(walls[w].cap_by == ["roof"] for w in trimmed)
+
+
+def test_the_site_plan_draws_the_addresss_parcel(settings, monkeypatch, capsys):
+    """outline-project keeps the address's Matriklen parcel; the standard site plan draws its
+    registered boundary, labelled with its matrikelnummer, at a scale the plot fits."""
+    from tetragon.service import Tetragon
+
+    code, _ = run_cli(
+        monkeypatch, capsys, Router(), "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "plot", "--name", "Plot",
+    )  # fmt: skip
+    assert code == 0
+    service = Tetragon(settings)
+    service.create_sheets("plot", 0, scale=50, paper="A3")
+    project = service.workspace.load("plot")
+    site = next(d for d in project.drawings if d.kind == "site")
+    (line,) = site.annotations
+    assert (line.kind, line.boundary_type, line.text) == ("party_line", "parcel", "Matr.nr. 1a")
+    # The ring starts (and the label stands) at the corner furthest from the walls.
+    assert [list(p[:2]) for p in line.points] == [
+        [15000, 25000], [-5000, 25000], [-5000, 0], [15000, 0], [15000, 25000]
+    ]  # fmt: skip
+    assert line.evidence.status == "documented"
+    assert line.evidence.source_ids == [
+        r.id for r in project.references if r.name == "matrikel-parcel.json"
+    ]
+    # The plot (20 x 25 m) needs 1:200 on A3; the other views keep the 1:50 asked for.
+    assert site.scale == 200
+    assert {d.scale for d in project.drawings if d.kind != "site"} == {50}
+    assert not any(d.annotations for d in project.drawings if d.kind != "site")
+
+
+def test_without_matriklen_the_project_is_made_without_its_plot(settings, monkeypatch, capsys):
+    code, result = run_cli(
+        monkeypatch, capsys, Router(parcels=False), "--workspace", str(settings.workspace),
+        "outline-project", DAR_ID, "noplot", "--name", "No plot",
+    )  # fmt: skip
+    assert code == 0, result
+    assert any("Matriklen gave no parcels" in w for w in result["warnings"])
+    project = Tetragon(settings).workspace.load("noplot")
+    assert "matrikel-parcel.json" not in {r.name for r in project.references}
 
 
 def test_outline_steps_shorter_than_a_wall_collapse_into_corners(settings, monkeypatch, capsys):

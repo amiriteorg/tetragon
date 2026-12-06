@@ -34,7 +34,9 @@ versions.
   them has its pitch and flat top fitted to the scan. Where the eave was fitted to a low band
   round a taller core, too low for BBR's storeys, a flat roof at the scan's upper level stands
   in rather than none.
-- **Parcels** from Matriklen, in a project's own millimetres (`tetragon parcels`).
+- **Parcels** from Matriklen, in a project's own millimetres (`tetragon parcels`). A project made
+  from an address keeps its parcel, and the standard site plan draws the registered plot
+  boundary at a scale the plot fits.
 - **Google Maps Platform, optional:** Street View toward a point (reference only) and
   geocoding, with the user's own key. The result says whether a panorama is Google's own
   imagery or a visitor's photo sphere.

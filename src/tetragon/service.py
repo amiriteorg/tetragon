@@ -585,6 +585,37 @@ def _fitting_scales(project, paper):
     return {"plan": fitting(dx, dy), "elevation": fitting(max(dx, dy), top)}
 
 
+def _segment_distance(p, a, b):
+    """The distance from point p to the segment a–b (2D)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length2 = dx * dx + dy * dy
+    t = (
+        0.0
+        if length2 == 0
+        else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2))
+    )
+    return math.dist(p, (a[0] + t * dx, a[1] + t * dy))
+
+
+def _plot_scale(project, paper, plot):
+    """The smallest standard scale at which the site plan fits the paper with the plot's
+    boundary on it (the elements' and the plot's extent), or None where not even the
+    coarsest does."""
+    from tetragon.models import PAPER_MM
+
+    points = [tuple(p[:2]) for p in plot]
+    for element in project.elements:
+        for key in ("start", "end", "origin"):
+            if getattr(element, key, None) is not None:
+                points.append(tuple(getattr(element, key))[:2])
+        points += [tuple(p)[:2] for p in getattr(element, "outline", None) or []]
+    dx = max(x for x, _ in points) - min(x for x, _ in points)
+    dy = max(y for _, y in points) - min(y for _, y in points)
+    width, height = PAPER_MM[paper]
+    usable_w, usable_h = (width - 100) / 1.1, (height - 125) / 1.1
+    return next((s for s in SCALES if dx <= usable_w * s and dy <= usable_h * s), None)
+
+
 def _offset_inward(ring, distance):
     """Offset a counter-clockwise ring inward; every edge must keep its direction."""
     return _offset_edges(ring, [distance] * len(ring))
@@ -1605,6 +1636,59 @@ class Tetragon:
             "image",
             f"Dataforsyningen WMS forvaltning2/basis_kort; EPSG:25832 bbox {map_bbox}; 1200×1200 px",
         )
+        # The address's registered parcel (Matriklen), for the site plan's plot boundary. A
+        # project is made without it where Matriklen can't give it, with a warning.
+        parcel_warning = None
+        if site.get("parcel_id"):
+            ring_xs = [x for x, _ in outline["ring"]]
+            ring_ys = [y for _, y in outline["ring"]]
+            bbox = [min(ring_xs) - 60, min(ring_ys) - 60, max(ring_xs) + 60, max(ring_ys) + 60]
+            try:
+                found_parcels = self.data.parcels(bbox, 200)
+            except ProviderError as error:
+                found_parcels = None
+                parcel_warning = (
+                    f"Matriklen gave no parcels ({error}): the site plan shows no plot boundary"
+                )
+            own = next(
+                (
+                    p
+                    for p in (found_parcels or {}).get("features", [])
+                    if p["id"] == site["parcel_id"]
+                ),
+                None,
+            )
+            if own is not None:
+                exterior = max(
+                    (polygon["exterior"] for polygon in own["polygons"]),
+                    key=lambda ring: abs(_area(ring)),
+                )
+                if exterior[0] == exterior[-1]:
+                    exterior = exterior[:-1]
+                self.workspace.attach_bytes(
+                    project,
+                    json.dumps(
+                        {
+                            "parcel": own,
+                            "exterior_local_mm": [
+                                [round((x - e0) * 1000, 1), round((y - n0) * 1000, 1)]
+                                for x, y in exterior
+                            ],
+                            "provenance": found_parcels["provenance"],
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ).encode(),
+                    "matrikel-parcel.json",
+                    "api",
+                    "Matriklen parcel (jordstykke) of the address: the registered boundary; only "
+                    "a surveyor fixes the legal one on site",
+                )
+            elif found_parcels is not None:
+                parcel_warning = (
+                    "The address's parcel is not among Matriklen's parcels around the building: "
+                    "the site plan shows no plot boundary"
+                )
         evidence = Evidence(status="estimated", source_ids=sources, note=OUTLINE_NOTE)
         assumed = {
             "assumed": Evidence(
@@ -1910,10 +1994,11 @@ class Tetragon:
                 if plan
                 else _roof_summary(roof)
             )
-            if corners_note:
-                result["heights"]["warnings"] = [corners_note, *result["heights"]["warnings"]]
-        elif corners_note:
-            result["warnings"] = [corners_note]
+            notes = [n for n in (corners_note, parcel_warning) if n]
+            if notes:
+                result["heights"]["warnings"] = [*notes, *result["heights"]["warnings"]]
+        elif corners_note or parcel_warning:
+            result["warnings"] = [n for n in (corners_note, parcel_warning) if n]
         return result
 
     def inspect(self, project_id: str):
@@ -2169,15 +2254,60 @@ class Tetragon:
         drawing.annotations = list(current.values())
         return self.workspace.save(Project.model_validate(project.model_dump()), expected_revision)
 
+    def _site_parcel(self, project):
+        """The address's parcel from the project's matrikel-parcel.json, for a site plan:
+        {"points": [[x, y], ...] closed, at most 100, "label", "source_id"}, or None."""
+        reference = next((r for r in project.references if r.name == "matrikel-parcel.json"), None)
+        if reference is None:
+            return None
+        folder = self.workspace.project_dir(project.id)
+        try:
+            data = json.loads(contained(folder, folder / reference.relative_path).read_text())
+            ring = [tuple(p) for p in data["exterior_local_mm"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if len(ring) < 3:
+            return None
+        if len(ring) > 99:
+            ring = _clean_ring([(round(x), round(y)) for x, y in ring], tolerance_mm=200.0)
+            ring = ring[:: -(-len(ring) // 99)]
+        # The label stands at the line's first corner: start at the corner furthest from any
+        # wall, in the yard rather than on the building.
+        walls = [(e.start, e.end) for e in project.elements if isinstance(e, Wall)]
+        if walls:
+
+            def clearance(point):
+                return min(_segment_distance(point, a, b) for a, b in walls)
+
+            start = max(range(len(ring)), key=lambda i: clearance(ring[i]))
+            ring = ring[start:] + ring[:start]
+        number = (data.get("parcel") or {}).get("matrikelnummer")
+        return {
+            "points": [[x, y] for x, y in [*ring, ring[0]]],
+            "label": f"Matr.nr. {number}" if number else "Parcel boundary",
+            "source_id": reference.id,
+        }
+
     def create_sheets(
         self, project_id, expected_revision, scale=100, paper="A1", prefix="A", presentation=None
     ):
         from tetragon.documentation import standard_views
 
         project = self.workspace.load(project_id)
+        # The address's parcel (outline-project's matrikel-parcel.json) on the site plan: at
+        # the given scale, or a coarser one where the plot needs it; left off where it fits on
+        # no standard scale.
+        parcel = self._site_parcel(project)
+        scales = dict(scale) if isinstance(scale, dict) else {"plan": scale, "elevation": scale}
+        if parcel is not None:
+            needed = _plot_scale(project, paper, parcel["points"])
+            if needed is None:
+                parcel = None
+            else:
+                scales["site"] = max(scales["plan"], needed)
         drawings = [
             Drawing.model_validate(d).model_dump(mode="json")
-            for d in standard_views(project, scale, paper, prefix, presentation)
+            for d in standard_views(project, scales, paper, prefix, presentation, parcel=parcel)
         ]
         collisions = {d["id"] for d in drawings} & {d.id for d in project.drawings}
         if collisions:
