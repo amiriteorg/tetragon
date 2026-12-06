@@ -711,6 +711,45 @@ def approximate_roofs(ring, result, surface, shared, ground, edge_z, upper_level
     return out
 
 
+def roof_errors(ring, suggestion, surface):
+    """|model − scan| (m) for each scanned cell inside the ring under an outline roof
+    suggestion: its gables, eave, pitch and profile over the ring's straight skeleton. Empty
+    where the skeleton declines, or for a roof of wings."""
+    from tetragon.roof_skeleton import _area as signed_area
+    from tetragon.roof_skeleton import height, skeleton
+
+    points = open_ring(ring)
+    oriented = points if signed_area(points) > 0 else points[::-1]
+    cells = [(x, y, z) for x, y, z in surface.cells() if _inside(x, y, oriented)]
+    if suggestion.get("roof_type") != "outline" or not cells:
+        return []
+    eave = suggestion["eave_z"]
+    knees = [(0.0, 0.0), *(tuple(k) for k in suggestion.get("profile") or [])]
+    tan = math.tan(math.radians(suggestion["pitch_deg"] or 0.0))
+    if len(knees) == 1 and tan == 0:
+        return [abs(eave - z) for *_, z in cells]
+    segments = suggestion.get("gable_segments") or []
+    gables = set(party_edges(oriented, [[a, b] for a, b in segments])) if segments else set()
+    facets = skeleton(oriented, [0 if i in gables else 1 for i in range(len(oriented))])
+    if facets is None:
+        return []
+    polygons = []
+    for i, facet in facets.items():
+        (x1, y1), (x2, y2) = oriented[i], oriented[(i + 1) % len(oriented)]
+        length = math.hypot(x2 - x1, y2 - y1)
+        polygons.append(
+            ([(x, y) for x, y, _ in facet], x1, y1, (x2 - x1) / length, (y2 - y1) / length)
+        )
+    errors = []
+    for x, y, z in cells:
+        for polygon, x1, y1, ux, uy in polygons:
+            if _inside(x, y, polygon):
+                t = -uy * (x - x1) + ux * (y - y1)
+                errors.append(abs(eave + height(t, knees, tan) - z))
+                break
+    return errors
+
+
 def _fitted_hip(sweep, eave, ridge, heights, t_max):
     """The hip from this eave that lies closest to the scan: a pitch of 10–70° in 2.5° steps,
     cut flat at the ridge or at the 60th–90th percentile of the scanned heights (mixed and

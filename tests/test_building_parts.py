@@ -156,3 +156,17 @@ def test_parts_storeys_leave_the_measurements_warnings_alone():
     # 4 m storeys put the top floor 8 m up, 1 m under the tallest part's eave: no roof.
     assert plan[-1]["roof"] is None and any("tallest part gets no roof" in n for n in notes)
     assert _part_storeys([part(9.0), part(9.0)], 3, 3000, measured) == (None, [])
+
+
+def test_a_cut_passing_close_by_a_corner_ends_in_it():
+    """An L-shaped outline. The cut runs up 0.3 m inside the inner edge of its upright, past
+    that inner corner: run on to the top edge, it would leave a strip 0.3 m wide between it and
+    the edge, which no wall fits. It ends in the corner it passes within 1 m of instead."""
+    from tetragon.building_parts import _run_out
+
+    ell = [(0, 0), (20, 0), (20, 10), (12, 10), (12, 30), (0, 30)]
+    x, y, edge, along = _run_out((11.7, 5), (11.7, 6), ell)
+    assert (x, y) == (12, 10) and ell[edge] == (12, 10) and along == 0.0
+    # Further than a metre from it, the cut runs on to the boundary as before.
+    x, y, edge, along = _run_out((10.5, 5), (10.5, 6), ell)
+    assert (x, y) == pytest.approx((10.5, 30)) and ell[edge] == (12, 30)

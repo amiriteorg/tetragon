@@ -20,7 +20,9 @@ versions.
   it.
 - **Buildings that step down:** a lower rear wing, an annex or a lower corner section under one
   outline gets its own part, storeys and roof (`tetragon.building_parts`). The result's `roof`
-  lists the parts (`roof_type: "parts"`).
+  lists the parts (`roof_type: "parts"`). Parts replace one roof over the outline only where
+  they lie closer to the scan, and a step read as one level-starting profile is tried in parts.
+  A wall may be capped by a slab (`Wall.cap_by`), as a lower part's wall under a taller floor.
 - **Storeys without BBR's count:** with `--heights`, the eave counts the storeys of a
   building BBR gives no storey count, at about 3 m a storey, with a warning.
 - **Capped walls on a roof hip:** where a wall's mitred end lies on a line where two roof faces

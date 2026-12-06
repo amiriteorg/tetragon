@@ -480,7 +480,7 @@ def test_wall_cap_by_is_opt_in_and_checked(project_data):
     wall = project_data["elements"][0]
     for cap, message in [
         (["nope"], "unknown capping"),
-        (["window"], "roof or sweep"),
+        (["window"], "roof, sweep or slab"),
         (["roof", "roof"], "duplicate capping"),
     ]:
         data = {
@@ -494,6 +494,14 @@ def test_wall_cap_by_is_opt_in_and_checked(project_data):
         "elements": [{**wall, "cap_by": ["roof"]}, project_data["elements"][1], roof],
     }
     assert Project.model_validate(ok).elements[0].cap_by == ["roof"]
+    # A slab caps a wall too: a lower part's wall where it runs under a taller part's floor.
+    slab = dict(kind="slab", id="slab", storey="ground", thickness_mm=200,
+                outline=[[0, 0], [6000, 0], [6000, 4000], [0, 4000]])  # fmt: skip
+    both = {
+        **project_data,
+        "elements": [{**wall, "cap_by": ["roof", "slab"]}, project_data["elements"][1], roof, slab],
+    }
+    assert Project.model_validate(both).elements[0].cap_by == ["roof", "slab"]
 
 
 def test_sales_plans_drop_room_labels_and_centre_bigger_street_and_number_labels():

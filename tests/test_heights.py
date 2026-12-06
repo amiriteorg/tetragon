@@ -1,5 +1,6 @@
 import io
 import math
+import statistics
 
 import httpx
 import pytest
@@ -267,6 +268,27 @@ def free_gable(x, y):
 def gable_axes(roof):
     """Each gable segment as 'x' (it runs along x) or 'y'."""
     return sorted("x" if a[1] == b[1] else "y" for a, b in roof["gable_segments"])
+
+
+def test_a_roof_suggestion_is_scored_against_the_scan_cell_by_cell():
+    """roof_errors: the hip the scan was made from lies on it; a gable roof over the same hip
+    scan stands off its ends; a flat roof is its eave; a roof of wings is not scored."""
+    from tetragon.heights import roof_errors
+
+    surface = grid(hip, BOX)
+    hipped = {"roof_type": "outline", "pitch_deg": PITCH, "eave_z": GROUND + EAVE,
+              "gable_segments": []}  # fmt: skip
+    errors = roof_errors(HOUSE, hipped, surface)
+    assert len(errors) > 1000 and statistics.median(errors) < 0.15
+    ends = [[list(HOUSE[0]), list(HOUSE[3])], [list(HOUSE[1]), list(HOUSE[2])]]
+    gabled = roof_errors(HOUSE, dict(hipped, gable_segments=ends), surface)
+    # The gable ends' triangles, a quarter of the plan, stand off the hip's ends.
+    assert sum(e > 0.5 for e in gabled) > sum(e > 0.5 for e in errors) + 200
+    flat = {"roof_type": "outline", "pitch_deg": 0.0, "eave_z": GROUND + 12}
+    assert roof_errors(HOUSE, flat, grid(lambda x, y: GROUND + 12, BOX)) == [
+        pytest.approx(0)
+    ] * len(errors)
+    assert roof_errors(HOUSE, {"roof_type": "wings"}, surface) == []
 
 
 def test_roof_suggestion_is_one_roof_over_the_outline_with_gables_where_measured():

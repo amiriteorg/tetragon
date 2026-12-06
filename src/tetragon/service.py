@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import statistics
 import tempfile
 from pathlib import Path
 from uuid import UUID
@@ -475,10 +476,11 @@ def _part_elements(
             if owner in roof_ids and plan[owner]["storeys"] - 1 == k:
                 top = (plan[owner]["roof"]["top_bound_z"] - ground) * 1000 - k * storey_height_mm
                 wall.height_mm = round(max(wall.height_mm, top + 500))
-                wall.cap_by = [roof_ids[owner]]
-                # Raised to its roof, a lower part's wall ending at a cut reaches into the
-                # taller part's floors above: their slabs trim it.
-                wall.trim_by = [f"floor_{m}_slab" for m in range(k + 1, count)]
+                # Raised to its roof, a lower part's wall ending at a cut reaches under the
+                # taller part's floor above, where the taller part's walls trim the lower roof
+                # away: that floor's slab caps it there too, and the floors above trim it.
+                wall.cap_by = [roof_ids[owner], *([f"floor_{k + 1}_slab"] if k + 1 < count else [])]
+                wall.trim_by = [f"floor_{m}_slab" for m in range(k + 2, count)]
             elements.append(wall)
             # Its corners, mitred: on the storey's ring outside, a wall's thickness in inside.
             corners = [split[e], split[(e + 1) % len(split)], inner[e], inner[(e + 1) % len(split)]]
@@ -527,14 +529,15 @@ def _part_elements(
                 ),
             )
         )
-    roofs = {e.id: e for e in elements if isinstance(e, Roof)}
+    caps = {e.id: e for e in elements if isinstance(e, (Roof, Slab))}
     for walls in walls_at.values():
         for wall, _, corners in walls:
             if not wall.cap_by:
                 continue
-            outline = roofs[wall.cap_by[0]].outline
+            outlines = [caps[c].outline for c in wall.cap_by]
             if not all(
-                _inside(x, y, outline) or _edge_distance(x, y, outline) <= 2 for x, y in corners
+                any(_inside(x, y, o) or _edge_distance(x, y, o) <= 2 for o in outlines)
+                for x, y in corners
             ):
                 raise ValueError(f"Wall {wall.id} is not under its roof {wall.cap_by[0]}")
     return levels, elements
@@ -1427,7 +1430,20 @@ class Tetragon:
                     "at about 3 m a storey; pass --storeys if you know it"
                 )
             whole = measured["roof_suggestion"]
-            if (whole is None or whole.get("approximate")) and measured["roof_cells"] >= 20:
+            # A roof whose profile starts level and whose eave can't hold BBR's storeys is a
+            # step read as one roof: a lower part's roof for the eave, the rise to a taller part
+            # for the slope.
+            knees = (whole or {}).get("profile") or []
+            stepped = (
+                whole is not None
+                and storey_height_mm is None
+                and knees
+                and knees[0][1] < math.tan(math.radians(10)) * knees[0][0]
+                and suggested_storey_height_mm(measured["eave_height_m"], count) is None
+            )
+            if (whole is None or whole.get("approximate") or stepped) and measured[
+                "roof_cells"
+            ] >= 20:
                 # Roofs at different heights under one outline, which no roof over the whole
                 # outline fits: a part each, measured alone. They replace the whole outline's
                 # measurement only once each part has its storeys and the model is sound.
@@ -1456,6 +1472,30 @@ class Tetragon:
                             [],
                         )
                     except ValueError:
+                        plan = None
+                if plan and whole is not None:
+                    # Parts replace one roof over the whole outline only where they lie closer
+                    # to the scan, by 5 cm at least: closest to the scan wins, as for stand-ins.
+                    from tetragon.heights import _inside, roof_errors
+
+                    surface = grids["surface"]["grid"]
+                    whole_errors = roof_errors(outline["ring"], whole, surface)
+                    part_errors = []
+                    for part in plan:
+                        if part["roof"]:
+                            part_errors += roof_errors(part["ring"], part["roof"], surface)
+                        else:
+                            eave_z = part["measured"]["eave_z"]
+                            part_errors += [
+                                abs(eave_z - z)
+                                for x, y, z in surface.cells()
+                                if _inside(x, y, part["ring"])
+                            ]
+                    if (
+                        whole_errors
+                        and part_errors
+                        and statistics.median(part_errors) > statistics.median(whole_errors) - 0.05
+                    ):
                         plan = None
                 if plan:
                     measured["roof_suggestion"] = None

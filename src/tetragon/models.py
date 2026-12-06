@@ -1032,8 +1032,8 @@ class Project(Model):
                 raise ValueError(f"{element.id}: duplicate capping element")
             if set(caps) - elements.keys():
                 raise ValueError(f"{element.id}: unknown capping element")
-            if any(elements[c].kind not in ("roof", "sweep") for c in caps):
-                raise ValueError(f"{element.id}: a wall is capped only by a roof or sweep")
+            if any(elements[c].kind not in ("roof", "sweep", "slab") for c in caps):
+                raise ValueError(f"{element.id}: a wall is capped only by a roof, sweep or slab")
             dependencies[element.id] |= set(caps)
         # Walls also depend on their openings in the native document.
         for element in self.elements:

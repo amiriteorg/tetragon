@@ -320,13 +320,35 @@ Against OpenStreetMap on this sample, OSM gives a height for 18 buildings (5 a `
 
 Still open on this sample:
 
-- **A two-level building read as one roof.** Its scan has a low part about 6 m up and a high
-  part about 19 m up. One profile (2°, then 53°) fits both, with its eave on the low part,
-  too low for BBR's four storeys. The flat stand-in the storeys fit under lies between the
-  two levels, 9.2 m from the scan. The parts search finds the two parts when asked. But the
-  cut between them folds back on itself, so the parts are declined.
+- **A two-level building read as one roof** (9.2 m from the scan): now modelled in parts at
+  0.34 m (#63, below).
 - **The largest buildings:** a cathedral (3.5 m) and a block of 54,000 cells (3.9 m) keep
   approximate roofs far from the scan.
+
+## Steps read as one roof (#63)
+
+Both samples. Some stepped buildings got one roof over their whole outline, or a stand-in,
+where their parts would have come much closer to the scan. Four changes:
+
+- **When parts are tried:** also where the fitted profile starts nearly level and its eave
+  can't hold BBR's storeys: a lower part's roof read as the eave, the rise to a taller part as
+  the slope.
+- **Closest to the scan wins:** parts replace one roof over the outline only where their
+  surface lies at least 5 cm closer to the scan (`heights.roof_errors`), as for stand-ins.
+- **Cuts end in corners:** a cut that passes within 1 m of an outline corner ends there,
+  rather than running on beside an edge.
+- **Walls under a taller floor:** where a lower part's wall runs under a taller part's floor,
+  the taller part's walls trim the lower roof away above it. That floor's slab now caps the
+  wall too (`Wall.cap_by` may name a slab). Without it the wall stood to its full height there,
+  and two of these models failed to build.
+
+| Sample | Median abs. error | 90th percentile | Within 0.5 m | Within 1 m | Built, clash-free |
+|---|---|---|---|---|---|
+| Seed 1 | 0.44 m (was 0.44) | 2.11 m (was 2.11) | 52% | 68% | 60 / 60 |
+| Seed 2 | **0.40 m** (was 0.46) | **2.10 m** (was 2.31) | **57%** (was 52%) | **73%** (was 70%) | 60 / 60 |
+
+Seven buildings came closer to the scan and none moved away. The two-level building went from
+9.20 m to 0.34 m, others from 0.93 to 0.03 m, 1.81 to 0.15 m and 2.19 to 0.90 m.
 
 ## Summary of the runs
 
@@ -341,7 +363,8 @@ Still open on this sample:
 | + attic fallback (#42) | 57 / 57 | 35 + 19 approximate | 0.68 m | 39% | 65% |
 | + storeys from the eave, sharp corners (#47–#50) | 60 / 60 | 36 + 21 approximate | 0.73 m (0.68 m on the 57) | 38% | 60% (65% on the 57) |
 | + fitted stand-ins (#52) | 60 / 60 | 36 + 21 approximate | 0.44 m | 52% | 68% |
-| + upper-level stand-ins (#56) | **60 / 60** | **36 + 24 approximate** | **0.44 m** | **52%** | **68%** |
+| + upper-level stand-ins (#56) | 60 / 60 | 36 + 24 approximate | 0.44 m | 52% | 68% |
+| + steps read as one roof (#63) | **60 / 60** | 35 + 25 approximate | **0.44 m** (seed 2: 0.40 m) | **52%** (57%) | **68%** (73%) |
 
 "Roofed" counts wings roofs too (one in the first three runs).
 

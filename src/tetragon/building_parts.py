@@ -334,7 +334,8 @@ def _square(line, polygon):
 
 def _run_out(inner, end, polygon, snap=SNAP_M):
     """Where the ray from inner through end meets the polygon's boundary nearest `end`:
-    (x, y, edge index, along) or None."""
+    (x, y, edge index, along) or None. A corner of the polygon the ray passes within `snap` of
+    on its way ends it there: run on, it would leave a strip that narrow beside the edge."""
     dx, dy = end[0] - inner[0], end[1] - inner[1]
     length = math.hypot(dx, dy)
     if length < 1e-9:
@@ -353,6 +354,15 @@ def _run_out(inner, end, polygon, snap=SNAP_M):
     if best is None:
         return None
     t, i, u = best
+    passed = [
+        (along, k)
+        for k, v in enumerate(polygon)
+        if 1e-6 < (along := (v[0] - inner[0]) * dx + (v[1] - inner[1]) * dy) < t - snap
+        and abs((v[0] - inner[0]) * dy - (v[1] - inner[1]) * dx) <= snap
+    ]
+    if passed:
+        k = min(passed)[1]
+        return (polygon[k][0], polygon[k][1], k, 0.0)
     a, b = polygon[i], polygon[(i + 1) % len(polygon)]
     length = math.dist(a, b)
     if u * length <= snap:

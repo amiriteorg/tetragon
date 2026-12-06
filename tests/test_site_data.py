@@ -1068,8 +1068,10 @@ def test_a_building_that_steps_down_gets_a_part_and_a_roof_each(settings, monkey
     walls = [e for e in project.elements if e.kind == "wall"]
     assert len([w for w in walls if w.storey == "ground"]) == 6  # long sides split at the step
     capped = {w.id: w.cap_by for w in walls if w.cap_by}
-    assert {tuple(v) for v in capped.values()} == {("roof_part_1",), ("roof",)}
-    assert all(w.storey == "ground" for w in walls if w.cap_by == ["roof_part_1"])
+    # The annex's walls are capped by its roof and, where they run under the main part, by
+    # the main part's first floor.
+    assert {tuple(v) for v in capped.values()} == {("roof_part_1", "floor_1_slab"), ("roof",)}
+    assert all(w.storey == "ground" for w in walls if w.cap_by[:1] == ["roof_part_1"])
     assert any(w in annex.trim_by for w in capped if capped[w] == ["roof"])
 
 
