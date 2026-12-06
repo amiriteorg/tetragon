@@ -592,6 +592,23 @@ def test_a_stepped_building_from_the_dhm_builds_clash_free_to_ifc(settings, monk
     assert audit["clash_count"] == 0, audit["findings"][:5]
 
 
+def test_an_outline_with_a_slit_builds_clash_free_to_ifc(settings, monkeypatch):
+    """test_site_data's outline with a slit 600 mm wide and 4 m deep: its walls would meet at
+    8.6°, and FreeCAD's mitre refused them, so the model failed to build. The slit is filled in
+    and the model builds to IFC without a clash."""
+    from test_site_data import DAR_ID, KEY, SLIT, TOKEN, Router, service_with
+
+    monkeypatch.setenv("TETRAGON_DATAFORDELER_API_KEY", KEY)
+    monkeypatch.setenv("TETRAGON_DATAFORSYNINGEN_TOKEN", TOKEN)
+    ring = [[700015 + x / 1000, 6170000 + y / 1000, 21.0] for x, y in [*SLIT, SLIT[0]]]
+    service = service_with(settings, Router(ring=ring))
+    service.outline_project(DAR_ID, "slit", "Slit")
+    project = service.workspace.load("slit")
+    result = build(settings, service.workspace, project, ["fcstd", "ifc"])
+    assert "IFCWALL(" in (Path(result["directory"]) / "building.ifc").read_text()
+    assert service.audit_build("slit")["clash_count"] == 0
+
+
 def test_a_proposal_package_builds_and_zips_the_model_and_drawing_set(settings, project_data):
     """The test building packaged for real: FreeCAD builds it with the standard views, the
     audit finds no clash, and the zip holds the IFC, the drawing set and a manifest whose

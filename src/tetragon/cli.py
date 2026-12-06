@@ -240,7 +240,12 @@ def parser():
     c.add_argument("dar_id")
     c.add_argument("project_id")
     c.add_argument("--name", required=True)
-    c.add_argument("--storeys", type=int, help="Default: BBR byg054AntalEtager")
+    c.add_argument(
+        "--storeys",
+        type=int,
+        help="Default: BBR byg054AntalEtager; where BBR has none, with --heights, "
+        "the DHM eave at about 3 m a storey",
+    )
     c.add_argument(
         "--storey-height-mm",
         type=float,

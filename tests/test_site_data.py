@@ -64,7 +64,8 @@ def photo_with_marker():
 class Router:
     """MockTransport handler for every fixed endpoint used by the Studio backend."""
 
-    def __init__(self, cog=None, items=None, ring=None, neighbours=(), surface=None):
+    def __init__(self, cog=None, items=None, ring=None, neighbours=(), surface=None, storeys=3):
+        self.storeys = storeys  # BBR's storey count; None: BBR has none
         self.cog = cog or photo_with_marker()
         self.items = items or {}
         self.neighbours = list(neighbours)
@@ -117,7 +118,7 @@ class Router:
                         "byg033Tagdaekningsmateriale": "90",
                         "byg038SamletBygningsareal": 690,
                         "byg041BebyggetAreal": 138,
-                        "byg054AntalEtager": 3,
+                        **({"byg054AntalEtager": self.storeys} if self.storeys is not None else {}),
                     }
                 ]
                 entity = "BBR_Bygning"
@@ -861,6 +862,51 @@ def test_outline_steps_shorter_than_a_wall_collapse_into_corners(settings, monke
     assert check_layout(project)["valid"]
 
 
+# A 10 x 20 m outline with a slit 600 mm wide and 4 m deep into its east side: the walls
+# along the slit would meet at 8.6°, which FreeCAD can't mitre.
+SLIT = [(0, 0), (10000, 0), (10000, 9200), (6000, 9500), (10000, 9800), (10000, 20000), (0, 20000)]
+
+
+def test_corners_too_sharp_to_mitre_are_cut_or_filled():
+    """A spike along the south edge is cut off, the slit filled in and a wedge's 15° tip cut
+    square, each to corners FreeCAD mitres; an outline whose corners all mitre is unchanged."""
+    from tetragon.service import _mitred_corners, _unmitred_corners
+
+    square = [(0, 0), (10000, 0), (10000, 20000), (0, 20000)]
+    assert _unmitred_corners(square, 360) == []
+    assert _mitred_corners(square, 360) == (square, 0.0, 0.0)
+    spiked = [(0, 0), (12000, 0), (10000, 210), (10000, 20000), (0, 20000)]
+    assert _unmitred_corners(spiked, 360) == [1, 2]  # 2: the spike's side has no centre line
+    assert _mitred_corners(spiked, 360) == (
+        [(0, 0), (10000, 210), (10000, 20000), (0, 20000)], pytest.approx(1.26), 0.0,
+    )  # fmt: skip
+    assert _unmitred_corners(SLIT, 360) == [3]
+    assert _mitred_corners(SLIT, 360) == (square, 0.0, pytest.approx(1.2))
+    wedge = [(0, 0), (30000, 0), (0, 8000)]
+    assert _unmitred_corners(wedge, 360) == [1]
+    ring, cut, filled = _mitred_corners(wedge, 360)
+    assert len(ring) == 4 and _unmitred_corners(ring, 360) == []
+    assert math.dist(ring[1], ring[2]) == pytest.approx(1080, abs=2)  # the tip, cut square
+    assert (cut, filled) == (pytest.approx(2.23, abs=0.01), 0.0)
+
+
+def test_an_outline_with_a_slit_makes_a_model_without_it(settings, monkeypatch, capsys):
+    router = Router(
+        ring=[[700015 + x / 1000, 6170000 + y / 1000, 21.0] for x, y in [*SLIT, SLIT[0]]]
+    )
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "slit", "--name", "Slit",
+    )  # fmt: skip
+    assert code == 0, result
+    assert result["walls"] == 12
+    note = "Corners of the outline too sharp for mitred walls are cut or filled: 1.2 m² filled in"
+    assert result["warnings"] == [note]
+    project = Tetragon(settings).workspace.load("slit")
+    assert f"{note}." in project.notes
+    assert check_layout(project)["valid"]
+
+
 def test_a_storey_bbr_counts_in_the_roof_is_enclosed_by_it(settings, monkeypatch, capsys):
     """A 1½-storey terrace house: BBR counts two storeys, but the eave stands only 3.2 m up.
     The ground floor takes the height to the roof's underside; the upper storey sits in the
@@ -917,6 +963,13 @@ def test_a_building_that_steps_down_gets_a_part_and_a_roof_each(settings, monkey
     )  # fmt: skip
     assert code == 0, result
     assert any("steps down" in w for w in result["heights"]["warnings"])
+    # The result says so too: no roof over the whole outline, a roof per part.
+    assert result["roof"]["roof_type"] == "parts"
+    annex_part, main_part = result["roof"]["parts"]
+    assert (annex_part["storeys"], main_part["storeys"]) == (1, 3)
+    assert annex_part["roof"]["pitch_deg"] == 0
+    assert main_part["roof"]["roof_type"] == "outline"
+    assert annex_part["area_m2"] + main_part["area_m2"] == pytest.approx(200, abs=2)
     project = Tetragon(settings).workspace.load("stepped")
     assert [s.elevation_mm for s in project.storeys] == [0, 3000, 6000]
     slabs = {e.storey: e for e in project.elements if e.kind == "slab"}
@@ -970,3 +1023,26 @@ def test_an_eave_fitted_too_low_for_the_storeys_falls_back_to_geodanmarks(
     assert result["storey_height_mm"] == 2600 and result["storey_height_source"] == "DHM"
     assert any("eave stands too low" in w for w in result["heights"]["warnings"])
     assert not any(w.startswith("No roof") for w in result["heights"]["warnings"])
+
+
+def test_without_a_bbr_storey_count_the_dhm_eave_counts_the_storeys(settings, monkeypatch, capsys):
+    """BBR has no storey count for the terrace house. With --heights, its eave 9 m up holds
+    three storeys at about 3 m each, said in a warning; without, it asks for --storeys."""
+    from test_heights import NORTH, SOUTH, gable
+
+    router = Router(neighbours=[SOUTH, NORTH], surface=gable, storeys=None)
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "counted", "--name", "Counted", "--heights",
+    )  # fmt: skip
+    assert code == 0, result
+    assert result["storeys"] == 3 and result["storey_height_mm"] == 3000
+    assert any("BBR has no storey count: 3" in w for w in result["heights"]["warnings"])
+    assert "3 storeys (DHM eave at about 3 m a storey)" in (
+        Tetragon(settings).workspace.load("counted").notes
+    )
+    code, error = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "uncounted", "--name", "Uncounted",
+    )  # fmt: skip
+    assert code == 1 and "pass --storeys" in error["error"]

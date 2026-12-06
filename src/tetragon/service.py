@@ -269,6 +269,8 @@ def _plan_parts(outer, e0, n0, outline, found, measured, grids, wall_mm):
                     return None
                 validate_polygon(local)
                 validate_polygon(_offset_inward(local, wall_mm / 2))
+                if _unmitred_corners(local, wall_mm):
+                    return None  # a cut meeting the outline too sharply for mitred walls
     except ValueError:
         return None
     # Cells along a cut straddle the step: the taller part's wall face, mixed cells. Each part
@@ -317,6 +319,24 @@ def _masked(grid, segments, distance):
             if any(_edge_distance(x, y, None, [segment]) <= distance for segment in segments):
                 values[row * grid.width + col] = None
     return replace(grid, values=tuple(values))
+
+
+def _roof_summary(roof):
+    """A roof suggestion as the outline result reports it (None for no roof)."""
+    if roof is None:
+        return None
+    if roof["roof_type"] == "outline":
+        return {
+            "roof_type": "outline",
+            "pitch_deg": roof["pitch_deg"],
+            **({"profile": roof["profile"]} if roof.get("profile") else {}),
+            **({"approximate": True} if roof.get("approximate") else {}),
+        }
+    return {
+        "roof_type": "wings",
+        "pitch_deg": roof["pitch_deg"],
+        "wings": [{k: w[k] for k in ("roof_type", "length_m", "width_m")} for w in roof["wings"]],
+    }
 
 
 def _part_storeys(plan, count, storey_height_mm, measured):
@@ -546,6 +566,26 @@ def _offset_inward(ring, distance):
 def _offset_edges(ring, distances):
     """Offset each edge of a counter-clockwise ring inward by its own distance (negative:
     outward); every edge must keep its direction."""
+    result = _offset_points(ring, distances)
+    if _turned_edges(ring, result):
+        raise ValueError("Building outline is too narrow for this wall thickness")
+    return result
+
+
+def _turned_edges(ring, offset):
+    """Indices of the edges whose offset runs against them (or has no length)."""
+    turned = []
+    for i in range(len(ring)):
+        a, b = ring[i], ring[(i + 1) % len(ring)]
+        c, d = offset[i], offset[(i + 1) % len(ring)]
+        if (b[0] - a[0]) * (d[0] - c[0]) + (b[1] - a[1]) * (d[1] - c[1]) <= 0:
+            turned.append(i)
+    return turned
+
+
+def _offset_points(ring, distances):
+    """The corners of a counter-clockwise ring with each edge offset inward by its distance,
+    unchecked."""
     lines = []
     for i, a in enumerate(ring):
         b = ring[(i + 1) % len(ring)]
@@ -563,12 +603,78 @@ def _offset_edges(ring, distances):
             t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / denominator
             point = (p1[0] + t * d1[0], p1[1] + t * d1[1])
         result.append((round(point[0], 1), round(point[1], 1)))
-    for i in range(len(ring)):
-        a, b = ring[i], ring[(i + 1) % len(ring)]
-        c, d = result[i], result[(i + 1) % len(ring)]
-        if (b[0] - a[0]) * (d[0] - c[0]) + (b[1] - a[1]) * (d[1] - c[1]) <= 0:
-            raise ValueError("Building outline is too narrow for this wall thickness")
     return result
+
+
+def _unmitred_corners(ring, wall_mm):
+    """Indices of the corners of a counter-clockwise ring whose walls FreeCAD can't mitre.
+
+    freecad_native.wall_footprint mitres two walls only where the mitre runs no further along
+    either centre line than four half-thicknesses or half that centre line (a turn sharper than
+    about 150°, or a short wall), and an edge whose centre line turns over has none."""
+    half = wall_mm / 2
+    n = len(ring)
+    centre = _offset_points(ring, [half] * n)
+    along = []  # each centre line's length, signed along its edge
+    for i in range(n):
+        a, b = ring[i], ring[(i + 1) % n]
+        c, d = centre[i], centre[(i + 1) % n]
+        along.append(
+            ((b[0] - a[0]) * (d[0] - c[0]) + (b[1] - a[1]) * (d[1] - c[1])) / math.dist(a, b)
+        )
+    corners = []
+    for i in range(n):
+        a, v, b = ring[i - 1], ring[i], ring[(i + 1) % n]
+        cross = (v[0] - a[0]) * (b[1] - v[1]) - (v[1] - a[1]) * (b[0] - v[0])
+        dot = (v[0] - a[0]) * (b[0] - v[0]) + (v[1] - a[1]) * (b[1] - v[1])
+        reach = half * math.tan(abs(math.atan2(cross, dot)) / 2)
+        if reach > min(4 * half, along[i - 1] / 2, along[i] / 2):
+            corners.append(i)
+    return corners
+
+
+def _mitred_corners(ring, wall_mm):
+    """The ring with every corner its walls can't mitre (_unmitred_corners) made one they can,
+    and the area that took (m²): (cut off, filled in).
+
+    GeoDanmark outlines turn back on themselves at spikes along a gutter, slits between wings,
+    wedge tips and digitising slips: 19 of 566 around six city squares had such a corner, and
+    their models failed to build. Sharpest first (a corner beside it may fail only because of
+    it), each is cut square to its bisector where the cut and what is left of both edges are at
+    least the shortest wall (three thicknesses, and a metre); otherwise its two edges become
+    one, cutting off a spike or filling in a slit. A ring whose corners all mitre is returned
+    as it is."""
+    minimum = max(1000, 3 * wall_mm)
+    cut = filled = 0.0
+    for _ in range(4 * len(ring)):
+        options = []
+        for i in _unmitred_corners(ring, wall_mm):
+            a, v, b = ring[i - 1], ring[i], ring[(i + 1) % len(ring)]
+            la, lb = math.dist(a, v), math.dist(v, b)
+            cross = (v[0] - a[0]) * (b[1] - a[1]) - (v[1] - a[1]) * (b[0] - a[0])
+            angle = abs(
+                math.atan2(
+                    (a[0] - v[0]) * (b[1] - v[1]) - (a[1] - v[1]) * (b[0] - v[0]),
+                    (a[0] - v[0]) * (b[0] - v[0]) + (a[1] - v[1]) * (b[1] - v[1]),
+                )
+            )
+            s = minimum / (2 * math.sin(angle / 2)) if angle > 1e-6 else math.inf
+            if s + minimum <= min(la, lb):
+                p = (v[0] + (a[0] - v[0]) * s / la, v[1] + (a[1] - v[1]) * s / la)
+                q = (v[0] + (b[0] - v[0]) * s / lb, v[1] + (b[1] - v[1]) * s / lb)
+                tip = s * s * math.sin(angle) / 2
+                options.append((angle, cross > 0, tip, [*ring[:i], p, q, *ring[i + 1 :]]))
+            elif len(ring) > 3:
+                options.append((angle, cross > 0, abs(cross) / 2, ring[:i] + ring[i + 1 :]))
+        if not options:
+            break
+        _, convex, area, points = min(options, key=lambda option: option[0])
+        ring = _clean_ring([(round(x), round(y)) for x, y in points])
+        if convex:
+            cut += area / 1e6
+        else:
+            filled += area / 1e6
+    return ring, cut, filled
 
 
 class Tetragon:
@@ -1196,8 +1302,11 @@ class Tetragon:
         bbr = self.data.building(site["bbr_id"]) if site.get("bbr_id") else None
         record = bbr["results"][0] if bbr and bbr["results"] else {}
         count = storeys if storeys is not None else record.get("byg054AntalEtager")
+        count_source = "given" if storeys is not None else "BBR byg054AntalEtager"
         if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 50:
-            raise ValueError("BBR has no usable storey count; pass --storeys")
+            if not heights:
+                raise ValueError("BBR has no usable storey count; pass --storeys")
+            count, count_source = None, "DHM eave at about 3 m a storey"  # counted below
         # Geometry first, so an unusable outline leaves nothing behind.
         e0 = min(x for x, _ in outline["ring"])
         n0 = min(y for _, y in outline["ring"])
@@ -1208,6 +1317,16 @@ class Tetragon:
                 ),
                 max(1000, 3 * wall_mm),
             )
+        )
+        outer, cut_m2, filled_m2 = _mitred_corners(outer, wall_mm)
+        corners_note = (
+            "Corners of the outline too sharp for mitred walls are cut or filled: "
+            + ", ".join(
+                [f"{cut_m2:.1f} m² cut off"] * bool(cut_m2)
+                + [f"{filled_m2:.1f} m² filled in"] * bool(filled_m2)
+            )
+            if cut_m2 or filled_m2
+            else None
         )
         centre = _offset_inward(outer, wall_mm / 2)
         validate_polygon(outer)
@@ -1235,6 +1354,20 @@ class Tetragon:
                 ),
                 _grids=grids,
             )
+            if count is None:
+                # BBR has no storey count: as many storeys as stand about 3 m each under the
+                # measured eave (the storey height then follows from the eave as ever).
+                eave = measured["eave_height_m"]
+                if eave is None or eave < 2.0:
+                    raise ValueError(
+                        "BBR has no usable storey count, and the DHM no eave to count storeys "
+                        "under; pass --storeys"
+                    )
+                count = max(1, min(50, round(eave / 3.0)))
+                measured["warnings"].append(
+                    f"BBR has no storey count: {count} estimated from the eave {eave:.1f} m up, "
+                    "at about 3 m a storey; pass --storeys if you know it"
+                )
             whole = measured["roof_suggestion"]
             if (whole is None or whole.get("approximate")) and measured["roof_cells"] >= 20:
                 # Roofs at different heights under one outline, which no roof over the whole
@@ -1659,9 +1792,10 @@ class Tetragon:
         project.notes = (
             f"Created from GeoDanmark building {geodanmark_id}"
             + (f" and BBR building {site['bbr_id']}" if bbr else "")
-            + f": {count} storeys ({'given' if storeys is not None else 'BBR byg054AntalEtager'}), "
+            + f": {count} storeys ({count_source}), "
             f"{storey_height_mm:g} mm storey height ({height_source}), {wall_mm:g} mm exterior "
             f"walls, {SLAB_MM} mm slabs. {OUTLINE_NOTE}"
+            + (f" {corners_note}." if corners_note else "")
         )
         if measured:
             project.notes += (
@@ -1717,24 +1851,24 @@ class Tetragon:
                 )
             }
             result["roof"] = (
-                None
-                if roof is None
-                else {
-                    "roof_type": "outline",
-                    "pitch_deg": roof["pitch_deg"],
-                    **({"profile": roof["profile"]} if roof.get("profile") else {}),
-                    **({"approximate": True} if roof.get("approximate") else {}),
-                }
-                if roof["roof_type"] == "outline"
-                else {
-                    "roof_type": "wings",
-                    "pitch_deg": roof["pitch_deg"],
-                    "wings": [
-                        {k: w[k] for k in ("roof_type", "length_m", "width_m")}
-                        for w in roof["wings"]
+                {
+                    "roof_type": "parts",
+                    "parts": [
+                        {
+                            "storeys": part["storeys"],
+                            "area_m2": part["area_m2"],
+                            "roof": _roof_summary(part["roof"]),
+                        }
+                        for part in plan
                     ],
                 }
+                if plan
+                else _roof_summary(roof)
             )
+            if corners_note:
+                result["heights"]["warnings"] = [corners_note, *result["heights"]["warnings"]]
+        elif corners_note:
+            result["warnings"] = [corners_note]
         return result
 
     def inspect(self, project_id: str):

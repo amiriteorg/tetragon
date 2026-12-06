@@ -8,7 +8,8 @@ loop? `scripts/benchmark_addresses.py` measures it on buildings nobody picked.
 1. Around six public squares (Copenhagen, Aarhus, Odense, Aalborg, Roskilde and Esbjerg) it
    draws addressed GeoDanmark buildings of at least 60 m² at random, with a fixed seed.
 2. For each it runs `outline-project --heights`, as an agent would: GeoDanmark outline, BBR
-   storey count, DHM ground, eave, pitch and party walls, roof over the outline.
+   storey count (or the eave's, where BBR has none), DHM ground, eave, pitch and party walls,
+   roof over the outline.
 3. It compares the model's top surface with the DHM surface model (0.4 m laser-scanned grid,
    DVR90) cell by cell inside the outline, 1 m in from it. It runs the same comparison for two
    simpler models of the same footprint: a box of BBR storeys at 2.8 m, which is what
@@ -201,6 +202,69 @@ cathedral from 16.24 m to 4.21 m, city blocks from 8.60 m to 1.99 m and 7.67 m t
 16 approximate roofs lie a median 1.60 m from the scan: closer than no roof, not a model of
 the real one.
 
+## Every address a model (#47–#50)
+
+The same 60 buildings. Three never became projects before: two have no storey count in BBR,
+and one outline was too narrow for its walls.
+
+- **Storeys from the eave (#47):** where BBR has no storey count, `--heights` counts the
+  storeys under the measured eave at about 3 m each, with a warning. Both buildings stand about
+  20 m to the eave and get 6 and 7 storeys.
+- **Corners too sharp for mitred walls (#48, #50):** the third outline runs a spike 210 mm wide
+  out along one edge and has a 16° slit in another. FreeCAD mitres two walls only up to a turn
+  of about 150°. 19 of the 566 outlines around the six squares (3%) turn back more sharply,
+  and their models failed to build. Such a corner is now cut square, or the spike is cut off or
+  the slit filled in, with a warning giving the area: here 1.2 m² cut off and 1.0 m² filled in.
+
+Results:
+
+- **Projects:** 60 of 60 (was 57).
+- **Native builds:** 60 of 60 built, all with IFC, all clash-free (183,230 element pairs).
+  Median build 1.0 s, longest 9.6 s. The median model has about 39 elements, the largest 409.
+- **Time from address to project:** median 1.0 s, longest 4.6 s.
+- **Roofs:** 14 at one pitch, 18 with a profile, 4 in parts, 21 approximate, 3 none.
+- **Storey heights:** 53 of 60 from the DHM (6 of them with the top storey in the roof), 7
+  assumed.
+
+| Model | Median abs. error | 90th percentile | Cells within 0.5 m | Within 1 m |
+|---|---|---|---|---|
+| Tetragon (`--heights`) | 0.73 m | 2.21 m | 38% | 60% |
+| Flat roof at the measured eave | 2.89 m | 4.45 m | 1% | 8% |
+| BBR storeys × 2.8 m (no `--heights`) | 3.72 m | 5.05 m | 0% | 2% |
+
+The 57 buildings of the earlier runs score exactly as before: median 0.68 m, 65% of cells
+within 1 m. The three new ones are Copenhagen blocks of six and seven storeys with mixed roofs,
+two of them under approximate stand-ins and one in parts. At 1.13, 1.43 and 2.16 m, they raise
+the medians over all 60.
+
+## Stand-ins fitted to the scan (#52)
+
+The same 60 buildings. Where no roof form fits, the stand-ins on offer were a flat roof and a
+hip rising to the measured ridge. Now a third is the hip whose pitch (10–70° in 2.5° steps)
+and flat top (at the ridge, or at the 60th to 90th percentile of the scanned heights) lie
+closest to the scan, from the same measured eaves. The closest of all three still wins. The
+eave isn't moved, so storey counts and heights stay as they were.
+
+- **Native builds:** 60 of 60 built, all with IFC, all clash-free (181,871 element pairs).
+- **Time from address to project:** median 0.9 s, longest 4.7 s (unchanged).
+
+| Model | Median abs. error | 90th percentile | Cells within 0.5 m | Within 1 m |
+|---|---|---|---|---|
+| Tetragon (`--heights`) | **0.44 m** (was 0.73) | **2.11 m** (was 2.21) | **52%** (was 38%) | **68%** (was 60%) |
+
+| Roof | Buildings | Median abs. error |
+|---|---|---|
+| Approximate | 21 | **0.37 m** (was 1.22) |
+| Parts | 4 | **0.50 m** (was 1.33) |
+| One pitch | 14 | 0.26 m |
+| Profile | 18 | 0.61 m |
+| None | 3 | 4.02 m |
+
+21 buildings came closer to the scan and none moved away. Two went from 2.04 m and 1.56 m to
+under 0.1 m: blocks with a steep lower roof and a flat top. The search minimises the median
+error, so the worst cells of some buildings lie further off. Their 90th percentile rose on 11
+buildings, by 0.02 to 2.2 m, and by more than 0.5 m on five. Across all 60 it fell.
+
 ## Summary of the runs
 
 | Run | Built with IFC, clash-free | Roofed | Median abs. error | Within 0.5 m | Within 1 m |
@@ -211,7 +275,9 @@ the real one.
 | + declined gables (#32) | 57 / 57 | 33 | 0.84 m | 39% | 56% |
 | + building parts (#38) | 57 / 57 | 35 | 0.76 m | 39% | 56% |
 | + approximate roofs (#41) | 57 / 57 | 35 + 16 approximate | 0.68 m | 39% | 59% |
-| + attic fallback (#42) | **57 / 57** | 35 + 19 approximate | **0.68 m** | **39%** | **65%** |
+| + attic fallback (#42) | 57 / 57 | 35 + 19 approximate | 0.68 m | 39% | 65% |
+| + storeys from the eave, sharp corners (#47–#50) | 60 / 60 | 36 + 21 approximate | 0.73 m (0.68 m on the 57) | 38% | 60% (65% on the 57) |
+| + fitted stand-ins (#52) | **60 / 60** | 36 + 21 approximate | **0.44 m** | **52%** | **68%** |
 
 "Roofed" counts wings roofs too (one in the first three runs).
 

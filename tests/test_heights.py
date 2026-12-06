@@ -385,6 +385,33 @@ def test_a_step_is_not_fitted_as_a_slope():
     assert measured["roof_suggestion"]["approximate"] is True
 
 
+def test_the_stand_in_hip_is_fitted_to_the_scan():
+    """The block whose roof steps up 4 m 1.6 m in from its eaves: a hip from the eave to the
+    ridge (about 39°) misses the step. The stand-in is the hip whose pitch and flat top lie
+    closest to the scan: steep, cut flat 4 m up, and much closer than the others on offer."""
+    from tetragon.heights import approximate_roofs
+
+    def stepped(x, y):
+        if gable(x, y) == GROUND:
+            return GROUND
+        return GROUND + EAVE + (0.0 if across(x) < 1.6 else 4.0)
+
+    terrain = grid(lambda x, y: GROUND, BOX)
+    measured = building_heights(HOUSE, grid(stepped, BOX), terrain, neighbours=[SOUTH, NORTH])
+    roof = measured["roof_suggestion"]
+    assert roof["approximate"] and roof["pitch_deg"] == 0
+    ((run, rise),) = roof["profile"]
+    assert rise == pytest.approx(4.0, abs=0.3)
+    assert math.degrees(math.atan2(rise, run)) >= 60
+    assert roof["error_m"] < 0.2
+    assert any("rising at" in w and "flat top" in w for w in measured["warnings"])
+    others = approximate_roofs(
+        HOUSE, measured, grid(stepped, BOX), measured["party_edges"], GROUND, None
+    )
+    assert [s["error_m"] for s, _ in others] == sorted(s["error_m"] for s, _ in others)
+    assert others[1][0]["error_m"] > 3 * roof["error_m"]
+
+
 def test_no_roof_form_gets_the_simple_roof_closest_to_the_scan():
     """A flat-topped block 13 m up with a low band round its edges: no roof form fits. Of the
     stand-ins, a flat roof at GeoDanmark's roof edge (13 m) lies closest to the scan, closer

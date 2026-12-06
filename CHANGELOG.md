@@ -19,9 +19,17 @@ versions.
 - **A storey in the roof:** where BBR counts a storey that sits in the roof, the roof encloses
   it.
 - **Buildings that step down:** a lower rear wing, an annex or a lower corner section under one
-  outline gets its own part, storeys and roof (`tetragon.building_parts`).
+  outline gets its own part, storeys and roof (`tetragon.building_parts`). The result's `roof`
+  lists the parts (`roof_type: "parts"`).
+- **Storeys without BBR's count:** with `--heights`, the eave counts the storeys of a
+  building BBR gives no storey count, at about 3 m a storey, with a warning.
+- **Corners too sharp for mitred walls:** where an outline turns back on itself (a spike
+  along a gutter, a slit between wings, a wedge's tip), the corner is cut square or the spike
+  or slit is cut off or filled in, so the walls build. A warning gives the area. About 3% of
+  outlines had such a corner, and their models failed to build.
 - **Approximate roofs:** where no roof form fits the scan, the simple roof closest to it
-  stands in. It is marked approximate in the result, its evidence and a warning.
+  stands in. It is marked approximate in the result, its evidence and a warning. The hip among
+  them has its pitch and flat top fitted to the scan.
 - **Parcels** from Matriklen, in a project's own millimetres (`tetragon parcels`).
 - **Google Maps Platform, optional:** Street View toward a point (reference only) and
   geocoding, with the user's own key. The result says whether a panorama is Google's own

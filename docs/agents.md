@@ -12,7 +12,8 @@ to a proposal package, and the rules that keep the result honest.
 2. **First model.** `create_project_from_outline(dar_id, project_id, name, heights=true)` gives
    the following, all marked estimated with their sources attached:
    - the GeoDanmark outline as exterior walls, with party walls on shared edges;
-   - BBR's storey count;
+   - BBR's storey count (where BBR has none, estimated from the eave at about 3 m a storey,
+     with a warning);
    - Danmarks Højdemodel ground (the model's zero, DVR90) and storey height;
    - a roof over the outline.
 
@@ -21,9 +22,16 @@ to a proposal package, and the rules that keep the result honest.
      measured ridge.
    - **A storey in the roof:** when BBR counts a storey that sits in the roof, the roof encloses
      it.
-   - **None, with a warning:** for stepped or mixed roofs. Run `building_heights` and read its
-     `profile` across the building, then add the roof by hand, or pass `storeys` and
-     `storey_height_mm`.
+   - **Parts** (`roof_type: "parts"`): a building that steps down (a lower rear wing, an annex)
+     is cut along the step. Each part has its own storeys and roof, listed lowest first in
+     `roof.parts`.
+   - **Approximate** (`approximate: true`, on the roof or a part's): where no roof form fits
+     the scan, the flat or hipped roof closest to it stands in.
+   - **None** (`roof: null`): only where the top storey would stand above the eave.
+
+   Read the warnings. For an approximate roof or none, run `building_heights` and read its
+   `profile` across the building, then model the roof from it and the photos, or pass `storeys`
+   and `storey_height_mm`.
 3. **The site.**
    - `site_parcels` gives the plot (Matriklen) in the project's own millimetres.
    - `site_overview` and `collect_site_context` give BBR, the map and neighbouring outlines.
@@ -57,11 +65,17 @@ is the slower, source-first route from original plans.
 
 ## What to expect
 
-On random addresses in six Danish cities (`docs/benchmark.md`), step 2 gives a project 95% of
-the time. The other 5% have no BBR storey count, or an outline narrower than two walls. Every
-project built in FreeCAD with IFC and no clashes, in about a second. Its top surface lies a
-median 0.84 m from the laser scan, and 0.45 m where it has a roof. 24 of 57 buildings got no
-roof: stepped and mixed buildings, and a few attics.
+On 60 random addresses in six Danish cities (`docs/benchmark.md`), step 2 gave a project for
+every one, and every project built in FreeCAD with IFC and no clashes, in about a second. The
+top surface lies a median 0.44 m from the laser scan. By roof:
+
+- one pitch: 0.26 m;
+- a profile: 0.61 m;
+- parts: 0.50 m;
+- approximate stand-ins (21 of 60): 0.37 m.
+
+3 got no roof: attics whose top storey stands above the eave. Approximate roofs and estimated
+storey counts carry warnings; check those buildings against the photos first.
 
 ## Rules
 
