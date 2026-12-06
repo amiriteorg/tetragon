@@ -350,6 +350,19 @@ where their parts would have come much closer to the scan. Four changes:
 Seven buildings came closer to the scan and none moved away. The two-level building went from
 9.20 m to 0.34 m, others from 0.93 to 0.03 m, 1.81 to 0.15 m and 2.19 to 0.90 m.
 
+By roof, after this change:
+
+| Roof | Seed 1 | Seed 2 |
+|---|---|---|
+| One pitch | 14 buildings, 0.26 m | 14, 0.18 m |
+| Profile | 18, 0.61 m | 15, 0.42 m |
+| Parts | 3, 0.42 m | 5, 0.21 m |
+| Approximate | 25, 0.72 m | 26, 0.96 m |
+
+The stand-ins remain the largest error. On seed 1 their median rose (0.55 to 0.72 m) only
+because a building whose parts lay further from the scan now gets a stand-in, from 1.92 m to
+1.56 m.
+
 ## Summary of the runs
 
 | Run | Built with IFC, clash-free | Roofed | Median abs. error | Within 0.5 m | Within 1 m |

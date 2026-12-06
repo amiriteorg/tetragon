@@ -70,12 +70,13 @@ is the slower, source-first route from original plans.
 
 On 60 random addresses in six Danish cities (`docs/benchmark.md`), step 2 gave a project for
 every one, and every project built in FreeCAD with IFC and no clashes, in about a second. The
-top surface lies a median 0.44 m from the laser scan. By roof:
+top surface lies a median 0.44 m from the laser scan (0.40 m on a second sample of 60 other
+buildings). By roof, on the first sample:
 
 - one pitch: 0.26 m;
 - a profile: 0.61 m;
-- parts: 0.50 m;
-- approximate stand-ins (24 of 60): 0.55 m.
+- parts: 0.42 m;
+- approximate stand-ins (25 of 60): 0.72 m (0.96 m on the second sample).
 
 Every one got a roof. Approximate roofs and estimated storey counts carry warnings; check those
 buildings against the photos first.
