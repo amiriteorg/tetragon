@@ -1462,6 +1462,7 @@ class Tetragon:
                         measured["party_edges"],
                         measured["ground_z"],
                         outline.get("roof_z"),
+                        upper_levels=True,
                     ):
                         eave_m = candidate["eave_z"] - measured["ground_z"]
                         height = (

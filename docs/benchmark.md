@@ -265,6 +265,22 @@ under 0.1 m: blocks with a steep lower roof and a flat top. The search minimises
 error, so the worst cells of some buildings lie further off. Their 90th percentile rose on 11
 buildings, by 0.02 to 2.2 m, and by more than 0.5 m on five. Across all 60 it fell.
 
+## A low band round a taller core (#56)
+
+The same 60 buildings. Three still got no roof: BBR counts 4, 6 and 4 storeys, but the eave
+was fitted to a low band round each building (6.8, 9.8 and 6.5 m up) while its core stands 13
+to 18 m high. No stand-in from that eave held the storeys. Now, only when none does, flat
+roofs at the scan's upper levels (its 60th to 90th percentile) are tried last, and the first
+the storeys fit under stands in, marked approximate. BBR's storey count is kept.
+
+- **Roofs:** all 60 roofed (was 57): 14 at one pitch, 18 with a profile, 4 in parts, 24
+  approximate.
+- **Native builds:** 60 of 60 built, all with IFC, all clash-free (182,025 element pairs).
+- The three moved from 4.06, 3.20 and 4.02 m to 3.31, 1.98 and 2.15 m. On one, the 90th
+  percentile rose from 7.4 to 11.5 m: its low band now lies under the core's flat roof. The
+  other 57 are unchanged, and so are the medians over all 60 (0.44 m; 68% of cells within
+  1 m).
+
 ## Summary of the runs
 
 | Run | Built with IFC, clash-free | Roofed | Median abs. error | Within 0.5 m | Within 1 m |
@@ -277,7 +293,8 @@ buildings, by 0.02 to 2.2 m, and by more than 0.5 m on five. Across all 60 it fe
 | + approximate roofs (#41) | 57 / 57 | 35 + 16 approximate | 0.68 m | 39% | 59% |
 | + attic fallback (#42) | 57 / 57 | 35 + 19 approximate | 0.68 m | 39% | 65% |
 | + storeys from the eave, sharp corners (#47–#50) | 60 / 60 | 36 + 21 approximate | 0.73 m (0.68 m on the 57) | 38% | 60% (65% on the 57) |
-| + fitted stand-ins (#52) | **60 / 60** | 36 + 21 approximate | **0.44 m** | **52%** | **68%** |
+| + fitted stand-ins (#52) | 60 / 60 | 36 + 21 approximate | 0.44 m | 52% | 68% |
+| + upper-level stand-ins (#56) | **60 / 60** | **36 + 24 approximate** | **0.44 m** | **52%** | **68%** |
 
 "Roofed" counts wings roofs too (one in the first three runs).
 

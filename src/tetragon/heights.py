@@ -604,13 +604,19 @@ def _approximate_roof(ring, result, surface, shared, ground, edge_z):
         result["warnings"].append(warning)
 
 
-def approximate_roofs(ring, result, surface, shared, ground, edge_z):
+def approximate_roofs(ring, result, surface, shared, ground, edge_z, upper_levels=False):
     """The simple roofs that stand in where no roof form fits, closest to the scan first:
     flat; hipped up to the measured ridge and cut flat there; and the hip whose pitch and flat
     top lie closest to the scan (_fitted_hip), each at either eave (the scan's edge band, or
     the median of GeoDanmark's roof-edge heights). Each is (suggestion, warning); the
     suggestion is marked approximate and carries its median distance from the scanned surface
-    (error_m)."""
+    (error_m).
+
+    upper_levels also offers flat roofs at the 60th to 90th percentile of the scanned heights,
+    after all the others: for a building whose eave was fitted to a low band round a taller
+    core, so that its storeys fit under no other stand-in. They are never offered otherwise,
+    since a flat roof at mid-height lies close to many pitched roofs and would lift their
+    storeys."""
     from tetragon.roof_skeleton import _area as signed_area
     from tetragon.roof_skeleton import height, skeleton
 
@@ -646,6 +652,9 @@ def approximate_roofs(ring, result, surface, shared, ground, edge_z):
                     sweep.append((-uy * (x - x1) + ux * (y - y1), z))
                     break
     heights = sorted(z for *_, z in cells)
+    if upper_levels:
+        for q in (60, 70, 80, 90):
+            eaves[f"the scan's {q}th percentile"] = heights[int(q / 100 * (len(heights) - 1))]
     candidates = []
     for source, eave in eaves.items():
         if eave - ground < 2.0 or eave > ridge + 0.3:
@@ -662,7 +671,9 @@ def approximate_roofs(ring, result, surface, shared, ground, edge_z):
         if fitted:
             candidates.append((fitted[0], source, eave, *fitted[1:], "fitted"))
     out = []
-    for error, source, eave, tan, knees, form in sorted(candidates, key=lambda c: c[0]):
+    for error, source, eave, tan, knees, form in sorted(
+        candidates, key=lambda c: (c[1].endswith("percentile"), c[0])
+    ):
         suggestion = {
             "roof_type": "outline",
             "pitch_deg": round(math.degrees(math.atan(tan)), 1) if len(knees) == 1 else 0.0,

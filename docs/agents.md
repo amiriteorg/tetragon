@@ -27,7 +27,8 @@ to a proposal package, and the rules that keep the result honest.
      `roof.parts`.
    - **Approximate** (`approximate: true`, on the roof or a part's): where no roof form fits
      the scan, the flat or hipped roof closest to it stands in.
-   - **None** (`roof: null`): only where the top storey would stand above the eave.
+   - **None** (`roof: null`): only where the top storey would stand above the eave of every
+     stand-in, a flat roof at the scan's upper level included.
 
    Read the warnings. For an approximate roof or none, run `building_heights` and read its
    `profile` across the building, then model the roof from it and the photos, or pass `storeys`
@@ -72,10 +73,10 @@ top surface lies a median 0.44 m from the laser scan. By roof:
 - one pitch: 0.26 m;
 - a profile: 0.61 m;
 - parts: 0.50 m;
-- approximate stand-ins (21 of 60): 0.37 m.
+- approximate stand-ins (24 of 60): 0.55 m.
 
-3 got no roof: attics whose top storey stands above the eave. Approximate roofs and estimated
-storey counts carry warnings; check those buildings against the photos first.
+Every one got a roof. Approximate roofs and estimated storey counts carry warnings; check those
+buildings against the photos first.
 
 ## Rules
 

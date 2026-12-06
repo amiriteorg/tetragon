@@ -1035,6 +1035,35 @@ def test_an_eave_fitted_too_low_for_the_storeys_falls_back_to_geodanmarks(
     assert not any(w.startswith("No roof") for w in result["heights"]["warnings"])
 
 
+def test_a_low_band_round_a_tall_core_falls_back_to_the_scans_upper_level(
+    settings, monkeypatch, capsys
+):
+    """Four storeys (BBR) under a building whose scan has a band 1.5 m wide at 6.8 m round a
+    core 15 m up: the eave is fitted to the band, far too low for four storeys, and no stand-in
+    from that eave fits them. A flat roof at the scan's upper level, the core's, holds them:
+    it stands in, marked approximate, rather than no roof at all."""
+    from test_heights import GROUND, NORTH, SOUTH
+
+    def banded(x, y):
+        if not (700015 < x < 700025 and 6169990 < y < 6170030):
+            return GROUND
+        d = min(x - 700015, 700025 - x)
+        return GROUND + (6.8 if d < 1.5 else 15.0)
+
+    router = Router(neighbours=[SOUTH, NORTH], surface=banded, storeys=4)
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "banded", "--name", "Banded", "--heights",
+    )  # fmt: skip
+    assert code == 0, result
+    assert result["storeys"] == 4
+    assert result["roof"] is not None and result["roof"]["approximate"] is True
+    assert result["heights"]["eave_height_m"] == pytest.approx(15.0, abs=0.3)
+    assert 3400 <= result["storey_height_mm"] <= 3800
+    assert any("percentile" in w for w in result["heights"]["warnings"])
+    assert not any(w.startswith(("No roof:", "No roof,")) for w in result["heights"]["warnings"])
+
+
 def test_without_a_bbr_storey_count_the_dhm_eave_counts_the_storeys(settings, monkeypatch, capsys):
     """BBR has no storey count for the terrace house. With --heights, its eave 9 m up holds
     three storeys at about 3 m each, said in a warning; without, it asks for --storeys."""

@@ -29,7 +29,9 @@ versions.
   outlines had such a corner, and their models failed to build.
 - **Approximate roofs:** where no roof form fits the scan, the simple roof closest to it
   stands in. It is marked approximate in the result, its evidence and a warning. The hip among
-  them has its pitch and flat top fitted to the scan.
+  them has its pitch and flat top fitted to the scan. Where the eave was fitted to a low band
+  round a taller core, too low for BBR's storeys, a flat roof at the scan's upper level stands
+  in rather than none.
 - **Parcels** from Matriklen, in a project's own millimetres (`tetragon parcels`).
 - **Google Maps Platform, optional:** Street View toward a point (reference only) and
   geocoding, with the user's own key. The result says whether a panorama is Google's own
