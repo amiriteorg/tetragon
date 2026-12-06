@@ -4,7 +4,7 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
-## Unreleased
+## 0.3.0 (2026-12-06)
 
 ### Modelling
 
@@ -12,8 +12,6 @@ versions.
   (Disallow Join), and Modify › Geometry › Wall Joins sets a corner with a click, Butt again
   swapping the wall that runs through. An exterior and an interior wall meeting at a corner
   now butt, the exterior running through; the corner's outside quadrant had been left empty.
-- **Doors open to the cursor's side**, as Revit's face it: the Door tool sets a door's swing
-  from the side of the wall the cursor is on, and draws the swing while placing.
 - **Two Cut - Plumb eaves**, as Revit's Rafter Cut: `Roof.rafter_cut` and `fascia_depth_mm`
   end every eave in a plumb fascia (20 mm by default) and a level seat back to the underside.
   The Roof tool's Options Bar offers it first, and a gutter hung on the eave sits with its back
@@ -56,6 +54,8 @@ versions.
   their level's height (`placing.attached_tops`, `placing.detached_tops`).
 - **Revit's basic wall types** in the Wall tool's Type Selector, beside the project's own:
   interior partitions (100 mm stud, 120 mm brick) and exterior masonry and brick cavity walls.
+- **Doors open to the cursor's side**, as Revit's face it: the Door tool sets a door's swing
+  from the side of the wall the cursor is on, and draws the swing while placing.
 - **Dormer** (Architecture › Build): click on a roof slope where a dormer's front goes. The
   Options Bar takes its type, width, roof and window; a placement the build would refuse is
   refused at the click with its reason.
