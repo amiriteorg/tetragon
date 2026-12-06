@@ -1,0 +1,803 @@
+{
+ "note": "An address benchmark building (seed 2), its top storey's walls and the stand-in roof over them (local mm, geometry only): the 60\u00b0 hip of a stand-in roof runs along the bisector of an outline corner, as does the mitre between the two walls there. The skeleton's facets meet there to a fraction of a millimetre, and the capped wall kept a sliver of that size standing to its full height above the roof.",
+ "storey": {
+  "id": "floor_3",
+  "name": "Floor 3",
+  "elevation_mm": 11460.0,
+  "height_mm": 3820.0
+ },
+ "elements": [
+  {
+   "id": "floor_3_wall_01",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    5695.7,
+    61501.4
+   ],
+   "end": [
+    5043.7,
+    57347.4
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_02",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    5043.7,
+    57347.4
+   ],
+   "end": [
+    3134.1,
+    37591.5
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_03",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    3134.1,
+    37591.5
+   ],
+   "end": [
+    2291.5,
+    29923.5
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_04",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    2291.5,
+    29923.5
+   ],
+   "end": [
+    1710.7,
+    28345.4
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_05",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    1710.7,
+    28345.4
+   ],
+   "end": [
+    878.7,
+    27172.6
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_06",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    878.7,
+    27172.6
+   ],
+   "end": [
+    384.7,
+    25971.6
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_07",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    384.7,
+    25971.6
+   ],
+   "end": [
+    181.4,
+    24625.9
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_08",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    181.4,
+    24625.9
+   ],
+   "end": [
+    326.6,
+    23241.4
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_09",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    326.6,
+    23241.4
+   ],
+   "end": [
+    801.0,
+    21963.4
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_10",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    801.0,
+    21963.4
+   ],
+   "end": [
+    1548.1,
+    20872.4
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_11",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    1548.1,
+    20872.4
+   ],
+   "end": [
+    2497.8,
+    19511.4
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_12",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    2497.8,
+    19511.4
+   ],
+   "end": [
+    21239.6,
+    7179.9
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_13",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    21239.6,
+    7179.9
+   ],
+   "end": [
+    24494.5,
+    4996.6
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_14",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    24494.5,
+    4996.6
+   ],
+   "end": [
+    30758.2,
+    257.3
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_15",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    30758.2,
+    257.3
+   ],
+   "end": [
+    39690.3,
+    13279.1
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_16",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    39690.3,
+    13279.1
+   ],
+   "end": [
+    47138.9,
+    18438.9
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_17",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    47138.9,
+    18438.9
+   ],
+   "end": [
+    44116.3,
+    24444.8
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_18",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    44116.3,
+    24444.8
+   ],
+   "end": [
+    35008.5,
+    46266.5
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_19",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    35008.5,
+    46266.5
+   ],
+   "end": [
+    29273.0,
+    60420.1
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_20",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    29273.0,
+    60420.1
+   ],
+   "end": [
+    28038.3,
+    59872.4
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_21",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    28038.3,
+    59872.4
+   ],
+   "end": [
+    26410.0,
+    63553.6
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_22",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    26410.0,
+    63553.6
+   ],
+   "end": [
+    18258.8,
+    62460.9
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_3_wall_23",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "wall",
+   "start": [
+    18258.8,
+    62460.9
+   ],
+   "end": [
+    5695.7,
+    61501.4
+   ],
+   "height_mm": 10520.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": true,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "roof",
+   "storey": "floor_3",
+   "material": "Unspecified",
+   "evidence": {
+    "status": "estimated"
+   },
+   "kind": "roof",
+   "trim_by": [],
+   "origin": [
+    0.0,
+    0.0
+   ],
+   "length_mm": 47438.7,
+   "width_mm": 63825.6,
+   "eaves_mm": 3840.0,
+   "pitch_deg": 0.0,
+   "roof_type": "outline",
+   "thickness_mm": 200.0,
+   "overhang_mm": 0.0,
+   "rotation_deg": 0.0,
+   "outline": [
+    [
+     5514.0,
+     61698.1
+    ],
+    [
+     4835.2,
+     57373.8
+    ],
+    [
+     2925.2,
+     37613.1
+    ],
+    [
+     2085.6,
+     29971.9
+    ],
+    [
+     1523.2,
+     28444.1
+    ],
+    [
+     693.6,
+     27274.6
+    ],
+    [
+     180.9,
+     26028.1
+    ],
+    [
+     -30.2,
+     24630.7
+    ],
+    [
+     120.6,
+     23193.1
+    ],
+    [
+     613.2,
+     21866.1
+    ],
+    [
+     1375.3,
+     20752.9
+    ],
+    [
+     2348.7,
+     19358.1
+    ],
+    [
+     21123.4,
+     7005.0
+    ],
+    [
+     24372.6,
+     4825.6
+    ],
+    [
+     30807.0,
+     -42.9
+    ],
+    [
+     39841.6,
+     13128.5
+    ],
+    [
+     47408.5,
+     18370.2
+    ],
+    [
+     44307.3,
+     24532.5
+    ],
+    [
+     35202.7,
+     46346.4
+    ],
+    [
+     29386.2,
+     60700.0
+    ],
+    [
+     28145.3,
+     60149.6
+    ],
+    [
+     26538.3,
+     63782.7
+    ],
+    [
+     18236.9,
+     62669.8
+    ]
+   ],
+   "gable_edges": [
+    22
+   ],
+   "profile": [
+    [
+     1260.0,
+     2182.0
+    ]
+   ]
+  }
+ ]
+}

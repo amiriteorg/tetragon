@@ -281,6 +281,53 @@ the storeys fit under stands in, marked approximate. BBR's storey count is kept.
   other 57 are unchanged, and so are the medians over all 60 (0.44 m; 68% of cells within
   1 m).
 
+## A second sample: 60 other buildings (seed 2, #57)
+
+Every change above was measured on the same 60 buildings, so a second draw checks they hold
+on buildings they weren't tuned on: seed 2, 10 per site again, main after #56, with `--osm`.
+
+- **Projects:** 60 of 60.
+- **Native builds:** 58 of 60 at first. In two, a capped wall's mitred end lay on a line where
+  two roof faces meet: a stand-in roof's hip along the corner's bisector, and a lower part's
+  roof trimmed by the corner wall. The faces met a fraction of a millimetre apart, and a sliver
+  of wall that thin stood to its full height above the roof, so the build refused it. Now,
+  where the usual cuts leave a wall above its roof, the roof's top faces are cut again shifted
+  0.75 mm each way so neighbours overlap (#57). Then 60 of 60 built, all with IFC, all
+  clash-free, and the first sample's 60 built as before.
+- **Roofs:** 14 at one pitch, 15 with a profile, 1 in parts, 30 approximate.
+
+| Model | Median abs. error | 90th percentile | Cells within 0.5 m | Within 1 m |
+|---|---|---|---|---|
+| Tetragon (`--heights`) | 0.46 m | 2.31 m | 52% | 70% |
+| Flat roof at the measured eave | 2.79 m | 5.01 m | 2% | 8% |
+| BBR storeys × 2.8 m (no `--heights`) | 4.60 m | 6.23 m | 1% | 2% |
+
+| Roof | Buildings | Median abs. error |
+|---|---|---|
+| One pitch | 14 | 0.18 m |
+| Profile | 15 | 0.42 m |
+| Parts | 1 | 0.93 m |
+| Approximate | 30 | 1.13 m |
+
+The headline figures hold: 0.46 m against the first sample's 0.44 m, and 70% of cells within
+1 m against 68%. The stand-ins do worse here: half the buildings get one (21 of 60 before),
+and they lie a median 1.13 m from the scan (0.37 m before). Their fit was developed on the
+first sample, and these mixed roofs are where a modeller is needed most.
+
+Against OpenStreetMap on this sample, OSM gives a height for 18 buildings (5 a `height` tag,
+13 levels). On those, Tetragon's median error is 0.35 m against OSM extrusion's 5.14 m, with
+85% of cells within 1 m against 1%.
+
+Still open on this sample:
+
+- **A two-level building read as one roof.** Its scan has a low part about 6 m up and a high
+  part about 19 m up. One profile (2°, then 53°) fits both, with its eave on the low part,
+  too low for BBR's four storeys. The flat stand-in the storeys fit under lies between the
+  two levels, 9.2 m from the scan. The parts search finds the two parts when asked. But the
+  cut between them folds back on itself, so the parts are declined.
+- **The largest buildings:** a cathedral (3.5 m) and a block of 54,000 cells (3.9 m) keep
+  approximate roofs far from the scan.
+
 ## Summary of the runs
 
 | Run | Built with IFC, clash-free | Roofed | Median abs. error | Within 0.5 m | Within 1 m |

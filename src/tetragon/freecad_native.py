@@ -1664,9 +1664,15 @@ def capped_shape(shape, caps):
     one-at-a-time cut can leave the wall's zero-thickness slice in their shared plane standing
     as a fin; then the fused region is tried, and kept only if the wall it leaves is valid,
     below the roofs' top and clear of the roofs.
+
+    Last, where the wall's mitred end lies on a line where two roof faces meet (a hip along the
+    corner's bisector, or a lower roof's edge trimmed by the corner wall), the faces can meet
+    a fraction of a millimetre apart, and a sliver that thin stands on to the wall's top.
+    Then each upward-facing face's prism is cut again shifted 0.75 mm each way, so that
+    neighbours overlap; it only removes what stands above the roof's top surface.
     """
     top, roofs = shape.BoundBox.ZMax, max(cap.BoundBox.ZMax for cap in caps)
-    undersides, others = [], []
+    undersides, others, tops = [], [], []
     for cap in caps:
         others.extend(cap.Solids)
         for face in cap.Faces:
@@ -1675,6 +1681,8 @@ def capped_shape(shape, caps):
             if abs(normal.z) > 1e-6:
                 prism = face.extrude(vector((0, 0, top - face.BoundBox.ZMin + 1000)))
                 (undersides if normal.z < 0 else others).append(prism)
+                if normal.z > 0:
+                    tops.append(prism)
     tools = undersides + others
 
     def tidy(result):
@@ -1696,6 +1704,19 @@ def capped_shape(shape, caps):
         fused = tidy(shape.cut(region))
         if sound(fused) and fused.Volume > 0 and all(fused.common(c).Volume < 1 for c in caps):
             return fused
+    overlapping = result
+    for prism in tops:
+        for dx, dy in ((0.75, 0), (-0.75, 0), (0, 0.75), (0, -0.75)):
+            tool = prism.translated(vector((dx, dy, 0)))
+            if overlapping.BoundBox.intersect(tool.BoundBox):
+                overlapping = overlapping.cut(tool)
+    overlapping = tidy(overlapping)
+    if (
+        sound(overlapping)
+        and overlapping.Volume > 0
+        and all(overlapping.common(c).Volume < 1 for c in caps)
+    ):
+        return overlapping
     # The build then names the wall: invalid, or standing above its capping roofs.
     return result
 

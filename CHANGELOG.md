@@ -23,6 +23,8 @@ versions.
   lists the parts (`roof_type: "parts"`).
 - **Storeys without BBR's count:** with `--heights`, the eave counts the storeys of a
   building BBR gives no storey count, at about 3 m a storey, with a warning.
+- **Capped walls on a roof hip:** where a wall's mitred end lies on a line where two roof faces
+  meet, the sliver of wall the cut left above the roof is removed, so the model builds.
 - **Corners too sharp for mitred walls:** where an outline turns back on itself (a spike
   along a gutter, a slit between wings, a wedge's tip), the corner is cut square or the spike
   or slit is cut off or filled in, so the walls build. A warning gives the area. About 3% of

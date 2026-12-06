@@ -4570,6 +4570,41 @@ assert last('w')<first('j'),'joint painted under the wall in front of which it s
     )
 
 
+def test_a_wall_mitred_on_a_roof_hip_keeps_no_sliver_above_it(settings, project_data):
+    """A benchmark building's top storey under a 60° stand-in roof: one wall's mitred end lies
+    on the hip along its corner's bisector, where the facets meet to a fraction of a
+    millimetre. A sliver that thin stood to the wall's full height above the roof and the build
+    refused the wall. Every capped wall now ends under its roof and clear of it."""
+    import json
+
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures/capped-wall-hip-sliver.json").read_text()
+    )
+    project_data["storeys"] = [fixture["storey"]]
+    project_data["elements"] = fixture["elements"]
+    project = Project.model_validate(project_data).model_dump(mode="json")
+    runtime_check(
+        settings,
+        """
+import json,sys
+from tetragon.freecad_native import bootstrap,build_document,point_above_roofs
+App=bootstrap();project=json.loads(sys.argv[1])
+doc,objects,report=build_document(project)
+assert report["valid"], report
+walls=[e for e in project["elements"] if e.get("cap_by")]
+assert len(walls)>20
+for spec in walls:
+    wall=objects[spec["id"]].Shape
+    caps=[objects[id].Shape for id in spec["cap_by"]]
+    assert wall.isValid() and wall.Volume>0, spec["id"]
+    assert point_above_roofs(wall,caps) is None, spec["id"]
+    for id,cap in zip(spec["cap_by"],caps):
+        assert wall.common(cap).Volume<1, (spec["id"],id)
+""",
+        json.dumps(project),
+    )
+
+
 def test_wall_capped_where_many_roof_facets_meet_keeps_a_valid_top(settings, project_data):
     """An angled wing: loft partition w5b under roofs C and Ae, Ae trimmed by C and S into
     three solids. Fusing every cap tool into one region gave FreeCAD an invalid region there,
