@@ -185,6 +185,15 @@ def parser():
     c.add_argument("--no-reuse", action="store_true")
     c.add_argument("--rooms", action="store_true")
     c = sub.add_parser(
+        "package",
+        help="A proposal package: model, IFC, drawing set, schedules and a manifest, zipped",
+    )
+    c.add_argument("id")
+    c.add_argument("--no-sheets", action="store_true", help="don't add the standard views")
+    c.add_argument("--scale", type=int, help="the views' scale (default: the smallest that fits)")
+    c.add_argument("--paper", choices=["A4", "A3", "A2", "A1"], default="A3")
+    c.add_argument("--render", action="store_true", help="also render in Blender Cycles")
+    c = sub.add_parser(
         "site-reference",
         help="Build model-aligned orthophoto ground and GeoDanmark 3D neighbours for photoreal renders",
     )
@@ -559,6 +568,14 @@ def main():
                 reuse_previous=not args.no_reuse,
                 jobs=args.jobs,
                 include_rooms=args.rooms,
+            )
+        elif command == "package":
+            result = service.package(
+                args.id,
+                sheets=not args.no_sheets,
+                scale=args.scale,
+                paper=args.paper,
+                render=args.render,
             )
         elif command == "site-reference":
             result = service.prepare_site_reference(args.id, fetch_live=args.fetch_live)

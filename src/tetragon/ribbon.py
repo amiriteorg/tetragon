@@ -147,6 +147,7 @@ RIBBON = (
                     ("Tetragon_OpenProject", "Open", "ribbon-open"),
                     ("Tetragon_Studio", "Studio", "ribbon-studio"),
                     ("Tetragon_Families", "Families", "ribbon-family"),
+                    ("Tetragon_Package", "Package", "ribbon-package"),
                 ),
             ),
             (

@@ -41,11 +41,16 @@ to a proposal package, and the rules that keep the result honest.
    - Build with `build_project(formats=["fcstd", "mesh"])` while iterating.
    - Run `audit_build_geometry` and reach zero clashes.
    - `check_building_layout` and `get_building_schedule` list what is unverified.
-6. **The package.**
-   - `create_view_sheets` makes plans, facades and sections.
-   - Annotate with `apply_drawing_annotations`, then build with `ifc` and `pdf`.
-   - For renders, run `prepare_site_reference` (orthophoto ground, GeoDanmark neighbours) and
-     then `render_project(photoreal=True)`.
+6. **The package.** `create_proposal_package` (CLI `tetragon package`) builds the current
+   revision and zips it into the project's `packages/` folder. It holds:
+   - the model (IFC and FreeCAD), the drawing set and each sheet as PDF, the schedules, the
+     building schedule;
+   - a manifest of sources, evidence, warnings, the clash audit, the attribution and file hashes.
+
+   It adds the standard views (`create_view_sheets`) first when the project has none. Annotate
+   with `apply_drawing_annotations` before packaging. For photoreal renders, run
+   `prepare_site_reference` (orthophoto ground, GeoDanmark neighbours) and then
+   `render_project(photoreal=True)`; `render=true` adds a plain render to the package.
 
 The `massing_from_address(address)` prompt walks steps 1–5; `reconstruct_building(address)`
 is the slower, source-first route from original plans.

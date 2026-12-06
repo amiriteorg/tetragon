@@ -211,7 +211,7 @@ tetragon project PROJECT     # the validated project, exactly as the FreeCAD wor
 
 ### Working as in Revit
 
-The Tetragon workbench lays FreeCAD out as Revit: a ribbon with Revit's tabs (Architecture, View, Modify, Manage), the **Properties** palette above the **project browser** on the left (FreeCAD's Model panel is a tab behind the browser), and an **Options Bar** under the ribbon while a tool runs. Tetragon models navigate as Revit: the wheel zooms, a middle drag pans, Shift and a middle drag orbit (FreeCAD's own Revit navigation style; *Tetragon › View › Revit navigation* turns it off). Other documents keep FreeCAD's settings.
+The Tetragon workbench lays FreeCAD out as Revit: a ribbon with Revit's tabs (Architecture, View, Modify, Manage), the **Properties** palette above the **project browser** on the left (FreeCAD's Model panel is a tab behind the browser), and an **Options Bar** under the ribbon while a tool runs. Tetragon models navigate as Revit: the wheel zooms, a middle drag pans, Shift and a middle drag orbit (FreeCAD's own Revit navigation style; *Tetragon › View › Revit navigation* turns it off). Other documents keep FreeCAD's settings. **Manage › Project › Package** is Revit's File › Export for a proposal: it builds a project into its package (model, IFC, drawing set, schedules, manifest, zipped; see `tetragon package`) and opens the folder.
 
 **Open and edit.** *Open* (Ctrl+O) lists the workspace's projects, MCP-made ones included, and opens one live; a project without a build is built first. Every edit is saved to the project through `tetragon apply` at the model's revision, validated, and the model follows:
 
@@ -346,7 +346,7 @@ Transport: stdio, using the project environment's Python and `tetragon.server`. 
 - **Checks and schedules:** `check_building_layout`, `get_building_schedule`, `get_opening_schedule`, `set_opening_sill_heights`, `set_opening_head_heights`, `inspect_room_boundaries`, `audit_build_geometry`
 - **Families:** `list_families`, `get_family`, `get_family_schema`, `instantiate_family`, `save_family`, `save_family_from_element`, `check_family_instance`, `family_history`, `restore_family_revision`, `place_family_instances`, `link_family_instances`, `update_family_instances`, `get_family_usage`, `find_repeated_elements`
 - **Details:** `propose_closed_stair_flight`, `create_balcony_detail_sheets`, `create_roof_edge_details`, `fit_facade_band`, `connect_gutter_downpipes`, `list_profile_generators`, `generate_sweep_profile`, `add_facade_mouldings`, `add_window_hoods`, `add_entrance_portals`, `add_roof_furniture`
-- **Output:** `build_project`, `create_view_sheets`, `apply_drawing_annotations`, `prepare_site_reference`, `render_project`, `import_render_assets`
+- **Output:** `build_project`, `create_view_sheets`, `apply_drawing_annotations`, `prepare_site_reference`, `render_project`, `import_render_assets`, `create_proposal_package`
 
 Prompts: `massing_from_address(address)` (the fast route from open data) and `reconstruct_building(address)` (source-first, from original plans).
 

@@ -377,6 +377,111 @@ class Audit:
         dialog.exec_()
 
 
+class Package:
+    """Revit's File › Export for a proposal: `tetragon package` on a project, in the background."""
+
+    process = None
+
+    def GetResources(self):
+        return {
+            "MenuText": "Package…",
+            "ToolTip": "Build a project's proposal package: model, IFC, drawing set, schedules "
+            "and a manifest, zipped",
+            "Pixmap": icon("Tetragon_Package"),
+        }
+
+    def IsActive(self):
+        return self.process is None
+
+    def Activated(self):
+        core, widgets = qt()
+        path, _ = widgets.QFileDialog.getOpenFileName(
+            parent(),
+            "Package Tetragon project",
+            str(Path.home() / "Documents/Tetragon"),
+            "Tetragon project (project.json)",
+        )
+        if not path:
+            return
+        path = Path(path).resolve()
+        from tetragon.studio import ENVIRONMENT_HINT, client_python
+
+        python = client_python()
+        if not python.is_file():
+            message("Tetragon needs its Python environment", ENVIRONMENT_HINT, True)
+            return
+        try:
+            data = json.loads(path.read_text())
+            project_id = data["id"]
+            if path.name != "project.json" or path.parent.name != project_id:
+                raise ValueError("Select project.json from a Tetragon workspace project folder")
+        except (ValueError, KeyError, OSError) as exc:
+            message("Cannot read project", str(exc), True)
+            return
+        self.process = core.QProcess(parent())
+        self.progress = widgets.QProgressDialog(
+            "Building, auditing and packaging in FreeCAD…", None, 0, 0, parent()
+        )
+        self.progress.setWindowTitle("Tetragon")
+        self.progress.setMinimumDuration(0)
+        self.progress.setAutoClose(False)
+        env = core.QProcessEnvironment.systemEnvironment()
+        if not env.contains("TETRAGON_FREECAD_PYTHON"):
+            import FreeCAD as App
+
+            runtime = Path(App.getHomePath()) / "bin/python"
+            if runtime.is_file():
+                env.insert("TETRAGON_FREECAD_PYTHON", str(runtime))
+        self.process.setProcessEnvironment(env)
+        self.process.finished.connect(self.finished)
+        self.process.errorOccurred.connect(self.failed)
+        from tetragon.freecad_native import serial_booleans
+
+        serial_booleans()  # the build's exit signal must not cut OCC's thread waits short
+        self.process.start(
+            str(python),
+            ["-m", "tetragon.cli", "--workspace", str(path.parent.parent), "package", project_id],
+        )
+
+    def failed(self, error):
+        if self.process is not None:
+            self.progress.close()
+            message(
+                "Could not start packaging", "Check the Tetragon Python and FreeCAD runtime.", True
+            )
+            self.process.deleteLater()
+            self.process = None
+
+    def finished(self, code, status):
+        if self.process is None:
+            return
+        output = bytes(self.process.readAllStandardOutput()).decode()
+        errors = bytes(self.process.readAllStandardError()).decode()
+        self.progress.close()
+        self.process.deleteLater()
+        self.process = None
+        if code:
+            try:
+                detail = json.loads(errors)["error"]
+            except (ValueError, KeyError):
+                detail = "Packaging failed. Run tetragon doctor in the project environment."
+            message("No package was made", detail, True)
+            return
+        try:
+            result = json.loads(output)
+        except ValueError as exc:
+            message("Cannot read the package result", str(exc), True)
+            return
+        message(
+            "Package made",
+            f"{len(result['files'])} files, {result['clash_count']} clashes.\n{result['zip']}"
+            + "".join(f"\n· {w}" for w in result.get("warnings", [])),
+            bool(result["clash_count"]),
+        )
+        core, gui = qt()
+        gui.QDesktopServices.openUrl(core.QUrl.fromLocalFile(result["directory"]))
+
+
 class SetupEnvironment:
     """Create or update the Python environment that builds, audits and the Studio run in."""
 
@@ -575,6 +680,7 @@ def register():
         "Tetragon_Build": Rebuild(),
         "Tetragon_Inspect": Inspect(),
         "Tetragon_Audit": Audit(),
+        "Tetragon_Package": Package(),
         "Tetragon_Families": Families(),
         "Tetragon_SetupEnvironment": SetupEnvironment(),
     }

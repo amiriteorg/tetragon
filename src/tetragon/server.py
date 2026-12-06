@@ -498,6 +498,17 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         ).model_dump(mode="json")
 
     @mcp.tool()
+    def create_proposal_package(
+        project_id: str,
+        sheets: bool = True,
+        scale: int | None = None,
+        paper: Literal["A4", "A3", "A2", "A1"] = "A3",
+        render: bool = False,
+    ) -> dict:
+        """Package the project's current revision for handover: builds it (FreeCAD, IFC and, with sheets, the drawing set as PDF; the standard views are added first when the project has none, at the smallest standard scale that fits the paper unless scale is given), runs the clash audit, writes the schedules as CSV and the building schedule, and a manifest of the site, sources with their hashes (listed, not copied), evidence counts, warnings, audit, attribution and every file's SHA-256; then zips it. render=True adds a Cycles render (Blender). Check clash_count and warnings before handing it on: nothing in it is a survey."""
+        return service.package(project_id, sheets=sheets, scale=scale, paper=paper, render=render)
+
+    @mcp.tool()
     def audit_build_geometry(
         project_id: str,
         build_id: str | None = None,

@@ -592,6 +592,46 @@ def test_a_stepped_building_from_the_dhm_builds_clash_free_to_ifc(settings, monk
     assert audit["clash_count"] == 0, audit["findings"][:5]
 
 
+def test_a_proposal_package_builds_and_zips_the_model_and_drawing_set(settings, project_data):
+    """The test building packaged for real: FreeCAD builds it with the standard views, the
+    audit finds no clash, and the zip holds the IFC, the drawing set and a manifest whose
+    hashes match the files."""
+    import hashlib
+    import json
+    import zipfile
+
+    from tetragon.service import Tetragon
+
+    service = Tetragon(settings)
+    service.workspace.save(Project.model_validate(project_data))
+    result = service.package(project_data["id"], paper="A3")
+    assert result["clash_count"] == 0
+    with zipfile.ZipFile(result["zip"]) as bundle:
+        names = {n.split("/", 1)[1]: n for n in bundle.namelist()}
+        assert {"building.ifc", "building.FCStd", "drawing-set.pdf", "manifest.json"} <= set(names)
+        assert bundle.read(names["drawing-set.pdf"]).startswith(b"%PDF")
+        assert b"IFCWALL(" in bundle.read(names["building.ifc"])
+        manifest = json.loads(bundle.read(names["manifest.json"]))
+        for name, entry in manifest["files"].items():
+            assert hashlib.sha256(bundle.read(names[name])).hexdigest() == entry["sha256"]
+    assert any(name.startswith("sheets/") for name in manifest["files"])
+
+
+def test_a_sheet_too_small_for_its_view_says_so(settings, project_data):
+    """A view that doesn't fit its paper fails the build with the reason, not only "failed"."""
+    from tetragon.engine import FreeCADError
+
+    project_data["drawings"] = [
+        {"id": "plan", "title": "Plan", "kind": "plan", "axis": "z", "position_mm": 1200,
+         "scale": 10, "paper": "A3"}
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    with pytest.raises(FreeCADError, match="Native sheet plan failed to generate: .*denominator"):
+        build(settings, ws, project, ["pdf"])
+
+
 def test_detailed_stair_levels_supports_and_flush_balcony_transition(settings):
     runtime_check(
         settings,

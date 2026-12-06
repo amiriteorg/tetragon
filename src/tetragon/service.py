@@ -501,6 +501,41 @@ def _part_elements(
     return levels, elements
 
 
+SCALES = (50, 100, 200, 250, 500, 1000)
+
+
+def _fitting_scale(project, paper):
+    """The smallest standard scale at which the standard views of the project fit the paper:
+    its plans (the elements' extent) and its elevations and sections (that extent across,
+    the storeys and roofs up), each inside the sheet's margins, with 10% to spare."""
+    from tetragon.models import PAPER_MM
+
+    points = []
+    for element in project.elements:
+        for key in ("start", "end", "origin"):
+            if getattr(element, key, None) is not None:
+                points.append(tuple(getattr(element, key)))
+        points += [tuple(p) for p in getattr(element, "outline", None) or []]
+    if not points:
+        return 100
+    dx = max(x for x, _ in points) - min(x for x, _ in points)
+    dy = max(y for _, y in points) - min(y for _, y in points)
+    levels = {storey.id: storey for storey in project.storeys}
+    top = max((s.elevation_mm + s.height_mm for s in project.storeys), default=0)
+    for element in project.elements:
+        if element.kind == "roof":
+            rise = min(dx, dy) / 2 * math.tan(math.radians(min(element.pitch_deg, 60)))
+            rise += sum(z for _, z in element.profile)
+            top = max(top, levels[element.storey].elevation_mm + element.eaves_mm + rise)
+    width, height = PAPER_MM[paper]
+    usable_w, usable_h = (width - 100) / 1.1, (height - 125) / 1.1
+    for scale in SCALES:
+        # A plan is dx across and dy up; an elevation dx or dy across and the top up.
+        if max(dx, dy) <= usable_w * scale and max(dy, top) <= usable_h * scale:
+            return scale
+    return SCALES[-1]
+
+
 def _offset_inward(ring, distance):
     """Offset a counter-clockwise ring inward; every edge must keep its direction."""
     return _offset_edges(ring, [distance] * len(ring))
@@ -1674,6 +1709,137 @@ class Tetragon:
 
     def build(self, project_id: str, formats=None):
         return build(self.settings, self.workspace, self.workspace.load(project_id), formats)
+
+    def package(
+        self,
+        project_id: str,
+        *,
+        sheets: bool = True,
+        scale: int | None = None,
+        paper: str = "A3",
+        render: bool = False,
+    ):
+        """A proposal package of the project's current revision: one folder and its zip.
+
+        It holds the model (FreeCAD and IFC), the drawing set and each sheet as PDF (with
+        sheets=True the standard views are added first when the project has none, at the given
+        scale or the smallest standard one at which every view fits the paper), the
+        schedules as CSV, the building schedule, optionally a Cycles render, and a manifest:
+        the site, every source with its hash (sources are listed, not copied), how many
+        elements are measured, documented or estimated, the model's warnings, the clash audit,
+        the data attribution and every file's SHA-256. Nothing in it is a survey.
+        """
+        import shutil
+        import zipfile
+
+        from tetragon import __version__, schedules
+        from tetragon.documentation import building_schedule
+
+        project = self.workspace.load(project_id)
+        if sheets and not project.drawings and project.elements:
+            scale = scale or _fitting_scale(project, paper)
+            self.create_sheets(project_id, project.revision, scale=scale, paper=paper)
+            project = self.workspace.load(project_id)
+        formats = ["fcstd", "ifc"] + (["pdf"] if project.drawings else [])
+        if render:
+            formats.append("mesh")
+        built = self.build(project_id, formats)
+        audit = self.audit_build(project_id, build_id=built["build_id"])
+        directory = contained(
+            self.workspace.root,
+            self.workspace.project_dir(project_id) / "packages" / built["build_id"],
+        )
+        if directory.exists():
+            shutil.rmtree(directory)
+        (directory / "sheets").mkdir(parents=True)
+        files = {}
+        for export in map(Path, built["exports"]):
+            if export.suffix.lower() == ".pdf" and export.name != "drawing-set.pdf":
+                target = directory / "sheets" / export.name
+            elif export.suffix.lower() in (".pdf", ".ifc", ".fcstd"):
+                target = directory / export.name
+            else:
+                continue
+            shutil.copyfile(export, target)
+        record = project.model_dump(mode="json")
+        (directory / "schedules").mkdir()
+        for kind, _ in schedules.available(record):
+            text = schedules.delimited(schedules.table(record, kind))
+            (directory / "schedules" / f"{kind}.csv").write_text(text, encoding="utf-8")
+        atomic_json(directory / "building-schedule.json", building_schedule(project))
+        if render:
+            image = Path(self.render(project_id, built["build_id"])["image"])
+            shutil.copyfile(image, directory / "render.png")
+        for path in sorted(directory.rglob("*")):
+            if path.is_file():
+                files[str(path.relative_to(directory))] = {
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "bytes": path.stat().st_size,
+                }
+        evidence = {}
+        for element in project.elements:
+            evidence[element.evidence.status] = evidence.get(element.evidence.status, 0) + 1
+        danish = any(r.kind == "api" for r in project.references)
+        manifest = {
+            "package": built["build_id"],
+            "project": {
+                "id": project.id,
+                "name": project.name,
+                "revision": project.revision,
+                "storeys": len(project.storeys),
+                "elements": len(project.elements),
+            },
+            "site": project.site.model_dump(mode="json"),
+            "evidence": evidence,
+            "warnings": built.get("warnings", []),
+            "audit": {
+                "status": audit["status"],
+                "pairs_checked": audit["pairs_checked"],
+                "clash_count": audit["clash_count"],
+            },
+            "sources": [
+                {"name": r.name, "kind": r.kind, "sha256": r.sha256, "note": r.note}
+                for r in project.references
+            ],
+            "attribution": [ATTRIBUTION] if danish else [],
+            "note": "A proposal from registers, laser scans and photographs: every estimated "
+            "dimension needs a survey before it is built.",
+            "files": files,
+            "made_with": f"Tetragon {__version__}",
+        }
+        atomic_json(directory / "manifest.json", manifest)
+        lines = [
+            f"{project.name} ({project.site.address or project.id})",
+            f"Revision {project.revision}, package {built['build_id']}.",
+            "",
+            "building.ifc / building.FCStd  the model",
+            "drawing-set.pdf, sheets/       plans, elevations and sections",
+            "schedules/                     doors, windows, walls, floors, rooms",
+            "building-schedule.json         levels, heights and unverified dimensions",
+            "manifest.json                  sources, evidence, audit, file hashes",
+            "",
+            f"Elements: {', '.join(f'{n} {k}' for k, n in sorted(evidence.items())) or 'none'}.",
+            f"Clash audit: {audit['clash_count']} clashes in {audit['pairs_checked']} pairs.",
+            *[f"Note: {w}" for w in manifest["warnings"]],
+            manifest["note"],
+            *manifest["attribution"],
+        ]
+        (directory / "README.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        archive = directory.with_suffix(".zip")
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+            for path in sorted(directory.rglob("*")):
+                if path.is_file():
+                    bundle.write(path, Path(built["build_id"]) / path.relative_to(directory))
+        return {
+            "project_id": project_id,
+            "revision": project.revision,
+            "build_id": built["build_id"],
+            "directory": str(directory),
+            "zip": str(archive),
+            "files": sorted(files),
+            "clash_count": audit["clash_count"],
+            "warnings": manifest["warnings"],
+        }
 
     def render(self, project_id: str, build_id: str, options=None):
         from tetragon.rendering import render

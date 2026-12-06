@@ -8,6 +8,8 @@ PAPER = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594)}
 # Sheets already drawn from exactly their view's inputs, by document and view (see
 # create_pages).
 PREDRAWN = {}
+# Why a sheet's view failed, by (document, view): FreeCAD keeps only its "Invalid" state.
+FAILED = {}
 # While set, sheet views keep the content they were saved with instead of drawing it again:
 # a live session opens a build's model this way and then removes its sheets (see
 # freecad_native.open_live_model).
@@ -61,7 +63,13 @@ class SheetProxy:
             ids, drawing, project = sheet_inputs(obj)
             all_objects = {o.TetragonId: o for o in obj.SourceObjects}
             selected = {id: all_objects[id] for id in selection(ids, drawing)}
-            content = drawing_svg(selected, drawing, project["name"], project)
+            try:
+                content = drawing_svg(selected, drawing, project["name"], project)
+            except Exception as error:
+                # FreeCAD keeps only "Invalid" from a failed execute: the reason goes to the
+                # caller through FAILED.
+                FAILED[obj.Document.Name, obj.Name] = str(error)
+                raise
         if obj.Symbol != content:
             obj.Symbol = content
 
@@ -108,7 +116,10 @@ def create_pages(doc, objects, project, output, sheets=None):
         PREDRAWN.clear()
     for drawing, _page, view in result:
         if not view.Symbol or "Invalid" in view.State:
-            raise ValueError(f"Native sheet {drawing['id']} failed to generate")
+            reason = FAILED.pop((doc.Name, view.Name), None)
+            raise ValueError(
+                f"Native sheet {drawing['id']} failed to generate" + (f": {reason}" if reason else "")
+            )
     return result
 
 
