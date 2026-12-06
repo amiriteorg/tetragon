@@ -382,6 +382,11 @@ class Roof(ElementBase):
     Every edge slopes up at pitch_deg, meeting the others at hips, valleys and ridges, except
     `gable_edges` (indices: edge i runs from point i to i + 1), which stand vertical: party
     walls and gable ends. At pitch 0 it is flat. length_mm and width_mm are its extents.
+
+    `profile` gives an outline roof slopes that change on the way up: knees [run_mm, rise_mm]
+    measured in from every eave and up from it, the roof running straight from one knee to the
+    next and on at pitch_deg above the last. A mansard is one knee ([2500, 6900] then 20°);
+    a roof cut flat at the top is a knee at the top and pitch_deg 0.
     """
 
     kind: Literal["roof"] = "roof"
@@ -395,8 +400,9 @@ class Roof(ElementBase):
     thickness_mm: Positive = 200
     overhang_mm: Annotated[float, Field(ge=0, le=5000)] = 400
     rotation_deg: float = 0
-    outline: list[Point2] = Field(default_factory=list, max_length=200)
-    gable_edges: list[int] = Field(default_factory=list, max_length=200)
+    outline: list[Point2] = Field(default_factory=list, max_length=200, exclude_if=lambda v: not v)
+    gable_edges: list[int] = Field(default_factory=list, max_length=200, exclude_if=lambda v: not v)
+    profile: list[Point2] = Field(default_factory=list, max_length=10, exclude_if=lambda v: not v)
 
     @model_validator(mode="before")
     @classmethod
@@ -418,9 +424,18 @@ class Roof(ElementBase):
         if self.roof_type == "hip" and self.pitch_deg <= 0:
             raise ValueError("A hip roof requires a positive pitch")
         if self.roof_type != "outline":
-            if self.outline or self.gable_edges:
-                raise ValueError("outline and gable_edges belong to roof_type outline")
+            if self.outline or self.gable_edges or self.profile:
+                raise ValueError("outline, gable_edges and profile belong to roof_type outline")
             return self
+        run, rise = 0.0, 0.0
+        for knee_run, knee_rise in self.profile:
+            if knee_run - run < 100 or knee_rise < rise:
+                raise ValueError(
+                    "profile knees must step in at least 100 mm each and never come down"
+                )
+            if knee_rise - rise > (knee_run - run) * math.tan(math.radians(80)):
+                raise ValueError("profile slopes must be under 80°")
+            run, rise = knee_run, knee_rise
         if len(self.outline) < 3:
             raise ValueError("An outline roof needs at least three points")
         if self.overhang_mm:

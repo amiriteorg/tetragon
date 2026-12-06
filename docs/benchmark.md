@@ -1,0 +1,175 @@
+# Address benchmark
+
+How well does Tetragon turn a Danish address into a building model, without a person in the
+loop? `scripts/benchmark_addresses.py` measures it on buildings nobody picked.
+
+## What it does
+
+1. Around six public squares (Copenhagen, Aarhus, Odense, Aalborg, Roskilde and Esbjerg) it
+   draws addressed GeoDanmark buildings of at least 60 m² at random, with a fixed seed.
+2. For each it runs `outline-project --heights`, as an agent would: GeoDanmark outline, BBR
+   storey count, DHM ground, eave, pitch and party walls, roof over the outline.
+3. It compares the model's top surface with the DHM surface model (0.4 m laser-scanned grid,
+   DVR90) cell by cell inside the outline, 1 m in from it. It runs the same comparison for two
+   simpler models of the same footprint: a box of BBR storeys at 2.8 m, which is what
+   `outline-project` gives without `--heights`, and a flat roof at the measured eave.
+4. With `--build`, or `--build-from` on another machine, it builds each project in FreeCAD,
+   exports IFC and runs the B-Rep clash audit.
+
+```sh
+# Datafordeler credentials (tetragon configure-key datafordeler); FreeCAD for --build.
+uv run python scripts/benchmark_addresses.py --per-site 10 --seed 1 --out bench.jsonl \
+  --workspace bench-ws
+# Build elsewhere: copy bench-ws and bench.jsonl to a machine with FreeCAD.
+TETRAGON_FREECAD_PYTHON=... uv run python scripts/benchmark_addresses.py \
+  --build-from bench.jsonl --workspace bench-ws --out bench-built.jsonl
+```
+
+The registers are live, so a later run with the same seed can draw other buildings. The
+results file holds no addresses (the workspace does); only aggregates are reported here.
+
+## Results, 2026-12-06 (main at 8536d8b)
+
+60 buildings, 10 per site. Projects were made on one machine and built on another with FreeCAD
+26.3.
+
+- **Projects:** 57 of 60 (95%). Two buildings have no storey count in BBR, and one outline is
+  narrower than two walls.
+- **Roofs:** 25 over the outline (straight skeleton), 1 as rectangular wings, 31 none.
+- **Native builds:** 56 of 57 built, all 56 with IFC, all clash-free (147,638 element pairs
+  checked). Median build 0.8 s, longest 4.3 s; models have 36 elements at the median and 408 at
+  most.
+- **Time from address to project:** median 1.2 s, longest 4.0 s, network included.
+
+Top surface against the DHM, 56 buildings, 158,799 cells (each figure is the median over
+buildings):
+
+| Model | Median abs. error | 90th percentile | Cells within 0.5 m | Within 1 m |
+|---|---|---|---|---|
+| Tetragon (`--heights`) | 1.18 m | 3.56 m | 23% | 46% |
+| Flat roof at the measured eave | 2.96 m | 4.75 m | 1% | 6% |
+| BBR storeys × 2.8 m (no `--heights`) | 3.54 m | 4.95 m | 1% | 3% |
+
+Split by the roof Tetragon chose:
+
+| Roof | Buildings | Median abs. error |
+|---|---|---|
+| Over the outline | 25 | 0.44 m |
+| None | 31 | 3.35 m |
+
+### What it found
+
+- **Fixed: no roof in IFC.** Before #28, every building with a roof failed its IFC build: the
+  roof caps the top walls, and FreeCAD's exporter dropped it as a shape dependency. 26 of 57
+  builds failed on it.
+- **Open: roofs that don't rise at one pitch.** 31 buildings get no roof:
+  - 22 rise unevenly: mansards, roofs cut flat at the top, and stepped buildings;
+  - 5 show no even rise from their edges at all;
+  - 4 have their top storey within 1.5 m of the eave, where BBR may count an attic storey.
+
+  Their model stops at the eave, which is most of its error.
+- **Open: storey heights.** 21 of 57 storey heights are assumed (2.8 m), not measured: the
+  eave over the storey count falls outside 2–6 m, or no eave was found.
+- **Open: one roof as wings.** The skeleton declined one outline. Its near-collinear edges got
+  different gable weights, and the resulting wings left a gap over a wall, so it did not build.
+
+## With profile roofs (#30)
+
+The same 57 buildings (seed 1, the same addresses drawn), with roofs whose slopes change: a
+profile of up to three slopes where one pitch fits the DHM loosely, and a roof cut flat at the
+measured ridge where one pitch would rise past it.
+
+- **Roofs:** 13 at one pitch, 14 with a profile, 1 as wings, 29 none (was 25 / – / 1 / 31).
+- **Native builds:** 56 of 57 built, all with IFC, all clash-free (148,066 pairs). Median build
+  0.8 s, longest 8.2 s.
+- **Time from address to project:** median 1.8 s, longest 6.0 s.
+
+| Model | Median abs. error | 90th percentile | Cells within 0.5 m | Within 1 m |
+|---|---|---|---|---|
+| Tetragon (`--heights`) | **1.01 m** (was 1.18) | **2.58 m** (was 3.56) | 27% (was 23%) | 48% (was 46%) |
+| Flat roof at the measured eave | 3.21 m | 5.21 m | 1% | 4% |
+| BBR storeys × 2.8 m (no `--heights`) | 3.54 m | 4.95 m | 1% | 3% |
+
+| Roof | Buildings | Median abs. error |
+|---|---|---|
+| One pitch | 13 | 0.22 m |
+| Profile | 14 | 0.61 m |
+| All 27 with a roof | 27 | 0.43 m |
+| None | 29 | 3.35 m |
+
+The flat-at-eave row moved because the profile fits measure some eaves lower. Of the 12 roofs
+that changed from one pitch to a profile, 11 came closer to the scan: one went from 2.64 m to
+0.18 m, and one went from 0.79 m to 1.10 m.
+
+Still open:
+
+- 20 buildings are stepped or mixed: no profile fits them;
+- 7 have their top storey within 1.5 m of the eave. Mansards measure a low eave, so this went
+  up from 4; their top storey sits inside the steep slope;
+- 2 outlines, and the one roofed as wings, have near-collinear edges with different gable
+  weights, which the skeleton declines.
+
+## With storeys in the roof (#31)
+
+The same 57 buildings. BBR often counts a storey that sits in the roof: a 1½-storey house, or
+a mansard's top floor. The eave then stands under 2.4 m per storey, so the storey height was
+left at an assumed 2.8 m, the top floor came out above the eave, and the roof was dropped.
+
+Now the storeys below share the height up to the roof's underside at the eave, and the roof
+encloses the top storey. Only its gable and party walls stand, and the roof caps them.
+
+- **Roofs:** 14 at one pitch, 16 with a profile, 1 as wings, 26 none (was 13 / 14 / 1 / 29).
+- **Native builds:** 56 of 57 built, all with IFC, all clash-free (146,126 pairs).
+
+| Model | Median abs. error | 90th percentile | Cells within 0.5 m | Within 1 m |
+|---|---|---|---|---|
+| Tetragon (`--heights`) | **0.99 m** (was 1.01) | **2.51 m** (was 2.58) | **33%** (was 27%) | **51%** (was 48%) |
+
+The three buildings that gained a roof moved from 1.52, 0.89 and 2.08 m to 0.44, 0.67 and
+1.65 m. All 30 roofed buildings have a median error of 0.44 m.
+
+Still open: 20 stepped or mixed buildings; 4 whose top storey is still above the eave (the
+eave over the other storeys falls outside 2.4–4.5 m too); 2 outlines and one wings roof with
+near-collinear edges of different gable weight.
+
+## Gables the skeleton declines (#32)
+
+The same 57 buildings. Three outlines got no roof over them from the skeleton with the gables
+chosen for them. In one, a measured gable end ran almost in line with an eave. Now the
+suggestion retries in two steps: first with such neighbours given one weight (both gables
+where one is a party wall, else both eaves), then with only the party walls as gables.
+
+- **Roofs:** 14 at one pitch, 19 with a profile, none as wings, 24 none (was 14 / 16 / 1 / 26).
+- **Native builds:** **57 of 57** built, all with IFC, all clash-free (145,642 pairs). Median
+  build 0.8 s, longest 8.2 s. The wings roof that left a gap over a wall is gone.
+
+| Model | Median abs. error | 90th percentile | Cells within 0.5 m | Within 1 m |
+|---|---|---|---|---|
+| Tetragon (`--heights`) | **0.84 m** (was 0.99) | 2.52 m (was 2.51) | **39%** (was 33%) | **56%** (was 51%) |
+| Flat roof at the measured eave | 3.25 m | 5.25 m | 1% | 4% |
+| BBR storeys × 2.8 m (no `--heights`) | 3.56 m | 4.95 m | 0% | 2% |
+
+The three buildings moved from 2.63 m to 0.15 m, from 3.04 m to 2.85 m, and from no measure
+(wings) to 0.76 m. All 33 roofed buildings have a median error of 0.45 m. All 57 buildings are
+now measured, the former wings one included.
+
+Still open: 20 stepped or mixed buildings, whose roof needs the outline split into parts of
+different heights; and 4 whose top storey still stands above the eave.
+
+## Summary of the runs
+
+| Run | Built with IFC, clash-free | Roofed | Median abs. error | Within 0.5 m | Within 1 m |
+|---|---|---|---|---|---|
+| main at 8536d8b (#28) | 56 / 57 | 26 | 1.18 m | 23% | 46% |
+| + profile roofs (#30) | 56 / 57 | 28 | 1.01 m | 27% | 48% |
+| + storeys in the roof (#31) | 56 / 57 | 31 | 0.99 m | 33% | 51% |
+| + declined gables (#32) | **57 / 57** | **33** | **0.84 m** | **39%** | **56%** |
+
+"Roofed" counts wings roofs too (one in the first three runs).
+
+## What "best" can and can't mean
+
+This benchmark gives evidence about Tetragon only: what share of real addresses become valid
+models, and how close their massing is to the laser scan. It doesn't rank Tetragon against
+other tools; that would take the same sample run through them, which it doesn't do. Re-run it
+after changes to the address pipeline; a change that lowers these numbers is a regression.

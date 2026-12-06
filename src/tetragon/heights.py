@@ -25,8 +25,12 @@ METHOD = (
     "95th percentile of roof cells (chimneys are a small share); roof top: their maximum. Pitch "
     "and eave: a line fitted to the lower envelope (20th percentile) of roof height against the "
     "distance from the outline, over the part that rises; the eave is that line at the outline. "
-    "A gable end or a dormer sits above the envelope and does not pull the fit."
+    "A gable end or a dormer sits above the envelope and does not pull the fit. Where one line "
+    "fits badly, a profile of up to three straight slopes (each under 75°) is fitted to the "
+    "whole envelope instead: a mansard, or a roof cut flat near the top. A roof that would rise "
+    "more than 1 m over the ridge is cut flat at the ridge."
 )
+MAX_SLOPE = math.tan(math.radians(75))  # steeper than a mansard's lower slope: a step
 
 
 @dataclass(frozen=True)
@@ -170,6 +174,96 @@ def _fit_line(points):
     return a, b, rms
 
 
+def _solve(matrix, vector):
+    """Gaussian elimination with partial pivoting; None for a singular system."""
+    n = len(vector)
+    rows = [[*row, value] for row, value in zip(matrix, vector, strict=True)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(rows[r][col]))
+        if abs(rows[pivot][col]) < 1e-12:
+            return None
+        rows[col], rows[pivot] = rows[pivot], rows[col]
+        for r in range(col + 1, n):
+            factor = rows[r][col] / rows[col][col]
+            for c in range(col, n + 1):
+                rows[r][c] -= factor * rows[col][c]
+    out = [0.0] * n
+    for r in range(n - 1, -1, -1):
+        out[r] = (rows[r][n] - sum(rows[r][c] * out[c] for c in range(r + 1, n))) / rows[r][r]
+    return out
+
+
+def _fit_hinges(points, knots):
+    """Least-squares z = a + b·d + Σ c·max(0, d - knot): (a, slopes, rms), slopes from the eave
+    up, or None."""
+    rows = [[1.0, d, *(max(0.0, d - k) for k in knots)] for d, _ in points]
+    size = len(rows[0])
+    if len(points) <= size:
+        return None
+    normal = [[sum(r[i] * r[j] for r in rows) for j in range(size)] for i in range(size)]
+    right = [sum(r[i] * z for r, (_, z) in zip(rows, points, strict=True)) for i in range(size)]
+    coef = _solve(normal, right)
+    if coef is None:
+        return None
+    rms = math.sqrt(
+        sum(
+            (z - sum(c * v for c, v in zip(coef, r, strict=True))) ** 2
+            for r, (_, z) in zip(rows, points, strict=True)
+        )
+        / len(points)
+    )
+    slopes = [sum(coef[1 : i + 2]) for i in range(size - 1)]
+    return coef[0], slopes, rms
+
+
+def _fit_profile(envelope, max_knees=2, target_rms=0.35, spacing_m=0.8):
+    """The fewest straight slopes that fit the envelope [(distance, z)] within target_rms.
+
+    Returns (eave_z, knees [(distance, rise over the eave)], top slope, rms) or None. Every slope
+    rises (a little fall is noise and reads as flat) and none is steeper than MAX_SLOPE.
+    """
+    from itertools import combinations
+
+    candidates = [d for d, _ in envelope][1:-1]
+    for count in range(1, max_knees + 1):
+        best = None
+        for knots in combinations(candidates, count):
+            if any(b - a < spacing_m for a, b in zip((0.0, *knots), knots, strict=False)):
+                continue
+            fit = _fit_hinges(envelope, knots)
+            if fit is None:
+                continue
+            a, slopes, rms = fit
+            if min(slopes) < -0.02 or max(slopes) > MAX_SLOPE:
+                continue
+            if best is None or rms < best[3]:
+                best = (a, knots, slopes, rms)
+        if best is not None and best[3] <= target_rms:
+            a, knots, slopes, rms = best
+            knees, rise, previous = [], 0.0, 0.0
+            for knot, slope in zip(knots, slopes, strict=False):
+                rise += max(slope, 0.0) * (knot - previous)
+                knees.append((knot, rise))
+                previous = knot
+            return a, knees, max(slopes[-1], 0.0), rms
+    return None
+
+
+def _capped(knees, tan, t_max, rise_max):
+    """A profile (knees from (0, 0), top slope) cut flat where it passes rise_max by over
+    1 m before t_max: (knees, top slope, True when cut)."""
+    from tetragon.roof_skeleton import height
+
+    if rise_max <= 0 or height(t_max, knees, tan) - rise_max <= 1.0:
+        return knees, tan, False
+    kept = [k for k in knees if k[1] < rise_max]
+    t0, z0 = kept[-1]
+    # The segment that crosses rise_max: to the next knee, or the top slope.
+    following = knees[len(kept)] if len(kept) < len(knees) else None
+    slope = (following[1] - z0) / (following[0] - t0) if following else tan
+    return [*kept, (t0 + (rise_max - z0) / slope, rise_max)], 0.0, True
+
+
 def short_axis(ring):
     """Unit direction across the outline's narrowest width (rotating calipers over its edges)."""
     best = None
@@ -234,13 +328,20 @@ def _roof_suggestion(ring, result, surface, shared, inset_m):
     where it lies on a party wall or where the surface just inside it stands high (a gable
     end); else it is hipped.
     """
+    from tetragon.roof_skeleton import height
     from tetragon.roof_wings import wings
 
     eave, ridge, pitch = result["eave_z"], result["ridge_z"], result["pitch_deg"]
+    knees = [(0.0, 0.0), *(tuple(k) for k in result.get("profile") or [])]
     if result["roof_form"] == "flat":
         pitch = 0.0
-    elif result["roof_form"] != "pitched" or eave is None or (result["fit_rms_m"] or 0) > 0.5:
+    elif (
+        result["roof_form"] not in ("pitched", "profile")
+        or eave is None
+        or (result["fit_rms_m"] or 0) > 0.5
+    ):
         return None, "The roof does not rise evenly (mansard, stepped or mixed): read the profile"
+    tan = math.tan(math.radians(pitch))
     points = open_ring(ring)
     party = [_edges(points)[i] for i in shared]
     rise = max((ridge or eave) - eave, 0.1)
@@ -260,7 +361,14 @@ def _roof_suggestion(ring, result, surface, shared, inset_m):
                 d = _edge_distance(x, y, None, [(p, q)])
                 if inset_m <= d <= inset_m + 1.0:
                     band.append(z)
-        return len(band) >= 4 and (statistics.median(band) - eave) / rise >= 0.5
+        if len(band) < 4:
+            return False
+        if len(knees) == 1:
+            return (statistics.median(band) - eave) / rise >= 0.5
+        # A profile's steep lower slope stands high just inside every eave: a gable end stands
+        # high above that, by half of what the roof rises beyond the band.
+        expected = height(inset_m + 0.5, knees, tan)
+        return (statistics.median(band) - eave - expected) / max(rise - expected, 0.1) >= 0.5
 
     # One roof over the whole outline from its straight skeleton: party walls and high ends
     # are gables (they stand still), every other edge an eave rising at the pitch.
@@ -271,17 +379,36 @@ def _roof_suggestion(ring, result, surface, shared, inset_m):
     edges = _edges(oriented)
     shared_here = set(party_edges(oriented, [[a, b] for a, b in party])) if party else set()
     gables = [i for i, (a, b) in enumerate(edges) if i in shared_here or gable_end(a, b)]
-    tan = math.tan(math.radians(pitch))
     facets = (
         {}
-        if pitch == 0
+        if pitch == 0 and len(knees) == 1
         else skeleton(oriented, [0 if i in gables else 1 for i in range(len(edges))])
     )
+    if facets is None:
+        # A gable and an eave meeting almost in line have no bisector the skeleton can follow.
+        # Give such neighbours one weight: both gables where one is a party wall, else both
+        # eaves (a measured gable end beside a run-on eave becomes a hip).
+        unified = set(gables)
+        for i, j in _in_line(edges):
+            if (i in unified) != (j in unified):
+                if i in shared_here or j in shared_here:
+                    unified |= {i, j}
+                else:
+                    unified -= {i, j}
+        if unified != set(gables):
+            gables = sorted(unified)
+            facets = skeleton(oriented, [0 if i in gables else 1 for i in range(len(edges))])
+    if facets is None and set(gables) - shared_here:
+        # Still none: keep the party walls as gables and hip the measured gable ends.
+        gables = sorted(shared_here)
+        facets = skeleton(oriented, [0 if i in gables else 1 for i in range(len(edges))])
     if facets is not None:
-        top = eave + max((t for f in facets.values() for _, _, t in f), default=0.0) * tan
+        t_max = max((t for f in facets.values() for _, _, t in f), default=0.0)
+        knees, tan, cut = _capped(knees, tan, t_max, (ridge or eave) - eave)
+        top = eave + height(t_max, knees, tan)
         suggestion = {
             "roof_type": "outline",
-            "pitch_deg": pitch,
+            "pitch_deg": round(math.degrees(math.atan(tan)), 1),
             "eave_z": eave,
             "gable_segments": [
                 [[round(v, 3) for v in edges[i][0]], [round(v, 3) for v in edges[i][1]]]
@@ -289,14 +416,17 @@ def _roof_suggestion(ring, result, surface, shared, inset_m):
             ],
             "top_bound_z": round(max(top, ridge or eave), 2),
         }
-        note = None
-        if pitch > 0 and top - (ridge or eave) > 1.0:
-            note = (
-                f"A roof at {pitch}° over the outline would top out about "
-                f"{top - ridge:.1f} m over the measured ridge: the real roof is cut flat or set "
-                "back near the top"
-            )
+        if len(knees) > 1:
+            suggestion["profile"] = [[round(d, 3), round(rise, 3)] for d, rise in knees[1:]]
+        note = (
+            f"The roof over the outline would rise past the measured ridge: it is cut flat at "
+            f"the ridge, {ridge:.2f} m"
+            if cut
+            else None
+        )
         return suggestion, note
+    if len(knees) > 1:
+        return None, "The roof's slopes change, and the outline has no roof over it"
     rect = min_area_rectangle(points)
     parts, reason = wings(points, axis=rect["axis"], gable_end=gable_end)
     if parts is None:
@@ -432,12 +562,16 @@ def building_heights(
             eave_z=round(a, 2),
             fit_rms_m=round(rms, 2),
         )
-        if rms > 0.5:
+        # A steep lower slope only a bin or two wide still lets one line fit loosely; a
+        # profile that fits much better wins.
+        if rms > 0.2 and _profiled(result, envelope, better_than=rms):
+            pass
+        elif rms > 0.5:
             result["warnings"].append(
                 "The roof does not rise evenly from its edges (a mansard, a stepped or a mixed "
                 "roof): the pitch is an average. Read the profile."
             )
-    else:
+    elif not _profiled(result, envelope):
         result["eave_z"] = None if edge is None else round(edge, 2)
         result["warnings"].append(
             "No even rise from the edges: the eave is the edge band's height and the pitch is "
@@ -451,6 +585,44 @@ def building_heights(
     if note:
         result["warnings"].append(note)
     return _heights_above(result, ground)
+
+
+def _profiled(result, envelope, better_than=None):
+    """Fit a profile of several slopes to the envelope into result; False when none fits, or
+    when it fits no better than 0.6 of a line's rms (better_than)."""
+    fitted = _fit_profile(envelope)
+    if fitted is None or (better_than is not None and fitted[3] > 0.6 * better_than):
+        return False
+    eave, knees, top, rms = fitted
+    result.update(
+        roof_form="profile",
+        eave_z=round(eave, 2),
+        pitch_deg=round(math.degrees(math.atan(top)), 1),
+        fit_rms_m=round(rms, 2),
+        profile=[[round(d, 2), round(rise, 2)] for d, rise in knees],
+    )
+    slopes = ", ".join(
+        f"{math.degrees(math.atan2(rise - prior[1], d - prior[0])):.0f}°"
+        for (d, rise), prior in zip(knees, [(0.0, 0.0), *knees], strict=False)
+    )
+    result["warnings"].append(
+        f"The roof changes slope on the way up (a mansard, or a roof cut flat near the top): "
+        f"fitted as {slopes}, then {result['pitch_deg']:.0f}°. Read the profile."
+    )
+    return True
+
+
+def _in_line(edges, tolerance_deg=3.0):
+    """Pairs (i, j) of consecutive edges whose directions differ by under tolerance_deg."""
+    out = []
+    for i, ((a, b), (c, d)) in enumerate(zip(edges, edges[1:] + edges[:1], strict=True)):
+        turn = math.atan2(
+            (b[0] - a[0]) * (d[1] - c[1]) - (b[1] - a[1]) * (d[0] - c[0]),
+            (b[0] - a[0]) * (d[0] - c[0]) + (b[1] - a[1]) * (d[1] - c[1]),
+        )
+        if abs(math.degrees(turn)) < tolerance_deg:
+            out.append((i, (i + 1) % len(edges)))
+    return out
 
 
 def _heights_above(result, ground):

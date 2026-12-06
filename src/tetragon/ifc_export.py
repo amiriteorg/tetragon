@@ -115,7 +115,9 @@ def export_ifc(doc, objects, project, path):
         }
     )
     sites = [obj for obj in doc.Objects if getattr(obj, "IfcType", "") == "Site"]
-    if any(getattr(obj, "TrimBy", []) for obj in objects.values()):
+    # Trimming and capping make one element's shape depend on another's, which the exporter
+    # would take for containment and leave the trimming or capping element out.
+    if any(getattr(obj, "TrimBy", []) or getattr(obj, "CapBy", []) for obj in objects.values()):
         export_geometry_snapshot(doc, objects, path, preferences, exportIFC)
     else:
         exportIFC.export(sites, str(path), preferences=preferences)

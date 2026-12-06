@@ -1217,9 +1217,36 @@ def test_an_outline_roof_validates_its_outline_and_gables():
         ({"gable_edges": [1, 1]}, "distinct edge indices"),
         ({"outline": L_OUTLINE[:2]}, "at least three points"),
         ({"roof_type": "gable"}, "belong to roof_type outline"),
+        ({"profile": [[50, 100]]}, "at least 100 mm"),
+        ({"profile": [[2000, 5000], [3000, 4000]]}, "never come down"),
+        ({"profile": [[1000, 6000]]}, "under 80°"),
     ):
         with pytest.raises(ValidationError, match=message):
             Roof(**{**OUTLINE_ROOF, **bad})
+    with pytest.raises(ValidationError, match="belong to roof_type outline"):
+        Roof(
+            **{
+                **OUTLINE_ROOF,
+                "roof_type": "gable",
+                "outline": [],
+                "gable_edges": [],
+                "profile": [[2000, 5000]],
+            }
+        )
+    mansard = outline_roof(profile=[[2000, 5000]], pitch_deg=20)
+    assert mansard["profile"] == [[2000, 5000]]
+
+
+def test_empty_outline_roof_fields_stay_out_of_saved_projects():
+    """Rectangular roofs saved before outline roofs existed keep their form, and files that
+    carry the empty fields (saved between) still load."""
+    from tetragon.models import Roof
+
+    plain = dict(id="r", storey="ground", length_mm=6000, width_mm=4000, eaves_mm=1000)
+    saved = Roof(**plain).model_dump(mode="json")
+    assert not {"outline", "gable_edges", "profile"} & set(saved)
+    assert Roof(**plain, outline=[], gable_edges=[]).model_dump(mode="json") == saved
+    assert "profile" not in outline_roof()
 
 
 def test_an_outline_roof_has_an_eave_on_every_edge_but_its_gables():
@@ -1231,6 +1258,11 @@ def test_an_outline_roof_has_an_eave_on_every_edge_but_its_gables():
     assert first["z"] == 3000
     # Flat, every edge drains.
     assert len(placing.roof_eaves(dict(roof, pitch_deg=0))) == 6
+    # A mansard meets its eaves at its lower slope, and a roof flat on top keeps its gables.
+    mansard = outline_roof(profile=[[2000, 2000]], pitch_deg=0)
+    (first, *rest) = placing.roof_eaves(mansard)
+    assert len(rest) == 3
+    assert first["z"] - first["bottom"] == pytest.approx(200 * 2**0.5, abs=0.1)
 
 
 def test_mirroring_an_outline_roof_keeps_it_anticlockwise_with_its_gables():

@@ -1668,6 +1668,10 @@ def roof_eaves(roof):
     length, width = roof["length_mm"], roof["width_mm"]
     kind = roof.get("roof_type", "gable")
     pitch = math.radians(roof.get("pitch_deg", 35) if kind != "flat" else 0)
+    knees = roof.get("profile") or []
+    if knees:
+        # A profile roof meets its eaves at the slope up to its first knee.
+        pitch = math.atan2(knees[0][1], knees[0][0])
     top = roof["eaves_mm"] - o * math.tan(pitch)
     bottom = top - roof.get("thickness_mm", 200) / math.cos(pitch)
     a = math.radians(roof.get("rotation_deg", 0))
@@ -1681,7 +1685,7 @@ def roof_eaves(roof):
         # Each sloped edge of the outline is an eave (a flat outline roof: every edge); its
         # line runs out over the overhang, the roof on its left (the outline is anticlockwise).
         points = roof["outline"]
-        gables = set(roof.get("gable_edges", [])) if pitch > 0 else set()
+        gables = set(roof.get("gable_edges", [])) if pitch > 0 or knees else set()
         out = []
         for i, (x1, y1) in enumerate(points):
             if i in gables:

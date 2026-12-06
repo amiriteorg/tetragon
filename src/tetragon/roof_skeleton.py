@@ -12,6 +12,10 @@ strip between two opposite edges that closes collapses into its ridge (spikes). 
 checked (the facets tile the outline, each facet is planar) and None is returned when it is not
 sound, so a caller never builds a wrong roof.
 
+A roof's slopes can also change on the way up (a mansard, or a roof cut flat near the top):
+its height is then a piecewise-linear function of the sweep time (`height`), and each facet is
+cut into bands where the slope changes (`bands`), each band planar.
+
 Pure geometry, no FreeCAD; any unit (the outline's own).
 """
 
@@ -316,3 +320,79 @@ def _facets(points, weights, arcs, eps):
             if abs(distance - weights[i] * t) > tolerance:
                 return None
     return facets
+
+
+def height(t, points, tan_top):
+    """A roof profile's height at sweep time t.
+
+    points: [(t, z), ...] from t = 0 with t increasing; the height runs straight between them
+    and rises at tan_top beyond the last.
+    """
+    for (t0, z0), (t1, z1) in zip(points, points[1:], strict=False):
+        if t <= t1:
+            return z0 + (z1 - z0) * (t - t0) / (t1 - t0)
+    t0, z0 = points[-1]
+    return z0 + (t - t0) * tan_top
+
+
+def underside(points, tan_top, thickness):
+    """The profile of a roof's underside, `thickness` under each slope (normal to it).
+
+    Each slope's line is lowered by thickness / cos(slope) and the lines are met in turn.
+    Returns (points, tan_top) of the underside, or None when a slope is too short for the
+    thickness (its lowered line is passed by both its neighbours').
+    """
+    slopes = [(z1 - z0) / (t1 - t0) for (t0, z0), (t1, z1) in zip(points, points[1:], strict=False)]
+    slopes.append(tan_top)
+    starts = [*points]
+    lines = [
+        (t0, z0 - thickness * math.hypot(1, s), s)
+        for (t0, z0), s in zip(starts, slopes, strict=True)
+    ]
+    out = [(0.0, lines[0][1] + lines[0][2] * (0.0 - lines[0][0]))]
+    for (ta, za, sa), (tb, zb, sb) in zip(lines, lines[1:], strict=False):
+        if abs(sa - sb) < 1e-12:
+            return None
+        # za + sa (t - ta) = zb + sb (t - tb)
+        t = (zb - za + sa * ta - sb * tb) / (sa - sb)
+        if t <= out[-1][0]:
+            return None
+        out.append((t, za + sa * (t - ta)))
+    return out, tan_top
+
+
+def bands(facet, cuts):
+    """A facet [(x, y, t)] cut where the sweep time crosses each of `cuts` (ascending): the
+    parts from the eave up, each [(x, y, t)] anticlockwise. The sweep time is linear over a
+    facet, so each cut is a straight line across it."""
+    out = []
+    bounds = [-math.inf, *cuts, math.inf]
+    for low, high in zip(bounds, bounds[1:], strict=False):
+        part = _clip(_clip(facet, low, True), high, False)
+        if len(part) >= 3 and abs(_area([(x, y) for x, y, _ in part])) > 1e-9:
+            out.append(part)
+    return out
+
+
+def _clip(polygon, level, above):
+    """The part of a polygon [(x, y, t)] with t at or above (or at or below) a level."""
+    out = []
+    for i, p in enumerate(polygon):
+        q = polygon[(i + 1) % len(polygon)]
+        p_in = p[2] >= level if above else p[2] <= level
+        q_in = q[2] >= level if above else q[2] <= level
+        if p_in:
+            out.append(p)
+        if p_in != q_in:
+            f = (level - p[2]) / (q[2] - p[2])
+            out.append((p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1]), level))
+    clean = []
+    for p in out:
+        if not clean or math.hypot(p[0] - clean[-1][0], p[1] - clean[-1][1]) > 1e-9:
+            clean.append(p)
+    if (
+        len(clean) > 1
+        and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) <= 1e-9
+    ):
+        clean.pop()
+    return clean

@@ -504,6 +504,64 @@ assert ell.isInside(ridge(24990,5000),1e-6,True)   # the gable keeps its ridge t
     )
 
 
+def test_a_profile_roof_is_a_mansard_or_cut_flat_with_every_slope_its_thickness(settings):
+    """Knees cut each facet into planar bands: a mansard over a terrace (gable ends) and a hip
+    cut flat at the top. Both are one valid solid whose top follows the profile and whose
+    underside lies the roof's thickness square to each slope below it."""
+    import json
+
+    from tetragon.models import Roof
+
+    def spec(profile, pitch, gables):
+        return Roof(
+            id="r",
+            storey="g",
+            roof_type="outline",
+            outline=[(0, 0), (20000, 0), (20000, 10000), (0, 10000)],
+            gable_edges=gables,
+            profile=profile,
+            eaves_mm=0,
+            pitch_deg=pitch,
+            thickness_mm=200,
+            overhang_mm=0,
+            length_mm=1,
+            width_mm=1,
+        ).model_dump(mode="json")
+
+    steep = math.tan(math.radians(70))
+    cases = [
+        spec([(2000, round(2000 * steep, 3))], 20, [1, 3]),  # mansard, gables at x = 0 and 20 m
+        spec([(3000, 3000)], 0, []),  # hip at 45°, flat from 3 m in
+    ]
+    runtime_check(
+        settings,
+        """
+import json,sys,math
+from tetragon.freecad_native import bootstrap,roof_shape,vector
+App=bootstrap()
+mansard,flat=[roof_shape(s,0) for s in json.loads(sys.argv[1])]
+for shape in (mansard,flat):
+  assert shape.isValid() and len(shape.Solids)==1, shape.ShapeType
+steep,shallow=math.tan(math.radians(70)),math.tan(math.radians(20))
+def top(t): return t*steep if t<=2000 else 2000*steep+(t-2000)*shallow
+inside=lambda s,x,y,z: s.isInside(vector((x,y,z)),1e-6,True)
+# Across the terrace at x = 10 m: the top surface, and 200 mm square to the slope below it.
+for t,slope in ((1000,steep),(4000,shallow)):
+  z=top(t);under=z-200*math.hypot(1,slope)
+  assert inside(mansard,10000,t,z-20) and not inside(mansard,10000,t,z+20), t
+  assert inside(mansard,10000,t,under+20) and not inside(mansard,10000,t,under-20), t
+# The gable end keeps the full profile: the ridge (5 m in) stands to the end wall.
+assert inside(mansard,10,5000,top(5000)-20)
+assert abs(mansard.BoundBox.ZMax-top(5000))<1
+# Cut flat: 45° up to 3 m in, then level at 3 m, 200 mm thick.
+assert abs(flat.BoundBox.ZMax-3000)<1
+assert inside(flat,10000,5000,2900) and not inside(flat,10000,5000,2700)
+assert inside(flat,10000,1500,1480) and not inside(flat,10000,1500,1520)
+""",
+        json.dumps(cases),
+    )
+
+
 def test_detailed_stair_levels_supports_and_flush_balcony_transition(settings):
     runtime_check(
         settings,
@@ -813,6 +871,43 @@ def test_entire_example(settings):
     assert len(result["exports"]) == 5
     for name in ["ground_plan.svg", "section_a.svg", "south_elevation.svg"]:
         ElementTree.parse(Path(result["directory"]) / name)
+
+
+def test_ifc_keeps_a_roof_that_caps_walls(settings, project_data):
+    """A roof that caps walls is a shape dependency of theirs; FreeCAD's exporter treats such
+    links as contained parts and leaves the roof out, so the IFC must still hold every element."""
+    project_data["storeys"][0]["height_mm"] = 6000
+    project_data["elements"] = [
+        dict(
+            kind="roof",
+            id="roof",
+            storey="ground",
+            length_mm=6000,
+            width_mm=4000,
+            eaves_mm=1000,
+            pitch_deg=45,
+            thickness_mm=200,
+            overhang_mm=0,
+        ),
+        dict(
+            kind="wall",
+            id="partition",
+            storey="ground",
+            start=[3000, 0],
+            end=[3000, 4000],
+            height_mm=5000,
+            thickness_mm=100,
+            role="interior",
+            cap_by=["roof"],
+        ),
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["ifc"])
+    text = (Path(result["directory"]) / "building.ifc").read_text()
+    assert text.count("IFCROOF(") == 1
+    assert text.count("IFCWALL(") == 1
 
 
 def test_ifc_semantic_export(settings, project):

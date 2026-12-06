@@ -859,3 +859,36 @@ def test_outline_steps_shorter_than_a_wall_collapse_into_corners(settings, monke
     # Outline edges under three wall thicknesses (and a metre) are gone.
     assert all(math.dist(w.start, w.end) >= 1000 for w in walls)
     assert check_layout(project)["valid"]
+
+
+def test_a_storey_bbr_counts_in_the_roof_is_enclosed_by_it(settings, monkeypatch, capsys):
+    """A 1½-storey terrace house: BBR counts two storeys, but the eave stands only 3.2 m up.
+    The ground floor takes the height to the roof's underside; the upper storey sits in the
+    45° roof, which encloses it: only its party walls (the gables) stand, capped by the roof."""
+    import math
+
+    from test_heights import GROUND, NORTH, SOUTH
+
+    def low(x, y):
+        if 700015 < x < 700025 and 6169990 < y < 6170030:
+            return GROUND + 3.2 + min(x - 700015, 700025 - x)
+        return GROUND
+
+    router = Router(neighbours=[SOUTH, NORTH], surface=low)
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "cottage", "--name", "Cottage", "--heights", "--storeys", "2",
+    )  # fmt: skip
+    assert code == 0, result
+    assert result["storey_height_source"] == "DHM, top storey in the roof"
+    under = 3200 - 200 * math.sqrt(2)  # the roof's underside at the eave
+    assert under - 10 < result["storey_height_mm"] <= under
+    assert any("stands in the roof" in w for w in result["heights"]["warnings"])
+    project = Tetragon(settings).workspace.load("cottage")
+    roof = next(e for e in project.elements if e.kind == "roof")
+    assert roof.storey == "floor_1" and 0 < roof.eaves_mm < 300
+    walls = [e for e in project.elements if e.kind == "wall"]
+    upper = [w for w in walls if w.storey == "floor_1"]
+    assert len(walls) == 6 and len(upper) == 2
+    assert all(w.party_wall and w.cap_by == ["roof"] for w in upper)
+    assert "the top storey's floor" not in " ".join(result["heights"]["warnings"])

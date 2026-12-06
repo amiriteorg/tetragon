@@ -297,9 +297,12 @@ Images are written to `<workspace>/.cache/studio/`.
   - **Roof:** one `roof` element covers the whole outline (`roof_type: outline`). Its facets come from the outline's weighted straight skeleton (`tetragon.roof_skeleton`): eaves rise at the DHM pitch, while party walls and free ends where the DHM surface stands high stay put as gables. The roofs meet in hips, valleys and ridges over any plan: L, T, U, stepped or angled.
     - **Geometry:** the roof solid is the columns under its facets, less the same mass lowered by thickness / cos(pitch). Every slope keeps its normal thickness, and a gable keeps that strip standing on its wall.
     - **Edge:** the roof follows the outline 30 mm out, so no wall corner lies on its edge. The top storey's walls stand to the ridge and are capped by it.
-    - **Self-check:** the skeleton checks itself (the facets tile the outline and each is planar) and declines rather than make a wrong roof. Then rectangular wings (`tetragon.roof_wings`) roof near-orthogonal outlines instead.
+    - **Self-check:** the skeleton checks itself (the facets tile the outline and each is planar) and declines rather than make a wrong roof. It is then tried again with neighbouring edges almost in line given one weight, and then with only the party walls as gables (measured gable ends become hips). Only then do rectangular wings (`tetragon.roof_wings`) roof near-orthogonal outlines instead.
+    - **Slopes that change (`profile`):** where one pitch fits the DHM loosely, a profile of up to three straight slopes, each under 75°, is fitted instead: a mansard, or a roof cut flat near the top. Its knees (`[run_mm, rise_mm]`, measured in from every eave) cut each facet into planar bands, and `pitch_deg` is the slope above the last knee. The underside keeps every slope's normal thickness. A roof that would rise more than 1 m past the measured ridge is cut flat at the ridge. By hand, a mansard is `"profile": [[2500, 6900]], "pitch_deg": 20`.
   - **Roof coverage:** around six Copenhagen sites, the skeleton roofs 492 of 494 GeoDanmark outlines. The two it declined have 113 and 185 corners.
-    - No roof, with a warning, for mansard and mixed roofs (they don't rise evenly), or a top storey less than 1.5 m below the eave (BBR may count an attic storey).
+    - **A storey in the roof:** when the eave stands under 2.4 m per BBR storey, BBR is taken to count a storey in the roof (a 1½-storey house, a mansard's top floor). The storeys below share the height up to the roof's underside at the eave, and the roof encloses the top storey: only its gable and party walls stand, capped by the roof.
+    - No roof, with a warning, for stepped and mixed roofs (no profile fits them), or a top storey that would still stand above the roof's underside at the eave.
+    - On random addresses, see [docs/benchmark.md](docs/benchmark.md).
 - **Skråfoto images:** Dataforsyningen's thumbnail service no longer responds (HTTP 404, 2026-11-18). Tetragon reads only the required JPEG tiles of the official cloud-optimised GeoTIFFs by HTTP range requests. Header, tile and byte limits apply. Previews (`import_skraafoto_preview`) use the same reader.
 - **Pillow** is a runtime dependency for that decoding.
 - **Request logging:** `httpx` request logging is kept at WARNING in every process that imports the providers, because Datafordeler keys travel in the query string.
@@ -439,6 +442,8 @@ Unequal fag widths, independent sprosser patterns, double panel doors and the re
 4. Calibrate a specific plan page using two points and a known distance. Specify pixels or PDF points. Tracing flips page-down Y to model-up Y. Perspective photographs require rectification before a single scale is meaningful.
 5. Establish local axes, orientation, levels, wall centre lines/layers and openings. Retain `documented`, `measured`, `estimated` or `design` evidence and uncertainty. Documented/measured geometry requires references.
 6. Build and inspect bounds, quantities and discrepancies before issuing drawings. Establish the vertical datum and orientation before treating map conversion as surveyed.
+
+How far `outline-project --heights` gets on its own is measured on random addresses in [docs/benchmark.md](docs/benchmark.md). On 2026-12-06, 57 of 60 addresses became projects, and 56 of those built in FreeCAD with IFC and no clashes. Roofs over the outline are a median 0.44 m from the laser scan; 31 buildings got no roof yet.
 
 ## Modeling contract and limits
 

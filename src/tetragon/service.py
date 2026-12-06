@@ -32,6 +32,7 @@ from tetragon.storage import ConflictError, Workspace, atomic_json, contained
 ATTRIBUTION = "Indeholder data fra Styrelsen for Dataforsyning og Infrastruktur / Datafordeler"
 DIRECTIONS = ("north", "east", "south", "west", "nadir")
 SLAB_MM = 200
+ROOF_MM = 200  # Roof.thickness_mm's default, which outline_project's roofs keep
 # BBR code lists (byg021, byg032, byg033). Unlisted codes are reported as "BBR code N".
 BBR_USE = {
     "110": "Stuehus til landbrugsejendom",
@@ -917,21 +918,51 @@ class Tetragon:
                     },
                 )
             )
+            roof = measured.get("roof_suggestion")
+            eave_mm = lift_mm = None
+            if roof:
+                eave_mm = (roof["eave_z"] - measured["ground_z"]) * 1000
+                # The roof's underside at the eave: its 200 mm square to the first slope.
+                knees = roof.get("profile") or []
+                first = knees[0][1] / knees[0][0] if knees else math.tan(math.radians(roof["pitch_deg"]))
+                lift_mm = ROOF_MM * math.hypot(1, first)
+            sloped = bool(
+                roof and roof["roof_type"] == "outline" and (roof["pitch_deg"] or roof.get("profile"))
+            )
             if storey_height_mm is None:
                 storey_height_mm = suggested_storey_height_mm(measured["eave_height_m"], count)
                 if storey_height_mm is not None:
                     height_source = "DHM"
-            roof = measured.get("roof_suggestion")
+                elif sloped and count >= 2:
+                    # BBR counts the storey in the roof: the storeys below share the height up
+                    # to the roof's underside at the eave (rounded down, so the top floor stays
+                    # under it), and the top storey sits in the roof.
+                    below = math.floor((eave_mm - lift_mm) / (count - 1) / 10) * 10
+                    if 2400 <= below <= 4500:
+                        storey_height_mm = below
+                        height_source = "DHM, top storey in the roof"
             top_floor = (count - 1) * (storey_height_mm or 2800)
-            if roof and (roof["eave_z"] - measured["ground_z"]) * 1000 - top_floor < 1500:
-                # The top storey stands at or above the eave: BBR may count an attic storey, or
-                # the storey height is a guess. Its walls would stand above a roof at the eave.
-                measured["warnings"].append(
-                    "No roof: the top storey's floor is less than 1.5 m below the measured eave. "
-                    "BBR may count an attic storey; pass --storeys and --storey-height-mm, or "
-                    "model the roof by hand"
-                )
-                measured["roof_suggestion"] = None
+            in_roof = False
+            if roof and eave_mm - top_floor < 1500:
+                if sloped and top_floor <= eave_mm - lift_mm:
+                    # Under the roof's underside at the eave: its walls are knee walls capped
+                    # by the roof, or, within 300 mm of it, the slopes are the storey's walls.
+                    in_roof = top_floor > eave_mm - lift_mm - 300
+                    if in_roof:
+                        measured["warnings"].append(
+                            "The top storey stands in the roof (BBR counts it): its floor is at "
+                            "the roof's underside at the eave, only its gable and party walls "
+                            "stand, and the slopes enclose it"
+                        )
+                else:
+                    # The top storey stands above the eave: BBR may count an attic storey, or
+                    # the storey height is a guess. Its floor would cut through the roof.
+                    measured["warnings"].append(
+                        "No roof: the top storey's floor is less than 1.5 m below the measured "
+                        "eave. BBR may count an attic storey; pass --storeys and "
+                        "--storey-height-mm, or model the roof by hand"
+                    )
+                    measured["roof_suggestion"] = None
             elif roof and roof["roof_type"] == "wings":
                 # Walls are capped by the roof of the wing they stand under, so split the
                 # outline where one wing's part of it ends and the next begins.
@@ -1029,6 +1060,12 @@ class Tetragon:
                 source_ids=sources[-1:],
                 note="DHM eave height over the storey count; includes the plinth and cornice",
             ),
+            "DHM, top storey in the roof": Evidence(
+                status="estimated",
+                source_ids=sources[-1:],
+                note="DHM eave height, less the roof's thickness, over the storeys below the "
+                "roof; BBR counts the storey in the roof",
+            ),
         }[height_source]
         levels, elements = [], []
         for index in range(count):
@@ -1087,9 +1124,15 @@ class Tetragon:
                     # 30 mm past the outline, so no wall corner lies on the roof's edge (capping
                     # a wall there leaves a sliver standing); offsetting keeps every edge's index.
                     outline=[(round(x, 1), round(y, 1)) for x, y in _offset_inward(outer, -30)],
-                    gable_edges=sorted(gables) if roof["pitch_deg"] else [],
+                    gable_edges=(
+                        sorted(gables) if roof["pitch_deg"] or roof.get("profile") else []
+                    ),
                     eaves_mm=round((roof["eave_z"] - ground) * 1000 - top.elevation_mm),
                     pitch_deg=roof["pitch_deg"],
+                    profile=[
+                        (round(run * 1000, 1), round(rise * 1000, 1))
+                        for run, rise in roof.get("profile", [])
+                    ],
                     overhang_mm=0,
                     length_mm=1,
                     width_mm=1,
@@ -1097,12 +1140,25 @@ class Tetragon:
                         status="estimated",
                         source_ids=sources[:1] + sources[-1:],
                         note="Roof from the DHM over the GeoDanmark outline (its straight "
-                        "skeleton): eave height and pitch fitted to the laser-scanned surface, "
-                        "party walls and measured high ends as gables",
+                        "skeleton): eave height, pitch and any change of slope (profile) fitted "
+                        "to the laser-scanned surface, party walls and measured high ends as "
+                        "gables",
                     ),
                 )
             )
             reach = (roof["top_bound_z"] - ground) * 1000 - top.elevation_mm + 500
+            if in_roof:
+                # The storey in the roof keeps only its walls under gables and on party lines;
+                # the slopes are its other walls.
+                elements = [
+                    e
+                    for e in elements
+                    if not (
+                        isinstance(e, Wall)
+                        and e.storey == top.id
+                        and int(e.id.rsplit("_", 1)[1]) - 1 not in gables
+                    )
+                ]
             for element in elements:
                 if isinstance(element, Wall) and element.storey == top.id:
                     element.height_mm = round(max(element.height_mm, reach))
@@ -1252,7 +1308,11 @@ class Tetragon:
             result["roof"] = (
                 None
                 if roof is None
-                else {"roof_type": "outline", "pitch_deg": roof["pitch_deg"]}
+                else {
+                    "roof_type": "outline",
+                    "pitch_deg": roof["pitch_deg"],
+                    **({"profile": roof["profile"]} if roof.get("profile") else {}),
+                }
                 if roof["roof_type"] == "outline"
                 else {
                     "roof_type": "wings",

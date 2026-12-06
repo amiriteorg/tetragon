@@ -679,15 +679,18 @@ def outline_roof_shape(spec):
     a column from below the eave up to its facet, and the columns fuse into the roof's mass.
     That mass less a copy lowered by thickness / cos(pitch) leaves every slope its normal
     thickness, as roof_shape's hip does; a gable edge keeps that strip standing on its wall.
+    A profile's knees cut each facet into bands, one plane each; the mass then loses its
+    underside, each slope lowered by its own thickness / cos(slope).
     """
     import Part
 
-    from tetragon.roof_skeleton import skeleton
+    from tetragon.roof_skeleton import bands, height, skeleton, underside
 
     points = [(float(x), float(y)) for x, y in spec["outline"]]
     pitch = spec["pitch_deg"]
     thickness = float(spec["thickness_mm"])
-    if pitch == 0:
+    knees = [(0.0, 0.0), *((float(r), float(z)) for r, z in spec.get("profile", []))]
+    if pitch == 0 and len(knees) == 1:
         return prism([(x, y, -thickness) for x, y in points], (0, 0, thickness))
     gables = set(spec.get("gable_edges", []))
     weights = [0.0 if i in gables else 1.0 for i in range(len(points))]
@@ -695,31 +698,44 @@ def outline_roof_shape(spec):
     if facets is None:
         raise ValueError(f"Roof {spec['id']}: its facets over the outline could not be worked out")
     tan = math.tan(math.radians(pitch))
-    lift = thickness / math.cos(math.radians(pitch))
+    slopes = [(z1 - z0) / (t1 - t0) for (t0, z0), (t1, z1) in zip(knees, knees[1:], strict=False)]
+    lift = thickness * math.hypot(1, max([tan, *slopes]))
     base = -lift - 1000.0
-    columns = []
-    for facet in facets.values():
-        bottom = [vector((x, y, base)) for x, y, _ in facet]
-        top = [vector((x, y, t * tan)) for x, y, t in facet]
-        faces = [
-            Part.Face(Part.makePolygon([*bottom, bottom[0]])),
-            Part.Face(Part.makePolygon([*top, top[0]])),
-        ]
-        for i in range(len(facet)):
-            j = (i + 1) % len(facet)
-            if (bottom[i] - bottom[j]).Length < 1e-6:
-                continue
-            faces.append(
-                Part.Face(Part.makePolygon([bottom[i], bottom[j], top[j], top[i], bottom[i]]))
-            )
-        column = Part.Solid(Part.Shell(faces))
-        if column.Volume < 0:
-            column.reverse()
-        columns.append(column)
-    mass = columns[0].fuse(columns[1:]).removeSplitter() if len(columns) > 1 else columns[0]
-    lowered = mass.copy()
-    lowered.translate(vector((0, 0, -lift)))
-    return mass.cut(lowered).removeSplitter()
+
+    def mass(profile, top_tan):
+        columns = []
+        for facet in facets.values():
+            for band in bands(facet, [t for t, _ in profile[1:]]):
+                bottom = [vector((x, y, base)) for x, y, _ in band]
+                top = [vector((x, y, height(t, profile, top_tan))) for x, y, t in band]
+                faces = [
+                    Part.Face(Part.makePolygon([*bottom, bottom[0]])),
+                    Part.Face(Part.makePolygon([*top, top[0]])),
+                ]
+                for i in range(len(band)):
+                    j = (i + 1) % len(band)
+                    if (bottom[i] - bottom[j]).Length < 1e-6:
+                        continue
+                    faces.append(
+                        Part.Face(
+                            Part.makePolygon([bottom[i], bottom[j], top[j], top[i], bottom[i]])
+                        )
+                    )
+                column = Part.Solid(Part.Shell(faces))
+                if column.Volume < 0:
+                    column.reverse()
+                columns.append(column)
+        return columns[0].fuse(columns[1:]).removeSplitter() if len(columns) > 1 else columns[0]
+
+    outer = mass(knees, tan)
+    under = underside(knees, tan, thickness) if len(knees) > 1 else None
+    if under is None:
+        # One slope (or knees too close for the thickness): the mass lowered as a whole.
+        lowered = outer.copy()
+        lowered.translate(vector((0, 0, -lift)))
+    else:
+        lowered = mass(*under)
+    return outer.cut(lowered).removeSplitter()
 
 
 def roof_shape(spec, elevation):

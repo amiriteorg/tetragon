@@ -310,3 +310,121 @@ def test_an_l_shaped_outline_gets_one_roof_and_wings_when_the_skeleton_declines(
         None, 0,
     ]  # fmt: skip
     assert min_area_rectangle(ELL)["fill"] == pytest.approx(0.75)
+
+
+def across(x):
+    """Distance in from the nearer eave of the terrace (x = 700015 and 700025)."""
+    return min(x - 700015, 700025 - x)
+
+
+def test_a_mansard_is_fitted_as_two_slopes():
+    """70° up to a knee 1.6 m in, then 20° to the ridge: one line can't fit it, two can."""
+    steep, shallow = math.tan(math.radians(70)), math.tan(math.radians(20))
+
+    def mansard(x, y):
+        if gable(x, y) == GROUND:
+            return GROUND
+        d = across(x)
+        rise = d * steep if d <= 1.6 else 1.6 * steep + (d - 1.6) * shallow
+        return GROUND + EAVE + rise
+
+    terrain = grid(lambda x, y: GROUND, BOX)
+    measured = building_heights(HOUSE, grid(mansard, BOX), terrain, neighbours=[SOUTH, NORTH])
+    assert measured["roof_form"] == "profile"
+    assert measured["eave_z"] == pytest.approx(GROUND + EAVE, abs=0.3)
+    ((knee, rise),) = measured["profile"]
+    assert knee == pytest.approx(1.6, abs=0.45)
+    assert rise == pytest.approx(1.6 * steep, abs=1.2)
+    assert measured["pitch_deg"] == pytest.approx(20, abs=4)
+    assert any("changes slope" in w for w in measured["warnings"])
+    roof = measured["roof_suggestion"]
+    assert roof["roof_type"] == "outline" and roof["profile"] == [[knee, rise]]
+    assert gable_axes(roof) == ["x", "x"]  # the party walls stay gables
+
+
+def test_a_roof_cut_flat_at_the_top_stops_at_the_ridge():
+    """A hip at 40° cut flat 2 m over the eave: the roof stops at the ridge, flat on top,
+    instead of rising another 2 m to a point."""
+    tan = math.tan(math.radians(PITCH))
+
+    def cut(x, y):
+        if not (700015 < x < 700025 and 6170000 < y < 6170020):
+            return GROUND
+        d = min(across(x), y - 6170000, 6170020 - y)
+        return GROUND + EAVE + min(d * tan, 2.0)
+
+    terrain = grid(lambda x, y: GROUND, BOX)
+    measured = building_heights(HOUSE, grid(cut, BOX), terrain)
+    roof = measured["roof_suggestion"]
+    assert roof["roof_type"] == "outline" and roof["pitch_deg"] == 0
+    ((knee, rise),) = roof["profile"]
+    assert rise == pytest.approx(measured["ridge_z"] - measured["eave_z"], abs=0.01)
+    assert knee == pytest.approx(2.0 / tan, abs=0.4)
+    assert roof["top_bound_z"] == pytest.approx(GROUND + EAVE + 2.0, abs=0.2)
+    assert any("cut flat at the ridge" in w for w in measured["warnings"])
+
+
+def test_a_step_is_not_fitted_as_a_slope():
+    """A low band along the eaves then a jump: no slope under 75° fits it, so no roof."""
+
+    def stepped(x, y):
+        if gable(x, y) == GROUND:
+            return GROUND
+        return GROUND + EAVE + (0.0 if across(x) < 1.6 else 4.0)
+
+    terrain = grid(lambda x, y: GROUND, BOX)
+    measured = building_heights(HOUSE, grid(stepped, BOX), terrain, neighbours=[SOUTH, NORTH])
+    assert measured["roof_suggestion"] is None
+    assert measured["roof_form"] != "profile"
+
+
+def declining(monkeypatch, refuse):
+    """Make the roof skeleton decline the weightings `refuse(weights)` names."""
+    import tetragon.roof_skeleton as roof_skeleton
+
+    real = roof_skeleton.skeleton
+    tried = []
+
+    def skeleton(points, weights):
+        tried.append(list(weights))
+        return None if refuse(weights) else real(points, weights)
+
+    monkeypatch.setattr(roof_skeleton, "skeleton", skeleton)
+    return tried
+
+
+def test_a_party_wall_in_line_with_an_eave_is_retried_as_one_gable(monkeypatch):
+    """The south side kinks 0.17° halfway, and a neighbour stands against its western half
+    only: a party wall (gable) and an eave almost in line. Where the skeleton declines that,
+    both halves become gables."""
+    ring = [
+        (700015, 6170000), (700025, 6170000.03), (700035, 6170000),
+        (700035, 6170010), (700015, 6170010),
+    ]  # fmt: skip
+    neighbour = [(700015, 6169990), (700025, 6169990), (700025, 6170000.03), (700015, 6170000)]
+    box = (700011.2, 6169986.0, 700038.8, 6170014.0)
+
+    def hip_roof(x, y):
+        if 700015 < x < 700035 and 6170000 < y < 6170010:
+            d = min(x - 700015, 700035 - x, y - 6170000, 6170010 - y)
+            return GROUND + EAVE + math.tan(math.radians(PITCH)) * d
+        return GROUND
+
+    tried = declining(monkeypatch, lambda w: w[0] != w[1])
+    terrain = grid(lambda x, y: GROUND, box)
+    measured = building_heights(ring, grid(hip_roof, box), terrain, neighbours=[neighbour])
+    assert measured["party_edges"] == [0]
+    roof = measured["roof_suggestion"]
+    assert roof is not None and roof["roof_type"] == "outline"
+    south = sorted(round(a[0]) for a, b in roof["gable_segments"] if abs(a[1] - b[1]) < 0.1)
+    assert south == [700015, 700025]  # both halves of the south side
+    assert len(tried) == 2
+
+
+def test_measured_gable_ends_the_skeleton_declines_become_hips(monkeypatch):
+    """Where no weighting with the measured gable ends works, only party walls stay gables."""
+    tried = declining(monkeypatch, lambda w: 0 in w)
+    terrain = grid(lambda x, y: GROUND, BOX)
+    roof = building_heights(HOUSE, grid(free_gable, BOX), terrain)["roof_suggestion"]
+    assert roof["roof_type"] == "outline" and roof["gable_segments"] == []
+    assert tried[0].count(0) == 2 and tried[-1] == [1, 1, 1, 1]
