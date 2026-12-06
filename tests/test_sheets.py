@@ -169,6 +169,34 @@ def test_a_plans_orientation_mark_is_the_sheets_not_each_views():
     assert composed.count("local Y") == 1 and 'd="M567,38 v-17' in composed  # A2's corner
 
 
+def test_a_georeferenced_plan_points_to_grid_north():
+    """A site with a map origin (EPSG:25832) gets an arrow to grid north, turned clockwise by
+    the site's north angle; without an origin the sheet keeps its local Y mark."""
+    from tetragon.sheet_annotations import grid_north_mark
+    from tetragon.sheet_composition import compose, content
+
+    assert grid_north_mark({"origin_easting_m": None}, 420) is None
+    assert grid_north_mark(None, 420) is None
+    site = {"origin_easting_m": 700015, "origin_northing_m": 6170000, "north_angle_deg": 0}
+    mark = grid_north_mark(site, 420)
+    assert 'transform="rotate(0 393 29.5)"' in mark and ">N (grid)</text>" in mark
+    turned = grid_north_mark(dict(site, north_angle_deg=30), 420)
+    assert 'transform="rotate(30 393 29.5)"' in turned
+    # A composed sheet strips each view's mark and draws one of its own, grid north here.
+    plan = {"id": "plan", "title": "Ground plan", "detail": "architectural", "kind": "plan"}
+    svg = ('<svg><rect x="10" y="10" width="400" height="277" fill="none" stroke="#24343b" '
+           f'stroke-width=".25"/><path class="cut"/>{turned}'
+           '<path d="M10 254H410 M295 254V287"/></svg>')  # fmt: skip
+    _, body = content(svg, plan)
+    assert body == '<path class="cut"/>'
+    sheet = {"id": "s", "number": "A-301", "name": "Plans", "paper": "A2",
+             "views": [{"drawing": "plan", "x_mm": 200, "y_mm": 150}]}  # fmt: skip
+    composed = compose(sheet, {"plan": plan}, {"plan": svg}, {"plan": (10, 10, 50, 50)},
+                       {"name": "House", "site": dict(site, north_angle_deg=30)})  # fmt: skip
+    assert composed.count("N (grid)") == 1 and "local Y" not in composed
+    assert 'transform="rotate(30 567 29.5)"' in composed  # A2's corner
+
+
 def test_qt_text_lays_each_run_out_at_100_units_where_it_stood():
     from tetragon.sheet_composition import qt_text
 

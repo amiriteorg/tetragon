@@ -966,11 +966,18 @@ def sheet(objects, drawing, project):
                     'stroke-width=".13" fill="none"/>'
                 )
     if plan and not presentation:
-        # This is a LOCAL Y orientation mark, not an unverified true-north claim.
-        annotations.append(
-            f'<path d="M{width - 27},38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/>'
-        )
-        annotations.append(text(width - 27, 42, "local Y", 2.4))
+        # Grid north where the site has a map origin; else a LOCAL Y orientation mark, not an
+        # unverified true-north claim.
+        from tetragon.sheet_annotations import grid_north_mark
+
+        north = grid_north_mark(project.get("site"), width)
+        if north:
+            annotations.append(north)
+        else:
+            annotations.append(
+                f'<path d="M{width - 27},38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/>'
+            )
+            annotations.append(text(width - 27, 42, "local Y", 2.4))
     if drawing.get("source_overlay"):
         from tetragon.source_overlays import svg_image
 

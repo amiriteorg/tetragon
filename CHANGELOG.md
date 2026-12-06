@@ -43,6 +43,8 @@ versions.
 
 ### Packages and evidence
 
+- **Grid north on plans:** a project with a map origin (one made from an address) draws an
+  arrow to grid north, labelled "N (grid)", instead of the local Y mark.
 - **The laser scan's warnings in the package:** the manifest and README of a proposal
   package carry the measurement's warnings (an approximate roof, an estimated storey count),
   and the project notes describe a stepped building's parts and a roof's slopes as built.

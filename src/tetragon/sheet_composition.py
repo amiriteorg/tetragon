@@ -18,10 +18,13 @@ import re
 PAPER = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594)}
 MARGIN_MM = 3  # around a view's ink
 TITLE_BLOCK_MM = 33  # a composed sheet's title block, above its border
-# The local Y orientation mark an architectural plan's sheet draws (architectural_drawings).
+# The orientation mark an architectural plan's sheet draws (sheet_annotations.orientation_mark):
+# a grid-north arrow or a local Y mark.
 ORIENTATION = (
-    r'<path d="M[\d.]+,38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/>'
-    r"|<text [^>]*>local Y</text>"
+    r'<g class="grid-north" transform="rotate\([^)]*\)">'
+    r'<path d="M[\d.]+,38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/></g>'
+    r'|<path d="M[\d.]+,38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/>'
+    r"|<text [^>]*>(?:local Y|N \(grid\))</text>"
 )
 VIEW_TITLE_MM = 9  # Revit's view title under each view
 _TEXT_TAG = re.compile(r"<text\b([^>]*?)(/?)>")
@@ -202,7 +205,9 @@ def compose(sheet, drawings, svgs, boxes, project):
         drawings[v["drawing"]].get("kind") == "plan" and style_of(drawings[v["drawing"]])
         == "architectural" for v in sheet["views"]
     ):  # fmt: skip
-        orientation = (
+        from tetragon.sheet_annotations import grid_north_mark
+
+        orientation = grid_north_mark(project.get("site"), width) or (
             f'<path d="M{width - 27},38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/>'
             f'<text x="{width - 27}" y="42" text-anchor="middle" font-size="2.4">local Y</text>'
         )

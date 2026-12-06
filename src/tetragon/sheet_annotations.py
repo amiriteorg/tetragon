@@ -3,6 +3,23 @@
 import math
 
 
+def grid_north_mark(site, width):
+    """A plan sheet's orientation mark where the project's site has a map origin
+    (EPSG:25832): an arrow in the top right corner to grid north, labelled "N (grid)". The
+    local axes turn north_angle_deg from the map's, so grid north points up the sheet turned
+    clockwise by that angle; it lies within about 3° of true north in Denmark. None without
+    an origin: the sheet then keeps its local Y mark, which claims no north."""
+    site = site or {}
+    if site.get("origin_easting_m") is None or site.get("origin_northing_m") is None:
+        return None
+    x, angle = width - 27, float(site.get("north_angle_deg") or 0)
+    return (
+        f'<g class="grid-north" transform="rotate({angle:g} {x} 29.5)">'
+        f'<path d="M{x},38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/></g>'
+        f'<text x="{x}" y="42" text-anchor="middle" font-size="2.4">N (grid)</text>'
+    )
+
+
 def hatch_segments(polygons, spacing=2):
     """Even-odd polygon clipping of diagonal lines, including holes; no SVG pattern dependency."""
     if not polygons:
