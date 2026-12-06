@@ -763,6 +763,23 @@ def mirrored_all(elements, ids, a, b, copy=True):
             record["openings"] = [
                 [reflect(x, y) for x, y in reversed(h)] for h in record.get("openings", [])
             ]
+        elif kind == "roof" and record.get("roof_type") == "outline":
+            # Mirror the outline in plan; reversed, it runs anticlockwise again, and edge i
+            # becomes edge n - 2 - i.
+            r = math.radians(record.get("rotation_deg", 0))
+            ox, oy = record["origin"]
+            world = [
+                reflect(
+                    ox + x * math.cos(r) - y * math.sin(r), oy + x * math.sin(r) + y * math.cos(r)
+                )
+                for x, y in record["outline"]
+            ]
+            count = len(world)
+            record["outline"] = [list(p) for p in reversed(world)]
+            record["gable_edges"] = sorted(
+                (count - 2 - i) % count for i in record.get("gable_edges", [])
+            )
+            record["origin"], record["rotation_deg"] = [0, 0], 0
         elif kind in ("roof", "balcony"):
             r = math.radians(record.get("rotation_deg", 0))
             far = (
@@ -1641,7 +1658,8 @@ def planned_levels(project):
 
 def roof_eaves(roof):
     """A roof's eave edges, which Revit's Roof: Gutter picks: where its slopes end low. A
-    gable has two (its long sides), a mono-pitch roof one, a hip or flat roof four. Each is
+    gable has two (its long sides), a mono-pitch roof one, a hip or flat roof four, an outline
+    roof one per edge that is not a gable. Each is
     {"edge", "line": its plan ends, run with the roof on the left, "z": the roof's top there and
     "bottom": its underside, above its level, "inward": the plan direction into the roof}. The
     geometry is tetragon.freecad_native.roof_shape's: slopes run out over the overhang and end
@@ -1659,6 +1677,28 @@ def roof_eaves(roof):
     def world(x, y):
         return (round(ox + c * x - s * y, 3) + 0.0, round(oy + s * x + c * y, 3) + 0.0)
 
+    if kind == "outline":
+        # Each sloped edge of the outline is an eave (a flat outline roof: every edge); its
+        # line runs out over the overhang, the roof on its left (the outline is anticlockwise).
+        points = roof["outline"]
+        gables = set(roof.get("gable_edges", [])) if pitch > 0 else set()
+        out = []
+        for i, (x1, y1) in enumerate(points):
+            if i in gables:
+                continue
+            x2, y2 = points[(i + 1) % len(points)]
+            size = math.hypot(x2 - x1, y2 - y1)
+            ix, iy = -(y2 - y1) / size, (x2 - x1) / size
+            out.append(
+                {
+                    "edge": f"edge{i}",
+                    "line": (world(x1 - ix * o, y1 - iy * o), world(x2 - ix * o, y2 - iy * o)),
+                    "z": round(top, 1),
+                    "bottom": round(bottom, 1),
+                    "inward": (round(c * ix - s * iy, 9) + 0.0, round(s * ix + c * iy, 9) + 0.0),
+                }
+            )
+        return out
     edges = {
         "low": ((-o, -o), (length + o, -o), (0, 1)),
         "high": ((length + o, width + o), (-o, width + o), (0, -1)),

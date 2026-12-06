@@ -672,9 +672,67 @@ def opening_shape(spec, wall, elevation, joined=None):
     return result
 
 
+def outline_roof_shape(spec):
+    """An outline roof's solid at its local origin (its eave at z 0).
+
+    The straight skeleton (tetragon.roof_skeleton) gives a facet per sloped edge; each becomes
+    a column from below the eave up to its facet, and the columns fuse into the roof's mass.
+    That mass less a copy lowered by thickness / cos(pitch) leaves every slope its normal
+    thickness, as roof_shape's hip does; a gable edge keeps that strip standing on its wall.
+    """
+    import Part
+
+    from tetragon.roof_skeleton import skeleton
+
+    points = [(float(x), float(y)) for x, y in spec["outline"]]
+    pitch = spec["pitch_deg"]
+    thickness = float(spec["thickness_mm"])
+    if pitch == 0:
+        return prism([(x, y, -thickness) for x, y in points], (0, 0, thickness))
+    gables = set(spec.get("gable_edges", []))
+    weights = [0.0 if i in gables else 1.0 for i in range(len(points))]
+    facets = skeleton(points, weights)
+    if facets is None:
+        raise ValueError(f"Roof {spec['id']}: its facets over the outline could not be worked out")
+    tan = math.tan(math.radians(pitch))
+    lift = thickness / math.cos(math.radians(pitch))
+    base = -lift - 1000.0
+    columns = []
+    for facet in facets.values():
+        bottom = [vector((x, y, base)) for x, y, _ in facet]
+        top = [vector((x, y, t * tan)) for x, y, t in facet]
+        faces = [
+            Part.Face(Part.makePolygon([*bottom, bottom[0]])),
+            Part.Face(Part.makePolygon([*top, top[0]])),
+        ]
+        for i in range(len(facet)):
+            j = (i + 1) % len(facet)
+            if (bottom[i] - bottom[j]).Length < 1e-6:
+                continue
+            faces.append(
+                Part.Face(Part.makePolygon([bottom[i], bottom[j], top[j], top[i], bottom[i]]))
+            )
+        column = Part.Solid(Part.Shell(faces))
+        if column.Volume < 0:
+            column.reverse()
+        columns.append(column)
+    mass = columns[0].fuse(columns[1:]).removeSplitter() if len(columns) > 1 else columns[0]
+    lowered = mass.copy()
+    lowered.translate(vector((0, 0, -lift)))
+    return mass.cut(lowered).removeSplitter()
+
+
 def roof_shape(spec, elevation):
     import FreeCAD as App
 
+    if spec["roof_type"] == "outline":
+        return moved(
+            outline_roof_shape(spec),
+            App.Placement(
+                vector((*spec["origin"], elevation + spec["eaves_mm"])),
+                App.Rotation(vector((0, 0, 1)), spec["rotation_deg"]),
+            ),
+        )
     length, w, o = spec["length_mm"], spec["width_mm"], spec["overhang_mm"]
     pitch = math.radians(spec["pitch_deg"])
     t = spec["thickness_mm"] / math.cos(pitch)

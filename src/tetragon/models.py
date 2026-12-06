@@ -375,7 +375,14 @@ class Slab(ElementBase):
 
 
 class Roof(ElementBase):
-    """A gable, hip, mono-pitch or flat roof on a rectangular footprint, rotated about origin."""
+    """A gable, hip, mono-pitch or flat roof on a rectangular footprint, rotated about origin;
+    or, with roof_type "outline", a roof over any outline.
+
+    An outline roof covers `outline` (mm from origin, anticlockwise, turned by rotation_deg).
+    Every edge slopes up at pitch_deg, meeting the others at hips, valleys and ridges, except
+    `gable_edges` (indices: edge i runs from point i to i + 1), which stand vertical: party
+    walls and gable ends. At pitch 0 it is flat. length_mm and width_mm are its extents.
+    """
 
     kind: Literal["roof"] = "roof"
     trim_by: list[ID] = Field(default_factory=list, max_length=100)
@@ -384,10 +391,25 @@ class Roof(ElementBase):
     width_mm: Positive
     eaves_mm: Coordinate
     pitch_deg: Annotated[float, Field(ge=0, lt=80)] = 35
-    roof_type: Literal["gable", "hip", "mono", "flat"] = "gable"
+    roof_type: Literal["gable", "hip", "mono", "flat", "outline"] = "gable"
     thickness_mm: Positive = 200
     overhang_mm: Annotated[float, Field(ge=0, le=5000)] = 400
     rotation_deg: float = 0
+    outline: list[Point2] = Field(default_factory=list, max_length=200)
+    gable_edges: list[int] = Field(default_factory=list, max_length=200)
+
+    @model_validator(mode="before")
+    @classmethod
+    def outline_extents(cls, data):
+        outline = data.get("outline") if isinstance(data, dict) else None
+        if outline and data.get("roof_type") == "outline" and len(outline) >= 3:
+            try:
+                xs = [float(p[0]) for p in data["outline"]]
+                ys = [float(p[1]) for p in data["outline"]]
+            except (TypeError, ValueError, IndexError):
+                return data
+            data = {**data, "length_mm": max(xs) - min(xs), "width_mm": max(ys) - min(ys)}
+        return data
 
     @model_validator(mode="after")
     def flat_pitch(self):
@@ -395,6 +417,25 @@ class Roof(ElementBase):
             raise ValueError("A flat roof requires pitch_deg=0")
         if self.roof_type == "hip" and self.pitch_deg <= 0:
             raise ValueError("A hip roof requires a positive pitch")
+        if self.roof_type != "outline":
+            if self.outline or self.gable_edges:
+                raise ValueError("outline and gable_edges belong to roof_type outline")
+            return self
+        if len(self.outline) < 3:
+            raise ValueError("An outline roof needs at least three points")
+        if self.overhang_mm:
+            raise ValueError("An outline roof takes no overhang yet: draw its outline at the eave")
+        validate_polygon(self.outline)
+        area = sum(
+            a[0] * b[1] - b[0] * a[1]
+            for a, b in zip(self.outline, self.outline[1:] + self.outline[:1], strict=True)
+        )
+        if area <= 0:
+            raise ValueError("An outline roof's outline must run anticlockwise")
+        if len(set(self.gable_edges)) != len(self.gable_edges) or not all(
+            0 <= i < len(self.outline) for i in self.gable_edges
+        ):
+            raise ValueError("gable_edges must be distinct edge indices of the outline")
         return self
 
 

@@ -294,20 +294,12 @@ Images are written to `<workspace>/.cache/studio/`.
   - The storey height becomes the eave height over the BBR storey count, unless you pass one.
   - Walls on shared edges are marked `party_wall`.
   - The heights are attached as `dhm-heights.json` and cited as evidence.
-  - **Roof:** the outline is split into rectangular wings (`tetragon.roof_wings`). Each wing gets a `roof` element with no extra overhang, because the outline is already the roof edge. The eave and pitch come from the DHM.
-    - **Wing order:** the deepest rectangle comes first, because it carries the highest ridge. Each further wing's ridge runs away from the wing it joins, and runs on into that wing as far as its middle, where it is trimmed. The two roofs meet in valleys.
-    - **Ends:** a party wall closes its end as a gable; so does a free end where the surface just inside stands high. Otherwise the main wing's ends are hipped.
-    - **Walls:** the top storey's walls stand to the ridge. Each is capped by the roof of the wing it stands under, plus the eave of a wing it joins. A wing roof that runs on over a wall is cut by that wall, so gables stay whole.
-    - **Edge-case fixes:**
-      - Steps under 1.2 m in a facade are taken into the roof.
-      - Edges within 8° of the main directions count as along them.
-      - Each wing reaches 30 mm past the outline, so no wall corner lies on a roof's edge.
-  - **Roof coverage:** around six Copenhagen sites, 59% of outlines run in two perpendicular directions.
-    - No roof is added, with a warning, for:
-      - angled plans;
-      - side wings narrower than 4.5 m (bays, stair towers);
-      - mansard and mixed roofs;
-      - a top storey less than 1.5 m below the eave (BBR may count an attic storey).
+  - **Roof:** one `roof` element covers the whole outline (`roof_type: outline`). Its facets come from the outline's weighted straight skeleton (`tetragon.roof_skeleton`): eaves rise at the DHM pitch, while party walls and free ends where the DHM surface stands high stay put as gables. The roofs meet in hips, valleys and ridges over any plan: L, T, U, stepped or angled.
+    - **Geometry:** the roof solid is the columns under its facets, less the same mass lowered by thickness / cos(pitch). Every slope keeps its normal thickness, and a gable keeps that strip standing on its wall.
+    - **Edge:** the roof follows the outline 30 mm out, so no wall corner lies on its edge. The top storey's walls stand to the ridge and are capped by it.
+    - **Self-check:** the skeleton checks itself (the facets tile the outline and each is planar) and declines rather than make a wrong roof. Then rectangular wings (`tetragon.roof_wings`) roof near-orthogonal outlines instead.
+  - **Roof coverage:** around six Copenhagen sites, the skeleton roofs 492 of 494 GeoDanmark outlines. The two it declined have 113 and 185 corners.
+    - No roof, with a warning, for mansard and mixed roofs (they don't rise evenly), or a top storey less than 1.5 m below the eave (BBR may count an attic storey).
 - **Skråfoto images:** Dataforsyningen's thumbnail service no longer responds (HTTP 404, 2026-11-18). Tetragon reads only the required JPEG tiles of the official cloud-optimised GeoTIFFs by HTTP range requests. Header, tile and byte limits apply. Previews (`import_skraafoto_preview`) use the same reader.
 - **Pillow** is a runtime dependency for that decoding.
 - **Request logging:** `httpx` request logging is kept at WARNING in every process that imports the providers, because Datafordeler keys travel in the query string.

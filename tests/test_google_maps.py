@@ -189,6 +189,7 @@ def test_street_view_turns_the_nearest_panorama_toward_the_target(settings):
     assert view["pitch_deg"] == pytest.approx(25.2, abs=0.3)  # atan(9.5 / 20.2)
     assert open(view["image"], "rb").read() == JPEG
     assert view["terms"] == TERMS and "reference only" in TERMS
+    assert view["source"] == "Google Street View" and "photo sphere" not in view["note"]
     assert KEY not in json.dumps(view)
     service.street_view(*TARGET, from_easting=TARGET[0] - 30, from_northing=TARGET[1])
     lat, lon = from_utm32(TARGET[0] - 30, TARGET[1])
@@ -248,3 +249,22 @@ def test_configure_key_accepts_google_maps(tmp_path, monkeypatch, capsys):
     assert "from-file-google-key" not in capsys.readouterr().out
     assert (keys / "google_maps.key").stat().st_mode & 0o077 == 0
     assert Settings(credentials_dir=keys).credential("google_maps") == "from-file-google-key"
+
+
+def test_a_users_photo_sphere_is_named_and_flagged(settings):
+    google = Google()
+    original = google.__call__
+
+    def handler(request):
+        response = original(request)
+        if request.url.path.endswith("/metadata"):
+            data = response.json()
+            data["copyright"] = "© A Visitor"
+            return httpx.Response(200, json=data)
+        return response
+
+    service = Tetragon(settings)
+    service.maps = GoogleMaps(settings, httpx.MockTransport(handler))
+    view = service.street_view(*TARGET)
+    assert view["source"] == "user photo sphere"
+    assert "from_easting/from_northing on the street" in view["note"]

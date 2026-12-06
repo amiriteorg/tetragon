@@ -451,6 +451,59 @@ App.closeDocument(doc.Name)
     )
 
 
+def test_outline_roof_over_an_l_and_a_parallelogram_keeps_its_thickness(settings):
+    """An outline roof from its straight skeleton: one valid solid whose every slope keeps
+    the roof's normal thickness (volume = plan area x thickness / cos pitch), its ridge where
+    the wings meet, gable ends standing on their walls and the roof placed at its eave."""
+    import json
+
+    from tetragon.models import Roof
+
+    def spec(outline, gables, origin=(0, 0)):
+        return Roof(
+            id="r",
+            storey="g",
+            roof_type="outline",
+            outline=outline,
+            gable_edges=gables,
+            eaves_mm=3000,
+            pitch_deg=40,
+            thickness_mm=200,
+            overhang_mm=0,
+            origin=origin,
+            length_mm=1,
+            width_mm=1,
+        ).model_dump(mode="json")
+
+    cases = [
+        spec(
+            [(0, 0), (20000, 0), (20000, 10000), (10000, 10000), (10000, 20000), (0, 20000)],
+            [1, 4],
+            (5000, 0),
+        ),
+        spec([(0, 0), (30000, 0), (34000, 10000), (4000, 10000)], []),
+    ]
+    runtime_check(
+        settings,
+        """
+import json,sys,math
+from tetragon.freecad_native import bootstrap,roof_shape,vector
+App=bootstrap()
+t=math.tan(math.radians(40));lift=200/math.cos(math.radians(40))
+for spec,area in zip(json.loads(sys.argv[1]),(300e6,300e6)):
+  shape=roof_shape(spec,1000)
+  assert shape.isValid() and len(shape.Solids)==1
+  assert abs(shape.Volume-area*lift)<1e-3*area*lift, (shape.Volume, area*lift)
+  assert abs(shape.BoundBox.ZMax-(4000+5000*t))<1, shape.BoundBox.ZMax
+ell=roof_shape(json.loads(sys.argv[1])[0],1000)
+assert abs(ell.BoundBox.XMin-5000)<1 and abs(ell.BoundBox.XMax-25000)<1
+ridge=lambda x,y: vector((x,y,4000+5000*t-lift/2))
+assert ell.isInside(ridge(24990,5000),1e-6,True)   # the gable keeps its ridge to the end
+""",
+        json.dumps(cases),
+    )
+
+
 def test_detailed_stair_levels_supports_and_flush_balcony_transition(settings):
     runtime_check(
         settings,

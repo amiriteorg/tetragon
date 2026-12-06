@@ -1181,3 +1181,71 @@ def test_a_typed_length_runs_from_the_start_toward_the_cursor():
         placing.toward((0, 0), (0, 0), 100)
     with pytest.raises(ValueError, match="above 0"):
         placing.toward((0, 0), (1, 0), 0)
+
+
+L_OUTLINE = [[0, 0], [20000, 0], [20000, 10000], [10000, 10000], [10000, 20000], [0, 20000]]
+OUTLINE_ROOF = dict(
+    id="roof",
+    storey="ground",
+    roof_type="outline",
+    outline=L_OUTLINE,
+    gable_edges=[1, 4],
+    eaves_mm=3000,
+    pitch_deg=40,
+    overhang_mm=0,
+    length_mm=1,
+    width_mm=1,
+)
+
+
+def outline_roof(**changes):
+    from tetragon.models import Roof
+
+    return Roof(**{**OUTLINE_ROOF, **changes}).model_dump(mode="json")
+
+
+def test_an_outline_roof_validates_its_outline_and_gables():
+    from pydantic import ValidationError
+
+    from tetragon.models import Roof
+
+    roof = outline_roof()
+    assert (roof["length_mm"], roof["width_mm"]) == (20000, 20000)
+    for bad, message in (
+        ({"outline": L_OUTLINE[::-1]}, "anticlockwise"),
+        ({"gable_edges": [6]}, "distinct edge indices"),
+        ({"gable_edges": [1, 1]}, "distinct edge indices"),
+        ({"outline": L_OUTLINE[:2]}, "at least three points"),
+        ({"roof_type": "gable"}, "belong to roof_type outline"),
+    ):
+        with pytest.raises(ValidationError, match=message):
+            Roof(**{**OUTLINE_ROOF, **bad})
+
+
+def test_an_outline_roof_has_an_eave_on_every_edge_but_its_gables():
+    roof = outline_roof()
+    eaves = placing.roof_eaves(roof)
+    assert [e["edge"] for e in eaves] == ["edge0", "edge2", "edge3", "edge5"]
+    first = eaves[0]
+    assert first["line"] == ((0.0, 0.0), (20000.0, 0.0)) and first["inward"] == (0.0, 1.0)
+    assert first["z"] == 3000
+    # Flat, every edge drains.
+    assert len(placing.roof_eaves(dict(roof, pitch_deg=0))) == 6
+
+
+def test_mirroring_an_outline_roof_keeps_it_anticlockwise_with_its_gables():
+    roof = outline_roof(origin=(1000, 0))
+    (mirror,) = placing.mirrored_all([roof], ["roof"], (0, 0), (0, 1), copy=False)
+    from tetragon.models import Roof
+
+    checked = Roof.model_validate(mirror)  # still anticlockwise
+    assert tuple(checked.origin) == (0, 0) and checked.rotation_deg == 0
+    assert {tuple(p) for p in checked.outline} == {(-1000 - x, y) for x, y in L_OUTLINE}
+    # The gables are the same two edges in their new numbering: the x = 21000 and y = 20000 ends.
+    ends = []
+    for i in checked.gable_edges:
+        a, b = checked.outline[i], checked.outline[(i + 1) % 6]
+        ends.append("x" if a[0] == b[0] else "y")
+    assert sorted(ends) == ["x", "y"]
+    xs = {checked.outline[i][0] for i in checked.gable_edges}
+    assert -21000 in xs

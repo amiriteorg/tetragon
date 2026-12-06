@@ -258,42 +258,55 @@ def free_gable(x, y):
     return gable(x, y) if 6170000 < y < 6170020 else GROUND
 
 
-def test_roof_suggestion_reads_gable_hip_and_flat_ends():
+def gable_axes(roof):
+    """Each gable segment as 'x' (it runs along x) or 'y'."""
+    return sorted("x" if a[1] == b[1] else "y" for a, b in roof["gable_segments"])
+
+
+def test_roof_suggestion_is_one_roof_over_the_outline_with_gables_where_measured():
     terrain = grid(lambda x, y: GROUND, BOX)
     terrace = building_heights(HOUSE, grid(gable, BOX), terrain, neighbours=[SOUTH, NORTH])
     roof = terrace["roof_suggestion"]
-    assert roof["roof_type"] == "wings" and roof["pitch_deg"] == pytest.approx(40, abs=1)
-    (wing,) = roof["wings"]
-    assert wing["roof_type"] == "gable"
-    assert (wing["length_m"], wing["width_m"]) == (20.06, 10.06)  # 30 mm past the outline
-    assert roof["top_bound_z"] == pytest.approx(GROUND + EAVE + 5.03 * 0.839, abs=0.2)
+    assert roof["roof_type"] == "outline" and roof["pitch_deg"] == pytest.approx(40, abs=1)
+    # The terrace's ends are party walls; a free-standing gable's ends stand high; a hip has none.
+    assert gable_axes(roof) == ["x", "x"]
+    assert roof["top_bound_z"] == pytest.approx(GROUND + EAVE + 5 * 0.839, abs=0.2)
     free = building_heights(HOUSE, grid(free_gable, BOX), terrain)["roof_suggestion"]
-    assert free["wings"][0]["roof_type"] == "gable"
+    assert gable_axes(free) == ["x", "x"]
     hipped = building_heights(HOUSE, grid(hip, BOX), terrain)
-    assert hipped["roof_suggestion"]["wings"][0]["roof_type"] == "hip"
+    assert hipped["roof_suggestion"]["gable_segments"] == []
     assert hipped["pitch_deg"] == pytest.approx(PITCH, abs=1.5)
     flat = building_heights(
         HOUSE, grid(lambda x, y: GROUND + 12 if gable(x, y) > GROUND else GROUND, BOX), terrain
     )["roof_suggestion"]
-    assert flat["pitch_deg"] == 0.0 and flat["wings"][0]["roof_type"] == "flat"
+    assert (flat["roof_type"], flat["pitch_deg"], flat["eave_z"]) == ("outline", 0.0, GROUND + 12)
 
 
-def test_an_l_shaped_outline_gets_two_roof_wings():
-    ell = [
-        (700015, 6170000), (700015, 6170020), (700025, 6170020),
-        (700025, 6170010), (700035, 6170010), (700035, 6170000),
+ELL = [
+    (700015, 6170000), (700015, 6170020), (700025, 6170020),
+    (700025, 6170010), (700035, 6170010), (700035, 6170000),
+]  # fmt: skip
+ELL_BOX = (700011.2, 6169996.0, 700038.8, 6170024.0)
+
+
+def ell_hip(x, y):
+    from tetragon.heights import _edge_distance
+
+    inside = 700015 < x < 700025 and 6170000 < y < 6170020
+    inside |= 700015 < x < 700035 and 6170000 < y < 6170010
+    if not inside:
+        return GROUND
+    return GROUND + EAVE + math.tan(math.radians(PITCH)) * _edge_distance(x, y, ELL)
+
+
+def test_an_l_shaped_outline_gets_one_roof_and_wings_when_the_skeleton_declines(monkeypatch):
+    terrain = grid(lambda x, y: GROUND, ELL_BOX)
+    roof = building_heights(ELL, grid(ell_hip, ELL_BOX), terrain)["roof_suggestion"]
+    assert roof["roof_type"] == "outline" and roof["gable_segments"] == []
+    assert roof["top_bound_z"] == pytest.approx(GROUND + EAVE + 5 * 0.839, abs=0.3)
+    monkeypatch.setattr("tetragon.roof_skeleton.skeleton", lambda points, weights: None)
+    fallback = building_heights(ELL, grid(ell_hip, ELL_BOX), terrain)["roof_suggestion"]
+    assert fallback["roof_type"] == "wings" and [w["parent"] for w in fallback["wings"]] == [
+        None, 0,
     ]  # fmt: skip
-    box = (700011.2, 6169996.0, 700038.8, 6170024.0)
-
-    def surface(x, y):
-        inside = 700015 < x < 700025 and 6170000 < y < 6170020
-        inside |= 700015 < x < 700035 and 6170000 < y < 6170010
-        return GROUND + EAVE if inside else GROUND
-
-    h = building_heights(ell, grid(surface, box), grid(lambda x, y: GROUND, box))
-    roof = h["roof_suggestion"]
-    assert [w["parent"] for w in roof["wings"]] == [None, 0]
-    assert sorted((w["length_m"], w["width_m"]) for w in roof["wings"]) == [
-        (15.06, 10.06), (20.06, 10.06),
-    ]  # fmt: skip
-    assert min_area_rectangle(ell)["fill"] == pytest.approx(0.75)
+    assert min_area_rectangle(ELL)["fill"] == pytest.approx(0.75)

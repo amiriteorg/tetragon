@@ -742,6 +742,9 @@ class Tetragon:
         heading = azimuth_deg(camera, target)
         pitch = math.degrees(math.atan2(height_m - 2.5, max(distance, 0.1)))
         jpeg = maps.streetview_image(pano["pano_id"], heading, pitch, fov_deg, size_px)
+        # Google's own panoramas carry its copyright; a visitor's photo sphere carries theirs and
+        # can stand indoors (a covered hall counts as outdoor) or off the street.
+        google = "google" in str(pano.get("copyright") or "").lower()
         key = json.dumps([pano["pano_id"], round(heading, 2), round(pitch, 2), fov_deg, size_px])
         name = f"streetview-{hashlib.sha256(key.encode()).hexdigest()[:16]}.jpg"
         return {
@@ -754,9 +757,17 @@ class Tetragon:
             "heading_deg": round(heading, 1),
             "pitch_deg": round(pitch, 1),
             "fov_deg": fov_deg,
+            "source": "Google Street View" if google else "user photo sphere",
             "terms": TERMS,
             "note": "Panorama positions can be a metre or more off: calibrate distances on a "
-            "known storey height before reading positions from the image.",
+            "known storey height before reading positions from the image."
+            + (
+                ""
+                if google
+                else " This is a user's photo sphere, not Google's street imagery: it may stand "
+                "indoors or off the street. Give from_easting/from_northing on the street in "
+                "front of the facade to get Google's own."
+            ),
         }
 
     def geocode(self, address: str, region: str | None = None):
@@ -921,7 +932,7 @@ class Tetragon:
                     "model the roof by hand"
                 )
                 measured["roof_suggestion"] = None
-            elif roof:
+            elif roof and roof["roof_type"] == "wings":
                 # Walls are capped by the roof of the wing they stand under, so split the
                 # outline where one wing's part of it ends and the next begins.
                 outer = _split_ring(
@@ -1057,7 +1068,46 @@ class Tetragon:
                 )
         roof = (measured or {}).get("roof_suggestion")
         roof_ids = []
-        if roof:
+        if roof and roof["roof_type"] == "outline":
+            # One roof over the whole outline (its straight skeleton): the GeoDanmark outline
+            # is the roof edge, so no further overhang. Party walls and measured high ends are
+            # its gables; the top storey's walls stand to its top and are capped by it.
+            from tetragon.heights import party_edges as edges_along
+
+            top = levels[-1]
+            ground = measured["ground_z"]
+            in_metres = [(e0 + x / 1000, n0 + y / 1000) for x, y in outer]
+            gables = party | set(edges_along(in_metres, roof["gable_segments"]))
+            roof_ids = ["roof"]
+            elements.append(
+                Roof(
+                    id="roof",
+                    storey=top.id,
+                    roof_type="outline",
+                    # 30 mm past the outline, so no wall corner lies on the roof's edge (capping
+                    # a wall there leaves a sliver standing); offsetting keeps every edge's index.
+                    outline=[(round(x, 1), round(y, 1)) for x, y in _offset_inward(outer, -30)],
+                    gable_edges=sorted(gables) if roof["pitch_deg"] else [],
+                    eaves_mm=round((roof["eave_z"] - ground) * 1000 - top.elevation_mm),
+                    pitch_deg=roof["pitch_deg"],
+                    overhang_mm=0,
+                    length_mm=1,
+                    width_mm=1,
+                    evidence=Evidence(
+                        status="estimated",
+                        source_ids=sources[:1] + sources[-1:],
+                        note="Roof from the DHM over the GeoDanmark outline (its straight "
+                        "skeleton): eave height and pitch fitted to the laser-scanned surface, "
+                        "party walls and measured high ends as gables",
+                    ),
+                )
+            )
+            reach = (roof["top_bound_z"] - ground) * 1000 - top.elevation_mm + 500
+            for element in elements:
+                if isinstance(element, Wall) and element.storey == top.id:
+                    element.height_mm = round(max(element.height_mm, reach))
+                    element.cap_by = ["roof"]
+        elif roof:
             # The GeoDanmark outline is the roof edge, so the wings cover it with no further
             # overhang. A wing that runs into another is trimmed by it, so the two meet in
             # valleys without overlapping; the top storey's walls stand to the roofs' top and
@@ -1154,12 +1204,17 @@ class Tetragon:
                 + (f" at about {measured['pitch_deg']}°" if measured["pitch_deg"] else "")
                 + f"; {len(party)} walls on shared outline edges marked as party walls."
                 + (
-                    f" Roof: {len(roof_ids)} wing(s) at {roof['pitch_deg']}°, eave "
+                    (
+                        " Roof over the outline"
+                        if roof["roof_type"] == "outline"
+                        else f" Roof: {len(roof_ids)} wing(s)"
+                    )
+                    + f" at {roof['pitch_deg']}°, eave "
                     f"{round(roof['eave_z'] - measured['ground_z'], 2)} m, the top storey's "
-                    "walls capped by them."
+                    "walls capped by it."
                     if roof
-                    else " No roof: the outline or the roof shape doesn't suit rectangular "
-                    "roof wings; see dhm-heights.json."
+                    else " No roof: the roof doesn't rise evenly, or the outline suits neither "
+                    "a roof over it nor rectangular wings; see dhm-heights.json."
                 )
             )
         project = Project.model_validate(project.model_dump())
@@ -1197,7 +1252,10 @@ class Tetragon:
             result["roof"] = (
                 None
                 if roof is None
+                else {"roof_type": "outline", "pitch_deg": roof["pitch_deg"]}
+                if roof["roof_type"] == "outline"
                 else {
+                    "roof_type": "wings",
                     "pitch_deg": roof["pitch_deg"],
                     "wings": [
                         {k: w[k] for k in ("roof_type", "length_m", "width_m")}

@@ -728,26 +728,27 @@ def test_outline_project_with_heights_sets_datum_storeys_and_party_walls(
     walls = [e for e in project.elements if e.kind == "wall"]
     # The gables on y are shared with the neighbours; the eaves on x are free.
     assert all(w.party_wall == (w.start[1] == w.end[1]) for w in walls)
-    # A 40° gable over the whole outline (the roof edge), its eave 9 m up: 3 m over the top
-    # storey's floor. The top storey's walls reach past the ridge and are capped by the roof.
+    # One 40° roof over the whole outline (the roof edge), its eave 9 m up: 3 m over the top
+    # storey's floor; the party walls are its gables. The top storey's walls reach past the
+    # ridge and are capped by it.
     roof = next(e for e in project.elements if e.kind == "roof")
-    assert (roof.roof_type, roof.overhang_mm, roof.storey) == ("gable", 0, "floor_2")
-    assert (roof.length_mm, roof.width_mm) == (20060, 10060)  # 30 mm past the outline
+    assert (roof.roof_type, roof.overhang_mm, roof.storey) == ("outline", 0, "floor_2")
+    slab = next(e for e in project.elements if e.kind == "slab")
+    # The roof follows the outline 30 mm out, so no wall corner lies on its edge.
+    assert tuple(roof.origin) == (0, 0) and len(roof.outline) == len(slab.outline)
+    corners = {(-30, -30), (10030, -30), (10030, 20030), (-30, 20030)}
+    assert {tuple(p) for p in roof.outline} == corners
     assert roof.eaves_mm == pytest.approx(3000, abs=150)
     assert roof.pitch_deg == pytest.approx(40, abs=1)
-    a = math.radians(roof.rotation_deg)
-    corners = {
-        (round(roof.origin[0] + x * math.cos(a) - y * math.sin(a)),
-         round(roof.origin[1] + x * math.sin(a) + y * math.cos(a)))
-        for x, y in ((0, 0), (roof.length_mm, 0), (0, roof.width_mm), (roof.length_mm, roof.width_mm))
-    }  # fmt: skip
-    assert corners == {(-30, -30), (10030, -30), (-30, 20030), (10030, 20030)}
+    ring = list(zip(roof.outline, roof.outline[1:] + roof.outline[:1], strict=True))
+    for i, (a, b) in enumerate(ring):
+        assert (i in roof.gable_edges) == (a[1] == b[1])
     for wall in walls:
         top = wall.storey == "floor_2"
         assert wall.cap_by == (["roof"] if top else [])
         assert (wall.height_mm > 7000) == top
-    assert result["roof"]["wings"] == [{"roof_type": "gable", "length_m": 20.06, "width_m": 10.06}]
-    assert "the top storey's walls capped by them" in project.notes
+    assert result["roof"] == {"roof_type": "outline", "pitch_deg": roof.pitch_deg}
+    assert "the top storey's walls capped by it" in project.notes
     names = {r.name for r in project.references}
     assert "dhm-heights.json" in names
     assert "DVR90" in project.notes and "party walls" in project.notes
@@ -777,6 +778,18 @@ def test_outline_project_caps_each_wall_by_the_roof_of_its_own_wing(settings, mo
         return GROUND + EAVE + math.tan(math.radians(PITCH)) * _edge_distance(x, y, ell)
 
     router = Router(ring=[[x, y, 21.0] for x, y in [*ell, ell[0]]], surface=surface)
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "one", "--name", "L", "--heights",
+    )  # fmt: skip
+    # One roof over the L (its straight skeleton), every top wall capped by it.
+    assert code == 0 and result["roof"]["roof_type"] == "outline"
+    one = Tetragon(settings).workspace.load("one")
+    assert [e.roof_type for e in one.elements if e.kind == "roof"] == ["outline"]
+    tops = [e for e in one.elements if e.kind == "wall" and e.storey == "floor_2"]
+    assert tops and all(e.cap_by == ["roof"] for e in tops)
+    # Where the skeleton declines, rectangular wings roof the L instead.
+    monkeypatch.setattr("tetragon.roof_skeleton.skeleton", lambda points, weights: None)
     code, result = run_cli(
         monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
         DAR_ID, "ell", "--name", "L", "--heights",

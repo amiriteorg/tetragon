@@ -262,11 +262,45 @@ def _roof_suggestion(ring, result, surface, shared, inset_m):
                     band.append(z)
         return len(band) >= 4 and (statistics.median(band) - eave) / rise >= 0.5
 
+    # One roof over the whole outline from its straight skeleton: party walls and high ends
+    # are gables (they stand still), every other edge an eave rising at the pitch.
+    from tetragon.roof_skeleton import _area as signed_area
+    from tetragon.roof_skeleton import skeleton
+
+    oriented = points if signed_area(points) > 0 else points[::-1]
+    edges = _edges(oriented)
+    shared_here = set(party_edges(oriented, [[a, b] for a, b in party])) if party else set()
+    gables = [i for i, (a, b) in enumerate(edges) if i in shared_here or gable_end(a, b)]
+    tan = math.tan(math.radians(pitch))
+    facets = (
+        {}
+        if pitch == 0
+        else skeleton(oriented, [0 if i in gables else 1 for i in range(len(edges))])
+    )
+    if facets is not None:
+        top = eave + max((t for f in facets.values() for _, _, t in f), default=0.0) * tan
+        suggestion = {
+            "roof_type": "outline",
+            "pitch_deg": pitch,
+            "eave_z": eave,
+            "gable_segments": [
+                [[round(v, 3) for v in edges[i][0]], [round(v, 3) for v in edges[i][1]]]
+                for i in gables
+            ],
+            "top_bound_z": round(max(top, ridge or eave), 2),
+        }
+        note = None
+        if pitch > 0 and top - (ridge or eave) > 1.0:
+            note = (
+                f"A roof at {pitch}° over the outline would top out about "
+                f"{top - ridge:.1f} m over the measured ridge: the real roof is cut flat or set "
+                "back near the top"
+            )
+        return suggestion, note
     rect = min_area_rectangle(points)
     parts, reason = wings(points, axis=rect["axis"], gable_end=gable_end)
     if parts is None:
         return None, reason
-    tan = math.tan(math.radians(pitch))
     top = eave + max(w["width_m"] for w in parts) / 2 * tan
     suggestion = {
         "roof_type": "wings",
