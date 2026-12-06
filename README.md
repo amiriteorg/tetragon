@@ -464,7 +464,7 @@ Unknown fields, nonfinite project values, invalid polygons/hosts, overlapping op
 
 ## Development
 
-What comes next, and why, is in [docs/roadmap.md](docs/roadmap.md). How to contribute is in [CONTRIBUTING.md](CONTRIBUTING.md), what changed in [CHANGELOG.md](CHANGELOG.md), and how to report a vulnerability in [SECURITY.md](SECURITY.md).
+How to contribute is in [CONTRIBUTING.md](CONTRIBUTING.md), what changed in [CHANGELOG.md](CHANGELOG.md), and how to report a vulnerability in [SECURITY.md](SECURITY.md).
 
 ```sh
 uv run ruff check src tests scripts freecad scripts/freecad-macos scripts/verify_gui.FCMacro
