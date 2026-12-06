@@ -4,7 +4,7 @@
 
 FreeCAD BIM modeling with an MCP server, command line and native workbench. Explicit building parameters and source evidence become editable solids, quantities and scaled drawings. Danish address services provide site context; original plans and photographs provide architectural evidence.
 
-**Version 0.3.0 is a working modeling toolkit.** An address alone does not supply reliable dimensions or produce a verified as-built model.
+**Version 0.4.0 is a working modeling toolkit.** An address alone does not supply reliable dimensions or produce a verified as-built model.
 
 ## Capabilities
 

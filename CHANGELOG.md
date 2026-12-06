@@ -4,7 +4,7 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
-## Unreleased
+## 0.4.0 (2026-12-06)
 
 ### Modelling
 
