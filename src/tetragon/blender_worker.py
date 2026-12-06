@@ -659,7 +659,9 @@ class PhotorealAssetLib:
             disp.inputs["Midlevel"].default_value = 0.5
             disp.inputs["Scale"].default_value = displacement_m
             links.new(disp_out, disp.inputs["Height"])
-            links.new(disp.outputs["Displacement"], nodes.get("Material Output").inputs["Displacement"])
+            links.new(
+                disp.outputs["Displacement"], nodes.get("Material Output").inputs["Displacement"]
+            )
         elif disp_out is not None:
             bump = nodes.new("ShaderNodeBump")
             bump.inputs["Distance"].default_value = spec["bump_m"]
@@ -760,7 +762,9 @@ class PhotorealAssetLib:
         kept = []
         keep_set = set(keep_meshes) if keep_meshes else None
         for o in added:
-            if o.type == "MESH" and (keep_set is None or any(o.name == k or o.name.startswith(k + ".") for k in keep_set)):
+            if o.type == "MESH" and (
+                keep_set is None or any(o.name == k or o.name.startswith(k + ".") for k in keep_set)
+            ):
                 kept.append(o)
         if not kept:
             for o in added:
@@ -771,8 +775,12 @@ class PhotorealAssetLib:
         tmpl = bpy.data.collections.new(f"PhotorealLib::{asset_id}")
         # Compute combined world bbox of kept meshes.
         all_pts = [o.matrix_world @ Vector(c) for o in kept for c in o.bound_box]
-        lo = Vector((min(p.x for p in all_pts), min(p.y for p in all_pts), min(p.z for p in all_pts)))
-        hi = Vector((max(p.x for p in all_pts), max(p.y for p in all_pts), max(p.z for p in all_pts)))
+        lo = Vector(
+            (min(p.x for p in all_pts), min(p.y for p in all_pts), min(p.z for p in all_pts))
+        )
+        hi = Vector(
+            (max(p.x for p in all_pts), max(p.y for p in all_pts), max(p.z for p in all_pts))
+        )
         offset = Vector(((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z))
         size = (hi.x - lo.x, hi.y - lo.y, hi.z - lo.z)
         kept_set = set(kept)
@@ -797,14 +805,18 @@ class PhotorealAssetLib:
                         and "ground" not in m.name.lower()
                     ):
                         is_grass = "grass" in asset_id or "grass" in m.name.lower()
-                        self._enhance_leaf_translucency(m, leaf_translucency, grass_harmonize=is_grass)
+                        self._enhance_leaf_translucency(
+                            m, leaf_translucency, grass_harmonize=is_grass
+                        )
         for o in added:
             if o not in kept_set:
                 bpy.data.objects.remove(o, do_unlink=True)
         self._templates[key] = (tmpl, size)
         return tmpl, size
 
-    def instance(self, asset_id, name, location, rotation_z=0.0, scale=1.0, collection=None, keep_meshes=None):
+    def instance(
+        self, asset_id, name, location, rotation_z=0.0, scale=1.0, collection=None, keep_meshes=None
+    ):
         tmpl, size = self.load_collection(asset_id, keep_meshes=keep_meshes)
         if tmpl is None:
             return None, None
@@ -830,7 +842,11 @@ def add_roof_3d_details(cad, context, terracotta_mats, mats):
         r_mat["TetragonRole"] = "tile"
         albedo = ridge_mat.node_tree.nodes.get("Tetragon texture tint")
         if albedo is not None:
-            rgb = albedo.inputs[1].default_value if albedo.operation == "MULTIPLY" else albedo.inputs[0].default_value
+            rgb = (
+                albedo.inputs[1].default_value
+                if albedo.operation == "MULTIPLY"
+                else albedo.inputs[0].default_value
+            )
             r_mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].default_value = (
                 rgb[0] * 0.80,
                 rgb[1] * 0.78,
@@ -839,7 +855,9 @@ def add_roof_3d_details(cad, context, terracotta_mats, mats):
             )
     else:
         r_mat = material("Illustrative 3D ridge tiles", (0.24, 0.068, 0.030), 0.68)
-    zinc_mat = mats.get("zinc") or material("Illustrative roof zinc", (0.28, 0.30, 0.32), 0.56, 0.35)
+    zinc_mat = mats.get("zinc") or material(
+        "Illustrative roof zinc", (0.28, 0.30, 0.32), 0.56, 0.35
+    )
 
     def qpt(v, step=0.05):
         return (round(v.x / step), round(v.y / step), round(v.z / step))
@@ -899,7 +917,7 @@ def add_roof_3d_details(cad, context, terracotta_mats, mats):
             continue
         _, _, n1, c1, t1 = partner
         mid = (a0 + b0) * 0.5
-        n_avg = (n0 + n1)
+        n_avg = n0 + n1
         if n_avg.length < 1e-4:
             continue
         n_avg.normalize()
@@ -962,15 +980,21 @@ def add_roof_3d_details(cad, context, terracotta_mats, mats):
     )
     zv, zf = [], []
     for a, b in dedup(valley_segs, tol=0.18):
-        _append_tube(zv, zf, a + Vector((0, 0, 0.018)), b + Vector((0, 0, 0.018)), 0.052, 0.052, segs=6)
+        _append_tube(
+            zv, zf, a + Vector((0, 0, 0.018)), b + Vector((0, 0, 0.018)), 0.052, 0.052, segs=6
+        )
     for a, b in dedup(slate_hips, tol=0.18):
-        _append_tube(zv, zf, a + Vector((0, 0, 0.016)), b + Vector((0, 0, 0.016)), 0.028, 0.028, segs=6)
+        _append_tube(
+            zv, zf, a + Vector((0, 0, 0.016)), b + Vector((0, 0, 0.016)), 0.028, 0.028, segs=6
+        )
     if not has_cad_gutters:
         for a, b, out_xy in dedup(eave_segs, tol=0.14):
             shift = out_xy * 0.048 + Vector((0, 0, -0.042))
             _append_tube(zv, zf, a + shift, b + shift, 0.056, 0.056, segs=8)
     if zf:
-        z_obj = mesh_object("Illustrative 3D roof zinc gutters and flashings", zv, zf, zinc_mat, context)
+        z_obj = mesh_object(
+            "Illustrative 3D roof zinc gutters and flashings", zv, zf, zinc_mat, context
+        )
         for poly in z_obj.data.polygons:
             poly.use_smooth = True
 
@@ -1032,7 +1056,16 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
     ceil_bsdf.inputs["Emission Color"].default_value = (0.94, 0.93, 0.90, 1.0)
     ceil_bsdf.inputs["Emission Strength"].default_value = 0.055
 
-    all_mats = [reveal_mat, sill_mat, ceil_mat, floor_mat, frame_mat, opal_mat, *wall_mats, *art_mats]
+    all_mats = [
+        reveal_mat,
+        sill_mat,
+        ceil_mat,
+        floor_mat,
+        frame_mat,
+        opal_mat,
+        *wall_mats,
+        *art_mats,
+    ]
     verts, faces, mat_ids = [], [], []
     potted_keep = ("potted_plant_04_pot", "potted_plant_04_dirt", "potted_plant_04_plant")
 
@@ -1125,9 +1158,19 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
             return Vector((c.x, c.y, 0.0)) + right * ru + in_dir * rd + Vector((0, 0, rz))
 
         # Matte-white interior jambs/head + crisp satin-white interior windowsill ledge (`vindueskarm`).
-        add_quad(pt(-rw, rh_bot, d0), pt(rw, rh_bot, d0), pt(rw, rh_bot, d1 + 0.04), pt(-rw, rh_bot, d1 + 0.04), 1)
-        add_quad(pt(-rw, rh_top, d1), pt(rw, rh_top, d1), pt(rw, rh_top, d0), pt(-rw, rh_top, d0), 0)
-        add_quad(pt(-rw, rh_bot, d1), pt(-rw, rh_top, d1), pt(-rw, rh_top, d0), pt(-rw, rh_bot, d0), 0)
+        add_quad(
+            pt(-rw, rh_bot, d0),
+            pt(rw, rh_bot, d0),
+            pt(rw, rh_bot, d1 + 0.04),
+            pt(-rw, rh_bot, d1 + 0.04),
+            1,
+        )
+        add_quad(
+            pt(-rw, rh_top, d1), pt(rw, rh_top, d1), pt(rw, rh_top, d0), pt(-rw, rh_top, d0), 0
+        )
+        add_quad(
+            pt(-rw, rh_bot, d1), pt(-rw, rh_top, d1), pt(-rw, rh_top, d0), pt(-rw, rh_bot, d0), 0
+        )
         add_quad(pt(rw, rh_bot, d0), pt(rw, rh_top, d0), pt(rw, rh_top, d1), pt(rw, rh_bot, d1), 0)
 
         # Recessed Nordic room box strictly within opening footprint (never pokes out corner piers).
@@ -1135,7 +1178,9 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
         bw = rw
         bz0 = rh_bot - 0.12
         bz1 = rh_top + 0.14
-        add_quad(pt(-bw, bz0, depth), pt(bw, bz0, depth), pt(bw, bz1, depth), pt(-bw, bz1, depth), w_m)
+        add_quad(
+            pt(-bw, bz0, depth), pt(bw, bz0, depth), pt(bw, bz1, depth), pt(-bw, bz1, depth), w_m
+        )
         add_quad(pt(-bw, bz0, d1), pt(-bw, bz0, depth), pt(-bw, bz1, depth), pt(-bw, bz1, d1), w_m)
         add_quad(pt(bw, bz0, depth), pt(bw, bz0, d1), pt(bw, bz1, d1), pt(bw, bz1, depth), w_m)
         add_quad(pt(-bw, bz1, d1), pt(bw, bz1, d1), pt(bw, bz1, depth), pt(-bw, bz1, depth), 2)
@@ -1186,7 +1231,9 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
         win_idx += 1
 
     if faces:
-        room_obj = mesh_object("Illustrative 3D window interiors", verts, faces, all_mats[0], context)
+        room_obj = mesh_object(
+            "Illustrative 3D window interiors", verts, faces, all_mats[0], context
+        )
         for m in all_mats[1:]:
             room_obj.data.materials.append(m)
         for poly, m_idx in zip(room_obj.data.polygons, mat_ids, strict=True):
@@ -1656,9 +1703,15 @@ def weather(mat, amount, ground, north, photoreal=False):
         dirt = w.math(
             "ADD",
             w.math("MULTIPLY", streaks, 0.28 if photoreal else 0.25),
-            w.math("MULTIPLY", shelter, w.math("ADD", w.math("MULTIPLY", streaks, 0.55 if photoreal else 0.5), 0.35)),
+            w.math(
+                "MULTIPLY",
+                shelter,
+                w.math("ADD", w.math("MULTIPLY", streaks, 0.55 if photoreal else 0.5), 0.35),
+            ),
         )
-        dirt = w.math("MULTIPLY", w.math("MULTIPLY", dirt, vertical), (1.08 if photoreal else 0.9) * amount)
+        dirt = w.math(
+            "MULTIPLY", w.math("MULTIPLY", dirt, vertical), (1.08 if photoreal else 0.9) * amount
+        )
         colour = w.shade(colour, dirt, (0.56, 0.53, 0.48) if role != "zinc" else (0.75, 0.78, 0.8))
         # Splash zone: the first half metre above the ground, darker and mottled.
         splash = w.ramp(xyz["Z"], ground + 0.05, ground + 0.6, 1.0, 0.0)
@@ -2134,7 +2187,9 @@ def balcony_context(balconies, collection, layout, mats, photoreal=False, lib=No
     """Varied, optional dressing; every object is tagged separately from CAD. When `lib`
     (PhotorealAssetLib) is provided, places GPU-instanced photo-scanned teak/steel bistro sets
     and botanical terracotta potted plants inside the balcony footprint."""
-    wood = material("Illustrative oiled oak furniture", (0.28, 0.16, 0.075), 0.42 if photoreal else 0.48)
+    wood = material(
+        "Illustrative oiled oak furniture", (0.28, 0.16, 0.075), 0.42 if photoreal else 0.48
+    )
     if photoreal:
         wood.node_tree.nodes.get("Principled BSDF").inputs["Coat Weight"].default_value = 0.22
         wood.node_tree.nodes.get("Principled BSDF").inputs["Coat Roughness"].default_value = 0.30
@@ -2253,7 +2308,11 @@ def balcony_context(balconies, collection, layout, mats, photoreal=False, lib=No
                     if pid == "potted_plant_04"
                     else rng.uniform(0.78, 0.96)
                 )
-                km = ("potted_plant_04_pot", "potted_plant_04_dirt", "potted_plant_04_plant") if pid == "potted_plant_04" else None
+                km = (
+                    ("potted_plant_04_pot", "potted_plant_04_dirt", "potted_plant_04_plant")
+                    if pid == "potted_plant_04"
+                    else None
+                )
                 lib.instance(
                     pid,
                     f"Illustrative balcony plant {b['id']}.0",
@@ -2345,7 +2404,9 @@ def balcony_context(balconies, collection, layout, mats, photoreal=False, lib=No
                 radius,
             )
             cylinder("pot soil", point(px, py, height - 0.01), radius * 0.92, 0.015, soil)
-            tall = (style == "plants" and i == 1) or (compact and style == "plants" and setting["variation"] > 0.55)
+            tall = (style == "plants" and i == 1) or (
+                compact and style == "plants" and setting["variation"] > 0.55
+            )
             if tall:
                 branch(
                     point(px, py, height),
@@ -2378,9 +2439,7 @@ def balcony_context(balconies, collection, layout, mats, photoreal=False, lib=No
             z = b["railing_height_m"]
             rx = min(0.59, w * 0.5) if compact else 0.59
             piece("rail planter", rx, p - 0.18, z - 0.12, (length, 0.20, 0.18), ceramics[2])
-            piece(
-                "rail planter soil", rx, p - 0.18, z - 0.025, (length - 0.03, 0.17, 0.015), soil
-            )
+            piece("rail planter soil", rx, p - 0.18, z - 0.025, (length - 0.03, 0.17, 0.015), soil)
             for j, dx in enumerate((-0.20, 0.0, 0.20)):
                 foliage(
                     point(rx + dx, p - 0.18, z + 0.05),
@@ -2435,7 +2494,9 @@ def street_surfaces(pieces, bounds, ground, mats, collection, photoreal=False, l
 
     setts = None
     if photoreal and lib is not None:
-        setts = lib.load_pbr_material("Scanned granite setts / illustrative", "cobblestone", photoreal=True, role="paving")
+        setts = lib.load_pbr_material(
+            "Scanned granite setts / illustrative", "cobblestone", photoreal=True, role="paving"
+        )
         if setts is not None:
             # Desaturate mossy cobble slightly into crisp warm-grey Danish granite setts.
             sn, sl = setts.node_tree.nodes, setts.node_tree.links
@@ -2467,7 +2528,9 @@ def street_surfaces(pieces, bounds, ground, mats, collection, photoreal=False, l
         mat["TetragonRole"] = "paving"
 
     scanned_asphalt = (
-        lib.load_pbr_material("Scanned street asphalt / illustrative", "asphalt", photoreal=True, role="asphalt")
+        lib.load_pbr_material(
+            "Scanned street asphalt / illustrative", "asphalt", photoreal=True, role="asphalt"
+        )
         if photoreal and lib is not None
         else None
     )
@@ -2598,7 +2661,13 @@ def street_surfaces(pieces, bounds, ground, mats, collection, photoreal=False, l
                 t = (di + 0.5) / n_drains
                 px = ax + (bx - ax) * t + nx * 0.24
                 py = ay + (by - ay) * t + ny * 0.24
-                g_obj = box(f"Illustrative road gully {k_idx}.{di}", (0, 0, 0), (0.48, 0.32, 0.012), iron, collection)
+                g_obj = box(
+                    f"Illustrative road gully {k_idx}.{di}",
+                    (0, 0, 0),
+                    (0.48, 0.32, 0.012),
+                    iron,
+                    collection,
+                )
                 g_obj.location = (px, py, top_z)
                 g_obj.rotation_euler.z = ang
 
@@ -2644,6 +2713,7 @@ def street_context(
 
     def span(length, depth):
         return (depth, length) if facing_x else (length, depth)
+
     paving = material("Illustrative grey pavement", (0.38, 0.39, 0.37), 0.9)
     asphalt = material("Illustrative asphalt", (0.055, 0.059, 0.06), 0.95)
     if detail:
@@ -2970,11 +3040,17 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
     if photoreal and windows:
         trim_mat = material("Context massing 3D trim - illustrative", (0.50, 0.48, 0.44), 0.82)
         trim_mat["TetragonRole"] = "stone"
-        frame_mat = material("Context massing 3D window frame - illustrative", (0.58, 0.57, 0.53), 0.36)
-        dark_frame_mat = material("Context massing 3D dark window frame - illustrative", (0.045, 0.05, 0.052), 0.4)
+        frame_mat = material(
+            "Context massing 3D window frame - illustrative", (0.58, 0.57, 0.53), 0.36
+        )
+        dark_frame_mat = material(
+            "Context massing 3D dark window frame - illustrative", (0.045, 0.05, 0.052), 0.4
+        )
         plinth_mat = material("Context massing 3D plinth - illustrative", (0.14, 0.14, 0.135), 0.88)
         plinth_mat["TetragonRole"] = "concrete"
-        ctx_glass = material("Context massing 3D glass - illustrative", (0.028, 0.036, 0.042), 0.025)
+        ctx_glass = material(
+            "Context massing 3D glass - illustrative", (0.028, 0.036, 0.042), 0.025
+        )
         g_nodes, g_links = ctx_glass.node_tree.nodes, ctx_glass.node_tree.links
         g_bsdf = g_nodes.get("Principled BSDF")
         g_bsdf.inputs["Specular IOR Level"].default_value = 1.0
@@ -3054,7 +3130,14 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
 
         def wall_rect(u0, u1, z0, z1):
             if u1 - u0 > 1e-3 and z1 - z0 > 1e-3:
-                add_quad(verts, faces, idxs, [at(u0, z0, 0), at(u1, z0, 0), at(u1, z1, 0), at(u0, z1, 0)], out_n, 1)
+                add_quad(
+                    verts,
+                    faces,
+                    idxs,
+                    [at(u0, z0, 0), at(u1, z0, 0), at(u1, z1, 0), at(u0, z1, 0)],
+                    out_n,
+                    1,
+                )
 
         zf0 = ground + plinth_h
         usable = top - zf0 - 0.55
@@ -3075,7 +3158,10 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
         if not rows:
             wall_rect(0.0, elen, base, top)
         else:
-            cols = [(margin + (i + 0.5) * bay_w - win_w / 2, margin + (i + 0.5) * bay_w + win_w / 2) for i in range(n_bays)]
+            cols = [
+                (margin + (i + 0.5) * bay_w - win_w / 2, margin + (i + 0.5) * bay_w + win_w / 2)
+                for i in range(n_bays)
+            ]
             z = base
             for sill, head in rows:
                 wall_rect(0.0, elen, z, sill)
@@ -3085,34 +3171,221 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
                 z = head
                 for u0, u1 in cols:
                     # Reveals: jambs, head and the inner sill, back to the glass.
-                    add_quad(verts, faces, idxs, [at(u0, sill, 0), at(u0, sill, -reveal), at(u0, head, -reveal), at(u0, head, 0)], tang, 1)
-                    add_quad(verts, faces, idxs, [at(u1, sill, 0), at(u1, head, 0), at(u1, head, -reveal), at(u1, sill, -reveal)], -tang, 1)
-                    add_quad(verts, faces, idxs, [at(u0, head, 0), at(u0, head, -reveal), at(u1, head, -reveal), at(u1, head, 0)], -up, 1)
-                    add_quad(verts, faces, idxs, [at(u0, sill, 0), at(u1, sill, 0), at(u1, sill, -reveal), at(u0, sill, -reveal)], up, 3)
+                    add_quad(
+                        verts,
+                        faces,
+                        idxs,
+                        [
+                            at(u0, sill, 0),
+                            at(u0, sill, -reveal),
+                            at(u0, head, -reveal),
+                            at(u0, head, 0),
+                        ],
+                        tang,
+                        1,
+                    )
+                    add_quad(
+                        verts,
+                        faces,
+                        idxs,
+                        [
+                            at(u1, sill, 0),
+                            at(u1, head, 0),
+                            at(u1, head, -reveal),
+                            at(u1, sill, -reveal),
+                        ],
+                        -tang,
+                        1,
+                    )
+                    add_quad(
+                        verts,
+                        faces,
+                        idxs,
+                        [
+                            at(u0, head, 0),
+                            at(u0, head, -reveal),
+                            at(u1, head, -reveal),
+                            at(u1, head, 0),
+                        ],
+                        -up,
+                        1,
+                    )
+                    add_quad(
+                        verts,
+                        faces,
+                        idxs,
+                        [
+                            at(u0, sill, 0),
+                            at(u1, sill, 0),
+                            at(u1, sill, -reveal),
+                            at(u0, sill, -reveal),
+                        ],
+                        up,
+                        3,
+                    )
                     # Glass set back in the opening, the frame just in front of it.
                     dg = -reveal * 0.72
-                    add_quad(verts, faces, idxs, [at(u0, sill, dg), at(u1, sill, dg), at(u1, head, dg), at(u0, head, dg)], out_n, 5)
+                    add_quad(
+                        verts,
+                        faces,
+                        idxs,
+                        [at(u0, sill, dg), at(u1, sill, dg), at(u1, head, dg), at(u0, head, dg)],
+                        out_n,
+                        5,
+                    )
                     fd0, fd1 = dg, dg + 0.045
-                    add_3d_box(verts, faces, idxs, orig, tang, out_n, u0, u0 + 0.065, sill, head, fd0, fd1, frame_idx)
-                    add_3d_box(verts, faces, idxs, orig, tang, out_n, u1 - 0.065, u1, sill, head, fd0, fd1, frame_idx)
-                    add_3d_box(verts, faces, idxs, orig, tang, out_n, u0, u1, head - 0.065, head, fd0, fd1, frame_idx)
-                    add_3d_box(verts, faces, idxs, orig, tang, out_n, u0, u1, sill, sill + 0.065, fd0, fd1, frame_idx)
+                    add_3d_box(
+                        verts,
+                        faces,
+                        idxs,
+                        orig,
+                        tang,
+                        out_n,
+                        u0,
+                        u0 + 0.065,
+                        sill,
+                        head,
+                        fd0,
+                        fd1,
+                        frame_idx,
+                    )
+                    add_3d_box(
+                        verts,
+                        faces,
+                        idxs,
+                        orig,
+                        tang,
+                        out_n,
+                        u1 - 0.065,
+                        u1,
+                        sill,
+                        head,
+                        fd0,
+                        fd1,
+                        frame_idx,
+                    )
+                    add_3d_box(
+                        verts,
+                        faces,
+                        idxs,
+                        orig,
+                        tang,
+                        out_n,
+                        u0,
+                        u1,
+                        head - 0.065,
+                        head,
+                        fd0,
+                        fd1,
+                        frame_idx,
+                    )
+                    add_3d_box(
+                        verts,
+                        faces,
+                        idxs,
+                        orig,
+                        tang,
+                        out_n,
+                        u0,
+                        u1,
+                        sill,
+                        sill + 0.065,
+                        fd0,
+                        fd1,
+                        frame_idx,
+                    )
                     if mullion:
                         uc = (u0 + u1) / 2
-                        add_3d_box(verts, faces, idxs, orig, tang, out_n, uc - 0.03, uc + 0.03, sill, head, fd0, fd1 - 0.005, frame_idx)
+                        add_3d_box(
+                            verts,
+                            faces,
+                            idxs,
+                            orig,
+                            tang,
+                            out_n,
+                            uc - 0.03,
+                            uc + 0.03,
+                            sill,
+                            head,
+                            fd0,
+                            fd1 - 0.005,
+                            frame_idx,
+                        )
                     if transom:
                         zt = head - (head - sill) * 0.3
-                        add_3d_box(verts, faces, idxs, orig, tang, out_n, u0, u1, zt - 0.03, zt + 0.03, fd0, fd1 - 0.005, frame_idx)
+                        add_3d_box(
+                            verts,
+                            faces,
+                            idxs,
+                            orig,
+                            tang,
+                            out_n,
+                            u0,
+                            u1,
+                            zt - 0.03,
+                            zt + 0.03,
+                            fd0,
+                            fd1 - 0.005,
+                            frame_idx,
+                        )
                     # Outer stone sill, proud of the wall.
-                    add_3d_box(verts, faces, idxs, orig, tang, out_n, u0 - 0.06, u1 + 0.06, sill - 0.07, sill, -0.02, 0.075, 3)
+                    add_3d_box(
+                        verts,
+                        faces,
+                        idxs,
+                        orig,
+                        tang,
+                        out_n,
+                        u0 - 0.06,
+                        u1 + 0.06,
+                        sill - 0.07,
+                        sill,
+                        -0.02,
+                        0.075,
+                        3,
+                    )
             wall_rect(0.0, elen, z, top)
         # Stepped eave cornice and plinth, run past both ends by their projection so corners close.
-        for z0, z1, proj in ((top - 0.44, top - 0.3, 0.05), (top - 0.3, top - 0.15, 0.14), (top - 0.15, top + 0.02, 0.26)):
-            add_3d_box(verts, faces, idxs, orig, tang, out_n, -proj, elen + proj, z0, z1, -0.01, proj, 3)
+        for z0, z1, proj in (
+            (top - 0.44, top - 0.3, 0.05),
+            (top - 0.3, top - 0.15, 0.14),
+            (top - 0.15, top + 0.02, 0.26),
+        ):
+            add_3d_box(
+                verts, faces, idxs, orig, tang, out_n, -proj, elen + proj, z0, z1, -0.01, proj, 3
+            )
         if rows and floors > 1:
             zb = zf0 + hs
-            add_3d_box(verts, faces, idxs, orig, tang, out_n, -0.06, elen + 0.06, zb - 0.06, zb + 0.08, -0.01, 0.06, 3)
-        add_3d_box(verts, faces, idxs, orig, tang, out_n, -0.04, elen + 0.04, ground - 0.1, zf0 - 0.05, -0.01, 0.04, 7)
+            add_3d_box(
+                verts,
+                faces,
+                idxs,
+                orig,
+                tang,
+                out_n,
+                -0.06,
+                elen + 0.06,
+                zb - 0.06,
+                zb + 0.08,
+                -0.01,
+                0.06,
+                3,
+            )
+        add_3d_box(
+            verts,
+            faces,
+            idxs,
+            orig,
+            tang,
+            out_n,
+            -0.04,
+            elen + 0.04,
+            ground - 0.1,
+            zf0 - 0.05,
+            -0.01,
+            0.04,
+            7,
+        )
 
     def chimneys(verts, faces, idxs, building, top, ridge, cap):
         """One to three chimney stacks with a cap slab along the ridge line, seeded per building."""
@@ -3132,8 +3405,36 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
         for _ in range(rng_c.randint(1, 3)):
             u = length * rng_c.uniform(0.15, 0.85)
             h = rng_c.uniform(0.8, 1.3)
-            add_3d_box(verts, faces, idxs, orig, tang, side, u - 0.45, u + 0.45, ridge - 0.8, ridge + h, 0.0, 0.6, 1)
-            add_3d_box(verts, faces, idxs, orig, tang, side, u - 0.52, u + 0.52, ridge + h, ridge + h + 0.08, -0.07, 0.67, 3)
+            add_3d_box(
+                verts,
+                faces,
+                idxs,
+                orig,
+                tang,
+                side,
+                u - 0.45,
+                u + 0.45,
+                ridge - 0.8,
+                ridge + h,
+                0.0,
+                0.6,
+                1,
+            )
+            add_3d_box(
+                verts,
+                faces,
+                idxs,
+                orig,
+                tang,
+                side,
+                u - 0.52,
+                u + 0.52,
+                ridge + h,
+                ridge + h + 0.08,
+                -0.07,
+                0.67,
+                3,
+            )
 
     objects = []
     for building in buildings:
@@ -3177,7 +3478,9 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
             and f[3] >= 2.2
         }
         faces = [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n) if i not in dressed]
-        indices = [1 if (building["party"][i] or near_3d) else 0 for i in range(n) if i not in dressed]
+        indices = [
+            1 if (building["party"][i] or near_3d) else 0 for i in range(n) if i not in dressed
+        ]
         faces.append(tuple(range(n, 2 * n)))  # flat at the eave (bays; under the roof)
         indices.append(2)
         r, c = 2 * n, 2 * n + m
@@ -3302,7 +3605,9 @@ def lawn_material(materials, photoreal=False, lib=None):
     if "grass" in materials:
         return materials["grass"]
     if photoreal and lib is not None:
-        scanned = lib.load_pbr_material("Scanned leafy grass / illustrative", "grass", photoreal=True)
+        scanned = lib.load_pbr_material(
+            "Scanned leafy grass / illustrative", "grass", photoreal=True
+        )
         if scanned is not None:
             # Grade scanned leafy_grass into deeper lush Danish emerald-olive summer turf
             # with organic moisture/clover patches + subtle 1.15 m mowing stripes.
@@ -3863,7 +4168,9 @@ def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
         add_tree_pit(idx, tx, ty, max(0.88, r_base * 5.2))
 
         if lib is not None and species in ("deciduous", "birch"):
-            aid = "island_tree_01" if species == "birch" else scanned_trees[idx % len(scanned_trees)]
+            aid = (
+                "island_tree_01" if species == "birch" else scanned_trees[idx % len(scanned_trees)]
+            )
             _, size = lib.load_collection(aid)
             if size is not None and size[2] > 0.5:
                 s_z = h / size[2]
@@ -3937,9 +4244,7 @@ def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
         for poly in bark_obj.data.polygons:
             poly.use_smooth = True
 
-        leaves_per_cluster = max(
-            260, min(680, int(cr * (215 if species == "blossom" else 155)))
-        )
+        leaves_per_cluster = max(260, min(680, int(cr * (215 if species == "blossom" else 155))))
         for c_center, c_rad in clusters:
             rad = (c_rad, c_rad * rng.uniform(0.85, 1.1), c_rad * rng.uniform(0.68, 0.92))
             for _ in range(leaves_per_cluster):
@@ -3949,8 +4254,17 @@ def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
                         break
                 pt = c_center + Vector((p.x * rad[0], p.y * rad[1], p.z * rad[2]))
                 size = rng.uniform(0.036, 0.078) * leaf_scale
-                u = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1))).normalized() * size
-                v = u.cross(Vector((0.2, 0.4, 1))).normalized() * size * (0.65 if species == "blossom" else 0.48)
+                u = (
+                    Vector(
+                        (rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1))
+                    ).normalized()
+                    * size
+                )
+                v = (
+                    u.cross(Vector((0.2, 0.4, 1))).normalized()
+                    * size
+                    * (0.65 if species == "blossom" else 0.48)
+                )
                 offset = len(leaf_verts)
                 normal = u.cross(v).normalized() * size * 0.09
                 leaf_verts.append(tuple(pt + normal))
@@ -4011,9 +4325,9 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
                 (0.022, 0.024, 0.026),  # matte black
                 (0.028, 0.082, 0.048),  # forest green
                 (0.025, 0.048, 0.095),  # dark navy
-                (0.58, 0.54, 0.45),     # cream
-                (0.16, 0.032, 0.042),   # burgundy
-                (0.065, 0.11, 0.15),    # slate blue
+                (0.58, 0.54, 0.45),  # cream
+                (0.16, 0.032, 0.042),  # burgundy
+                (0.065, 0.11, 0.15),  # slate blue
             ]
         )
     ]
@@ -4022,9 +4336,7 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
         fm.node_tree.nodes.get("Principled BSDF").inputs["Coat Roughness"].default_value = 0.12
     shrub_mats = [
         leaf_material(f"Courtyard shrub {i}", c, 0.44, 0.28, photoreal)
-        for i, c in enumerate(
-            [(0.038, 0.095, 0.020), (0.080, 0.165, 0.035), (0.135, 0.225, 0.050)]
-        )
+        for i, c in enumerate([(0.038, 0.095, 0.020), (0.080, 0.165, 0.035), (0.135, 0.225, 0.050)])
     ]
 
     for idx, prop in enumerate(layout):
@@ -4083,7 +4395,14 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
             # Classic Danish bord-bænkesæt (1.80 m long, 5 tabletop planks + 2 benches + steel A-frames).
             length = 1.80
             for i in range(5):
-                part(f"picnic top {idx}.{i}", 0.0, -0.30 + i * 0.15, 0.74, (length, 0.135, 0.04), timber)
+                part(
+                    f"picnic top {idx}.{i}",
+                    0.0,
+                    -0.30 + i * 0.15,
+                    0.74,
+                    (length, 0.135, 0.04),
+                    timber,
+                )
             for side in (-1, 1):
                 for j in (-0.075, 0.075):
                     part(
@@ -4108,7 +4427,13 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
                         0.022,
                         segs=6,
                     )
-                    mesh_object(f"Illustrative courtyard leg {idx}.{end}.{side}", verts, faces, galv, collection)
+                    mesh_object(
+                        f"Illustrative courtyard leg {idx}.{end}.{side}",
+                        verts,
+                        faces,
+                        galv,
+                        collection,
+                    )
 
         elif kind == "bench":
             if lib is not None:
@@ -4135,7 +4460,14 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
                 continue
             length = 1.65
             for i in range(4):
-                part(f"bench seat {idx}.{i}", 0.0, -0.15 + i * 0.10, 0.45, (length, 0.085, 0.032), timber)
+                part(
+                    f"bench seat {idx}.{i}",
+                    0.0,
+                    -0.15 + i * 0.10,
+                    0.45,
+                    (length, 0.085, 0.032),
+                    timber,
+                )
             for i in range(3):
                 part(
                     f"bench back {idx}.{i}",
@@ -4150,7 +4482,15 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
                 for y in (-0.18, 0.18):
                     part(f"bench leg {idx}.{end}.{y}", end, y, 0.22, (0.04, 0.04, 0.44), dark_steel)
                 part(f"bench arm {idx}.{end}", end, 0.0, 0.43, (0.04, 0.44, 0.04), dark_steel)
-                part(f"bench post {idx}.{end}", end, -0.24, 0.66, (0.035, 0.035, 0.46), dark_steel, tilt_x=-0.18)
+                part(
+                    f"bench post {idx}.{end}",
+                    end,
+                    -0.24,
+                    0.66,
+                    (0.035, 0.035, 0.46),
+                    dark_steel,
+                    tilt_x=-0.18,
+                )
 
         elif kind == "street_lamp":
             if lib is not None:
@@ -4185,7 +4525,14 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
             iron = material(f"Illustrative drain iron {idx}", (0.055, 0.058, 0.060), 0.52, 0.74)
             part(f"drain rim {idx}", 0.0, 0.0, 0.005, (0.36, 0.36, 0.012), iron)
             for bi in range(-3, 4):
-                part(f"drain bar {idx}.{bi}", bi * 0.044, 0.0, 0.012, (0.014, 0.31, 0.006), dark_steel)
+                part(
+                    f"drain bar {idx}.{bi}",
+                    bi * 0.044,
+                    0.0,
+                    0.012,
+                    (0.014, 0.31, 0.006),
+                    dark_steel,
+                )
 
         elif kind == "planter":
             if lib is not None:
@@ -4232,9 +4579,27 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
             for s in range(n_slots):
                 sx = (s - (n_slots - 1) / 2) * spacing
                 for dy in (-0.08, 0.08):
-                    _append_tube(r_verts, r_faces, to_world(sx + dy, -0.18, 0.02), to_world(sx + dy, -0.18, 0.46), 0.012, 0.012, 6)
-                _append_tube(r_verts, r_faces, to_world(sx - 0.08, -0.18, 0.46), to_world(sx + 0.08, -0.18, 0.46), 0.012, 0.012, 6)
-            mesh_object(f"Illustrative courtyard rack hoops {idx}", r_verts, r_faces, galv, collection)
+                    _append_tube(
+                        r_verts,
+                        r_faces,
+                        to_world(sx + dy, -0.18, 0.02),
+                        to_world(sx + dy, -0.18, 0.46),
+                        0.012,
+                        0.012,
+                        6,
+                    )
+                _append_tube(
+                    r_verts,
+                    r_faces,
+                    to_world(sx - 0.08, -0.18, 0.46),
+                    to_world(sx + 0.08, -0.18, 0.46),
+                    0.012,
+                    0.012,
+                    6,
+                )
+            mesh_object(
+                f"Illustrative courtyard rack hoops {idx}", r_verts, r_faces, galv, collection
+            )
 
             # Populate ~70% of slots with realistic minimalist Danish city bikes.
             for s in range(n_slots):
@@ -4294,7 +4659,13 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
                     _append_tube(m_verts, m_faces, stem_top, mid_h, 0.010, 0.010, 6)
                     _append_tube(m_verts, m_faces, mid_h, grip, 0.011, 0.011, 6)
                 # Leather saddle.
-                s_obj = box(f"Illustrative bike saddle {idx}.{s}", (0, 0, 0), (0.24, 0.14, 0.045), saddle_mat, collection)
+                s_obj = box(
+                    f"Illustrative bike saddle {idx}.{s}",
+                    (0, 0, 0),
+                    (0.24, 0.14, 0.045),
+                    saddle_mat,
+                    collection,
+                )
                 s_obj.location = bp(-0.21, 0.0, 0.91)
                 s_obj.rotation_euler = (lean, 0.0, yaw)
                 for name_s, vs, fs, m_s in (
@@ -4501,7 +4872,9 @@ def main(directory):
     photoreal = bool(options.get("photoreal"))
     lib = (
         PhotorealAssetLib(options["photoreal_lib"])
-        if photoreal and options.get("photoreal_lib") and Path(options["photoreal_lib"], "manifest.json").is_file()
+        if photoreal
+        and options.get("photoreal_lib")
+        and Path(options["photoreal_lib"], "manifest.json").is_file()
         else None
     )
     for role, spec in assets.get("materials", {}).items():
@@ -4531,7 +4904,10 @@ def main(directory):
     if photoreal and lib is not None:
         # Upgrade plaster to real photo-scanned exterior painted_plaster_wall (replaces blotchy raw concrete).
         scanned_plaster = lib.load_pbr_material(
-            "Scanned painted plaster / illustrative", "painted_plaster", photoreal=True, role="plaster"
+            "Scanned painted plaster / illustrative",
+            "painted_plaster",
+            photoreal=True,
+            role="plaster",
         )
         if scanned_plaster is not None:
             mats["plaster"] = scanned_plaster
@@ -4552,7 +4928,9 @@ def main(directory):
             ("stone", dict(mottle=0.05, bump=0.2)),
             ("zinc", dict(mottle=0.08, scale=1.5, bump=0)),
         ):
-            if role not in assets.get("materials", {}) and not (photoreal and lib is not None and role == "plaster"):
+            if role not in assets.get("materials", {}) and not (
+                photoreal and lib is not None and role == "plaster"
+            ):
                 grain(mats[role], **settings)
     # Weathering keeps a texture's detail and some of its hue under a swatch (the swatch is
     # still its mean): as much hue as weathering.
@@ -4927,9 +5305,9 @@ def main(directory):
         blades = options.get("aperture_blades") or (9 if photoreal else 0)
         if blades:
             camera_data.dof.aperture_blades = blades
-        camera_data.dof.focus_distance = options.get("focus_distance_m") or (
-            target - Vector(camera.location)
-        ).length
+        camera_data.dof.focus_distance = (
+            options.get("focus_distance_m") or (target - Vector(camera.location)).length
+        )
     aerial_haze = options.get("aerial_haze", 0)
     if aerial_haze:
         scene.view_layers[0].use_pass_mist = True

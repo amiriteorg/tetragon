@@ -20,7 +20,9 @@ pytestmark = pytest.mark.freecad
 def test_bootstrap_keeps_the_callers_namespace(settings):
     """FreeCAD runs its start-up script in __main__. 26.3's then deletes every module bound
     there, the caller's imports included, and the helper names it used itself (Path)."""
-    runtime_check(settings, r'''
+    runtime_check(
+        settings,
+        r"""
 import json, math, sys
 from pathlib import Path
 from tetragon.freecad_native import bootstrap
@@ -30,13 +32,16 @@ App = bootstrap()
 for name, value in names.items():
     assert globals().get(name) is value, f'import FreeCAD removed or replaced {name}'
 assert App.Version()[0] and bootstrap() is App
-''')
+""",
+    )
 
 
 def test_a_trim_whose_faces_nearly_touch_stays_valid(settings):
     """A dormer cheek under its dormer roof (local mm, a floor at 8400): OCC 8.0's plain cut
     left a 0.55 mm² face whose wire crosses itself; 7.8's was valid. The roof only touches."""
-    runtime_check(settings, r'''
+    runtime_check(
+        settings,
+        r"""
 from tetragon.freecad_native import bootstrap, sweep_shape, trimmed
 bootstrap()
 cheek = dict(path=[[40857.832, 15607.906, 0.0], [40880.6974, 15663.3783, 0.0]],
@@ -48,14 +53,17 @@ assert raw.BoundBox.intersect(cutter.BoundBox)
 shape = trimmed(raw, cutter)
 assert shape.isValid() and len(shape.Solids) == 1, 'Trim left an invalid cheek'
 assert abs(shape.Volume - raw.Volume) < 1, shape.Volume - raw.Volume
-''')
+""",
+    )
 
 
 def test_sheet_text_keeps_its_width_whatever_size_qt_lays_it_out_at(settings):
     """Qt's SVG renderer laid each run out at 100 units up to 6.8 and at its nominal size from
     6.9; at a sheet's 7 mm, macOS's system font then tracks a title 26 % wider (FreeCAD 26.3).
     qt_text() restores the 100-unit layout: a 7 mm run inks what a 100-unit one scaled does."""
-    out = runtime_check(settings, r'''
+    out = runtime_check(
+        settings,
+        r"""
 from tetragon.freecad_native import bootstrap
 bootstrap()
 from PySide import QtCore, QtGui, QtSvg
@@ -75,11 +83,15 @@ small = width(qt_text(f'<text x="16" y="22" font-family="sans-serif" font-size="
 large = width(f'<g transform="scale(0.07)"><text x="228.57" y="314.29" font-family="sans-serif" font-size="100" font-weight="700">{T}</text></g>')
 assert abs(small - large) <= 0.01 * large, (small, large)
 print(small, large)
-''')
+""",
+    )
     assert out.strip()
 
+
 def test_danish_joinery_native_unequal_panes_bars_and_panel_leaves(settings):
-    runtime_check(settings, r'''
+    runtime_check(
+        settings,
+        r"""
 from tetragon.freecad_native import bootstrap, opening_shape
 from tetragon.render_mesh import material_role
 App=bootstrap()
@@ -115,11 +127,14 @@ assert abs(right.BoundBox.XMin-left.BoundBox.XMax-3)<1e-6
 assert all(material_role(door,i,3)=='joinery' for i in range(3))
 for i,a in enumerate(double.Solids):
  for b in double.Solids[i+1:]: assert a.common(b).Volume<1e-5
-''')
+""",
+    )
 
 
 def test_legacy_joinery_geometry_contract(settings):
-    runtime_check(settings, r'''
+    runtime_check(
+        settings,
+        r"""
 import json,sys
 from tetragon.freecad_native import bootstrap,opening_shape
 bootstrap()
@@ -136,8 +151,10 @@ for spec in specs:
   assert abs(solid.Volume-g['volume_mm3'])<1e-3
   b=solid.BoundBox
   assert all(abs(a-c)<1e-6 for a,c in zip([b.XMin,b.YMin,b.ZMin,b.XMax,b.YMax,b.ZMax],g['bounds_mm']))
-''', Path(__file__).parent/'fixtures/legacy-joinery-geometry.json',
-        Path(__file__).parent/'fixtures/legacy-joinery-specs.json')
+""",
+        Path(__file__).parent / "fixtures/legacy-joinery-geometry.json",
+        Path(__file__).parent / "fixtures/legacy-joinery-specs.json",
+    )
 
 
 @pytest.mark.parametrize("rotation", [0, 37, 90])
@@ -148,22 +165,59 @@ def test_unequal_door_plan_live_resize_and_native_restore(settings, tmp_path, ro
     from tetragon.models import Door
 
     angle = math.radians(rotation)
-    d = Door(id="door", storey="ground", host="wall", offset_mm=800,
-             width_mm=2000, height_mm=2400, door_type="glazed", leaves=2,
-             leaf_ratios=[2, 1], meeting_gap_mm=3, sidelight_width_mm=400,
-             sidelight_side="left", transom_height_mm=400, swing="out",
-             glazing_bars={"horizontal": [.5]},
-             transom_glazing_bars={"vertical": [.5]})
-    project = Project.model_validate(dict(
-        id="joinery", name="Joinery regression",
-        storeys=[dict(id="ground", name="Ground", elevation_mm=0, height_mm=3000)],
-        elements=[dict(id="wall", kind="wall", storey="ground", role="exterior",
-                       start=[200, 300], end=[200+6000*math.cos(angle), 300+6000*math.sin(angle)],
-                       thickness_mm=480, height_mm=3000), d.model_dump()],
-        drawings=[dict(id="plan", title="Unequal leaves", kind="plan", axis="z",
-                       position_mm=1200, paper="A1", scale=20, detail="architectural")],
-    ))
-    runtime_check(settings, r'''
+    d = Door(
+        id="door",
+        storey="ground",
+        host="wall",
+        offset_mm=800,
+        width_mm=2000,
+        height_mm=2400,
+        door_type="glazed",
+        leaves=2,
+        leaf_ratios=[2, 1],
+        meeting_gap_mm=3,
+        sidelight_width_mm=400,
+        sidelight_side="left",
+        transom_height_mm=400,
+        swing="out",
+        glazing_bars={"horizontal": [0.5]},
+        transom_glazing_bars={"vertical": [0.5]},
+    )
+    project = Project.model_validate(
+        dict(
+            id="joinery",
+            name="Joinery regression",
+            storeys=[dict(id="ground", name="Ground", elevation_mm=0, height_mm=3000)],
+            elements=[
+                dict(
+                    id="wall",
+                    kind="wall",
+                    storey="ground",
+                    role="exterior",
+                    start=[200, 300],
+                    end=[200 + 6000 * math.cos(angle), 300 + 6000 * math.sin(angle)],
+                    thickness_mm=480,
+                    height_mm=3000,
+                ),
+                d.model_dump(),
+            ],
+            drawings=[
+                dict(
+                    id="plan",
+                    title="Unequal leaves",
+                    kind="plan",
+                    axis="z",
+                    position_mm=1200,
+                    paper="A1",
+                    scale=20,
+                    detail="architectural",
+                )
+            ],
+        )
+    )
+    runtime_check(
+        settings,
+        r"""
 import json,sys,math,re
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -207,7 +261,11 @@ door,wall=objects['door'],objects['wall']
 view=doc.getObject('View_plan');check(door,view)
 assert abs(door.Shape.Volume-volume)<1e-3
 App.closeDocument(doc.Name)
-''', json.dumps(project.model_dump(mode="json")), tmp_path, angle)
+""",
+        json.dumps(project.model_dump(mode="json")),
+        tmp_path,
+        angle,
+    )
 
 
 def runtime_check(settings, code, *args):
@@ -1892,9 +1950,13 @@ def test_oblique_wall_opening_chain_sits_just_outside_its_own_face(settings, pro
     directory = Path(build(settings, ws, project, ["svg"])["directory"])
     extensions = {"oblique": [], "cardinal": []}
     for node in ElementTree.parse(directory / "plan.svg").iter():
-        subpaths = re.findall(r"M[^M]*", node.get("d", "")) if node.get("class") == "dimension" else []
+        subpaths = (
+            re.findall(r"M[^M]*", node.get("d", "")) if node.get("class") == "dimension" else []
+        )
         for sub in subpaths[:2] if len(subpaths) == 3 else []:
-            (x0, y0), *_, (x1, y1) = [tuple(map(float, p)) for p in re.findall(r"([-\d.]+),([-\d.]+)", sub)]
+            (x0, y0), *_, (x1, y1) = [
+                tuple(map(float, p)) for p in re.findall(r"([-\d.]+),([-\d.]+)", sub)
+            ]
             kind = "oblique" if min(abs(x1 - x0), abs(y1 - y0)) > 1e-3 else "cardinal"
             extensions[kind].append(math.hypot(x1 - x0, y1 - y0))
     # The wing's chain: 10 mm past its outer face (150 mm out = 1.5 mm), plus the 2 mm overrun.
@@ -1906,9 +1968,7 @@ def test_oblique_wall_opening_chain_sits_just_outside_its_own_face(settings, pro
     assert {round(e, 3) for e in extensions["cardinal"]} <= {10 + 1.5 + 2, 24}, extensions
 
 
-def test_head_arch_builds_a_stik_band_in_a_wall_pocket_and_refuses_clashes(
-    settings, project_data
-):
+def test_head_arch_builds_a_stik_band_in_a_wall_pocket_and_refuses_clashes(settings, project_data):
     import copy
     import json
 
@@ -2312,9 +2372,7 @@ else:
     )
 
 
-def test_court_wall_chain_sits_at_its_face_and_facade_segments_stay_aligned(
-    settings, project_data
-):
+def test_court_wall_chain_sits_at_its_face_and_facade_segments_stay_aligned(settings, project_data):
     wall, window = project_data["elements"]
     wall["role"] = "exterior"
     corners = [[0, 0], [10000, 0], [20000, 0], [20000, 15000], [14000, 15000], [14000, 5000]]
@@ -2356,7 +2414,9 @@ def test_court_wall_chain_sits_at_its_face_and_facade_segments_stay_aligned(
     directory = Path(build(settings, ws, project, ["svg"])["directory"])
     west, south = [], []
     for node in ElementTree.parse(directory / "plan.svg").iter():
-        subpaths = re.findall(r"M[^M]*", node.get("d", "")) if node.get("class") == "dimension" else []
+        subpaths = (
+            re.findall(r"M[^M]*", node.get("d", "")) if node.get("class") == "dimension" else []
+        )
         for sub in subpaths[:2] if len(subpaths) == 3 else []:
             (x0, y0), *_, (x1, y1) = [
                 tuple(map(float, p)) for p in re.findall(r"([-\d.]+),([-\d.]+)", sub)
@@ -2798,7 +2858,10 @@ def test_elevation_balcony_labels_in_columns_stand_in_one_row_under_the_facade(
     ws.save(project)
     directory = Path(
         build(
-            Settings(workspace=ws.root, freecad_python=settings.freecad_python), ws, project, ["svg"]
+            Settings(workspace=ws.root, freecad_python=settings.freecad_python),
+            ws,
+            project,
+            ["svg"],
         )["directory"]
     )
     ns = "{http://www.w3.org/2000/svg}"
@@ -4257,16 +4320,29 @@ def test_wall_capped_by_two_roof_slabs_at_a_ridge_leaves_no_fin(settings, projec
 
     project_data["storeys"][0]["height_mm"] = 6000
     left = dict(
-        kind="sweep", id="left", storey="ground", path=[[0, 0, 0], [6000, 0, 0]],
+        kind="sweep",
+        id="left",
+        storey="ground",
+        path=[[0, 0, 0], [6000, 0, 0]],
         profile=[[0, 1000], [2000, 3000], [2000, 3283], [0, 1283]],
     )
     right = dict(
-        kind="sweep", id="right", storey="ground", path=[[0, 0, 0], [6000, 0, 0]],
+        kind="sweep",
+        id="right",
+        storey="ground",
+        path=[[0, 0, 0], [6000, 0, 0]],
         profile=[[2000, 3000], [4000, 1000], [4000, 1283], [2000, 3283]],
     )
     partition = dict(
-        kind="wall", id="partition", storey="ground", start=[3000, 100], end=[3000, 3900],
-        height_mm=5500, thickness_mm=100, role="interior", cap_by=["left", "right"],
+        kind="wall",
+        id="partition",
+        storey="ground",
+        start=[3000, 100],
+        end=[3000, 3900],
+        height_mm=5500,
+        thickness_mm=100,
+        role="interior",
+        cap_by=["left", "right"],
     )
     project_data["elements"] = [left, right, partition]
     project = Project.model_validate(project_data).model_dump(mode="json")
@@ -4297,13 +4373,23 @@ def test_capped_wall_left_standing_above_its_roofs_fails_the_build(settings, pro
 
     project_data["storeys"][0]["height_mm"] = 6000
     roof = dict(
-        kind="sweep", id="half", storey="ground", path=[[0, 0, 0], [3000, 0, 0]],
+        kind="sweep",
+        id="half",
+        storey="ground",
+        path=[[0, 0, 0], [3000, 0, 0]],
         profile=[[0, 1000], [2000, 3000], [2000, 3283], [0, 1283]],
     )
     # The wall runs on past the roof's end at x 3000, where nothing caps it.
     wall = dict(
-        kind="wall", id="partition", storey="ground", start=[1000, 1000], end=[5000, 1000],
-        height_mm=5000, thickness_mm=100, role="interior", cap_by=["half"],
+        kind="wall",
+        id="partition",
+        storey="ground",
+        start=[1000, 1000],
+        end=[5000, 1000],
+        height_mm=5000,
+        thickness_mm=100,
+        role="interior",
+        cap_by=["half"],
     )
     project_data["elements"] = [roof, wall]
     project = Project.model_validate(project_data).model_dump(mode="json")
@@ -4598,6 +4684,8 @@ tops=[i for i,g in enumerate(groups) if 'data-element="s"' in g and '193.24' in 
 assert tops and all(i>last('w') for i in tops),'sill top painted under the wall'
 """,
     )
+
+
 def test_capped_wall_standing_through_a_lower_part_of_its_roof_fails_the_build(
     settings, project_data
 ):
@@ -4686,8 +4774,6 @@ for stored,validated in json.loads(sys.argv[2]):
         fixtures / "legacy-balcony-geometry.json",
         json.dumps(pairs),
     )
-
-
 
 
 def test_upe160_frame_is_a_true_section_mitred_round_a_recessed_deck(settings):
@@ -5150,17 +5236,39 @@ def live_project():
     windows and a door, a slab, and a loft partition capped by a gable roof."""
 
     def wall(id, start, end, **extra):
-        return {**dict(kind="wall", id=id, storey="ground", start=start, end=end,
-                       height_mm=3000, thickness_mm=300, role="exterior"), **extra}
+        return {
+            **dict(
+                kind="wall",
+                id=id,
+                storey="ground",
+                start=start,
+                end=end,
+                height_mm=3000,
+                thickness_mm=300,
+                role="exterior",
+            ),
+            **extra,
+        }
 
     def window(id, host, offset):
-        return dict(kind="window", id=id, storey="ground", host=host, offset_mm=offset,
-                    width_mm=1000, height_mm=1200, sill_mm=900)
+        return dict(
+            kind="window",
+            id=id,
+            storey="ground",
+            host=host,
+            offset_mm=offset,
+            width_mm=1000,
+            height_mm=1200,
+            sill_mm=900,
+        )
 
     return dict(
-        id="live", name="Live link",
-        storeys=[dict(id="ground", name="Ground", elevation_mm=0, height_mm=3000),
-                 dict(id="loft", name="Loft", elevation_mm=3000, height_mm=4000)],
+        id="live",
+        name="Live link",
+        storeys=[
+            dict(id="ground", name="Ground", elevation_mm=0, height_mm=3000),
+            dict(id="loft", name="Loft", elevation_mm=3000, height_mm=4000),
+        ],
         elements=[
             wall("s", [0, 0], [6000, 0]),
             wall("e", [6000, 0], [6000, 4000]),
@@ -5170,14 +5278,45 @@ def live_project():
             window("ws1", "s", 800),
             window("ws2", "s", 4000),
             window("we", "e", 1500),
-            dict(kind="door", id="d1", storey="ground", host="n", offset_mm=4000,
-                 width_mm=1000, height_mm=2100),
-            dict(kind="slab", id="floor", storey="ground", thickness_mm=200, base_mm=-200,
-                 outline=[[0, 0], [6000, 0], [6000, 4000], [0, 4000]]),
-            dict(kind="roof", id="roof", storey="loft", length_mm=6000, width_mm=4000,
-                 eaves_mm=1000, pitch_deg=45, thickness_mm=200, overhang_mm=0),
-            dict(kind="wall", id="partition", storey="loft", start=[3000, 0], end=[3000, 4000],
-                 height_mm=3500, thickness_mm=100, role="interior", cap_by=["roof"]),
+            dict(
+                kind="door",
+                id="d1",
+                storey="ground",
+                host="n",
+                offset_mm=4000,
+                width_mm=1000,
+                height_mm=2100,
+            ),
+            dict(
+                kind="slab",
+                id="floor",
+                storey="ground",
+                thickness_mm=200,
+                base_mm=-200,
+                outline=[[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
+            ),
+            dict(
+                kind="roof",
+                id="roof",
+                storey="loft",
+                length_mm=6000,
+                width_mm=4000,
+                eaves_mm=1000,
+                pitch_deg=45,
+                thickness_mm=200,
+                overhang_mm=0,
+            ),
+            dict(
+                kind="wall",
+                id="partition",
+                storey="loft",
+                start=[3000, 0],
+                end=[3000, 4000],
+                height_mm=3500,
+                thickness_mm=100,
+                role="interior",
+                cap_by=["roof"],
+            ),
         ],
     )
 
@@ -5200,21 +5339,57 @@ def test_live_model_follows_each_project_change_as_a_fresh_build(settings):
         return next(e for e in data["elements"] if e["id"] == id)
 
     edit(lambda d: element(d, "ws2").update(sill_mm=600))
-    edit(lambda d: (element(d, "e").update(thickness_mm=400), element(d, "ws1").update(width_mm=1400)))
-    edit(lambda d: (d["elements"].remove(element(d, "d1")),
-                    d["elements"].append(dict(kind="window", id="ww", storey="ground", host="w",
-                                              offset_mm=1500, width_mm=900, height_mm=1200,
-                                              sill_mm=900)),
-                    element(d, "i").update(name="Hall wall")))
+    edit(
+        lambda d: (
+            element(d, "e").update(thickness_mm=400),
+            element(d, "ws1").update(width_mm=1400),
+        )
+    )
+    edit(
+        lambda d: (
+            d["elements"].remove(element(d, "d1")),
+            d["elements"].append(
+                dict(
+                    kind="window",
+                    id="ww",
+                    storey="ground",
+                    host="w",
+                    offset_mm=1500,
+                    width_mm=900,
+                    height_mm=1200,
+                    sill_mm=900,
+                )
+            ),
+            element(d, "i").update(name="Hall wall"),
+        )
+    )
     edit(lambda d: d["storeys"][1].update(elevation_mm=3100, name="Attic"))
-    edit(lambda d: d["elements"].__setitem__(
-        d["elements"].index(element(d, "ws2")),
-        dict(kind="door", id="ws2", storey="ground", host="s", offset_mm=4000, width_mm=1000,
-             height_mm=2100)))
-    edit(lambda d: (element(d, "i").update(start=[2500, 0], end=[2500, 4000]),
-                    element(d, "floor").update(storey="loft")))
-    edit(lambda d: (d["elements"].remove(element(d, "roof")),
-                    element(d, "partition").update(cap_by=[])))
+    edit(
+        lambda d: d["elements"].__setitem__(
+            d["elements"].index(element(d, "ws2")),
+            dict(
+                kind="door",
+                id="ws2",
+                storey="ground",
+                host="s",
+                offset_mm=4000,
+                width_mm=1000,
+                height_mm=2100,
+            ),
+        )
+    )
+    edit(
+        lambda d: (
+            element(d, "i").update(start=[2500, 0], end=[2500, 4000]),
+            element(d, "floor").update(storey="loft"),
+        )
+    )
+    edit(
+        lambda d: (
+            d["elements"].remove(element(d, "roof")),
+            element(d, "partition").update(cap_by=[]),
+        )
+    )
     payloads = [Project.model_validate(v).model_dump(mode="json") for v in versions]
     added = copy.deepcopy(payloads[-1])
     added["storeys"].append(dict(added["storeys"][-1], id="roofspace", elevation_mm=7000))
@@ -5639,7 +5814,9 @@ runner.shutdown()
     )
 
 
-def test_a_stair_element_builds_as_a_stair_in_the_model_ifc_plan_and_section(settings, project_data):
+def test_a_stair_element_builds_as_a_stair_in_the_model_ifc_plan_and_section(
+    settings, project_data
+):
     """A stair element (two runs and a landing) builds as one IfcStair whose treads, risers,
     stringers and landing are its solids; an architectural plan draws it as Revit does (treads
     below the cut, a break, dashes above, the walk line and UP) and not as a cut fill, and the

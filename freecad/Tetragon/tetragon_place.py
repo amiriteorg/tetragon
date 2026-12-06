@@ -1260,8 +1260,9 @@ class SlopeTool(Tool):
             [record],
             (),
             f"Defines Slope {name} edge {index + 1}",
-            lambda ok, text: message(f"Edge {index + 1} of {name} {what}." if ok else text,
-                                     error=not ok),
+            lambda ok, text: message(
+                f"Edge {index + 1} of {name} {what}." if ok else text, error=not ok
+            ),
         )
 
 

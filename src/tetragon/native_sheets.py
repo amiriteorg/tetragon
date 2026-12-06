@@ -118,7 +118,8 @@ def create_pages(doc, objects, project, output, sheets=None):
         if not view.Symbol or "Invalid" in view.State:
             reason = FAILED.pop((doc.Name, view.Name), None)
             raise ValueError(
-                f"Native sheet {drawing['id']} failed to generate" + (f": {reason}" if reason else "")
+                f"Native sheet {drawing['id']} failed to generate"
+                + (f": {reason}" if reason else "")
             )
     return result
 

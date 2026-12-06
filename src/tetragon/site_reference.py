@@ -10,6 +10,7 @@ Bridges georeferenced Danish API data (Dataforsyningen 12.5 cm orthophoto tiles,
 Works offline from cached site snapshots (`site.json`, `map_ortho.jpg`, `outlines.json`) or live
 via `tetragon.providers.DataProvider` for any georeferenced Tetragon project.
 """
+
 from __future__ import annotations
 
 import json
@@ -25,7 +26,9 @@ from tetragon.coordinates import model_to_map
 from tetragon.models import Site
 
 
-def _project_footprint_boxes(project: dict[str, Any]) -> tuple[tuple[float, float, float, float], list[tuple[float, float, float, float]]]:
+def _project_footprint_boxes(
+    project: dict[str, Any],
+) -> tuple[tuple[float, float, float, float], list[tuple[float, float, float, float]]]:
     """Axis-aligned footprint boxes (metres) of structural walls & slabs in the project."""
     xs, ys = [], []
     boxes = []
@@ -115,7 +118,9 @@ def warp_ortho_to_model(
         ca * dy_m * inv_n,
         (max_n - n0) * inv_n,
     )
-    warped = src.transform((w_px, h_px), Image.Transform.AFFINE, coeffs, resample=Image.Resampling.BILINEAR)
+    warped = src.transform(
+        (w_px, h_px), Image.Transform.AFFINE, coeffs, resample=Image.Resampling.BILINEAR
+    )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     warped.save(out_path, quality=92)
     return {
@@ -168,7 +173,12 @@ def extract_courtyard_greens(
                     row[ix] = True
 
     rad = max(1, int(round(wall_margin_m / step)))
-    offsets = [(oy, ox) for oy in range(-rad, rad + 1) for ox in range(-rad, rad + 1) if ox * ox + oy * oy <= rad * rad]
+    offsets = [
+        (oy, ox)
+        for oy in range(-rad, rad + 1)
+        for ox in range(-rad, rad + 1)
+        if ox * ox + oy * oy <= rad * rad
+    ]
     open_court = [[True] * nx for _ in range(ny)]
     for iy in range(ny):
         for ix in range(nx):
@@ -229,7 +239,12 @@ def extract_courtyard_greens(
                 cy, cx = q.popleft()
                 cells.append((cy, cx))
                 for ny_, nx_ in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
-                    if 0 <= ny_ < ny and 0 <= nx_ < nx and green_mask[ny_][nx_] and not visited[ny_][nx_]:
+                    if (
+                        0 <= ny_ < ny
+                        and 0 <= nx_ < nx
+                        and green_mask[ny_][nx_]
+                        and not visited[ny_][nx_]
+                    ):
                         visited[ny_][nx_] = True
                         q.append((ny_, nx_))
             area_m2 = len(cells) * step * step
@@ -252,28 +267,40 @@ def extract_courtyard_greens(
                 cx_m = sum(cxs) / len(cxs)
                 cy_m = sum(cys) / len(cys)
                 rad_m = max(1.4, min(2.8, math.sqrt(area_m2 / math.pi) * 1.15))
-                trees.append({
-                    "position_m": [round(cx_m, 2), round(cy_m, 2)],
-                    "height_m": round(min(6.2, max(4.2, rad_m * 2.5)), 2),
-                    "crown_radius_m": round(rad_m, 2),
-                    "species": "deciduous",
-                    "seed": len(trees) * 17 + 11,
-                })
+                trees.append(
+                    {
+                        "position_m": [round(cx_m, 2), round(cy_m, 2)],
+                        "height_m": round(min(6.2, max(4.2, rad_m * 2.5)), 2),
+                        "crown_radius_m": round(rad_m, 2),
+                        "species": "deciduous",
+                        "seed": len(trees) * 17 + 11,
+                    }
+                )
 
     if len(blossom_cells) * step * step >= 3.0:
         cx_m = sum(xs_grid[cx] for _, cx in blossom_cells) / len(blossom_cells)
         cy_m = sum(ys_grid[cy] for cy, _ in blossom_cells) / len(blossom_cells)
-        if all(math.hypot(cx_m - t["position_m"][0], cy_m - t["position_m"][1]) > 2.5 for t in trees):
-            trees.append({
-                "position_m": [round(cx_m, 2), round(cy_m, 2)],
-                "height_m": 4.4,
-                "crown_radius_m": 1.8,
-                "species": "blossom",
-                "seed": 51,
-            })
+        if all(
+            math.hypot(cx_m - t["position_m"][0], cy_m - t["position_m"][1]) > 2.5 for t in trees
+        ):
+            trees.append(
+                {
+                    "position_m": [round(cx_m, 2), round(cy_m, 2)],
+                    "height_m": 4.4,
+                    "crown_radius_m": 1.8,
+                    "species": "blossom",
+                    "seed": 51,
+                }
+            )
 
     curbs = [
-        {"kind": "curb", "points_m": lw["points_m"], "closed": True, "width_m": 0.12, "height_m": 0.08}
+        {
+            "kind": "curb",
+            "points_m": lw["points_m"],
+            "closed": True,
+            "width_m": 0.12,
+            "height_m": 0.08,
+        }
         for lw in lawns
     ]
     return {"lawns": lawns, "curbs": curbs, "trees": trees}
@@ -293,7 +320,12 @@ def extract_context_buildings(
     auto_exclude = set(exclude_ids)
     # Precompute subject slab bounding boxes for fast interior grid overlap rejection.
     subj_boxes = [
-        (min(p[0] for p in poly), min(p[1] for p in poly), max(p[0] for p in poly), max(p[1] for p in poly))
+        (
+            min(p[0] for p in poly),
+            min(p[1] for p in poly),
+            max(p[0] for p in poly),
+            max(p[1] for p in poly),
+        )
         for poly in building_polys_m
     ]
     for feat in outlines:
@@ -305,7 +337,10 @@ def extract_context_buildings(
         lx1 = max(p[0] for p in local)
         ly0 = min(p[1] for p in local)
         ly1 = max(p[1] for p in local)
-        if not any(lx0 <= bx1 and lx1 >= bx0 and ly0 <= by1 and ly1 >= by0 for bx0, by0, bx1, by1 in subj_boxes):
+        if not any(
+            lx0 <= bx1 and lx1 >= bx0 and ly0 <= by1 and ly1 >= by0
+            for bx0, by0, bx1, by1 in subj_boxes
+        ):
             continue
         # Sample interior 1.0 m grid points of the GeoDanmark roof outline to measure real area
         # overlap with subject floor slabs (robust to roof eave overhangs & inset slabs!).
@@ -377,7 +412,10 @@ def build_site_reference(
         cx = (subject_bounds[0] + subject_bounds[2]) / 2.0 * 1000.0
         cy = (subject_bounds[1] + subject_bounds[3]) / 2.0 * 1000.0
         ce, cn, _ = model_to_map(site, (cx, cy, 0.0))
-        half = max(95.0, max(subject_bounds[2] - subject_bounds[0], subject_bounds[3] - subject_bounds[1]) * 1.4)
+        half = max(
+            95.0,
+            max(subject_bounds[2] - subject_bounds[0], subject_bounds[3] - subject_bounds[1]) * 1.4,
+        )
         bbox = [ce - half, cn - half, ce + half, cn + half]
         ortho_bytes = provider.map_image(bbox, width=1600, height=1600, layer="ortho")
         ortho_path = out_dir / "live_ortho.jpg"
@@ -385,9 +423,17 @@ def build_site_reference(
         if fetch_live or not outlines_raw:
             fetched = provider.building_outlines(bbox, limit=150)
             fresh = fetched.get("features", []) if isinstance(fetched, dict) else list(fetched)
-            seen = {str(f.get("id")) for f in outlines_raw if isinstance(f, dict) and f.get("id") is not None}
+            seen = {
+                str(f.get("id"))
+                for f in outlines_raw
+                if isinstance(f, dict) and f.get("id") is not None
+            }
             for feat in fresh:
-                fid = str(feat.get("id")) if isinstance(feat, dict) and feat.get("id") is not None else None
+                fid = (
+                    str(feat.get("id"))
+                    if isinstance(feat, dict) and feat.get("id") is not None
+                    else None
+                )
                 if fid is None or fid not in seen:
                     outlines_raw.append(feat)
                     if fid is not None:

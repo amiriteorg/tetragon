@@ -160,7 +160,9 @@ def parser():
     c.add_argument(
         "--view", choices=["garden", "street", "detail", "axonometric"], default="garden"
     )
-    c.add_argument("--context", choices=["studio", "garden", "street", "courtyard"], default="studio")
+    c.add_argument(
+        "--context", choices=["studio", "garden", "street", "courtyard"], default="studio"
+    )
     c.add_argument("--width", type=int, default=1600)
     c.add_argument("--height", type=int, default=1000)
     c.add_argument("--samples", type=int, default=64)

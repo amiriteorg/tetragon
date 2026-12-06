@@ -122,7 +122,9 @@ def installed(root, spec):
     if names != set(expected["files"]):
         raise FetchError(f"{folder}: files differ from the spec")
     for name, record in expected["files"].items():
-        if (folder / name).stat().st_size != record["bytes"] or sha256(folder / name) != record["sha256"]:
+        if (folder / name).stat().st_size != record["bytes"] or sha256(folder / name) != record[
+            "sha256"
+        ]:
             raise FetchError(f"{folder / name}: SHA-256 mismatch")
     return True
 
@@ -132,10 +134,15 @@ def download(url, target, max_bytes):
     import httpx
 
     partial = target.with_name(target.name + ".part")
-    with httpx.Client(timeout=httpx.Timeout(60, connect=15), follow_redirects=True,
-                      headers={"User-Agent": USER_AGENT}) as client:
+    with httpx.Client(
+        timeout=httpx.Timeout(60, connect=15),
+        follow_redirects=True,
+        headers={"User-Agent": USER_AGENT},
+    ) as client:
         with client.stream("GET", url) as response:
-            if response.url.scheme != "https" or any(r.url.scheme != "https" for r in response.history):
+            if response.url.scheme != "https" or any(
+                r.url.scheme != "https" for r in response.history
+            ):
                 raise FetchError(f"{url}: redirected off HTTPS")
             response.raise_for_status()
             size = 0
@@ -153,20 +160,31 @@ def run_generator(recipe, out, inputs):
     uv = shutil.which("uv")
     if not uv:
         raise FetchError("uv is needed to regenerate derived maps (https://docs.astral.sh/uv/)")
-    subprocess.run([uv, "run", "--quiet", "--script", str(GENERATOR), recipe, str(out), *map(str, inputs)],
-                   check=True)
+    subprocess.run(
+        [uv, "run", "--quiet", "--script", str(GENERATOR), recipe, str(out), *map(str, inputs)],
+        check=True,
+    )
 
 
 class Fetcher:
     """Materialises spec entries as <downloads>/<sha256><ext>, each verified before use."""
 
     def __init__(self, downloads, fetch_url=download, generate=run_generator, log=print):
-        self.downloads, self.fetch_url, self.generate, self.log = Path(downloads), fetch_url, generate, log
+        self.downloads, self.fetch_url, self.generate, self.log = (
+            Path(downloads),
+            fetch_url,
+            generate,
+            log,
+        )
         self.generated = {}
 
     def get(self, entry):
         target = self.downloads / file_name(entry)
-        if target.is_file() and target.stat().st_size == entry["bytes"] and sha256(target) == entry["sha256"]:
+        if (
+            target.is_file()
+            and target.stat().st_size == entry["bytes"]
+            and sha256(target) == entry["sha256"]
+        ):
             return target
         source = entry["source"]
         if source["type"] == "polyhaven":
@@ -188,8 +206,10 @@ class Fetcher:
         size, digest = path.stat().st_size, sha256(path)
         if size != entry["bytes"] or digest != entry["sha256"]:
             path.unlink()
-            raise FetchError(f"{entry['source']}: got {size} bytes SHA-256 {digest}, "
-                             f"expected {entry['bytes']} bytes {entry['sha256']}")
+            raise FetchError(
+                f"{entry['source']}: got {size} bytes SHA-256 {digest}, "
+                f"expected {entry['bytes']} bytes {entry['sha256']}"
+            )
         return path
 
     def member(self, entry, target):
@@ -201,12 +221,16 @@ class Fetcher:
             self.fetch_url(source["url"], archive, 4 * source["archive_bytes"])
             if sha256(archive) != source["archive_sha256"]:
                 # Repacked upstream; the member's own SHA-256 below still decides.
-                self.log(f"  note: {source['archive']} differs from the recorded archive; checking members")
+                self.log(
+                    f"  note: {source['archive']} differs from the recorded archive; checking members"
+                )
         with zipfile.ZipFile(archive) as z:
             info = z.getinfo(source["member"])
             if info.file_size != entry["bytes"]:
-                raise FetchError(f"{source['archive']}:{source['member']}: {info.file_size} bytes, "
-                                 f"expected {entry['bytes']}")
+                raise FetchError(
+                    f"{source['archive']}:{source['member']}: {info.file_size} bytes, "
+                    f"expected {entry['bytes']}"
+                )
             target.write_bytes(z.read(info))
 
     def derive(self, entry, target):
@@ -234,8 +258,10 @@ def fetch(specs, root, downloads, fetcher=None, log=print):
             continue
         log(f"{spec['id']}: fetching")
         paths = {entry["sha256"]: fetcher.get(entry) for _, _, entry in spec_files(spec)}
-        result = import_pack(Workspace(root, (Path(downloads),)),
-                             asset_pack(spec, lambda entry, paths=paths: paths[entry["sha256"]]))
+        result = import_pack(
+            Workspace(root, (Path(downloads),)),
+            asset_pack(spec, lambda entry, paths=paths: paths[entry["sha256"]]),
+        )
         if not installed(root, spec):
             raise FetchError(f"{spec['id']}: import did not produce the specified pack")
         status[spec["id"]] = "imported"
@@ -244,9 +270,13 @@ def fetch(specs, root, downloads, fetcher=None, log=print):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("packs", nargs="*", help="pack IDs (default: every spec in render-packs/)")
-    parser.add_argument("--workspace", type=Path, help="Tetragon workspace (default: TETRAGON_WORKSPACE)")
+    parser.add_argument(
+        "--workspace", type=Path, help="Tetragon workspace (default: TETRAGON_WORKSPACE)"
+    )
     parser.add_argument("--downloads", type=Path, help="download folder to reuse and keep")
     args = parser.parse_args(argv)
     from tetragon.config import Settings

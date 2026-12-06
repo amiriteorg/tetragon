@@ -43,7 +43,10 @@ def test_photoreal_render_options_are_opt_in_and_validated():
         {"trees": [{"position_m": (0, 0)}]},  # studio context rejects trees
         {"courtyard_props": [{"kind": "bench", "position_m": (0, 0)}]},  # studio rejects props
         {"context": "courtyard", "courtyard_props": [{"kind": "curb", "position_m": (0, 0)}]},
-        {"context": "courtyard", "courtyard_props": [{"kind": "bench", "points_m": [(0, 0), (1, 0)]}]},
+        {
+            "context": "courtyard",
+            "courtyard_props": [{"kind": "bench", "points_m": [(0, 0), (1, 0)]}],
+        },
         {"ortho_ground_image": "/tmp/ortho.jpg"},  # missing extent
         {"ortho_ground_extent_m": (0, 0, 10, 10)},  # missing image
         {"film_grain": 0.5},
@@ -81,7 +84,10 @@ def test_site_reference_warps_ortho_and_auto_excludes_concave_subject_wings(tmp_
     ca, sa = math.cos(a), math.sin(a)
 
     def to_map(mx, my):
-        return [site.origin_easting_m + ca * mx - sa * my, site.origin_northing_m + sa * mx + ca * my]
+        return [
+            site.origin_easting_m + ca * mx - sa * my,
+            site.origin_northing_m + sa * mx + ca * my,
+        ]
 
     l_wing_local = [(0, 0), (30, 0), (30, 8), (8, 8), (8, 30), (0, 30)]
     neighbour_local = [(-25, 0), (-12, 0), (-12, 20), (-25, 20)]

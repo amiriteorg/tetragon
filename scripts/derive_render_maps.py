@@ -35,7 +35,9 @@ def slate(out):
             x = c * size // cols + (r % 2) * size // cols // 2
             y = r * size // rows
             value = rng.randrange(88, 115)
-            ad.rectangle((x, y, x + size // cols, y + size // rows), fill=(value + 3, value + 4, value))
+            ad.rectangle(
+                (x, y, x + size // cols, y + size // rows), fill=(value + 3, value + 4, value)
+            )
             hd.rectangle((x, y, x + size // cols, y + size // rows), fill=155)
             ad.line((x, y, x + size // cols, y), fill=(48, 49, 46), width=4)
             ad.line((x, y, x, y + size // rows), fill=(49, 51, 48), width=3)
@@ -72,7 +74,9 @@ def brick_p04(out, source):
     mortar = np.clip((lum - 140) / 50, 0, 1) * np.clip((70 - chroma) / 20, 0, 1)
     base = np.array(ImageEnhance.Color(im).enhance(0.35), dtype=float)
     base = base * 0.25 + np.array([204, 193, 163]) * 0.75
-    base = base * (1 - mortar[:, :, None] * 0.9) + np.array([102, 101, 94]) * mortar[:, :, None] * 0.9
+    base = (
+        base * (1 - mortar[:, :, None] * 0.9) + np.array([102, 101, 94]) * mortar[:, :, None] * 0.9
+    )
     Image.fromarray(np.uint8(np.clip(base, 0, 255))).save(out / "brick-colour-p04-v2.png")
 
 

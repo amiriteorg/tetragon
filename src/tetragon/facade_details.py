@@ -134,7 +134,9 @@ def facade_moulding_runs(
     if perimeter_xy is not None:
         if len(perimeter_xy) < 2:
             raise ValueError("perimeter_xy requires at least 2 [x, y] points")
-        pts = [[round(float(x), 2), round(float(y), 2), round(float(z_mm), 2)] for x, y in perimeter_xy]
+        pts = [
+            [round(float(x), 2), round(float(y), 2), round(float(z_mm), 2)] for x, y in perimeter_xy
+        ]
         proof = evidence or _proof(
             [], f"Continuous mitered {profile_name or 'custom'} perimeter moulding."
         )
@@ -283,9 +285,12 @@ def entrance_portals(
     zone `(t0, t1)` marks the horizontal span occupied by the step/pilasters so plinths or
     ashlar rustication bands can break cleanly around the portal with zero clash."""
     items = {e.id: e for e in project.elements}
-    hood_prof = generate_profile("window-hood", height_mm=hood_height_mm, projection_mm=hood_projection_mm)
+    hood_prof = generate_profile(
+        "window-hood", height_mm=hood_height_mm, projection_mm=hood_projection_mm
+    )
     out = []
     clear_zones: dict[str, list[tuple[float, float]]] = {}
+
     def _horiz_sweep(wall, ux, uy, nx, ny, face_dist, proof, rec_id, ta, tb, z0, prof, mat, col):
         a_t, b_t = (ta, tb) if side == "left" else (tb, ta)
         p0 = [
@@ -333,8 +338,30 @@ def entrance_portals(
         s_t0 = max(2.0, t_left - step_ear_mm)
         s_t1 = min(length - 2.0, t_right + step_ear_mm)
         step_z0 = z_sill - step_height_mm
-        step_prof = [[0.0, 0.0], [step_depth_mm, 0.0], [step_depth_mm, step_height_mm], [0.0, step_height_mm]]
-        out.append(_horiz_sweep(wall, ux, uy, nx, ny, face_dist, proof, f"{prefix}_step_{door.id}", s_t0, s_t1, step_z0, step_prof, step_material, step_color))
+        step_prof = [
+            [0.0, 0.0],
+            [step_depth_mm, 0.0],
+            [step_depth_mm, step_height_mm],
+            [0.0, step_height_mm],
+        ]
+        out.append(
+            _horiz_sweep(
+                wall,
+                ux,
+                uy,
+                nx,
+                ny,
+                face_dist,
+                proof,
+                f"{prefix}_step_{door.id}",
+                s_t0,
+                s_t1,
+                step_z0,
+                step_prof,
+                step_material,
+                step_color,
+            )
+        )
         zone_lo, zone_hi = s_t0, s_t1
 
         # 2. Optional flanking pilasters sitting cleanly above the step and stopping cleanly below the hood.
@@ -342,19 +369,75 @@ def entrance_portals(
         hood_z0 = z_head + hood_gap_mm
         pil_h = max(200.0, hood_z0 - pil_z0 - 2.0)
         if include_pilasters and pil_h >= 200.0:
-            pil_prof = [[0.0, 0.0], [pilaster_depth_mm, 0.0], [pilaster_depth_mm, pil_h], [0.0, pil_h]]
+            pil_prof = [
+                [0.0, 0.0],
+                [pilaster_depth_mm, 0.0],
+                [pilaster_depth_mm, pil_h],
+                [0.0, pil_h],
+            ]
             pl0 = max(2.0, t_left - pilaster_gap_mm - pilaster_width_mm)
             pl1 = max(pl0 + 40.0, t_left - pilaster_gap_mm)
             pr0 = min(length - 42.0, t_right + pilaster_gap_mm)
             pr1 = min(length - 2.0, t_right + pilaster_gap_mm + pilaster_width_mm)
-            out.append(_horiz_sweep(wall, ux, uy, nx, ny, face_dist, proof, f"{prefix}_pilL_{door.id}", pl0, pl1, pil_z0, pil_prof, portal_material, portal_color))
-            out.append(_horiz_sweep(wall, ux, uy, nx, ny, face_dist, proof, f"{prefix}_pilR_{door.id}", pr0, pr1, pil_z0, pil_prof, portal_material, portal_color))
+            out.append(
+                _horiz_sweep(
+                    wall,
+                    ux,
+                    uy,
+                    nx,
+                    ny,
+                    face_dist,
+                    proof,
+                    f"{prefix}_pilL_{door.id}",
+                    pl0,
+                    pl1,
+                    pil_z0,
+                    pil_prof,
+                    portal_material,
+                    portal_color,
+                )
+            )
+            out.append(
+                _horiz_sweep(
+                    wall,
+                    ux,
+                    uy,
+                    nx,
+                    ny,
+                    face_dist,
+                    proof,
+                    f"{prefix}_pilR_{door.id}",
+                    pr0,
+                    pr1,
+                    pil_z0,
+                    pil_prof,
+                    portal_material,
+                    portal_color,
+                )
+            )
             zone_lo, zone_hi = min(zone_lo, pl0), max(zone_hi, pr1)
 
         # 3. Moulded portal crown hood spanning both pilasters cleanly above the arch/lintel.
         h_t0 = max(2.0, zone_lo - 40.0)
         h_t1 = min(length - 2.0, zone_hi + 40.0)
-        out.append(_horiz_sweep(wall, ux, uy, nx, ny, face_dist, proof, f"{prefix}_hood_{door.id}", h_t0, h_t1, hood_z0, hood_prof, portal_material, portal_color))
+        out.append(
+            _horiz_sweep(
+                wall,
+                ux,
+                uy,
+                nx,
+                ny,
+                face_dist,
+                proof,
+                f"{prefix}_hood_{door.id}",
+                h_t0,
+                h_t1,
+                hood_z0,
+                hood_prof,
+                portal_material,
+                portal_color,
+            )
+        )
         clear_zones.setdefault(wall.id, []).append((h_t0 - 5.0, h_t1 + 5.0))
 
     return out, clear_zones

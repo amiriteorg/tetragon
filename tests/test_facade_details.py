@@ -111,4 +111,15 @@ def test_facade_moulding_runs_breaks_and_mitered_perimeter(project_data):
     portal_els, clear_zones = entrance_portals(p, ["d1"], "right")
     assert len(portal_els) == 4  # step + 2 pilasters + hood
     assert "wall" in clear_zones and len(clear_zones["wall"]) == 1
-    Project.model_validate({**p.model_dump(mode="json"), "elements": [*p.model_dump(mode="json")["elements"], *runs, *perim, *hoods, *portal_els]})
+    Project.model_validate(
+        {
+            **p.model_dump(mode="json"),
+            "elements": [
+                *p.model_dump(mode="json")["elements"],
+                *runs,
+                *perim,
+                *hoods,
+                *portal_els,
+            ],
+        }
+    )

@@ -396,7 +396,9 @@ print("RESULT" + json.dumps(out))
     # The hue comes from the swatch, so a dark slate texture tints to a true terracotta.
     terracotta = out["terracotta"]
     assert terracotta["swatch"] == pytest.approx([0.4, 0.12, 0.06])
-    assert terracotta["level"] == pytest.approx(0.2126 * 0.025 + 0.7152 * 0.03 + 0.0722 * 0.035, rel=1e-3)
+    assert terracotta["level"] == pytest.approx(
+        0.2126 * 0.025 + 0.7152 * 0.03 + 0.0722 * 0.035, rel=1e-3
+    )
     # Without surface detail the earlier flat override stays.
     assert not out["flat"]["linked"] and out["flat"]["value"] == pytest.approx([0.06] * 3)
     # A scanned albedo's mean is measured in scene-linear RGB: sRGB 0.5 is linear 0.214.

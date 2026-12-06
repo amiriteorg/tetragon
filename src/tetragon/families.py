@@ -365,58 +365,101 @@ DEPRECATED = {
 # Generic Danish concepts: intentionally no manufacturer or performance claims.
 # Main posts/transoms and sash frames are distinct from applied sprosser.
 _window = {
-    "kind": "window", "width_mm": 1188, "height_mm": 1688,
-    "depth_mm": 115, "frame_mm": 55, "sash_mm": 25, "mullion_mm": 50,
-    "glass_mm": 24, "columns": 2, "rows": 1, "sill_projection_mm": 0,
+    "kind": "window",
+    "width_mm": 1188,
+    "height_mm": 1688,
+    "depth_mm": 115,
+    "frame_mm": 55,
+    "sash_mm": 25,
+    "mullion_mm": 50,
+    "glass_mm": 24,
+    "columns": 2,
+    "rows": 1,
+    "sill_projection_mm": 0,
     "material": "Painted timber / insulated glass",
-    "evidence": {"status": "design", "note": "Generic editable concept; confirm dimensions and construction against the building and supplier."},
+    "evidence": {
+        "status": "design",
+        "note": "Generic editable concept; confirm dimensions and construction against the building and supplier.",
+    },
 }
 _door = {
-    "kind": "door", "width_mm": 1600, "height_mm": 2400, "depth_mm": 115,
-    "frame_mm": 55, "leaf_mm": 60, "leaves": 2, "meeting_gap_mm": 3,
-    "swing": "out", "material": "Painted timber",
+    "kind": "door",
+    "width_mm": 1600,
+    "height_mm": 2400,
+    "depth_mm": 115,
+    "frame_mm": 55,
+    "leaf_mm": 60,
+    "leaves": 2,
+    "meeting_gap_mm": 3,
+    "swing": "out",
+    "material": "Painted timber",
     "evidence": deepcopy(_window["evidence"]),
 }
-PRESETS.update({
-    "dk-one-fag-small-pane": {
-        **deepcopy(_window), "width_mm": 788, "columns": 1,
-        "glazing_bars": {"vertical": [.5], "horizontal": [1/3, 2/3]},
-    },
-    "dk-two-fag-small-pane": {
-        **deepcopy(_window), "glazing_bars": {"horizontal": [1/3, 2/3]},
-    },
-    "dk-three-fag-asymmetric": {
-        **deepcopy(_window), "width_mm": 2088, "columns": 3, "column_ratios": [1, 2, 1],
-    },
-    "dk-dannebrog-lower-sprosser": {
-        **deepcopy(_window), "rows": 2, "row_ratios": [2, 1],
-        "pane_overrides": [
-            {"column": c, "row": 0, "glazing_bars": {"horizontal": [.5]}} for c in (0, 1)
-        ],
-    },
-    "dk-unequal-glazed-door": {
-        **deepcopy(_door), "door_type": "glazed", "leaf_ratios": [2, 1],
-        "leaf_frame_mm": 55, "glass_mm": 24, "bottom_panel_mm": 200,
-        "transom_height_mm": 380, "glazing_bars": {"horizontal": [.5]},
-    },
-    "dk-double-panel-door": {**deepcopy(_door), "door_type": "panel", "panels": 3},
-    # A Copenhagen brick facade window: two casements under top lights, a segmental stik one
-    # brick on end over the head, running a half brick past each jamb, on a rulleskifte sill.
-    "dk-two-fag-stik": {
-        **deepcopy(_window), "rows": 2, "row_ratios": [2, 1],
-        "head_arch": {
-            "rise_mm": 120, "height_mm": 228, "extension_mm": 110,
-            "material": "Brick head arch (stik), one brick on end",
+PRESETS.update(
+    {
+        "dk-one-fag-small-pane": {
+            **deepcopy(_window),
+            "width_mm": 788,
+            "columns": 1,
+            "glazing_bars": {"vertical": [0.5], "horizontal": [1 / 3, 2 / 3]},
         },
-        "external_sill": {
-            "projection_mm": 50, "thickness_mm": 108, "slope_deg": 15, "side_overhang_mm": 0,
-            "material": "Brick on edge sill (rulleskifte)",
+        "dk-two-fag-small-pane": {
+            **deepcopy(_window),
+            "glazing_bars": {"horizontal": [1 / 3, 2 / 3]},
         },
-    },
-    "dk-unequal-panel-door": {
-        **deepcopy(_door), "door_type": "panel", "panels": 3, "leaf_ratios": [2, 1],
-    },
-})
+        "dk-three-fag-asymmetric": {
+            **deepcopy(_window),
+            "width_mm": 2088,
+            "columns": 3,
+            "column_ratios": [1, 2, 1],
+        },
+        "dk-dannebrog-lower-sprosser": {
+            **deepcopy(_window),
+            "rows": 2,
+            "row_ratios": [2, 1],
+            "pane_overrides": [
+                {"column": c, "row": 0, "glazing_bars": {"horizontal": [0.5]}} for c in (0, 1)
+            ],
+        },
+        "dk-unequal-glazed-door": {
+            **deepcopy(_door),
+            "door_type": "glazed",
+            "leaf_ratios": [2, 1],
+            "leaf_frame_mm": 55,
+            "glass_mm": 24,
+            "bottom_panel_mm": 200,
+            "transom_height_mm": 380,
+            "glazing_bars": {"horizontal": [0.5]},
+        },
+        "dk-double-panel-door": {**deepcopy(_door), "door_type": "panel", "panels": 3},
+        # A Copenhagen brick facade window: two casements under top lights, a segmental stik one
+        # brick on end over the head, running a half brick past each jamb, on a rulleskifte sill.
+        "dk-two-fag-stik": {
+            **deepcopy(_window),
+            "rows": 2,
+            "row_ratios": [2, 1],
+            "head_arch": {
+                "rise_mm": 120,
+                "height_mm": 228,
+                "extension_mm": 110,
+                "material": "Brick head arch (stik), one brick on end",
+            },
+            "external_sill": {
+                "projection_mm": 50,
+                "thickness_mm": 108,
+                "slope_deg": 15,
+                "side_overhang_mm": 0,
+                "material": "Brick on edge sill (rulleskifte)",
+            },
+        },
+        "dk-unequal-panel-door": {
+            **deepcopy(_door),
+            "door_type": "panel",
+            "panels": 3,
+            "leaf_ratios": [2, 1],
+        },
+    }
+)
 
 for family in PRESETS.values():
     if family["kind"] == "door" and family.get("door_type") == "glazed":

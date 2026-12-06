@@ -212,9 +212,19 @@ def eave_gutter_assembly(
     out_offset = overhang_mm + r_g + drip_out_mm
     rim_z = eave_z_mm - overhang_mm * slope - drip_drop_mm
 
-    p0 = [round(wall_start_xy[0] + nx * out_offset, 2), round(wall_start_xy[1] + ny * out_offset, 2), round(rim_z, 2)]
-    p1 = [round(wall_end_xy[0] + nx * out_offset, 2), round(wall_end_xy[1] + ny * out_offset, 2), round(rim_z, 2)]
-    prof = half_round_gutter(diameter_mm=diameter_mm, wall_mm=wall_mm, segments=segments, bead_mm=bead_mm)
+    p0 = [
+        round(wall_start_xy[0] + nx * out_offset, 2),
+        round(wall_start_xy[1] + ny * out_offset, 2),
+        round(rim_z, 2),
+    ]
+    p1 = [
+        round(wall_end_xy[0] + nx * out_offset, 2),
+        round(wall_end_xy[1] + ny * out_offset, 2),
+        round(rim_z, 2),
+    ]
+    prof = half_round_gutter(
+        diameter_mm=diameter_mm, wall_mm=wall_mm, segments=segments, bead_mm=bead_mm
+    )
     proof = evidence or Evidence(
         status="design",
         source_ids=[],
@@ -235,7 +245,10 @@ def eave_gutter_assembly(
 
     # Exact semicircular stop-end discs sitting flush outside both ends (0.5 mm clear, zero clash).
     cap_prof = [
-        [round(r_g * math.cos(math.pi + i * math.pi / 12), 2), round(r_g * math.sin(math.pi + i * math.pi / 12), 2)]
+        [
+            round(r_g * math.cos(math.pi + i * math.pi / 12), 2),
+            round(r_g * math.sin(math.pi + i * math.pi / 12), 2),
+        ]
         for i in range(13)
     ]
     cap_t = 4.0
@@ -243,7 +256,11 @@ def eave_gutter_assembly(
     caps = []
     for idx, (pt, sign) in enumerate([(p0, -1.0), (p1, 1.0)]):
         c0 = [round(pt[0] + ux * sign * cap_gap, 2), round(pt[1] + uy * sign * cap_gap, 2), pt[2]]
-        c1 = [round(pt[0] + ux * sign * (cap_gap + cap_t), 2), round(pt[1] + uy * sign * (cap_gap + cap_t), 2), pt[2]]
+        c1 = [
+            round(pt[0] + ux * sign * (cap_gap + cap_t), 2),
+            round(pt[1] + uy * sign * (cap_gap + cap_t), 2),
+            pt[2],
+        ]
         c_rec = dict(
             id=f"{gutter_id}_cap{idx}",
             kind="sweep",
@@ -302,6 +319,7 @@ def roof_skylight(
 
     # Distance from eave line along up-slope direction to skylight center.
     d_center = (center_xy[0] - eave_xy[0]) * sx + (center_xy[1] - eave_xy[1]) * sy
+
     # Top surface of roof at distance d along slope is z = eave_z_mm + d * tan(pitch).
     # Outward surface normal to roof plane: (-sin(pitch)*sx, -sin(pitch)*sy, cos(pitch)).
     # Lift base cleanly along roof normal by clearance_mm so zero B-Rep clash occurs with the roof!
@@ -416,7 +434,9 @@ def firewall_parapet(
     from tetragon.profiles import firewall_coping
 
     if not 80.0 <= protrusion_above_roof_mm <= 290.0:
-        raise ValueError("protrusion_above_roof_mm must be 80–290 mm to respect roof-attachment bounds")
+        raise ValueError(
+            "protrusion_above_roof_mm must be 80–290 mm to respect roof-attachment bounds"
+        )
     length = math.dist(start_xy, end_xy)
     if length < 200.0:
         raise ValueError("Firewall span must be at least 200 mm")

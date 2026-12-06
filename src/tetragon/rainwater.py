@@ -113,11 +113,7 @@ def rainwater_fittings(
     r_g = abs(y_bot)
     storey = gutter_rec["storey"]
     gid = gutter_rec["id"]
-    token = (
-        gid
-        if len(gid) <= 36
-        else gid[:26] + "_" + hashlib.sha256(gid.encode()).hexdigest()[:8]
-    )
+    token = gid if len(gid) <= 36 else gid[:26] + "_" + hashlib.sha256(gid.encode()).hexdigest()[:8]
     proof = dict(
         status="design",
         source_ids=gutter_rec["evidence"]["source_ids"],
@@ -127,7 +123,10 @@ def rainwater_fittings(
 
     def circle_prof(r, segs=32):
         return [
-            [round(r * math.cos(2 * math.pi * i / segs), 2), round(r * math.sin(2 * math.pi * i / segs), 2)]
+            [
+                round(r * math.cos(2 * math.pi * i / segs), 2),
+                round(r * math.sin(2 * math.pi * i / segs), 2),
+            ]
             for i in range(segs)
         ]
 
@@ -152,16 +151,33 @@ def rainwater_fittings(
     # Half-circle cradle strap hugging the gutter belly with 1.5 mm radial clearance (zero clash).
     r_o = r_g + strap_t + 1.5
     r_i = (r_g + 1.5) / math.cos(math.pi / 24)
-    cradle = (
-        [[round(r_o * math.cos(math.pi + i * math.pi / 12), 2), round(r_o * math.sin(math.pi + i * math.pi / 12), 2)] for i in range(13)]
-        + [[round(r_i * math.cos(2 * math.pi - i * math.pi / 12), 2), round(r_i * math.sin(2 * math.pi - i * math.pi / 12), 2)] for i in range(13)]
-    )
+    cradle = [
+        [
+            round(r_o * math.cos(math.pi + i * math.pi / 12), 2),
+            round(r_o * math.sin(math.pi + i * math.pi / 12), 2),
+        ]
+        for i in range(13)
+    ] + [
+        [
+            round(r_i * math.cos(2 * math.pi - i * math.pi / 12), 2),
+            round(r_i * math.sin(2 * math.pi - i * math.pi / 12), 2),
+        ]
+        for i in range(13)
+    ]
     for bi in range(n_br):
         t = 180.0 + (length - 360.0) * (bi / max(1, n_br - 1)) if length > 420 else length * 0.5
         if any(z0 <= t <= z1 for z0, z1 in outlet_zones):
             continue
-        p0 = [round(a[0] + dx * (t - strap_w / 2), 2), round(a[1] + dy * (t - strap_w / 2), 2), round(a[2], 2)]
-        p1 = [round(a[0] + dx * (t + strap_w / 2), 2), round(a[1] + dy * (t + strap_w / 2), 2), round(a[2], 2)]
+        p0 = [
+            round(a[0] + dx * (t - strap_w / 2), 2),
+            round(a[1] + dy * (t - strap_w / 2), 2),
+            round(a[2], 2),
+        ]
+        p1 = [
+            round(a[0] + dx * (t + strap_w / 2), 2),
+            round(a[1] + dy * (t + strap_w / 2), 2),
+            round(a[2], 2),
+        ]
         rec = dict(
             id=f"gbr_{token}_{bi}",
             kind="sweep",
@@ -219,7 +235,10 @@ def rainwater_fittings(
                 id=f"dclp_{token}_{pi}_{ci}",
                 kind="sweep",
                 storey=storey,
-                path=[[v_bot[0], v_bot[1], round(cz, 2)], [v_bot[0], v_bot[1], round(cz + 30.0, 2)]],
+                path=[
+                    [v_bot[0], v_bot[1], round(cz, 2)],
+                    [v_bot[0], v_bot[1], round(cz + 30.0, 2)],
+                ],
                 profile=collar_prof,
                 profile_voids=pipe_void,
                 material="Zinc downpipe collar clip (rørbøjle)",

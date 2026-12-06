@@ -242,7 +242,9 @@ class GlazingBars(Model):
     """Applied sprosser on both glass faces; positions within clear glazing, 0–1."""
 
     vertical: list[Annotated[float, Field(gt=0, lt=1)]] = Field(default_factory=list, max_length=16)
-    horizontal: list[Annotated[float, Field(gt=0, lt=1)]] = Field(default_factory=list, max_length=16)
+    horizontal: list[Annotated[float, Field(gt=0, lt=1)]] = Field(
+        default_factory=list, max_length=16
+    )
     width_mm: Annotated[float, Field(ge=1, le=100)] = 24
     depth_mm: Annotated[float, Field(ge=1, le=50)] = 8
 

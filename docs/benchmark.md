@@ -285,20 +285,21 @@ buildings, by 0.02 to 2.2 m, and by more than 0.5 m on five. Across all 60 it fe
 
 The usual open route to a 3D building is OpenStreetMap: tools such as OSM Buildings and
 blender-osm extrude each footprint to its `height` tag, or to its levels × about 3 m. Run with
-`--osm`, the same 57 buildings (main at cff3fd5, seed 1) scored over the same laser cells:
+`--osm`, the same 60 buildings (main at 1dc78e7, after #52, seed 1) scored over the same laser
+cells:
 
-- **Coverage:** OSM maps 56 of the 57 buildings, but only 15 carry a height: 3 a `height` tag,
-  12 `building:levels`. The other 41 can't be extruded from OSM at all. Tetragon models all 57.
-- **On the 15 that OSM can model:**
+- **Coverage:** OSM maps 58 of the 60 buildings, but only 17 carry a height: 3 a `height` tag,
+  14 `building:levels`. The other 41 can't be extruded from OSM at all. Tetragon models all 60.
+- **On the 17 that OSM can model:**
 
   | Model | Median abs. error | 90th percentile | Within 0.5 m | Within 1 m |
   |---|---|---|---|---|
-  | Tetragon (`--heights`) | **1.90 m** | **4.46 m** | **11%** | **28%** |
-  | OSM extrusion | 4.14 m | 7.07 m | 1% | 2% |
+  | Tetragon (`--heights`) | **0.42 m** | **2.54 m** | **56%** | **68%** |
+  | OSM extrusion | 5.16 m | 7.60 m | 1% | 2% |
 
-  These 15 are harder than the sample as a whole (Tetragon's median on all 57 is 0.84 m):
-  10 of them are buildings Tetragon doesn't roof yet (stepped and mixed roofs), most of them
-  city blocks of 4–7 storeys.
+The first run (main at cff3fd5, 57 buildings, before building parts and stand-in roofs) had
+Tetragon at 1.90 m against OSM's 4.14 m on the 15 buildings with a height then. Most of those
+were city blocks Tetragon didn't roof yet.
 
 ## Roofs the attic check dropped (#42)
 
@@ -332,7 +333,7 @@ Sources: [Denmark's National Digital Twin (EuroSDR, January 2025)](http://eurosd
 
 This benchmark measures what share of real addresses become valid models, and how close their
 massing is to the laser scan. Against the open route that exists for the same buildings
-(OpenStreetMap extrusion), Tetragon models nearly four times as many of them and halves the
-height error where both can model one. It is not a comparison with commercial tools or with
+(OpenStreetMap extrusion), Tetragon models all 60 against OSM's 17, and where both can model
+one, its median error is about a twelfth of OSM's (0.42 m against 5.16 m). It is not a comparison with commercial tools or with
 hand modelling, which aren't run on the sample. Re-run it after changes to the address
 pipeline; a change that lowers these numbers is a regression.

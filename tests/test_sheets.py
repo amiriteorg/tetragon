@@ -80,8 +80,10 @@ def test_a_views_content_leaves_its_own_border_and_title_block_behind():
     assert body == '<path class="cut" d="M1 1"/>\n' and "masonry" in head and "<style>" in head
     presentation = ('<svg><rect width="420" height="297" fill="white"/><g class="room"/>'
                     '<g class="presentation-frame"><text>Title</text></g></svg>')  # fmt: skip
-    _, body = content(presentation, {"title": "P", "detail": "architectural",
-                                     "presentation": {"accent_color": "#0070ff"}})
+    _, body = content(
+        presentation,
+        {"title": "P", "detail": "architectural", "presentation": {"accent_color": "#0070ff"}},
+    )
     assert body == '<g class="room"/>'
     outline = ('<svg><g fill="none" stroke="#24343b" stroke-width="0.25"><rect x="10" y="10"/>'
                '<path d="M10 252H410 M300 252V287"/></g><g transform="t">x</g>'

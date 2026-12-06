@@ -354,9 +354,10 @@ def _part_storeys(plan, count, storey_height_mm, measured):
         return None, []
     notes = []
     main = plan[-1]
-    if main["roof"] and (main["roof"]["eave_z"] - ground) * 1000 - (
-        count - 1
-    ) * storey_height_mm < 1500:
+    if (
+        main["roof"]
+        and (main["roof"]["eave_z"] - ground) * 1000 - (count - 1) * storey_height_mm < 1500
+    ):
         main["roof"] = None
         notes.append(
             "The tallest part gets no roof: its top storey's floor is less than 1.5 m below its "
@@ -1408,10 +1409,16 @@ class Tetragon:
                 eave_mm = (roof["eave_z"] - measured["ground_z"]) * 1000
                 # The roof's underside at the eave: its 200 mm square to the first slope.
                 knees = roof.get("profile") or []
-                first = knees[0][1] / knees[0][0] if knees else math.tan(math.radians(roof["pitch_deg"]))
+                first = (
+                    knees[0][1] / knees[0][0]
+                    if knees
+                    else math.tan(math.radians(roof["pitch_deg"]))
+                )
                 lift_mm = ROOF_MM * math.hypot(1, first)
             sloped = bool(
-                roof and roof["roof_type"] == "outline" and (roof["pitch_deg"] or roof.get("profile"))
+                roof
+                and roof["roof_type"] == "outline"
+                and (roof["pitch_deg"] or roof.get("profile"))
             )
             if storey_height_mm is None:
                 storey_height_mm = suggested_storey_height_mm(
@@ -2295,9 +2302,7 @@ class Tetragon:
             display_color=display_color,
         )
         if not replace_existing and {e["id"] for e in elements} & {e.id for e in project.elements}:
-            raise ValueError(
-                "Moulding IDs already exist; pass replace_existing=true to regenerate"
-            )
+            raise ValueError("Moulding IDs already exist; pass replace_existing=true to regenerate")
         return self.apply(project_id, expected_revision, elements=elements)
 
     def add_window_hoods(

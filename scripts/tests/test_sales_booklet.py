@@ -896,9 +896,7 @@ def test_long_title_and_address_shrink_to_fit_the_cover(
 ):
     argv = hero_argv(inputs, tmp_path, "--hero-cover", variant, *CONTACT)
     long_title = "Andelsboligforeningen Testgade og Prøvevej 6-10"
-    long_address = (
-        "Testgade 6, 8 og 10 samt Prøvevej 118-124, 1850 Frederiksberg C"
-    )
+    long_address = "Testgade 6, 8 og 10 samt Prøvevej 118-124, 1850 Frederiksberg C"
     argv[argv.index("AB Boligblok")] = long_title
     argv[argv.index("Eksempelvej 10-12")] = long_address
     monkeypatch.setattr(sys, "argv", argv)

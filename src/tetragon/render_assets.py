@@ -43,7 +43,9 @@ class AssetPack(Model):
 def manifest_spec(manifest):
     """The AssetPack a stored manifest describes. Optional fields added later (such as
     reflection_environment) are absent from older manifests, which stay valid."""
-    return AssetPack.model_validate({k: manifest[k] for k in AssetPack.model_fields if k in manifest})
+    return AssetPack.model_validate(
+        {k: manifest[k] for k in AssetPack.model_fields if k in manifest}
+    )
 
 
 def asset_root(workspace):

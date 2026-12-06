@@ -4,6 +4,7 @@ photoreal Cycles renders into `<workspace>/render-assets/photoreal-lib/`.
 All assets are CC0 1.0 (https://polyhaven.com/license). Re-running is idempotent and skips
 already verified files.
 """
+
 import hashlib
 import json
 import sys
@@ -135,7 +136,10 @@ def main():
             downloaded += int(changed)
 
     (root / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    print(f"Done: {downloaded} downloaded, {len(tasks) - downloaded} cached -> {root / 'manifest.json'}", flush=True)
+    print(
+        f"Done: {downloaded} downloaded, {len(tasks) - downloaded} cached -> {root / 'manifest.json'}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

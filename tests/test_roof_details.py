@@ -90,12 +90,16 @@ def test_fitting_rejects_bad_support_geometry_and_conflicts(tmp_path):
 def test_eave_gutter_skylight_and_firewall_parapet_builders():
     from tetragon.roof_details import eave_gutter_assembly, firewall_parapet, roof_skylight
 
-    guts = eave_gutter_assembly("g_s", "upper", (10000, 0), (0, 0), 3600, pitch_deg=40, overhang_mm=300)
+    guts = eave_gutter_assembly(
+        "g_s", "upper", (10000, 0), (0, 0), 3600, pitch_deg=40, overhang_mm=300
+    )
     assert len(guts) == 3 and guts[0]["kind"] == "gutter"
     # Gutter centre clears fascia overhang (300) + radius (75) + drip_out (10) = 385 mm in -Y
     assert guts[0]["path"][0][1] == pytest.approx(-385.0)
 
-    sky = roof_skylight("sky_1", "upper", (2500, 2000), (2500, 0), 3600, slope_dir_xy=(0, 1), pitch_deg=40)
+    sky = roof_skylight(
+        "sky_1", "upper", (2500, 2000), (2500, 0), 3600, slope_dir_xy=(0, 1), pitch_deg=40
+    )
     assert len(sky) == 5
     assert any(e["id"].endswith("_gl") for e in sky)
 
@@ -111,4 +115,12 @@ def test_eave_gutter_skylight_and_firewall_parapet_builders():
     )
     assert len(fw) == 2 and fw[1]["id"] == "fw_1_cap"
     with pytest.raises(ValueError, match="80–290"):
-        firewall_parapet("fw_bad", "upper", (0, 0), (0, 4000), eave_z_mm=3600, ridge_z_mm=5000, protrusion_above_roof_mm=340)
+        firewall_parapet(
+            "fw_bad",
+            "upper",
+            (0, 0),
+            (0, 4000),
+            eave_z_mm=3600,
+            ridge_z_mm=5000,
+            protrusion_above_roof_mm=340,
+        )

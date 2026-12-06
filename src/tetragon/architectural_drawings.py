@@ -458,6 +458,7 @@ def sheet(objects, drawing, project):
                     parts.append(project_svg(beyond))
         normal = vector({"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}[axis])
         cut_count = 0
+
         def fused(shapes):
             return (
                 shapes[0].multiFuse(shapes[1:]).removeSplitter() if len(shapes) > 1 else shapes[0]
@@ -904,8 +905,13 @@ def sheet(objects, drawing, project):
             length = math.hypot(nx - sx, ny - sy) or 1
             css = "stair-up" if label == "UP" else "stair-down"
             annotations.append(
-                text(sx - (nx - sx) / length * 2.5, sy - (ny - sy) / length * 2.5 + 0.8,
-                     label, 2.2, extra=f' data-element="{id}" class="{css}"')  # fmt: skip
+                text(
+                    sx - (nx - sx) / length * 2.5,
+                    sy - (ny - sy) / length * 2.5 + 0.8,
+                    label,
+                    2.2,
+                    extra=f' data-element="{id}" class="{css}"',
+                )  # fmt: skip
             )
 
         for id in selected:

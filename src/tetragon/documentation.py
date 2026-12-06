@@ -124,9 +124,25 @@ def opening_schedule(project: Project) -> dict:
             "product": spec["product"],
             "evidence": spec["evidence"],
             "parameter_evidence": spec["parameter_evidence"],
-            "parameters": {k: v for k, v in spec.items() if k not in (
-                "id", "name", "kind", "host", "storey", "family", "family_revision", "product",
-                "evidence", "parameter_evidence", "material", "display_color")},
+            "parameters": {
+                k: v
+                for k, v in spec.items()
+                if k
+                not in (
+                    "id",
+                    "name",
+                    "kind",
+                    "host",
+                    "storey",
+                    "family",
+                    "family_revision",
+                    "product",
+                    "evidence",
+                    "parameter_evidence",
+                    "material",
+                    "display_color",
+                )
+            },
         }
         if isinstance(opening, Window):
             panes = window_panes(spec)
@@ -135,11 +151,14 @@ def opening_schedule(project: Project) -> dict:
                 row_count=opening.rows,
                 column_clear_widths_mm=[p["width_mm"] for p in panes if p["row"] == 0],
                 row_clear_heights_mm=[p["height_mm"] for p in panes if p["column"] == 0],
-                panes=[{
-                    **pane,
-                    "glass_width_mm": pane["width_mm"] - 2*opening.sash_mm,
-                    "glass_height_mm": pane["height_mm"] - 2*opening.sash_mm,
-                } for pane in panes],
+                panes=[
+                    {
+                        **pane,
+                        "glass_width_mm": pane["width_mm"] - 2 * opening.sash_mm,
+                        "glass_height_mm": pane["height_mm"] - 2 * opening.sash_mm,
+                    }
+                    for pane in panes
+                ],
             )
         else:
             item.update(
@@ -149,12 +168,16 @@ def opening_schedule(project: Project) -> dict:
                 transoms=door_transoms(spec) if opening.transom_height_mm else [],
             )
         item["unverified_parameters"] = [
-            key for key in item["parameters"]
-            if spec["parameter_evidence"].get(key, {}).get("status") not in ("measured", "documented")
+            key
+            for key in item["parameters"]
+            if spec["parameter_evidence"].get(key, {}).get("status")
+            not in ("measured", "documented")
         ]
         items.append(item)
     return {
-        "project_id": project.id, "revision": project.revision, "units": "mm",
+        "project_id": project.id,
+        "revision": project.revision,
+        "units": "mm",
         "vertical_datum": project.site.vertical_datum,
         "coordinate_convention": "Opening-local x left-to-right along host; rows bottom-to-top. Dimensions are modeled clear frame bays, not certified clear passage widths.",
         "openings": items,

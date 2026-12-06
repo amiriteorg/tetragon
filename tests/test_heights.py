@@ -424,9 +424,7 @@ def test_no_roof_form_gets_the_simple_roof_closest_to_the_scan():
         return GROUND + (6.0 if d < 1.0 else 13.0)
 
     terrain = grid(lambda x, y: GROUND, BOX)
-    measured = building_heights(
-        HOUSE, grid(block, BOX), terrain, edge_z=[GROUND + 13.0] * 4
-    )
+    measured = building_heights(HOUSE, grid(block, BOX), terrain, edge_z=[GROUND + 13.0] * 4)
     roof = measured["roof_suggestion"]
     assert roof["approximate"] and roof["pitch_deg"] == 0 and "profile" not in roof
     assert measured["eave_height_m"] == pytest.approx(13.0, abs=0.05)

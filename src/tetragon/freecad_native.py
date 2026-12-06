@@ -550,16 +550,25 @@ def opening_shape(spec, wall, elevation, joined=None):
             pw, ph = pane["width_mm"], pane["height_mm"]
             x, z = pane["x_mm"], pane["z_mm"]
             sash = spec.get("sash_mm", 0)
-            bars = applied_bars(pane["glazing_bars"], x + sash, z + sash,
-                                pw - 2*sash, ph - 2*sash)
+            bars = applied_bars(
+                pane["glazing_bars"], x + sash, z + sash, pw - 2 * sash, ph - 2 * sash
+            )
             if sash:
                 outer = box(pw, d - 4, ph, x, -d / 2 + 2, z)
-                inner = box(pw - 2*sash, d, ph - 2*sash, x + sash, -d / 2, z + sash)
+                inner = box(pw - 2 * sash, d, ph - 2 * sash, x + sash, -d / 2, z + sash)
                 glazing.append(with_bars(outer.cut(inner), bars))
             else:
                 parts.extend(bars)
-            glazing.append(box(pw - 2*sash, spec["glass_mm"], ph - 2*sash,
-                               x + sash, -spec["glass_mm"] / 2, z + sash))
+            glazing.append(
+                box(
+                    pw - 2 * sash,
+                    spec["glass_mm"],
+                    ph - 2 * sash,
+                    x + sash,
+                    -spec["glass_mm"] / 2,
+                    z + sash,
+                )
+            )
         if spec["sill_projection_mm"] and not spec.get("external_sill"):
             # The sill stays within the cut's vertical bounds; projects toward wall-local -y.
             parts.append(
@@ -577,9 +586,18 @@ def opening_shape(spec, wall, elevation, joined=None):
             cut = box(
                 leaf_w - 2 * lf, ld + 2, leaf_h - 2 * lf - bottom, x + lf, -ld / 2 - 1, lf + bottom
             )
-            glazing.append(with_bars(leaf.cut(cut), applied_bars(
-                spec.get("glazing_bars"), x + lf, lf + bottom,
-                leaf_w - 2*lf, leaf_h - 2*lf - bottom)))
+            glazing.append(
+                with_bars(
+                    leaf.cut(cut),
+                    applied_bars(
+                        spec.get("glazing_bars"),
+                        x + lf,
+                        lf + bottom,
+                        leaf_w - 2 * lf,
+                        leaf_h - 2 * lf - bottom,
+                    ),
+                )
+            )
             glazing.append(
                 box(
                     leaf_w - 2 * lf,
@@ -599,9 +617,16 @@ def opening_shape(spec, wall, elevation, joined=None):
                 )
                 glazing.extend(
                     [
-                        with_bars(frame.cut(cut), applied_bars(
-                            spec.get("transom_glazing_bars"), x + lf, leaf_h + lf,
-                            leaf_w - 2*lf, transom - 2*lf)),
+                        with_bars(
+                            frame.cut(cut),
+                            applied_bars(
+                                spec.get("transom_glazing_bars"),
+                                x + lf,
+                                leaf_h + lf,
+                                leaf_w - 2 * lf,
+                                transom - 2 * lf,
+                            ),
+                        ),
                         box(
                             leaf_w - 2 * lf,
                             spec["glass_mm"],
@@ -618,12 +643,13 @@ def opening_shape(spec, wall, elevation, joined=None):
         for column in door_columns(spec):
             x, width = column["x_mm"], column["width_mm"]
             leaf = box(width, spec["leaf_mm"], h - f, x, -spec["leaf_mm"] / 2, 0)
-            pw = width - 2*f
+            pw = width - 2 * f
             if spec["panel_recess_mm"]:
                 for i in range(n):
                     for y in (-spec["leaf_mm"] / 2, spec["leaf_mm"] / 2 - spec["panel_recess_mm"]):
-                        leaf = leaf.cut(box(pw, spec["panel_recess_mm"], ph,
-                                            x + f, y, f + i * (ph + f)))
+                        leaf = leaf.cut(
+                            box(pw, spec["panel_recess_mm"], ph, x + f, y, f + i * (ph + f))
+                        )
             # Keep legacy single-leaf geometry. New doubles retain two individual
             # leaves and a modeled meeting gap, with no joinery/glass ambiguity.
             (glazing if spec.get("leaves", 1) == 2 else parts).append(leaf)

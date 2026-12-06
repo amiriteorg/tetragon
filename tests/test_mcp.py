@@ -8,7 +8,8 @@ from mcp.client.stdio import stdio_client
 
 async def test_opening_schedule_and_additive_schema_over_stdio(tmp_path, project_data):
     params = StdioServerParameters(
-        command=sys.executable, args=["-m", "tetragon.server"],
+        command=sys.executable,
+        args=["-m", "tetragon.server"],
         env={**os.environ, "TETRAGON_WORKSPACE": str(tmp_path)},
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
@@ -22,27 +23,39 @@ async def test_opening_schedule_and_additive_schema_over_stdio(tmp_path, project
         assert definitions["GlazingBars"]["properties"]["vertical"]["maxItems"] == 16
         await client.call_tool("create_project", {"project_id": "joinery", "name": "Joinery"})
         project_data["elements"][1].update(
-            columns=2, rows=1, column_ratios=[1, 2], sash_mm=20,
-            glazing_bars={"horizontal": [.5]},
+            columns=2,
+            rows=1,
+            column_ratios=[1, 2],
+            sash_mm=20,
+            glazing_bars={"horizontal": [0.5]},
         )
-        applied = await client.call_tool("apply_building_changes", {
-            "project_id": "joinery", "expected_revision": 0,
-            "storeys": project_data["storeys"], "elements": project_data["elements"],
-        })
+        applied = await client.call_tool(
+            "apply_building_changes",
+            {
+                "project_id": "joinery",
+                "expected_revision": 0,
+                "storeys": project_data["storeys"],
+                "elements": project_data["elements"],
+            },
+        )
         assert not applied.isError
         result = await client.call_tool("get_opening_schedule", {"project_id": "joinery"})
         assert not result.isError
         schedule = json.loads("".join(c.text for c in result.content if hasattr(c, "text")))
         assert schedule["revision"] == 1
         item = schedule["openings"][0]
-        assert item["column_clear_widths_mm"] == [1040/3, 2080/3]
-        assert item["panes"][1]["glazing_bars"]["horizontal"] == [.5]
+        assert item["column_clear_widths_mm"] == [1040 / 3, 2080 / 3]
+        assert item["panes"][1]["glazing_bars"]["horizontal"] == [0.5]
         # Invalid bar clearance is atomic: the project and schedule stay at r1.
-        project_data["elements"][1]["glazing_bars"] = {"vertical": [.001]}
-        bad = await client.call_tool("apply_building_changes", {
-            "project_id": "joinery", "expected_revision": 1,
-            "elements": project_data["elements"],
-        })
+        project_data["elements"][1]["glazing_bars"] = {"vertical": [0.001]}
+        bad = await client.call_tool(
+            "apply_building_changes",
+            {
+                "project_id": "joinery",
+                "expected_revision": 1,
+                "elements": project_data["elements"],
+            },
+        )
         assert bad.isError
         unchanged = await client.call_tool("get_opening_schedule", {"project_id": "joinery"})
         assert unchanged.content == result.content
@@ -265,11 +278,20 @@ async def test_architectural_detail_and_qa_tools_over_stdio(tmp_path):
         } <= names
 
         gens = payload(await client.call_tool("list_profile_generators", {}))
-        assert {"classical-cornice", "stringcourse", "water-table", "window-hood", "firewall-coping"} <= set(gens)
+        assert {
+            "classical-cornice",
+            "stringcourse",
+            "water-table",
+            "window-hood",
+            "firewall-coping",
+        } <= set(gens)
         prof = payload(
             await client.call_tool(
                 "generate_sweep_profile",
-                {"name": "classical-cornice", "parameters": {"height_mm": 220, "projection_mm": 180}},
+                {
+                    "name": "classical-cornice",
+                    "parameters": {"height_mm": 220, "projection_mm": 180},
+                },
             )
         )
         assert prof["metrics"]["height_mm"] == 220 and prof["metrics"]["width_mm"] == 180

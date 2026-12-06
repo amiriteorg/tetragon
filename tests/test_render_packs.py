@@ -14,10 +14,15 @@ import pytest
 from PIL import Image
 
 REPO = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location("fetch_render_assets", REPO / "scripts/fetch_render_assets.py")
+_spec = importlib.util.spec_from_file_location(
+    "fetch_render_assets", REPO / "scripts/fetch_render_assets.py"
+)
 fetch = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fetch)
-LIVE_PACKS = {"summer-pbr-v1", "summer-weathered-v1"}
+LIVE_PACKS = {
+    "summer-pbr-v1",
+    "summer-weathered-v1",
+}
 
 
 def recipes():
@@ -44,7 +49,9 @@ def test_specs_give_every_file_a_source_hash_license_and_attribution():
             if source["type"] == "polyhaven":
                 assert source["url"].startswith("https://dl.polyhaven.org/file/ph-assets/")
                 assert source["url"].endswith(f"_{source['resolution']}.{source['format']}")
-                assert source["asset"] in source["url"] and re.fullmatch(r"[0-9a-f]{32}", source["md5"])
+                assert source["asset"] in source["url"] and re.fullmatch(
+                    r"[0-9a-f]{32}", source["md5"]
+                )
             elif source["type"] == "ambientcg":
                 assert source["url"] == f"https://ambientcg.com/get?file={source['archive']}"
                 assert source["member"].startswith(source["asset"] + "_")
@@ -65,13 +72,22 @@ def sha(data):
 
 
 def entry(data, source):
-    return dict(sha256=sha(data), bytes=len(data), source=source, license="CC0-1.0", attribution="test")
+    return dict(
+        sha256=sha(data), bytes=len(data), source=source, license="CC0-1.0", attribution="test"
+    )
 
 
 def polyhaven(name, data):
     fmt = name.rsplit(".", 1)[1]
-    return dict(type="polyhaven", asset="test", map="Diffuse", resolution="2k", format=fmt,
-                url=f"https://dl.polyhaven.org/file/ph-assets/{name}", md5=hashlib.md5(data).hexdigest())
+    return dict(
+        type="polyhaven",
+        asset="test",
+        map="Diffuse",
+        resolution="2k",
+        format=fmt,
+        url=f"https://dl.polyhaven.org/file/ph-assets/{name}",
+        md5=hashlib.md5(data).hexdigest(),
+    )
 
 
 @pytest.fixture
@@ -92,20 +108,43 @@ def world(tmp_path):
     }
     albedo_entry = entry(albedo, polyhaven("brick_diff_2k.jpg", albedo))
     spec = dict(
-        schema_version=1, id="test-pack", license="CC0-1.0", attribution="Test sources",
+        schema_version=1,
+        id="test-pack",
+        license="CC0-1.0",
+        attribution="Test sources",
         environment=entry(hdr, polyhaven("sky_4k.hdr", hdr)),
         materials=dict(
-            brick=dict(albedo=albedo_entry, normal=entry(normal, polyhaven("brick_nor_gl_2k.png", normal)),
-                       roughness=None, displacement=None, repeat_m=[1.2, 1.133], bump_m=0.003),
+            brick=dict(
+                albedo=albedo_entry,
+                normal=entry(normal, polyhaven("brick_nor_gl_2k.png", normal)),
+                roughness=None,
+                displacement=None,
+                repeat_m=[1.2, 1.133],
+                bump_m=0.003,
+            ),
             paving=dict(
-                albedo=entry(member, dict(type="ambientcg", asset="Paving", archive="Paving_2K-JPG.zip",
-                                          url="https://ambientcg.com/get?file=Paving_2K-JPG.zip",
-                                          archive_sha256=sha(archive), archive_bytes=len(archive),
-                                          member="Paving_2K-JPG_Color.jpg")),
+                albedo=entry(
+                    member,
+                    dict(
+                        type="ambientcg",
+                        asset="Paving",
+                        archive="Paving_2K-JPG.zip",
+                        url="https://ambientcg.com/get?file=Paving_2K-JPG.zip",
+                        archive_sha256=sha(archive),
+                        archive_bytes=len(archive),
+                        member="Paving_2K-JPG_Color.jpg",
+                    ),
+                ),
                 normal=None,
-                roughness=entry(derived, dict(type="derived", recipe="brick-p04", output="out.png",
-                                              inputs=[albedo_entry])),
-                displacement=None, repeat_m=[1.68, 1.12], bump_m=0.003,
+                roughness=entry(
+                    derived,
+                    dict(
+                        type="derived", recipe="brick-p04", output="out.png", inputs=[albedo_entry]
+                    ),
+                ),
+                displacement=None,
+                repeat_m=[1.68, 1.12],
+                bump_m=0.003,
             ),
         ),
     )
@@ -178,7 +217,9 @@ def test_an_installed_pack_that_differs_stops_the_run_before_downloading(world):
         world["run"]()
     manifest = json.loads((pack / "manifest.json").read_text())
     (pack / name).write_bytes((pack / name).read_bytes()[:-1])
-    (pack / "manifest.json").write_text(json.dumps(dict(manifest, attribution="edited"), indent=2) + "\n")
+    (pack / "manifest.json").write_text(
+        json.dumps(dict(manifest, attribution="edited"), indent=2) + "\n"
+    )
     with pytest.raises(fetch.FetchError, match="manifest differs"):
         world["run"]()
     assert world["calls"] == []

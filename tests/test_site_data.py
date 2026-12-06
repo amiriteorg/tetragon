@@ -601,13 +601,23 @@ def test_extract_context_buildings_excludes_subject_roof_overhang_outline():
         # Subject's own GeoDanmark roof outline: every vertex is 0.6 m OUTSIDE the inset slab!
         {
             "id": "subj-wing",
-            "ring": [[699999.8, 6169999.8], [700020.2, 6169999.8], [700020.2, 6170010.2], [699999.8, 6170010.2]],
+            "ring": [
+                [699999.8, 6169999.8],
+                [700020.2, 6169999.8],
+                [700020.2, 6170010.2],
+                [699999.8, 6170010.2],
+            ],
             "roof_z": [22.0, 22.0, 22.0, 22.0],
         },
         # Adjacent wall-to-wall neighbour immediately east of subject (X = 20.0..35.0): must stay!
         {
             "id": "neighbour-east",
-            "ring": [[700020.0, 6170000.0], [700035.0, 6170000.0], [700035.0, 6170010.0], [700020.0, 6170010.0]],
+            "ring": [
+                [700020.0, 6170000.0],
+                [700035.0, 6170000.0],
+                [700035.0, 6170010.0],
+                [700020.0, 6170010.0],
+            ],
             "roof_z": [21.5, 21.5, 21.5, 21.5],
         },
     ]
