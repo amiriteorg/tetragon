@@ -58,7 +58,37 @@ SHORTCUTS = (
         "T, G",
         "Tag an element in this view with its mark or type",
     ),
+    (
+        "Tetragon_SpotElevation",
+        "Spot Elevation",
+        "E, L",
+        "Click a floor, roof or other element in a plan: its height there, in metres",
+    ),
+    (
+        "Tetragon_DetailLine",
+        "Detail Line",
+        "D, L",
+        "Draw detail lines in this view, in a line style: two clicks a line, or a rectangle",
+    ),
+    (
+        "Tetragon_FilledRegion",
+        "Filled Region",
+        "",
+        "Sketch a boundary in this view and fill it with a pattern; Enter finishes it",
+    ),
+    (
+        "Tetragon_MaskingRegion",
+        "Masking Region",
+        "",
+        "Sketch a boundary in this view that hides what lies under it; Enter finishes it",
+    ),
     ("Tetragon_Trim", "Trim/Extend to Corner", "T, R", "Run two walls to where they meet"),
+    (
+        "Tetragon_EditBoundary",
+        "Edit Boundary",
+        "",
+        "Edit a floor's boundary or a roof's footprint: move, add or remove its corners",
+    ),
     (
         "Tetragon_AttachTopBase",
         "Attach Top/Base",
@@ -172,6 +202,8 @@ SHORTCUTS = (
     ("Tetragon_Undo", "Undo", "Ctrl+Z", "Undo the last edit to the project"),
     ("Tetragon_Redo", "Redo", "Ctrl+Y", "Redo the edit undone"),
     ("Tetragon_Delete", "Delete", "Del", "Delete the selected elements from the project"),
+    ("Tetragon_FlipHand", "Flip Hand", "", "Swap the side the selected doors are hinged on"),
+    ("Tetragon_FlipFacing", "Flip Facing", "", "Swap the side the selected doors open to"),
     (
         "Tetragon_CopyToClipboard",
         "Copy to Clipboard",
@@ -448,6 +480,13 @@ def view_spec(drawing, project):
         "style": "Shaded",
         "scale": drawing.get("scale", 100),
     }
+    if kind != "axonometric" and drawing.get("crop_region_mm"):
+        # Revit's crop region, what Crop View clips the view to (else None), and whether it
+        # shows.
+        spec["crop_axes"] = crop_axes(drawing)
+        spec["crop_region"] = tuple(drawing["crop_region_mm"])
+        spec["crop"] = crop_region(drawing)
+        spec["crop_visible"] = bool(drawing.get("crop_region_visible"))
     if kind in ("plan", "site"):
         if kind == "plan":
             storeys = sorted(project["storeys"], key=lambda s: s["elevation_mm"])
@@ -472,6 +511,136 @@ def view_spec(drawing, project):
         spec["cut"] = (direction, distance)
         spec["clips"] = [(direction, distance)]
     return spec
+
+
+# ---------------------------------------------------------------- crop region
+
+CROP_MARGIN_MM = 1000.0  # Revit's first crop region stands clear of the model
+CROP_LEAST_MM = 300.0  # how close a dragged edge comes to the one opposite
+
+
+def crop_axes(drawing):
+    """The model axes (0 x, 1 y, 2 z) a view's crop region spans: x and y in a plan; across
+    and z in a section or elevation (x for one along y, y for one along x)."""
+    if drawing["kind"] in ("plan", "site"):
+        return (0, 1)
+    return (0, 2) if drawing["axis"] == "y" else (1, 2)
+
+
+def crop_region(drawing):
+    """The region a view is cropped to: its crop region while Crop View is on, else None."""
+    region = drawing.get("crop_region_mm")
+    return tuple(region) if drawing.get("crop_view") and region else None
+
+
+def crop_default(drawing, extent, margin=CROP_MARGIN_MM):
+    """Revit's crop region when a view is first cropped: the model's extent (xmin, ymin, zmin,
+    xmax, ymax, zmax) along the view's axes, `margin` clear of it."""
+    a, b = crop_axes(drawing)
+    return [
+        round(extent[a] - margin, 1),
+        round(extent[b] - margin, 1),
+        round(extent[a + 3] + margin, 1),
+        round(extent[b + 3] + margin, 1),
+    ]
+
+
+def crop_dragged(region, edge, value, least=CROP_LEAST_MM):
+    """The crop region with one edge dragged to `value`: `edge` is its index in the region (0
+    and 1 the lows, 2 and 3 the highs), and it stays `least` from the edge opposite."""
+    region = [float(v) for v in region]
+    if edge < 2:
+        region[edge] = min(float(value), region[edge + 2] - least)
+    else:
+        region[edge] = max(float(value), region[edge - 2] + least)
+    return [round(v, 1) for v in region]
+
+
+def crop_planes(axes, region):
+    """A crop region's four clip planes as (normal, distance), each keeping its inside."""
+    planes = []
+    for axis, low, high in ((axes[0], region[0], region[2]), (axes[1], region[1], region[3])):
+        for sign, distance in ((1.0, low), (-1.0, -high)):
+            normal = [0.0, 0.0, 0.0]
+            normal[axis] = sign
+            planes.append((tuple(normal), distance))
+    return planes
+
+
+def crop_outline(axes, region, depth):
+    """A crop region's boundary as a closed 3D polyline, at `depth` along the axis it leaves
+    out (a plan's height, a section's place toward the camera)."""
+    a, b = axes
+    low_a, low_b, high_a, high_b = region
+    points = []
+    for u, v in ((low_a, low_b), (high_a, low_b), (high_a, high_b), (low_a, high_b)):
+        point = [depth, depth, depth]
+        point[a], point[b] = u, v
+        points.append(tuple(point))
+    return [*points, points[0]]
+
+
+def clip_segment(start, end, rect):
+    """The part of a 2D segment inside a rectangle (low x, low y, high x, high y), or None
+    (Liang and Barsky's clip)."""
+    (x0, y0), (x1, y1) = start, end
+    dx, dy = x1 - x0, y1 - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x0 - rect[0]), (dx, rect[2] - x0), (-dy, y0 - rect[1]), (dy, rect[3] - y0)):
+        if abs(p) < 1e-12:
+            if q < 0:
+                return None
+            continue
+        t = q / p
+        if p < 0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+        if t0 > t1:
+            return None
+    return ((x0 + dx * t0, y0 + dy * t0), (x0 + dx * t1, y0 + dy * t1))
+
+
+def clip_polyline(points, rect):
+    """The runs of a 2D polyline inside a rectangle: [[(x, y), ...], ...]."""
+    runs = []
+    for start, end in zip(points, points[1:], strict=False):
+        part = clip_segment(start, end, rect)
+        if part is None:
+            continue
+        if runs and math.dist(runs[-1][-1], part[0]) < 1e-6:
+            runs[-1].append(part[1])
+        else:
+            runs.append([part[0], part[1]])
+    return runs
+
+
+def clip_polygon(points, rect):
+    """A 2D polygon cut to a rectangle (low x, low y, high x, high y), by Sutherland and
+    Hodgman: its points, or [] where none of it is in the rectangle."""
+    points = [tuple(p) for p in points]
+    for axis, bound, keep in ((0, rect[0], 1), (0, rect[2], -1), (1, rect[1], 1), (1, rect[3], -1)):
+        out = []
+        for index, point in enumerate(points):
+            before = points[index - 1]
+            ins, was = (point[axis] - bound) * keep >= 0, (before[axis] - bound) * keep >= 0
+            if ins != was:
+                t = (bound - before[axis]) / (point[axis] - before[axis])
+                out.append(tuple(a + (b - a) * t for a, b in zip(before, point, strict=True)))
+            if ins:
+                out.append(point)
+        points = out
+        if not points:
+            break
+    return points
+
+
+def inside(rect, point, margin=0.0):
+    """Whether a 2D point lies in a rectangle (low x, low y, high x, high y), or `margin` out."""
+    return (
+        rect[0] - margin <= point[0] <= rect[2] + margin
+        and rect[1] - margin <= point[1] <= rect[3] + margin
+    )
 
 
 def default_3d_spec():
@@ -575,6 +744,148 @@ def elevation_marker(point, look, size):
     return [circle, [left, tip, right, left]]
 
 
+MARKER_MM = 4.0  # a section head's and an elevation marker's radius on paper, as a grid bubble's
+
+
+def marker_look(drawing):
+    """The plan direction a section or elevation looks in, as view_spec turns its camera."""
+    sign = drawing.get("direction", 1)
+    return (-sign, 0) if drawing["axis"] == "x" else (0, -sign)
+
+
+def view_markers(project, box, size, reach=None, cut_mm=None, plan=None):
+    """Revit's section and elevation markers in a floor plan: a section's line
+    across the model with a head at each end, an elevation's marker outside the side it looks
+    at, each named by its view. `box` is the model's plan extent (xmin, ymin, xmax, ymax),
+    `size` a head's radius in model mm. Tetragon's sections and elevations see the whole
+    model, so they cross every level; a view of chosen elements (a balcony detail) has none.
+    A cropped view (Crop View) marks the plans whose cut, `cut_mm`, lies within its crop
+    region's height, its section line spanning the region's width.
+
+    A section's heads stand 2 sizes clear of the model. An elevation's marker stands where it
+    was placed (its position_mm) if that is further out, at most `reach` from the model; else
+    5 sizes out, past the section heads; in the middle of the side, or 4 sizes aside of a
+    section's line there. A name stands beside its head, away from the arrow.
+    Views at one place (a presentation copy of a view) share a marker. A plan of a phase set
+    (`plan`, its drawing: tetragon.phasing) marks the views of its own phase and filter only:
+    the existing plan its existing facades, the demolition plan its demolition facades.
+
+    [{"kind", "drawings": [ids], "label", "look", "heads": [centres], "line": a section's
+    (start, end) or None, "label_at", "justify": "LEFT", "RIGHT" or "CENTER"}]"""
+    xmin, ymin, xmax, ymax = box
+    clear, out_of_heads = 2 * size, 5 * size
+
+    def phase_set(drawing):
+        return drawing.get("phase", "new"), drawing.get("phase_filter", "show_complete")
+
+    def marked(drawing):
+        if drawing["kind"] not in ("section", "elevation") or drawing.get("element_ids"):
+            return False
+        if plan is not None and phase_set(drawing) != phase_set(plan):
+            return False
+        if drawing["axis"] not in ("x", "y"):
+            return False
+        region = crop_region(drawing)  # cropped above or below this plan's cut: unmarked
+        return not (region and cut_mm is not None and not region[1] <= cut_mm <= region[3])
+
+    drawings = [drawing for drawing in project.get("drawings", []) if marked(drawing)]
+    # Where sections run, by axis: an elevation marker on a section's line, past its head (the
+    # standard views: each through the middle), stands aside, clear of the head and its name.
+    sections = {"x": [], "y": []}
+    for drawing in drawings:
+        if drawing["kind"] == "section":
+            sections[drawing["axis"]].append(drawing.get("position_mm", 0))
+    markers = {}
+    for drawing in drawings:
+        look = marker_look(drawing)
+        along = 0 if drawing["axis"] == "x" else 1  # the plan coordinate the view's place sets
+        position = drawing.get("position_mm", 0)
+        region = crop_region(drawing)
+        if drawing["kind"] == "section":
+            # Its line runs across the model, square to the axis, its heads clear of it; a
+            # cropped section's, across its crop region.
+            low, high = (ymin, ymax) if along == 0 else (xmin, xmax)
+            ends = (region[0], region[2]) if region else (low - clear, high + clear)
+            start, end = [(position, v) if along == 0 else (v, position) for v in ends]
+            key = ("section", drawing["axis"], round(position, 1), look)
+            marker = {"kind": "section", "line": (start, end), "heads": [start, end]}
+            # Its name beside its first head, on the side away from where it looks.
+            side = (-look[0], -look[1])
+            label_at, justify = marker_label(start, side, size)
+        else:
+            out = -look[along]  # the side the marker stands on, away from where it looks
+            face = (xmin, xmax)[out > 0] if along == 0 else (ymin, ymax)[out > 0]
+            beyond = (position - face) * out
+            distance = max(out_of_heads, min(beyond, reach) if reach is not None else beyond)
+            across = (ymin + ymax) / 2 if along == 0 else (xmin + xmax) / 2
+            if region:  # in the middle of its crop region's width
+                across = (region[0] + region[2]) / 2
+            # Off a section's line (its head 2 sizes out, this marker 5), 4 sizes aside to the
+            # side its name stands on, so the name runs away from the line.
+            named = -look[0] if along == 0 else look[1]
+            for line in sections["y" if along == 0 else "x"]:
+                if abs(line - across) < 3.5 * size:
+                    across = line + 4 * size * (1 if named >= 0 else -1)
+            at = face + out * distance
+            point = (at, across) if along == 0 else (across, at)
+            key = ("elevation", drawing["axis"], round(at, 1), look)
+            marker = {"kind": "elevation", "line": None, "heads": [point]}
+            # Its name beside it, to the right of where it looks.
+            label_at, justify = marker_label(point, (look[1], -look[0]), size)
+        if key in markers:
+            known = markers[key]
+            known["drawings"].append(drawing["id"])
+            if drawing["title"] not in known["titles"]:
+                known["titles"].append(drawing["title"])
+            continue
+        markers[key] = dict(marker, drawings=[drawing["id"]], titles=[drawing["title"]],
+                            look=look, label_at=label_at, justify=justify)  # fmt: skip
+    out = []
+    for marker in markers.values():
+        titles = marker.pop("titles")
+        out.append(dict(marker, label=" / ".join(titles)))
+    return out
+
+
+def marker_box(box, drawing):
+    """The plan extent markers stand round: the model's (xmin, ymin, xmax, ymax) and the
+    view's own model-space annotations (a filled region for a terrace, a note, a detail
+    line), as the drawing's extent takes them in, so no marker lands on them."""
+    points = [
+        point
+        for annotation in (drawing or {}).get("annotations", [])
+        if annotation.get("space") == "model"
+        for point in [*annotation["points"], *annotation.get("leader", [])]
+    ]
+    if not points:
+        return box
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return (min(box[0], *xs), min(box[1], *ys), max(box[2], *xs), max(box[3], *ys))
+
+
+def marker_label(head, side, size):
+    """Where a marker's name stands beside a head, toward `side` (a unit plan direction), and
+    how it is set: beginning just past the circle to the east, ending there to the west, or
+    centred a line clear above or below it."""
+    if side[0] > 0.5:
+        return (head[0] + size * 1.4, head[1]), "LEFT"
+    if side[0] < -0.5:
+        return (head[0] - size * 1.4, head[1]), "RIGHT"
+    return (head[0], head[1] + side[1] * size * 2.4), "CENTER"
+
+
+def marker_shapes(marker, size):
+    """A marker's drawing as (polylines, filled triangles): a section's line and, at each
+    head, the circle and the solid arrow pointing the way the view looks (as elevation_marker
+    draws it)."""
+    lines, fills = ([list(marker["line"])] if marker["line"] else []), []
+    for head in marker["heads"]:
+        circle, arrow = elevation_marker(head, marker["look"], size)
+        lines.append(circle)
+        fills.append(arrow[:3])
+    return lines, fills
+
+
 def polygon_area(points):
     pairs = zip(points, [*points[1:], points[0]], strict=True)
     return abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in pairs)) / 2
@@ -675,6 +986,147 @@ def datum_copied(project, kind, record, dx, dy):
     if kind == "grid":
         copy["name"] = next_name(rows)
     return copy
+
+
+# ---------------------------------------------------------------- annotations in a plan
+
+# The kinds of annotation a click in a live plan selects, and how the status bar and
+# Properties name each (Revit's category names).
+ANNOTATION_NAMES = {
+    "dimension": "Dimension",
+    "note": "Text",
+    "street": "Text",
+    "address": "Text",
+    "level": "Spot Elevation",
+    "party_line": "Line",
+    "section_marker": "Section",
+    "filled_region": "Filled Region",
+    "masking_region": "Masking Region",
+    "detail_line": "Detail Lines",
+}
+TEXT_KINDS = ("note", "street", "address")
+
+
+def note_origin(annotation, drawing):
+    """Where a note's first line starts in plan: its point, moved by its offset on paper."""
+    scale = drawing.get("scale", 100)
+    (x, y), (ox, oy) = annotation["points"][0][:2], annotation.get("offset_mm", (0, 0))
+    return (x + ox * scale, y - oy * scale)
+
+
+def text_box(annotation, drawing):
+    """A note's text box in plan, as a live plan draws it and its sheet prints it: its size on
+    paper times the view's scale (tetragon.detailing.text_box)."""
+    from tetragon.detailing import text_box as box
+
+    size = annotation.get("font_mm", 3) * drawing.get("scale", 100)
+    return box(annotation, size, note_origin(annotation, drawing))
+
+
+def annotation_at(drawing, point, tolerance_mm):
+    """What a click at a plan point selects among a view's annotations, as Revit selects
+    them: a note whose text or leader it falls on, else the nearest dimension line, line or
+    region edge within the tolerance. The annotation, or None; a region's inside is
+    region_at's."""
+    from tetragon.detailing import REGIONS
+    from tetragon.placing import segment_distance
+
+    best = None
+    for a in drawing.get("annotations", []):
+        if a.get("space", "model") != "model" or a["kind"] not in ANNOTATION_NAMES:
+            continue
+        points = [tuple(p[:2]) for p in a["points"]]
+        if a["kind"] in TEXT_KINDS:
+            x0, y0, x1, y1 = text_box(a, drawing)
+            if x0 <= point[0] <= x1 and y0 <= point[1] <= y1:
+                return a
+            if not a.get("leader"):
+                continue
+            points = [note_origin(a, drawing)] + [tuple(p[:2]) for p in a["leader"]]
+        if a["kind"] in REGIONS:
+            points = points + points[:1]
+        if a["kind"] == "level":  # a spot elevation: its marker and label
+            scale = drawing.get("scale", 100)
+            x, y = points[0]
+            if x - 2 * scale <= point[0] <= x + 12 * scale and y <= point[1] <= y + 6 * scale:
+                return a
+            continue
+        if len(points) < 2:
+            continue
+        distance = min(
+            segment_distance(line, point) for line in zip(points, points[1:], strict=False)
+        )
+        if distance <= tolerance_mm and (best is None or distance < best[0]):
+            best = (distance, a)
+    return best[1] if best else None
+
+
+def region_at(drawing, point):
+    """The filled or masking region a click inside selects: the one drawn last, on top."""
+    from tetragon.detailing import REGIONS, inside
+
+    for a in reversed(drawing.get("annotations", [])):
+        if a["kind"] in REGIONS and inside(point, [tuple(p[:2]) for p in a["points"]]):
+            return a
+    return None
+
+
+def annotation_lines(annotation, drawing):
+    """The polylines a selected annotation is highlighted by, in plan: a note's box and leader."""
+    from tetragon.detailing import REGIONS
+
+    points = [tuple(p[:2]) for p in annotation["points"]]
+    if annotation["kind"] in TEXT_KINDS:
+        x0, y0, x1, y1 = text_box(annotation, drawing)
+        lines = [[(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]]
+        if annotation.get("leader"):
+            lines.append(
+                [note_origin(annotation, drawing)] + [tuple(p[:2]) for p in annotation["leader"]]
+            )
+        return lines
+    if annotation["kind"] in REGIONS:
+        return [points + points[:1]]
+    if annotation["kind"] == "level":
+        from tetragon.detailing import spot_marker
+
+        return spot_marker(*points[0], drawing.get("scale", 100))[0]
+    return [points]
+
+
+def annotation_moved(annotation, dx, dy):
+    """An annotation moved by Revit's Move (MV): all its points, a note's leader with it."""
+
+    def shifted(points):
+        return [[round(p[0] + dx, 3), round(p[1] + dy, 3), *p[2:]] for p in points]
+
+    moved = dict(annotation, points=shifted(annotation["points"]))
+    if annotation.get("leader"):
+        moved["leader"] = shifted(annotation["leader"])
+    return moved
+
+
+def annotation_copied(drawing, annotation, dx, dy):
+    """Revit's Copy (CO) of an annotation: moved, as a new one of its view."""
+    from tetragon.placing import annotation_id
+
+    return dict(annotation_moved(annotation, dx, dy), id=annotation_id(drawing, annotation["kind"]))
+
+
+def with_annotation(drawing, annotation, remove=False):
+    """The drawing with an annotation put in place of the one of its id (or added), or
+    removed."""
+    rows = [a for a in drawing.get("annotations", []) if a["id"] != annotation["id"]]
+    if not remove:
+        index = next(
+            (
+                i
+                for i, a in enumerate(drawing.get("annotations", []))
+                if a["id"] == annotation["id"]
+            ),
+            len(rows),
+        )
+        rows.insert(index, annotation)
+    return {**drawing, "annotations": rows}
 
 
 def level_marks(project):

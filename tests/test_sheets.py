@@ -65,6 +65,32 @@ def test_apply_takes_sheets_and_removes_them(tmp_path, data):
     assert moved["sheets"][0]["views"] == [{"drawing": "plan", "x_mm": 200, "y_mm": 140}]
     gone = apply({"remove_sheets": ["s1"]}, moved["revision"])
     assert "sheets" not in gone
+    placed = apply({"sheets": [sheet()]}, gone["revision"])
+    deleted = apply({"remove_drawings": ["south"]}, placed["revision"])
+    assert [d["id"] for d in deleted["drawings"]] == ["plan"]
+    assert [v["drawing"] for v in deleted["sheets"][0]["views"]] == ["plan"]
+
+
+def test_a_deleted_view_leaves_its_sheet_and_a_sheet_left_empty_stays(tmp_path, data):
+    """Revit's Delete on a view (remove_drawings): the view goes, and it leaves the sheets it
+    sat on; a sheet left without views stays, empty, and still composes."""
+    from tetragon.config import Settings
+    from tetragon.service import Tetragon
+    from tetragon.sheet_composition import compose
+
+    service = Tetragon(Settings(workspace=tmp_path))
+    saved = service.workspace.save(Project.model_validate(dict(data, sheets=[sheet()])))
+    with pytest.raises(ValueError, match="unknown drawing"):
+        service.apply("test", saved.revision, remove_drawings=["roof"])
+    one = service.apply("test", saved.revision, remove_drawings=["south"])
+    assert [d.id for d in one.drawings] == ["plan"]
+    assert [v.drawing for v in one.sheets[0].views] == ["plan"]
+    empty = service.apply("test", one.revision, remove_drawings=["plan"]).model_dump(mode="json")
+    assert empty["drawings"] == [] and empty["sheets"][0]["views"] == []
+    svg = compose(empty["sheets"][0], {}, {}, {}, empty)
+    assert "SHEET · 0 views" in svg and ">A-201</text>" in svg
+    with pytest.raises(ValueError, match="unknown sheet"):
+        service.apply("test", empty["revision"], remove_sheets=["s2"])
 
 
 def test_a_views_content_leaves_its_own_border_and_title_block_behind():

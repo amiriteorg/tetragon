@@ -3,6 +3,10 @@ click on a grid line, a room separation line or a room's tag selects it, highlig
 blue, and Delete (or the Delete key) removes it from the project, saved through the session like
 any edit. Esc, or a click anywhere else, lets it go. Only while no tool runs; a click on a grid's
 bubble still renames the grid (tetragon_grid_bubbles).
+
+So do the view's annotations: a click on a note's text, a dimension or a region's edge selects
+it, as does a click inside a filled or masking region with nothing else there. Properties shows
+what it has to edit; Move (MV) and Copy (CO) take it, and Delete removes it from the view.
 """
 
 from __future__ import annotations
@@ -49,10 +53,11 @@ def level_height(record):
 
 
 def hit_at(record, position):
-    """(kind, record) of what a click selects, or None."""
+    """(kind, record) of what a click selects, or None: the view's annotations ("annotation")
+    first, then datums and rooms, then the region it falls inside."""
     import tetragon_views
 
-    from tetragon.view_tools import datum_at, screen_scale
+    from tetragon.view_tools import annotation_at, datum_at, region_at, screen_scale
 
     project = tetragon_views.project_of(record)
     point = plan_point(record, position)
@@ -62,7 +67,14 @@ def hit_at(record, position):
     x, y = position
     pixels = round(PICK_PIXELS * screen_scale(view))
     tolerance = math.dist(tuple(view.getPoint(x, y)), tuple(view.getPoint(x + pixels, y)))
-    return datum_at(project, record["spec"]["level"], point, tolerance)
+    drawing = tetragon_views.drawing_of(record) or {}
+    found = annotation_at(drawing, point, tolerance)
+    if found is not None:
+        return "annotation", found
+    found = datum_at(project, record["spec"]["level"], point, tolerance)
+    if found is None and region_at(drawing, point) is not None:
+        found = "annotation", region_at(drawing, point)
+    return found
 
 
 class Picks(QtCore.QObject):
@@ -112,6 +124,13 @@ class Picks(QtCore.QObject):
         position = (round(point.x() * ratio), round((widget.height() - point.y()) * ratio))
         if tetragon_grid_bubbles.bubble_at(self.record, position) is not None:
             return False  # the bubble's: it renames the grid
+        if kind == QtCore.QEvent.MouseButtonDblClick:
+            hit = hit_at(self.record, position)
+            if hit is None or hit[0] != "annotation" or hit[1]["kind"] != "note":
+                return False
+            note_id = hit[1]["id"]
+            QtCore.QTimer.singleShot(0, lambda: edit_text(self.record, note_id))
+            return True
         if kind == QtCore.QEvent.MouseButtonPress:
             self.pressed = hit_at(self.record, position)
             if self.pressed is None:
@@ -133,11 +152,12 @@ def select(record, kind, datum):
     import tetragon_views
     from pivy import coin
 
-    from tetragon.view_tools import datum_lines, datum_name
+    from tetragon.view_tools import ANNOTATION_NAMES, annotation_lines, datum_lines, datum_name
 
     clear(record)
     Gui.Selection.clearSelection()
-    z = -record["spec"]["cut"][1] - 0.3 if record["spec"].get("cut") else level_height(record)
+    # Over the cut fill, the regions and the annotations (tetragon_detailing).
+    z = -record["spec"]["cut"][1] + 2 if record["spec"].get("cut") else level_height(record)
     node = coin.SoSeparator()
     pick = coin.SoPickStyle()
     pick.style = coin.SoPickStyle.UNPICKABLE
@@ -148,7 +168,12 @@ def select(record, kind, datum):
     style.lineWidth = 3
     for child in (pick, material, style):
         node.addChild(child)
-    for line in datum_lines(kind, datum):
+    if kind == "annotation":
+        lines = annotation_lines(datum, tetragon_views.drawing_of(record) or {})
+        name = ANNOTATION_NAMES[datum["kind"]]
+    else:
+        lines, name = datum_lines(kind, datum), datum_name(kind, datum)
+    for line in lines:
         coords = coin.SoCoordinate3()
         coords.point.setValues(0, len(line), [(x, y, z) for x, y in line])
         shape = coin.SoLineSet()
@@ -159,9 +184,66 @@ def select(record, kind, datum):
         node.addChild(group)
     tetragon_views.layers(record["view"])[0].addChild(node)
     record["datum"] = (kind, datum["id"], node)
-    tetragon_place.message(
-        f"{datum_name(kind, datum)} selected. Delete removes it; Esc lets it go."
+    tetragon_place.message(f"{name} selected. Delete removes it; Esc lets it go.")
+    properties_later()
+
+
+def properties_later():
+    """Let Properties show what is selected now (it follows FreeCAD's selection itself)."""
+    try:
+        import tetragon_properties
+
+        current = tetragon_properties._state["dock"]
+        if current is not None:
+            current.palette.later()
+    except (ImportError, RuntimeError, AttributeError):
+        pass
+
+
+def edit_text(record, note_id):
+    """Revit's text edit in place: a double-click on a note opens its lines to edit; OK saves
+    them with its view."""
+    import tetragon_grid_bubbles
+    import tetragon_place
+    import tetragon_views
+    from PySide import QtGui
+
+    from tetragon.properties import annotation_edited
+
+    session = tetragon_grid_bubbles.editable(record)
+    drawing = tetragon_views.drawing_of(record)
+    note = next((a for a in (drawing or {}).get("annotations", []) if a["id"] == note_id), None)
+    if session is None or note is None:
+        return
+    text, ok = QtGui.QInputDialog.getMultiLineText(None, "Edit Text", "Text:", note["text"])
+    if not ok or text.strip() == note["text"]:
+        return
+    try:
+        edited = annotation_edited(drawing, note_id, "text", text)
+    except ValueError as exc:
+        tetragon_place.message(str(exc), error=True)
+        return
+    session.edit(
+        (),
+        (),
+        f"Edit Text in {drawing['title']}",
+        lambda ok, message: tetragon_place.message(
+            message if not ok else "Text edited.", error=not ok
+        ),
+        drawings=[edited],
     )
+
+
+def selected_annotation(record):
+    """The annotation selected in a view, and its drawing: (annotation, drawing), or None."""
+    import tetragon_views
+
+    held = (record or {}).get("datum")
+    if held is None or held[0] != "annotation":
+        return None
+    drawing = tetragon_views.drawing_of(record)
+    found = next((a for a in (drawing or {}).get("annotations", []) if a["id"] == held[1]), None)
+    return (found, drawing) if found is not None else None
 
 
 def clear(record):
@@ -175,6 +257,7 @@ def clear(record):
         tetragon_views.layers(record["view"])[0].removeChild(selected[2])
     except Exception:  # the view closed
         pass
+    properties_later()
 
 
 def delete_selected(session):
@@ -189,7 +272,26 @@ def delete_selected(session):
     if record is None or record.get("datum") is None:
         return False
     kind, datum_id, _ = record["datum"]
+    held = selected_annotation(record)
     clear(record)
+    if kind == "annotation":
+        from tetragon.view_tools import ANNOTATION_NAMES, with_annotation
+
+        if held is None:
+            tetragon_place.message("It is gone already.", error=True)
+            return True
+        annotation, drawing = held
+        name = ANNOTATION_NAMES[annotation["kind"]]
+        session.edit(
+            (),
+            (),
+            f"Delete {name} in {drawing['title']}",
+            lambda ok, text: tetragon_place.message(
+                text if not ok else f"{name} deleted.", error=not ok
+            ),
+            drawings=[with_annotation(drawing, annotation, remove=True)],
+        )
+        return True
     datum = next(
         (r for r in session.project.get(DATUM_FIELDS[kind], []) if r["id"] == datum_id), None
     )

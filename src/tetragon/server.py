@@ -57,9 +57,11 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         drawings: list[Drawing] | None = None,
         rooms: list[Room] | None = None,
         remove_elements: list[str] | None = None,
+        remove_drawings: list[str] | None = None,
+        remove_sheets: list[str] | None = None,
         notes: str | None = None,
     ) -> dict:
-        """Atomically upsert whole storey/element/drawing records by ID. Element kinds: wall, window, door, slab, roof, sweep, cornice, gutter, balcony, stair, dormer. Unknown fields and invalid hosts fail the entire batch. Wall coordinates are centre lines; opening offset runs from wall start, sill from wall base; all elevations are storey-relative except drawing cut planes, which are absolute. A dormer stands on a roof slope: host (the roof, same storey), edge (eave edge i runs from footprint point i to i + 1; a rectangular roof's 0 is the eave on its origin's side, 2 the opposite), offset_mm along the edge to its centre, setback_mm in from the edge to its front, width_mm, front_height_mm, roof_type gable/hip/shed/flat and an optional window centred in its front; it cuts its own opening in the roof, and the build refuses one that crosses a ridge, hip, valley or the eave. Deleting a host requires removing its openings and dormers in the same batch. Historical revisions remain restorable."""
+        """Atomically upsert whole storey/element/drawing records by ID. Element kinds: wall, window, door, slab, roof, sweep, cornice, gutter, balcony, stair, dormer. Unknown fields and invalid hosts fail the entire batch. Wall coordinates are centre lines; opening offset runs from wall start, sill from wall base; all elevations are storey-relative except drawing cut planes, which are absolute. A dormer stands on a roof slope: host (the roof, same storey), edge (eave edge i runs from footprint point i to i + 1; a rectangular roof's 0 is the eave on its origin's side, 2 the opposite), offset_mm along the edge to its centre, setback_mm in from the edge to its front, width_mm, front_height_mm, roof_type gable/hip/shed/flat and an optional window centred in its front; it cuts its own opening in the roof, and the build refuses one that crosses a ridge, hip, valley or the eave. Deleting a host requires removing its openings and dormers in the same batch. remove_drawings deletes views (drawings) by ID and takes them off the sheets they sit on, as Revit does; remove_sheets deletes sheets of views, leaving their views. Historical revisions remain restorable."""
         return service.apply(
             project_id,
             expected_revision,
@@ -72,6 +74,8 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
             else None,
             rooms=[x.model_dump(mode="json") for x in rooms] if rooms is not None else None,
             remove_elements=remove_elements,
+            remove_drawings=remove_drawings,
+            remove_sheets=remove_sheets,
             notes=notes,
         ).model_dump(mode="json")
 
@@ -355,6 +359,37 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         ).model_dump(mode="json")
 
     @mcp.tool()
+    def add_roof_rainwater(
+        project_id: str,
+        expected_revision: int,
+        roof_id: str,
+        eaves: list[str] | None = None,
+        outlets: dict[str, list[float]] | None = None,
+        family: str | None = None,
+        downpipes: bool = True,
+        diameter_mm: float = 90,
+        wall_mm: float = 2,
+        terrain_mm: float | None = None,
+        drain_mm: float = 12000,
+        replace_existing: bool = False,
+    ) -> dict:
+        """Hang a roof's rainwater that connects, as Revit's Roof: Gutter along connected edges, in one revision: one gutter run along each run of the roof's eaves (round a hip, along each gable eave, along an outline roof's eaves between gables; eaves=[names] for some only), mitred at its corners, with stop-ends at free ends, outlets and a hollow downpipe from each outlet down the facade to terrain_mm (absolute local mm) or the foot of its walls. Outlets default to one per drain_mm of run at its ends and corners, moved along the run to the first line clear of windows, doors, balconies and other elements; outlets={eave name: [offset_mm along that eave's run]} sets them, refused with the reason and the nearest clear places where a pipe can't drop. family: a gutter family id (default the half-round 150); downpipes=False hangs the runs alone. Returns the project, each run's outlets and pipes, and what was replaced. Deterministic ids (<roof>_gutter_<first eave>, ..._pipe_<n>); replace_existing=True regenerates, replacing the roof's gutters along those eaves and the pipes in their outlets."""
+        return service.add_roof_rainwater(
+            project_id,
+            expected_revision,
+            roof_id,
+            eaves=eaves,
+            outlets=outlets,
+            family=family,
+            downpipes=downpipes,
+            diameter_mm=diameter_mm,
+            wall_mm=wall_mm,
+            terrain_mm=terrain_mm,
+            drain_mm=drain_mm,
+            replace_existing=replace_existing,
+        )
+
+    @mcp.tool()
     def list_profile_generators() -> dict:
         """List all parametric 2D sweep profile generators (classical-cornice, stringcourse, water-table, window-hood, firewall-coping, half-round-gutter, box-gutter, stepped-cornice, ogee-cornice, l-angle, handrail, eave-kick, rectangle) with their parameter definitions and titles."""
         from tetragon.profiles import GENERATOR_PARAMS, GENERATOR_TITLES
@@ -507,6 +542,123 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         ).model_dump(mode="json")
 
     @mcp.tool()
+    def add_roof_over_walls(
+        project_id: str,
+        expected_revision: int,
+        wall_ids: list[str],
+        pitch_deg: float = 35,
+        overhang_mm: float = 400,
+        rafter_cut: Literal["plumb", "two_cut_plumb"] = "two_cut_plumb",
+        fascia_depth_mm: float = 20,
+        thickness_mm: float = 200,
+        gable_wall_ids: list[str] | None = None,
+        roof_id: str | None = None,
+        attach_walls: bool = True,
+        material: str | None = None,
+        display_color: str | None = None,
+    ) -> dict:
+        """Revit's Roof by Footprint with Pick Walls: a roof over the outer faces of walls that enclose it (any order), every edge sloping at pitch_deg except those over gable_wall_ids (gables, party walls), running overhang_mm past the faces with its underside on the walls' top. rafter_cut two_cut_plumb ends the eaves in a fascia_depth_mm plumb fascia and a level seat (Revit's Two Cut - Plumb), plumb cuts through the slab. attach_walls caps the walls by the roof and raises them to it, so gable walls become gables."""
+        return service.roof_over_walls(
+            project_id, expected_revision, wall_ids, pitch_deg=pitch_deg,
+            overhang_mm=overhang_mm, rafter_cut=rafter_cut, fascia_depth_mm=fascia_depth_mm,
+            thickness_mm=thickness_mm, gable_wall_ids=gable_wall_ids or [], roof_id=roof_id,
+            attach_walls=attach_walls, material=material, display_color=display_color,
+        ).model_dump(mode="json")  # fmt: skip
+
+    @mcp.tool()
+    def add_sweep_along_walls(
+        project_id: str,
+        expected_revision: int,
+        wall_ids: list[str],
+        height_mm: float | None = None,
+        family: str | None = None,
+        profile: list[list[float]] | None = None,
+        kind: Literal["cornice", "sweep"] = "cornice",
+        sweep_id: str | None = None,
+        material: str | None = None,
+        display_color: str | None = None,
+        under_roof_id: str | None = None,
+    ) -> dict:
+        """Revit's Wall Sweep: a cornice or sweep along walls (any order along the run) on their exterior faces, at height_mm above their level (the profile's base), mitred where they meet and closed round a building. Its section is a library family (family, e.g. "masonry-cornice"; list_families) or a profile [[x, y], ...] in mm, x out from the face, y up. Give under_roof_id instead of height_mm to put its top at that roof's eave foot, so a Two Cut - Plumb roof's level seat lies on it with the fascia over its front."""
+        return service.sweep_along_walls(
+            project_id, expected_revision, wall_ids, height_mm, family=family, profile=profile,
+            kind=kind, sweep_id=sweep_id, material=material, display_color=display_color,
+            under_roof_id=under_roof_id,
+        ).model_dump(mode="json")  # fmt: skip
+
+    @mcp.tool()
+    def attach_walls(
+        project_id: str,
+        expected_revision: int,
+        wall_ids: list[str],
+        target_id: str,
+        detach: bool = False,
+    ) -> dict:
+        """Revit's Attach Top/Base: walls capped by the roof, floor or sweep target_id over them (Wall.cap_by) and raised to reach it, so loft partitions and knee walls follow the slope. detach=True is Detach Top/Base: the walls let go of it and, attached to nothing, go back to their level's height."""
+        return service.attach_walls(
+            project_id, expected_revision, wall_ids, target_id, detach=detach
+        ).model_dump(mode="json")
+
+    @mcp.tool()
+    def add_dormers(
+        project_id: str,
+        expected_revision: int,
+        roof_id: str,
+        points: list[list[float]],
+        width_mm: float | None = None,
+        front_height_mm: float | None = None,
+        roof_type: Literal["gable", "hip", "shed", "flat"] | None = None,
+        pitch_deg: float | None = None,
+        window: bool = True,
+        window_width_mm: float | None = None,
+        window_height_mm: float | None = None,
+        material: str | None = None,
+        roof_material: str | None = None,
+        display_color: str | None = None,
+        roof_display_color: str | None = None,
+    ) -> dict:
+        """Dormers (kviste) on a roof, each with its front's middle at a plan point [x, y] in the project's mm, as the workbench's Dormer tool places them: the eave it stands over, its offset along it and its set-back from it are read off the point. Defaults: 1800 wide, 1500 front height, gable roof, a window centred in the front (window=False leaves it out). One batch; build the project to check them: the build refuses a dormer that crosses a ridge, hip, valley or the eave and names it."""
+        return service.add_dormers(
+            project_id, expected_revision, roof_id, points, width_mm=width_mm,
+            front_height_mm=front_height_mm, roof_type=roof_type, pitch_deg=pitch_deg,
+            window=window, window_width_mm=window_width_mm, window_height_mm=window_height_mm,
+            material=material, roof_material=roof_material, display_color=display_color,
+            roof_display_color=roof_display_color,
+        ).model_dump(mode="json")  # fmt: skip
+
+    @mcp.tool()
+    def set_phase(
+        project_id: str,
+        expected_revision: int,
+        element_ids: list[str],
+        created: Literal["existing", "new"] | None = None,
+        demolished: Literal["none", "new"] | None = None,
+    ) -> dict:
+        """Revit's Phase Created and Phase Demolished: the elements built in `created` (existing: the building as it stands; new: the work proposed) and demolished in `demolished` (new, or none to keep them). Only an existing element is demolished. Hosted elements follow their host: a demolished wall's doors and windows (a roof's dormers) are demolished, a new wall's are new. A phased project's builds make the proposal (nothing demolished) and draw each view by its phase and phase_filter; its package adds the existing (E-) and demolition (D-) sheets."""
+        return service.set_phase(
+            project_id, expected_revision, element_ids, created, demolished
+        ).model_dump(mode="json")
+
+    @mcp.tool()
+    def demolish(project_id: str, expected_revision: int, element_ids: list[str]) -> dict:
+        """Revit's Demolish: existing elements demolished in the new phase, with the doors, windows and dormers they host. They stay in the building as it stands (views of phase existing) and leave the proposal; the demolition plan (phase new, phase_filter show_previous_demo) draws them dashed. A new door may then take a demolished window's place."""
+        return service.demolish(project_id, expected_revision, element_ids).model_dump(mode="json")
+
+    @mcp.tool()
+    def set_wall_join(
+        project_id: str,
+        expected_revision: int,
+        wall_id: str,
+        other_wall_id: str,
+        join: Literal["miter", "butt", "none", "auto"],
+        butting_wall_id: str | None = None,
+    ) -> dict:
+        """Revit's Wall Joins at the corner where two walls meet end to end: miter, butt (butting_wall_id stops at the other's face, the other running through to the outside of the corner; default the wall of lower priority), none (Disallow Join: both end square) or auto (a mitre between walls of one role, else the exterior runs through). Sets both walls' start_join/end_join consistently."""
+        return service.set_wall_join(
+            project_id, expected_revision, wall_id, other_wall_id, join, butting_wall_id
+        ).model_dump(mode="json")
+
+    @mcp.tool()
     def create_proposal_package(
         project_id: str,
         sheets: bool = True,
@@ -568,7 +720,7 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         annotations: list[DrawingAnnotation],
         remove_ids: list[str] | None = None,
     ) -> dict:
-        """Upsert notes, street/address labels, red dash-dot party lines, dimensions, levels and section markers. Model points use local mm; paper points use sheet mm. Parcel boundaries are allowed only on site plans. Party-wall lines must reference a wall explicitly identified as a separating wall or adjoining gable/brandmur; ordinary partitions are not party walls. Supply positions and evidence; this tool does not discover legal boundaries."""
+        """Upsert notes, street/address labels, red dash-dot party lines, dimensions, levels, section markers, and filled/masking regions (Revit's Filled Region: a closed boundary of model points filled with fill_pattern in fill_color, its boundary in line_style; a masking_region is opaque white and hides the model under it). Model points use local mm; paper points use sheet mm. Parcel boundaries are allowed only on site plans. Party-wall lines must reference a wall explicitly identified as a separating wall or adjoining gable/brandmur; ordinary partitions are not party walls. Supply positions and evidence; this tool does not discover legal boundaries."""
         return service.annotate(
             project_id, expected_revision, drawing_id, annotations, remove_ids or []
         ).model_dump(mode="json")
@@ -751,10 +903,11 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         storey_height_mm: float | None = None,
         wall_mm: float = 360,
         heights: bool = False,
+        grid_axes: bool = False,
     ) -> dict:
-        """Create a new project bound to a DAR address from its GeoDanmark building outline: origin at the outline's south-west corner, local vertical datum, storeys from BBR unless given (with heights=true, where BBR has none, counted from the measured eave at about 3 m a storey, with a warning), exterior wall centre lines offset inward by half the wall thickness (corners too sharp for mitred walls, at spikes, slits and wedge tips, are cut or filled in, with a warning) and one floor slab per storey. Attaches the outline, BBR, map and the address's Matriklen parcel as hashed references (no parcel, with a warning, where Matriklen can't give it). All geometry is estimated: the outline is the roof edge including eaves, not surveyed walls. heights=true also measures the building in Danmarks Højdemodel: the model's zero becomes the DVR90 ground level, the storey height becomes the eave height over the storey count (unless storey_height_mm is given; 2800 mm otherwise), and walls on outline edges shared with neighbouring buildings become party walls. It also roofs the outline from the DHM (result `roof`): one roof over the whole outline from its straight skeleton, party walls and measured high ends as gables; slopes that change on the way up become a `profile` (mansards, roofs cut flat at the ridge); a top storey BBR counts in the roof is enclosed by it (only its gable and party walls stand). A building that steps down (a lower wing, an annex) is cut along the step into parts, each with its own storeys and roof (`roof` {roof_type: 'parts', parts: [{storeys, area_m2, roof}]}, lowest first). Where no roof form fits the scan, the simple roof closest to it stands in, marked `approximate`: model the real roof from building_heights' profile and the photos. Where the eave was fitted to a low band round a taller core, too low for BBR's storeys, a flat roof at the scan's upper level stands in. `roof` is null only where the top storey would stand above the eave of every stand-in; read the warnings. On random addresses, see docs/benchmark.md for how often each happens and how close the model comes to the laser scan."""
+        """Create a new project bound to a DAR address from its GeoDanmark building outline: origin at the outline's south-west corner, local axes square to the building's main walls (Revit's Project North; where they turn, result `north_angle_deg` is the turn from the map grid, so plans stand square and elevations face the facades; grid_axes=true keeps them on the grid), local vertical datum, storeys from BBR unless given (with heights=true, where BBR has none, counted from the measured eave at about 3 m a storey, with a warning), exterior wall centre lines offset inward by half the wall thickness (corners too sharp for mitred walls, at spikes, slits and wedge tips, are cut or filled in, with a warning) and one floor slab per storey. Attaches the outline, BBR, map and the address's Matriklen parcel as hashed references (no parcel, with a warning, where Matriklen can't give it). All geometry is estimated: the outline is the roof edge including eaves, not surveyed walls. heights=true also measures the building in Danmarks Højdemodel: the model's zero becomes the DVR90 ground level, the storey height becomes the eave height over the storey count (unless storey_height_mm is given; 2800 mm otherwise), and walls on outline edges shared with neighbouring buildings become party walls. It also roofs the outline from the DHM (result `roof`): one roof over the whole outline from its straight skeleton, party walls and measured high ends as gables; slopes that change on the way up become a `profile` (mansards, roofs cut flat at the ridge); a top storey BBR counts in the roof is enclosed by it (only its gable and party walls stand). A building that steps down (a lower wing, an annex) is cut along the step into parts, each with its own storeys and roof (`roof` {roof_type: 'parts', parts: [{storeys, area_m2, roof}]}, lowest first). Where no roof form fits the scan, the simple roof closest to it stands in, marked `approximate`: model the real roof from building_heights' profile and the photos. Where the eave was fitted to a low band round a taller core, too low for BBR's storeys, a flat roof at the scan's upper level stands in. `roof` is null only where the top storey would stand above the eave of every stand-in; read the warnings. On random addresses, see docs/benchmark.md for how often each happens and how close the model comes to the laser scan."""
         return service.outline_project(
-            dar_id, project_id, name, storeys, storey_height_mm, wall_mm, heights
+            dar_id, project_id, name, storeys, storey_height_mm, wall_mm, heights, grid_axes
         )
 
     @mcp.tool()

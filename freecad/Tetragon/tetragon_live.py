@@ -541,6 +541,8 @@ class LiveSession(QtCore.QObject):
         room_separators=(),
         remove_room_separators=(),
         remove_rooms=(),
+        remove_drawings=(),
+        remove_sheets=(),
     ):
         """Save changed element records (and removals) at the model's revision through
         `tetragon apply`, which validates them, then follow the new revision. `done(ok, text)`
@@ -548,14 +550,34 @@ class LiveSession(QtCore.QObject):
         done = done or (lambda ok, text: None)
         roofs = [e for e in elements if e.get("kind") == "roof"]
         if roofs:  # Revit's gutters follow their roof
+            from tetragon.gutter_runs import connected_downpipes
             from tetragon.placing import gutters_following
 
             taken = {e["id"] for e in elements}
-            elements = list(elements) + [
+            followed = [
                 g
                 for g in gutters_following(self.project["elements"], roofs)
                 if g["id"] not in taken
             ]
+            elements = list(elements) + followed
+            # Their downpipes stay: say so, and how to hang the gutter again with them.
+            by_id = {e["id"]: e for e in self.project["elements"]}
+            stranded = [
+                g["id"]
+                for g in followed
+                if connected_downpipes(self.project["elements"], by_id[g["id"]])
+            ]
+            if stranded:
+                told = done
+
+                def done(ok, text, told=told, stranded=stranded):
+                    if ok:
+                        text += (
+                            f" The downpipes of {', '.join(stranded)} stay where they were: "
+                            "click its eave with the Gutter tool to hang it again."
+                        )
+                    told(ok, text)
+
         batch = {}
         if elements:
             batch["elements"] = list(elements)
@@ -579,6 +601,10 @@ class LiveSession(QtCore.QObject):
             batch["remove_room_separators"] = list(remove_room_separators)
         if remove_rooms:
             batch["remove_rooms"] = list(remove_rooms)
+        if remove_drawings:
+            batch["remove_drawings"] = list(remove_drawings)
+        if remove_sheets:
+            batch["remove_sheets"] = list(remove_sheets)
         if not batch:
             done(True, "Nothing changed.")
             return
@@ -587,7 +613,8 @@ class LiveSession(QtCore.QObject):
                 dict(elements=elements, remove=remove, label=label, done=done,
                      drawings=drawings, storeys=storeys, sheets=sheets, rooms=rooms,
                      grids=grids, remove_grids=remove_grids, room_separators=room_separators,
-                     remove_room_separators=remove_room_separators, remove_rooms=remove_rooms)
+                     remove_room_separators=remove_room_separators, remove_rooms=remove_rooms,
+                     remove_drawings=remove_drawings, remove_sheets=remove_sheets)
             )  # fmt: skip
             return
         if not self.can_edit():
@@ -605,8 +632,27 @@ class LiveSession(QtCore.QObject):
             ["apply", self.project_id, str(path), "--revision", str(before)], label, done, saved
         )
 
+    def command(self, args, label, done=None):
+        """Run a CLI command that saves the project at the model's revision (`--revision` is
+        added) and follow it, as an edit: Undo takes it back."""
+        done = done or (lambda ok, text: None)
+        if self.editing or self.queue:
+            done(False, "Wait for the last edit to be saved.")
+            return
+        if not self.can_edit():
+            done(False, "The model can't take edits now: " + self.message)
+            return
+        before = self.project["revision"]
+
+        def saved(project):
+            self.undo_stack.append((before, project["revision"], label))
+            self.redo_stack.clear()
+
+        self.save([*args, "--revision", str(before)], label, done, saved)
+
     def save(self, args, label, done, saved=None):
-        """Run a CLI command that saves the project and prints it, then follow it."""
+        """Run a CLI command that saves the project and prints it (or a result with it as
+        "project"), then follow it."""
         self.editing = True
         self.state_changed.emit()
 
@@ -622,6 +668,8 @@ class LiveSession(QtCore.QObject):
                 if "conflict" in project.lower():
                     self.refresh()
                 return
+            if "elements" not in project and isinstance(project.get("project"), dict):
+                project = project["project"]  # as add_roof_rainwater reports
             if saved:
                 saved(project)
             self.apply(project)
@@ -839,11 +887,14 @@ class ProjectBrowser(QtGui.QWidget):
         self.tree.header().setSectionResizeMode(1, QtGui.QHeaderView.ResizeToContents)
         self.tree.itemSelectionChanged.connect(self._tree_selected)
         self.tree.itemDoubleClicked.connect(self._double_clicked)
-        # Revit's right-click menu on a view, sheet or level, and F2 to rename it.
+        # Revit's right-click menu on a view, sheet or level, F2 to rename it and Delete to
+        # delete views and sheets.
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.context_menu)
         self.rename_key = RenameKey(self)
         self.tree.installEventFilter(self.rename_key)
+        self.delete_key = DeleteKey(self)
+        self.tree.installEventFilter(self.delete_key)
         self.tree.itemExpanded.connect(
             lambda item: self.expanded.add(item.data(0, Qt.UserRole)["key"])
         )
@@ -1162,11 +1213,13 @@ class ProjectBrowser(QtGui.QWidget):
                     ],
                 ),
                 ("Rename…", lambda: self.rename(item)),
+                ("Delete", lambda: self.delete(self.deletable(item))),
             ]
         if kind in ("sheet", "composed"):
             return [
                 ("Open", lambda: self._double_clicked(item, 0)),
                 ("Rename…", lambda: self.rename(item)),
+                ("Delete", lambda: self.delete(self.deletable(item))),
             ]
         if kind == "level" and rest and "/" not in rest:
             return [("Rename…", lambda: self.rename(item))]
@@ -1200,6 +1253,37 @@ class ProjectBrowser(QtGui.QWidget):
 
         id = item.data(0, Qt.UserRole)["key"].partition("/")[2]
         tetragon_views.duplicate_view(session, id, detailing)
+
+    def deletable(self, item=None):
+        """The views and sheets Delete takes: the selected rows that are views or sheets, with
+        `item` (the row right-clicked) among them; [] if there are none."""
+        items = self.tree.selectedItems()
+        if item is not None and item not in items:
+            items = [item]
+        keys = [i.data(0, Qt.UserRole)["key"] for i in items]
+        return [k for k in keys if k.partition("/")[0] in ("view", "sheet", "composed")]
+
+    def delete(self, keys):
+        """Revit's Delete on views and sheets: a view (its own sheet is the view) leaves the
+        project and the sheets of views it sits on; a sheet of views goes, its views stay.
+        Saved to the project, so Ctrl+Z puts them back; their open windows close."""
+        from tetragon import placing
+
+        if not keys:
+            return
+        session = self.live_session()
+        if session is None or not session.can_edit():
+            self.view.message("Go live to delete the project's views and sheets.")
+            return
+        drawings = [k.partition("/")[2] for k in keys if not k.startswith("composed/")]
+        sheets = [k.partition("/")[2] for k in keys if k.startswith("composed/")]
+        try:
+            batch, label = placing.views_deleted(session.project, drawings, sheets)
+        except ValueError as exc:
+            self.view.message(f"{exc}.")
+            self.status.setText(f"{exc}.")
+            return
+        session.edit((), (), label, lambda ok, text: self.view.message(text), **batch)
 
     def rename(self, item):
         """Revit's Rename: a view's name, a sheet's number and name (Sheet Title) or a level's
@@ -1328,6 +1412,33 @@ class RenameKey(QtCore.QObject):
             if kind == QtCore.QEvent.KeyPress:
                 item = browser.tree.currentItem()
                 QtCore.QTimer.singleShot(0, lambda: browser.rename(item))
+            return True
+        except Exception:
+            return False
+
+
+class DeleteKey(QtCore.QObject):
+    """Delete (or the Mac's backspace) in the project browser deletes the selected views and
+    sheets, as in Revit; with elements' rows selected, FreeCAD's Delete has the key."""
+
+    KEYS = (Qt.Key_Delete, Qt.Key_Backspace)
+
+    def eventFilter(self, widget, event):
+        # An exception out of an event filter takes FreeCAD down.
+        try:
+            kind = event.type()
+            if kind not in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
+                return False
+            held = Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
+            if event.key() not in self.KEYS or event.modifiers() & held:
+                return False
+            browser = self.parent()
+            keys = browser.deletable()
+            if not keys:
+                return False
+            event.accept()
+            if kind == QtCore.QEvent.KeyPress:
+                QtCore.QTimer.singleShot(0, lambda: browser.delete(keys))
             return True
         except Exception:
             return False

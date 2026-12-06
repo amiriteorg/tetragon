@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from tetragon.config import Settings
@@ -100,3 +102,242 @@ def test_rainwater_fittings_circumscribed_voids_and_outlet_bracket_clearance():
     assert approximate_mm(3950.0) == 4000
     assert approximate_mm(3949.9999999999995) == 4000
     assert approximate_mm(3949.0) == 3900
+
+
+# ---------------------------------------------------------------- a roof's rainwater
+
+
+def house(roof_type="hip", windows=(), balconies=(), walls=True, **roof):
+    """A synthetic two-storey house, 10 by 8 m on wall centre lines, 300 thick, with a roof on
+    its first floor overhanging the walls' faces by 400, its underside on their tops."""
+    storeys = [{"id": "g", "name": "Ground", "elevation_mm": 0, "height_mm": 2800},
+               {"id": "f", "name": "First", "elevation_mm": 2800, "height_mm": 2800}]  # fmt: skip
+    corners = [(0, 0), (10000, 0), (10000, 8000), (0, 8000)]  # anticlockwise: faces out
+    elements = []
+    for storey in ("g", "f") if walls else ():
+        for i, a in enumerate(corners):
+            elements.append({"kind": "wall", "id": f"{storey}w{i}", "storey": storey,
+                             "start": list(a), "end": list(corners[(i + 1) % 4]),
+                             "height_mm": 2800, "thickness_mm": 300, "role": "exterior"})  # fmt: skip
+    for i, (host, offset) in enumerate(windows):
+        elements.append({"kind": "window", "id": f"win{i}", "storey": host[0], "host": host,
+                         "offset_mm": offset, "width_mm": 1200, "height_mm": 1400,
+                         "sill_mm": 900})  # fmt: skip
+    for i, balcony in enumerate(balconies):
+        elements.append({"kind": "balcony", "id": f"bal{i}", "storey": "f", **balcony})
+    elements.append({"kind": "roof", "id": "roof", "storey": "f", "origin": [-150, -150],
+                     "length_mm": 10300, "width_mm": 8300, "eaves_mm": 3093, "pitch_deg": 35,
+                     "thickness_mm": 240, "overhang_mm": 400, "roof_type": roof_type, **roof})  # fmt: skip
+    return Project.model_validate(
+        {"id": "house", "name": "House", "storeys": storeys, "elements": elements}
+    ).model_dump(mode="json")
+
+
+def pipes_of(result):
+    return {e["id"]: e for e in result["elements"] if e["name"] == "Downpipe"}
+
+
+def test_a_hip_roofs_rainwater_drains_at_its_corners_down_the_walls_to_the_ground():
+    from tetragon import gutter_runs
+    from tetragon.families import PRESETS
+    from tetragon.rainwater import roof_rainwater
+
+    result = roof_rainwater(house(), "roof")
+    (run,) = result["runs"]
+    gutter = result["elements"][0]
+    assert run["id"] == gutter["id"] == "roof_gutter_low" and run["closed"]
+    assert gutter["gutter_eaves"] == ["low", "end", "high", "start"] and result["existing"] == []
+    # 40.7 m of run: one outlet per 12 m, at its four corners, 600 along from each: the pipe
+    # 150 in from the facade's end (the walls' outer corner, 150 out from the centre lines).
+    starts = [0, 11175, 20350, 31525]
+    assert [o["offset_mm"] for o in run["outlets"]] == [s + 600 for s in starts]
+    assert all(o["moved_mm"] == 0 for o in run["outlets"])
+    assert [o["diameter_mm"] for o in gutter["gutter_outlets"]] == [91] * 4  # 0.5 mm clear
+    outside, inside = gutter_runs.floor(PRESETS["half-round-gutter"]["profile"])
+    z = gutter["path"][0][2]
+    for outlet, pipe in zip(run["outlets"], pipes_of(result).values(), strict=True):
+        assert pipe["id"] == outlet["pipe"] and pipe["storey"] == "f"
+        i, d, (ux, uy) = gutter_runs.along(gutter["path"], outlet["offset_mm"])
+        a = gutter["path"][i]
+        top, bend, landing, foot = pipe["path"]
+        # Up through the outlet to the gutter's floor, centred in it.
+        assert top[:2] == [round(a[0] + ux * d, 1), round(a[1] + uy * d, 1)]
+        assert top[2] == round(z + inside, 1) and bend[2] == round(z + outside - 100, 1)
+        # A swan neck at 45° in to 30 mm off the facade, then down it to the walls' foot.
+        drop, run_in = bend[2] - landing[2], math.dist(bend[:2], landing[:2])
+        assert abs(drop - run_in) < 0.2 and run_in == pytest.approx(587.5 - 150 - 75, abs=0.1)
+        assert foot[:2] == landing[:2] and foot[2] == -2800  # absolute 0, the walls' foot
+    first = pipes_of(result)["roof_gutter_low_pipe_1"]["path"][-1]
+    assert first[:2] == [12.5, -225]  # 162.5 in from the corner, 75 off the face
+    Sweep.model_validate(gutter)
+
+
+def test_downpipes_move_past_windows_and_balconies_along_the_run():
+    from tetragon.rainwater import roof_rainwater
+
+    # Windows on both floors 100 in from the south-west corner; a balcony on the east
+    # facade's first floor from its south end, 1.5 m along it.
+    windows = [("gw0", 100), ("fw0", 100)]
+    balcony = {"origin": [10150, 1500], "rotation_deg": -90, "width_mm": 1500,
+               "projection_mm": 1200, "base_mm": 0}  # fmt: skip
+    result = roof_rainwater(house(windows=windows, balconies=[balcony]), "roof")
+    outlets = result["runs"][0]["outlets"]
+    pipes = pipes_of(result)
+    # Past the windows' 1300 by its radius and 100: x 1445 and up, on the 50 mm steps.
+    x = pipes["roof_gutter_low_pipe_1"]["path"][-1][0]
+    assert x == 1462.5 and outlets[0]["moved_mm"] == 1450
+    # Past the balcony (y 0 to 1500 on the east facade) the same way.
+    east = pipes["roof_gutter_low_pipe_2"]["path"][-1]
+    assert east[:2] == [10225, 1662.5] and outlets[1]["moved_mm"] == 1650
+    # The others stay at their corners.
+    assert [o["moved_mm"] for o in outlets[2:]] == [0, 0]
+
+
+def test_an_outlet_given_where_no_pipe_can_drop_is_refused_naming_the_run():
+    from tetragon.rainwater import roof_rainwater
+
+    windows = [("gw0", 100), ("fw0", 100)]
+    with pytest.raises(ValueError) as caught:
+        roof_rainwater(house(windows=windows), "roof", outlets={"low": [1000]})
+    text = str(caught.value)
+    assert text.startswith("Gutter run roof_gutter_low (eaves low, end, high, start): a downpipe")
+    assert "across win0, win1" in text and "nearest clear places along it are 2050" in text
+    # Given where it is clear, it goes there, and only there.
+    result = roof_rainwater(house(windows=windows), "roof", outlets={"high": [5000, 15000]})
+    assert [o["offset_mm"] for o in result["runs"][0]["outlets"]] == [5000, 15000]
+    # Over a corner the gutter can't take an outlet.
+    with pytest.raises(ValueError, match="through a corner or a stop-end of the gutter"):
+        roof_rainwater(house(), "roof", outlets={"low": [11175]})
+    with pytest.raises(ValueError, match="has no gutter run along an eave edge2"):
+        roof_rainwater(house(), "roof", outlets={"edge2": [1000]})
+    with pytest.raises(ValueError, match="Give each run's outlets once"):
+        roof_rainwater(house(), "roof", outlets={"low": [1000], "end": [12000]})
+
+
+def test_a_gables_eaves_each_drain_at_their_start_to_the_terrain():
+    from tetragon.rainwater import roof_rainwater
+
+    result = roof_rainwater(house("gable"), "roof", terrain_mm=-200)
+    low, high = result["runs"]
+    assert (low["id"], high["id"]) == ("roof_gutter_low", "roof_gutter_high")
+    assert not low["closed"] and len(low["outlets"]) == len(high["outlets"]) == 1
+    pipes = pipes_of(result)
+    # At diagonally opposite corners, each run's start: down to the terrain, 3 m below the
+    # first floor.
+    assert pipes["roof_gutter_low_pipe_1"]["path"][-1] == [0, -225, -3000]
+    assert pipes["roof_gutter_high_pipe_1"]["path"][-1] == [10000, 8225, -3000]
+    # Some eaves only; a long run drains at both ends.
+    (only,) = roof_rainwater(house("gable"), "roof", eaves=["high"])["runs"]
+    assert only["eaves"] == ["high"]
+    both = roof_rainwater(house("gable"), "roof", drain_mm=5000)["runs"][0]
+    assert [o["offset_mm"] for o in both["outlets"]] == [550, 11100 - 550]
+
+
+def test_runs_alone_and_of_another_family_and_replacing_only_their_eaves():
+    from tetragon.families import instantiate
+    from tetragon.rainwater import roof_rainwater
+
+    bare = roof_rainwater(house("gable"), "roof", downpipes=False)
+    assert [e["name"] for e in bare["elements"]] == ["Gutter", "Gutter"]
+    assert all(e["gutter_outlets"] == [] for e in bare["elements"])
+    with pytest.raises(ValueError, match="Outlets come with their downpipes"):
+        roof_rainwater(house("gable"), "roof", downpipes=False, outlets={"low": [1000]})
+    # A gutter family's profile and material; the half-round 150 by default.
+    copper = instantiate("half-round-gutter", material="Copper")
+    (run, *_) = roof_rainwater(house("gable"), "roof", gutter=copper)["elements"]
+    assert run["material"] == "Copper" and run["family"] == "half-round-gutter"
+    with pytest.raises(ValueError, match="must be a gutter family"):
+        roof_rainwater(house("gable"), "roof", gutter=instantiate("masonry-cornice"))
+    # Hanging one eave's run leaves the other eave's gutter alone.
+    data = house("gable")
+    data["elements"] += roof_rainwater(data, "roof", eaves=["low"])["elements"]
+    assert roof_rainwater(data, "roof", eaves=["high"])["existing"] == []
+    assert roof_rainwater(data, "roof")["existing"] == ["roof_gutter_low", "roof_gutter_low_pipe_1"]
+
+
+def test_a_roof_without_walls_under_it_has_nowhere_to_drain():
+    from tetragon.rainwater import roof_rainwater
+
+    with pytest.raises(ValueError, match="no facade wall under its eave"):
+        roof_rainwater(house(walls=False), "roof")
+    with pytest.raises(ValueError, match="No roof gw0"):
+        roof_rainwater(house(), "gw0")
+
+
+def test_add_roof_rainwater_saves_one_revision_and_regenerates_on_request(tmp_path):
+    from tetragon.rainwater import roof_rainwater
+
+    service = Tetragon(Settings(workspace=tmp_path))
+    service.workspace.save(Project.model_validate(house("gable")))
+    out = service.add_roof_rainwater("house", 0, "roof")
+    saved = out["project"]
+    assert saved["revision"] == 1 and out["removed"] == []
+    ids = {e["id"] for e in saved["elements"]}
+    assert {"roof_gutter_low", "roof_gutter_low_pipe_1", "roof_gutter_high_pipe_1"} <= ids
+    with pytest.raises(ValueError, match="has gutters or downpipes already .*replace_existing"):
+        service.add_roof_rainwater("house", 1, "roof")
+    again = service.add_roof_rainwater("house", 1, "roof", replace_existing=True)
+    assert again["project"]["elements"] == saved["elements"]  # the same, deterministically
+    assert again["removed"] == []
+    # A single gutter hung on an eave before, with a pipe in its outlet: replaced.
+    from tetragon import placing
+    from tetragon.families import PRESETS
+
+    profile = PRESETS["half-round-gutter"]["profile"]
+    data = house("gable")
+    low = placing.roof_eaves(data["elements"][-1])[0]
+    old = {"kind": "gutter", "id": "g1", "storey": "f", "profile": profile,
+           "path": placing.eave_gutter(low, profile)}  # fmt: skip
+    data["elements"].append(old)
+    project = Project.model_validate(data)
+    (old, pipe) = downpipe_details(project, "g1", [3000], terrain_mm=0, setback_mm=-300)[:2]
+    data["elements"] = [*data["elements"][:-1], old, pipe]
+    found = roof_rainwater(data, "roof")
+    assert found["existing"] == ["g1", pipe["id"]]
+    service.workspace.save(Project.model_validate({**data, "id": "older"}))
+    out = service.add_roof_rainwater("older", 0, "roof", replace_existing=True)
+    assert out["removed"] == sorted(["g1", pipe["id"]])
+    assert not {"g1", pipe["id"]} & {e["id"] for e in out["project"]["elements"]}
+
+
+def test_the_rainwater_command(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+
+    from tetragon.cli import main
+
+    service = Tetragon(Settings(workspace=tmp_path))
+    service.workspace.save(Project.model_validate(house("gable")))
+    argv = ["tetragon", "--workspace", str(tmp_path), "rainwater", "house", "roof",
+            "--revision", "0", "--outlet", "low=1000,9000", "--terrain-mm", "0"]  # fmt: skip
+    monkeypatch.setattr(sys, "argv", argv)
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert [o["offset_mm"] for o in result["runs"][0]["outlets"]] == [1000, 9000]
+    assert result["project"]["revision"] == 1
+
+
+def test_rainwater_on_a_model_made_from_an_address_drains_past_its_floors():
+    """A model made from an address: each storey's walls stop 200 under the next (the floor's
+    edge is the facade there) and the roof has no overhang, its edge on the walls' faces.
+    Rainwater was refused there ("where the facade's walls leave a gap"); its gutters, tucked
+    a quarter under an edge with nothing under it, stood 37.5 mm in the walls; and a swan neck
+    a few millimetres long folded into itself. Now the pipes run down past the floor bands,
+    straight from gutters hung clear of the facade."""
+    from tetragon.families import PRESETS
+    from tetragon.rainwater import roof_rainwater
+
+    data = house(roof_type="gable", overhang_mm=0, eaves_mm=2600 + round(240 / math.cos(math.radians(35)), 1))  # fmt: skip
+    for element in data["elements"]:
+        if element["kind"] == "wall":
+            element["height_mm"] = 2600  # under a 200 mm floor edge
+    result = roof_rainwater(data, "roof")
+    low = next(e for e in result["elements"] if e["id"] == "roof_gutter_low")
+    # Its back at the roof's edge, the walls' face (y = -150): the path 75 out, not 37.5.
+    assert {round(p[1], 1) for p in low["path"]} == {-225.0}
+    profile = PRESETS["half-round-gutter"]["profile"]
+    back = low["path"][0][1] + max(x for x, _ in profile)
+    assert back <= -150 + 1e-6
+    for pipe in pipes_of(result).values():
+        top, foot = pipe["path"]  # straight down: too close to the facade for a swan neck
+        assert top[:2] == foot[:2] and foot[2] == -2800

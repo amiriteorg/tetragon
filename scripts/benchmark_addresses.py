@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 
 from tetragon.config import Settings
+from tetragon.coordinates import model_to_map
 from tetragon.geodesy import to_utm32
 from tetragon.heights import _inside, open_ring
 from tetragon.roof_skeleton import height, skeleton
@@ -245,8 +246,11 @@ def roof_surface(project):
         for s in slabs
     ]
 
+    a = math.radians(site.north_angle_deg)  # the axes' turn from the grid (Project North)
+
     def surface(x, y):
-        lx, ly = (x - e0) * 1000, (y - n0) * 1000
+        dx, dy = (x - e0) * 1000, (y - n0) * 1000
+        lx, ly = math.cos(a) * dx + math.sin(a) * dy, -math.sin(a) * dx + math.cos(a) * dy
         heights = [z for z in (reader(lx, ly) for reader in readers) if z is not None]
         if heights:
             return max(heights)
@@ -295,10 +299,7 @@ def accuracy(service, project, measured, count, osm=None):
         return kind, None
     site = project.site
     slab = next(e for e in project.elements if e.kind == "slab")
-    ring = [
-        (site.origin_easting_m + x / 1000, site.origin_northing_m + y / 1000)
-        for x, y in slab.outline
-    ]
+    ring = [tuple(model_to_map(site, (x, y, 0))[:2]) for x, y in slab.outline]
     xs, ys = [x for x, _ in ring], [y for _, y in ring]
     grid = service.data.elevation_grid([min(xs), min(ys), max(xs), max(ys)], "surface")["grid"]
     ground = measured["ground_z"]

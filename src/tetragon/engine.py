@@ -21,16 +21,31 @@ def build(
     settings: Settings, workspace: Workspace, project: Project, formats: list[str] | None = None
 ) -> dict:
     project = Project.model_validate(project.model_dump())
+    from tetragon import phasing
     from tetragon.layout import check_layout
 
-    layout = check_layout(project)
-    if not layout["valid"]:
-        raise ValueError(
-            "Interior layout errors: "
-            + "; ".join(
-                f"{i['element']}: {i['code']}" for i in layout["issues"] if i["severity"] == "error"
-            )
+    # Each phase's building is checked on its own (tetragon.phasing): a new wall may stand
+    # where a demolished one stood.
+    data = project.model_dump(mode="json")
+    for phase in ("new", "existing") if phasing.phased(data) else (None,):
+        checked = (
+            project
+            if phase is None
+            else Project.model_validate(dict(phasing.state(data, phase), drawings=[], sheets=[]))
         )
+        issues = check_layout(checked)
+        if phase != "existing":
+            layout = issues
+        if not issues["valid"]:
+            raise ValueError(
+                ("The building as it stood: " if phase == "existing" else "")
+                + "Interior layout errors: "
+                + "; ".join(
+                    f"{i['element']}: {i['code']}"
+                    for i in issues["issues"]
+                    if i["severity"] == "error"
+                )
+            )
     formats = formats if formats is not None else ["fcstd", "step", "svg"]
     if not set(formats) <= {"fcstd", "step", "ifc", "svg", "pdf", "mesh"}:
         raise ValueError("Supported exports: fcstd, step, ifc, svg, pdf, mesh")

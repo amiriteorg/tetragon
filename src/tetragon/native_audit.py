@@ -33,7 +33,10 @@ def read_build_shapes(directory):
     project_path = member_path("project.json")
     report_path = member_path("report.json")
     native_path = member_path("building.FCStd")
-    project = json.loads(project_path.read_text())
+    from tetragon.phasing import proposal
+
+    # The build's model is the proposal: elements demolished in the new phase aren't in it.
+    project = proposal(json.loads(project_path.read_text()))
     report = json.loads(report_path.read_text())
     if project["revision"] != report["project_revision"]:
         raise ValueError("Native build revision does not match project snapshot")

@@ -56,7 +56,39 @@ to a proposal package, and the rules that keep the result honest.
      set-back in from it, width, front height, roof type (gable, hip, shed, flat) and an
      optional `window` centred in the front. They open the roof themselves. The build refuses
      one that crosses a ridge, hip, valley or the eave, and says which. Fields and edge
-     numbering: `docs/modelling.md`.
+     numbering: `docs/modelling.md`. `add_dormers` places a row of them from plan points, each
+     its front's middle, as the workbench's Dormer tool reads a click.
+   - **Roofs, cornices and walls as Revit makes them.** Each of these writes whole records and
+     takes the current `expected_revision`. Walls may be given in any order.
+     - `add_roof_over_walls` lays a roof on walls' outer faces, Revit's Roof by Footprint with
+       Pick Walls. It takes a pitch and an overhang, and gables over `gable_wall_ids`. Its
+       eaves default to Two Cut - Plumb: a 20 mm fascia and a level seat. It attaches the
+       walls, so gable walls become gables.
+     - `add_sweep_along_walls` runs a cornice or sweep along the walls' exterior faces (a
+       library family such as `masonry-cornice`, or a profile), mitred at corners and closed
+       round a building. With `under_roof_id` in place of a height, the cornice's top is at
+       the roof's eave foot, so a Two Cut - Plumb roof's level seat lies on it, the fascia over
+       its front.
+     - `attach_walls` caps loft partitions and knee walls by the roof or floor over them
+       (Revit's Attach Top/Base).
+     - `set_wall_join` sets a corner's join: miter, butt (naming the wall that butts) or none.
+   - **Existing and new work (phasing).** A model made from an address is the building as it
+     stands: every element `existing`. Mark the proposal's work as Revit phases it:
+     - `demolish(element_ids)` demolishes existing elements in the new phase, with the doors,
+       windows and dormers they host;
+     - `set_phase(element_ids, created="new")` marks elements you add as new work (a dormer,
+       a new door where `demolish` took a window); `set_phase(..., demolished="none")`
+       undoes a demolition.
+     - The build's model, IFC and audits are then the proposal. The package adds the building
+       as it stands (sheets E-) and the demolition plans and facades (D-) to the proposal's
+       (A-), with the old building's schedules under `schedules/existing`.
+   - **Rainwater:** `add_roof_rainwater(project_id, expected_revision, roof_id)` hangs a
+     roof's gutters as runs along its connected eaves, with stop-ends, outlets and a downpipe
+     from each outlet down the facade to the ground, in one revision. The pipes keep clear of
+     windows, doors and balconies. A default outlet moves along its run to a clear line. An
+     outlet you give (`outlets={"low": [offset_mm]}`) is refused where no pipe can drop
+     there, and the message names the run, what is in the way and the nearest clear places.
+     Regenerate it with `replace_existing=true` after changing the roof or the facades.
 5. **Build and check.**
    - Build with `build_project(formats=["fcstd", "mesh"])` while iterating.
    - Run `audit_build_geometry` and reach zero clashes.

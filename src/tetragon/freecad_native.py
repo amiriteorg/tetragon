@@ -1139,6 +1139,8 @@ def stair_shape(spec, elevation):
 def sweep_shape(spec, elevation):
     import Part
 
+    if spec.get("kind") == "gutter" and spec.get("gutter_eaves"):
+        return gutter_run_shape(spec, elevation)
     pts = [vector((p[0], p[1], p[2] + elevation)) for p in spec["path"]]
     tangent = pts[1] - pts[0]
     tangent.normalize()
@@ -1169,6 +1171,81 @@ def sweep_shape(spec, elevation):
         height = max(p[1] for p in spec["profile"]) - z0 + 1
         cutter = Part.makeCylinder(
             outlet["diameter_mm"] / 2, height, vector((centre.x, centre.y, centre.z + z0))
+        )
+        shape = shape.cut(cutter)
+    return shape.removeSplitter()
+
+
+def gutter_run_shape(spec, elevation):
+    """A gutter run (Sweep.gutter_eaves) as one solid: each segment the profile extruded along
+    it and cut by the mitre planes at its corners (tetragon.gutter_runs.mitres), the segments
+    fused, so outer and inner corners meet face to face with no gap or overlap; a stop-end
+    over the profile's convex hull closes each free end, inside the run's length; outlets are
+    bored through it, centred across its width."""
+    import Part
+
+    from tetragon import gutter_runs
+
+    path, profile = spec["path"], spec["profile"]
+    z = path[0][2] + elevation
+    xs, ys = [p[0] for p in profile], [p[1] for p in profile]
+    is_closed = gutter_runs.closed(path)
+    corners = gutter_runs.mitres(path, is_closed)
+    gutter_runs.spans(path, min(xs), max(xs), is_closed)  # refuses mitres that would cross
+    reach = max(abs(x) for x in xs) + 1
+
+    def section(outline, origin, u, d=0.0):
+        left = vector((-u[1], u[0], 0))
+        start = vector((origin[0] + u[0] * d, origin[1] + u[1] * d, z))
+        points = [start + left * x + vector((0, 0, y)) for x, y in outline]
+        return Part.Face(Part.Wire(Part.makePolygon(points + points[:1]).Edges))
+
+    pieces = []
+    count = len(path) - 1
+    for i in range(count):
+        a, b = path[i], path[i + 1]
+        size = math.dist(a[:2], b[:2])
+        u = ((b[0] - a[0]) / size, (b[1] - a[1]) / size)
+        (m0, c0), (m1, c1) = corners[i], corners[i + 1]
+        extra = (
+            reach
+            * max(abs(m0[0] * u[0] + m0[1] * u[1]) / c0, abs(m1[0] * u[0] + m1[1] * u[1]) / c1)
+            + 1
+        )
+        face = section(profile, a, u, -extra)
+        for hole in spec.get("profile_voids", []):
+            face = face.cut(section(hole, a, u, -extra))
+        bar = face.extrude(vector((u[0], u[1], 0)) * (size + 2 * extra))
+        # Between the mitre lines at its ends, a little wider than the profile either side.
+        band = [
+            (a[0] + m0[0] * x / c0, a[1] + m0[1] * x / c0) for x in (min(xs) - 1, max(xs) + 1)
+        ] + [(b[0] + m1[0] * x / c1, b[1] + m1[1] * x / c1) for x in (max(xs) + 1, min(xs) - 1)]
+        low = z + min(ys) - 1
+        pieces.append(
+            bar.common(prism([(x, y, low) for x, y in band], (0, 0, max(ys) - min(ys) + 2)))
+        )
+    if not is_closed:
+        cap = gutter_runs.hull(profile)
+        t = gutter_runs.STOP_END_MM
+        # Each drawn facing into the run from its end: at the far end, x left of the run is
+        # right of that direction.
+        for p, q, outline in (
+            (path[0], path[1], cap),
+            (path[-1], path[-2], [(-x, y) for x, y in cap]),
+        ):
+            size = math.dist(p[:2], q[:2])
+            u = ((q[0] - p[0]) / size, (q[1] - p[1]) / size)
+            pieces.append(section(outline, p, u).extrude(vector((u[0], u[1], 0)) * t))
+    shape = pieces[0].multiFuse(pieces[1:]).removeSplitter() if len(pieces) > 1 else pieces[0]
+    x = gutter_runs.centre(profile)
+    for outlet in spec.get("gutter_outlets", []):
+        i, d, u = gutter_runs.along(path, outlet["offset_mm"])
+        a = path[i]
+        cx, cy = a[0] + u[0] * d - u[1] * x, a[1] + u[1] * d + u[0] * x
+        cutter = Part.makeCylinder(
+            outlet["diameter_mm"] / 2,
+            max(ys) - min(ys) + 2,
+            vector((cx, cy, z + min(ys) - 1)),
         )
         shape = shape.cut(cutter)
     return shape.removeSplitter()
@@ -2249,14 +2326,17 @@ def sync_document(doc, project):
     walls_following) and the elements FreeCAD finds depending on those are recomputed. The
     result matches build_document(project). The model's problems are reported, not raised:
     the build stays the gate. When the storeys themselves change, nothing is touched and the
-    report names why the model must be built again.
+    report names why the model must be built again. The model is the proposal: elements
+    demolished in the new phase leave it (tetragon.phasing), as they leave the build's.
     """
     import time
 
     import FreeCAD as App
 
     from tetragon.live import project_changes
+    from tetragon.phasing import proposal
 
+    project = proposal(project)
     started = time.monotonic()
     building, floors, objects = model_parts(doc)
     old = json.loads(building.TetragonProject)

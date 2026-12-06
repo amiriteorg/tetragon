@@ -2,8 +2,14 @@
 
 import html
 import math
+import re
 
-from tetragon.sheet_annotations import hatch_segments, outside_boxes, render_annotations
+from tetragon.sheet_annotations import (
+    hatch_segments,
+    outside_boxes,
+    render_annotations,
+    render_regions,
+)
 
 
 def label_width(text, size):
@@ -172,16 +178,103 @@ def balcony_support_ledges(objects, project, storey):
     return result
 
 
-def sheet(objects, drawing, project):
+def phase_groups(selected, styles):
+    """`selected` split by phase style (tetragon.phasing.styles), in drawing order: existing
+    halftone, demolished dashed, then what draws by category on top."""
+    groups = {"halftone": {}, "demolished": {}, "by_category": {}}
+    for id, obj in selected.items():
+        groups[styles.get(id, "by_category")][id] = obj
+    return groups
+
+
+def phase_wrap(markups, scale):
+    """Each style's markup ({style: markup}) overridden as Revit's Phase Graphics Overrides
+    draw it, in drawing order: existing halftone, demolished dashed, by category on top."""
+    out = []
+    for style in ("halftone", "demolished", "by_category"):
+        markup = markups.get(style)
+        if not markup:
+            continue
+        if style == "halftone":
+            out.append(f'<g class="phase-existing">{halftone(markup)}</g>')
+        elif style == "demolished":
+            out.append(f'<g class="phase-demolished">{dashed(markup, scale)}</g>')
+        else:
+            out.append(markup)
+    return out
+
+
+def phase_layers(selected, styles, scale, draw):
+    """A view's ink in layers by phase style, `draw(group)` giving one group's markup: for
+    what doesn't hide (cuts), as each layer is drawn on its own."""
+    groups = phase_groups(selected, styles)
+    return phase_wrap({style: draw(group) for style, group in groups.items() if group}, scale)
+
+
+def halftone(markup):
+    """Every colour in `markup` blended halfway to white, as Revit's halftone: attributes only,
+    which every SVG renderer here draws (QtSvg has no group opacity)."""
+
+    def blend(value):
+        return round(value + (255 - value) / 2)
+
+    def hex_colour(match):
+        r, g, b = (int(match.group(1)[i : i + 2], 16) for i in (0, 2, 4))
+        return f"#{blend(r):02x}{blend(g):02x}{blend(b):02x}"
+
+    def rgb_colour(match):
+        r, g, b = (blend(int(v)) for v in match.groups())
+        return f"rgb({r}, {g}, {b})"
+
+    markup = re.sub(r"#([0-9a-fA-F]{6})\b", hex_colour, markup)
+    return re.sub(r"rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)", rgb_colour, markup)
+
+
+def dashed(markup, scale):
+    """Demolished: lines dashed, areas unfilled and hatches left out. A projection group draws
+    in model units (scaled by 1/scale), so its dashes are scaled to match; everything else is
+    drawn in paper millimetres."""
+    markup = re.sub(r'<path class="material-hatch"[^>]*/>', "", markup)
+    if markup.startswith('<g class="projection" '):
+        return markup.replace(
+            '<g class="projection" ',
+            f'<g class="projection" stroke-dasharray="{1.5 * scale:g} {scale:g}" ',
+        )
+    markup = re.sub(r' fill-opacity="[^"]*"', "", markup)
+    markup = re.sub(r' fill="(?!none")[^"]*"', ' fill="none"', markup)
+    markup = re.sub(
+        r'<path class="(cut|surface[^"]*|window[^"]*)" ',
+        r'<path class="\1" stroke-dasharray="1.5 1" ',
+        markup,
+    )
+    return re.sub(r"<path (?!class=)", '<path stroke-dasharray="1.5 1" ', markup)
+
+
+def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=None):
+    """A drawing's sheet SVG. `partial`: its crop region left out or cut some of the model
+    (tetragon.drawings.cropped), so it gives no overall dimensions. `styles`: the elements
+    its phase filter overrides, {id: "halftone" or "demolished"} (tetragon.phasing.styles),
+    drawn in layers of their own (phase_wrap). `occluders`: the building as it stood, what
+    hides demolished elements in a projection ([shapes])."""
     import FreeCAD as App
     import Part
     import TechDraw
 
+    from tetragon.drawings import solid_parts
     from tetragon.freecad_native import vector
     from tetragon.native_sheets import PAPER
+    from tetragon.view_tools import (
+        clip_polygon,
+        clip_polyline,
+        clip_segment,
+        crop_axes,
+        crop_region,
+    )
+    from tetragon.view_tools import inside as in_region
 
     width, height = PAPER[drawing["paper"]]
     scale, axis, sign, pos = (drawing[k] for k in ("scale", "axis", "direction", "position_mm"))
+    styles = styles or {}
     presentation = drawing.get("presentation")
     axon = drawing["kind"] == "axonometric"
     show_dimensions = not axon and (not presentation or presentation["show_dimensions"])
@@ -190,6 +283,20 @@ def sheet(objects, drawing, project):
     roof_plan = drawing["kind"] == "plan" and drawing.get("plan_mode") == "roof"
     top_projection = site_plan or roof_plan
     plan = drawing["kind"] in ("plan", "site")
+    # Revit's Crop View: the elements come cut to its region; what is drawn from records
+    # (rooms, swings, stairs, grids, tags, dimension chains) is cut to it here.
+    crop = crop_region(drawing)
+    axes = crop_axes(drawing) if crop else (0, 1)
+
+    def in_crop(point):
+        return not crop or in_region(crop, (point[axes[0]], point[axes[1]]), 1)
+
+    def crop_lines(lines):
+        """Plan polylines [(x, y), ...] cut to the crop region."""
+        if not crop or not plan:
+            return [list(line) for line in lines]
+        return [run for line in lines for run in clip_polyline(line, crop)]
+
     specs = {e["id"]: e for e in project["elements"]}
     levels = {s["id"]: s["elevation_mm"] for s in project["storeys"]}
     active_storey = (
@@ -246,7 +353,7 @@ def sheet(objects, drawing, project):
         project_point(p)
         for a in drawing.get("annotations", [])
         if a["space"] == "model"
-        for p in a["points"]
+        for p in [*a["points"], *a.get("leader", [])]
     ]
     if drawing.get("source_overlay"):
         from tetragon.source_overlays import registration
@@ -261,18 +368,23 @@ def sheet(objects, drawing, project):
         from tetragon.grids import crossing
 
         if plan:
-            grid_lines = [
-                ((*g["start"], pos), (*g["end"], pos), g["name"]) for g in project["grids"]
-            ]
+            for g in project["grids"]:
+                ends = (tuple(g["start"]), tuple(g["end"]))
+                if crop:  # a cropped plan's grid runs to its crop region's edge
+                    ends = clip_segment(*ends, crop)
+                if ends:
+                    grid_lines.append(((*ends[0], pos), (*ends[1], pos), g["name"]))
         elif axis in ("x", "y"):
             middle = (
                 (bounds.YMin + bounds.YMax) / 2 if axis == "y" else (bounds.XMin + bounds.XMax) / 2
             )
             at = pos if drawing["kind"] == "section" else middle
             low, high = bounds.ZMin - 1000, bounds.ZMax + 1000
+            if crop:  # within a cropped view's region
+                low, high = max(low, crop[1]), min(high, crop[3])
             for grid in project["grids"]:
                 across = crossing(grid, axis, at)
-                if across is not None:
+                if across is not None and (not crop or crop[0] <= across <= crop[2]):
                     point = (across, at) if axis == "y" else (at, across)
                     grid_lines.append(((*point, low), (*point, high), grid["name"]))
     for start, end, _ in grid_lines:
@@ -293,6 +405,8 @@ def sheet(objects, drawing, project):
         + (height - margin_y - view_h) / 2,
     )
 
+    footer = height - 43  # the title block's top edge
+
     def paper(p):
         x, y = project_point(p)
         return left + (x - xmin) / scale, top + (y - ymin) / scale
@@ -300,7 +414,7 @@ def sheet(objects, drawing, project):
     def path(points, close=False):
         return "M " + " L ".join(f"{x:.4f},{y:.4f}" for x, y in points) + (" Z" if close else "")
 
-    def project_svg(shape):
+    def oriented(shape):
         matrix = App.Matrix()
         if axis == "x":
             matrix.A11, matrix.A12, matrix.A13 = 0, sign, 0
@@ -312,11 +426,80 @@ def sheet(objects, drawing, project):
             matrix.A31, matrix.A32, matrix.A33 = 0, sign, 0
         # This basis is a rigid rotation. General geometry transforms turn planes
         # and cylinders into B-splines, needlessly complicating native HLR.
-        oriented = shape.copy()
-        oriented.transformShape(matrix)
-        content = TechDraw.projectToSVG(oriented, vector((0, 0, 1)), "NoHiddenLines")
-        content = content.replace('stroke-width="1.0"', f'stroke-width="{0.13 * scale}"')
+        turned = shape.copy()
+        turned.transformShape(matrix)
+        return turned
+
+    def projection_group(content):
         return f'<g class="projection" transform="translate({left},{top}) scale({1 / scale}) translate({-xmin},{-ymin})">{content}</g>'
+
+    def project_svg(shape):
+        content = TechDraw.projectToSVG(oriented(shape), vector((0, 0, 1)), "NoHiddenLines")
+        content = content.replace('stroke-width="1.0"', f'stroke-width="{0.13 * scale}"')
+        return projection_group(content)
+
+    def project_layers(groups):
+        """{style: markup} for `groups` ({style: [shapes]}, tetragon.phasing styles): the
+        existing and the by-category groups hide each other's lines in one hidden-line pass
+        (OCC's HLRBRep, as TechDraw's), as a single projection would; demolished elements,
+        which stand inside what replaced them (a window in a wall made whole), are drawn over
+        it, by their own."""
+        out = {}
+        if groups.get("demolished"):
+            out["demolished"] = demolished_lines(groups["demolished"])
+        shapes = {
+            style: oriented(Part.makeCompound(group))
+            for style, group in groups.items()
+            if group and style != "demolished"
+        }
+        if not shapes:
+            return out
+        return {**out, **visible_lines(shapes)}
+
+    def visible_lines(shapes, hidden_by=()):
+        """{key: projection markup} of each oriented shape's visible lines, all of `shapes`
+        and `hidden_by` hiding one another in one pass."""
+        algo = Part.HLRBRep.Algo()
+        for shape in [*shapes.values(), *hidden_by]:
+            algo.add(shape)
+        algo.setProjector(vector((0, 0, 0)), vector((0, 0, 1)), vector((1, 0, 0)))
+        algo.update()
+        algo.hide()
+        lines = Part.HLRBRep.HLRToShape(algo)
+        out = {}
+        for key, shape in shapes.items():
+            edges = []
+            for extract in (lines.vCompound, lines.outLineVCompound):
+                found = extract(shape)
+                if found is not None and not found.isNull():
+                    edges += found.Edges
+            runs = []
+            for edge in edges:
+                points = edge.discretize(Deflection=0.05 * scale)
+                runs.append("M " + " L ".join(f"{p.x:.2f} {p.y:.2f}" for p in points))
+            if runs:
+                # As TechDraw writes a projection: model units, y up (flipped).
+                out[key] = projection_group(
+                    f'<g fill="none" stroke="rgb(0, 0, 0)" stroke-linecap="butt" '
+                    f'stroke-linejoin="miter" stroke-width="{0.13 * scale}" '
+                    f'transform="scale(1, -1)"><path d="{" ".join(runs)}"/></g>'
+                )
+        return out
+
+    def demolished_lines(shapes):
+        """Demolished elements' visible lines in the building as it stood: a window seen in
+        its opening, a partition behind the facade hidden by it. Without that building (no
+        occluders), they draw over what replaced them, by their own."""
+        if not occluders:
+            return project_svg(Part.makeCompound(shapes))
+        found = visible_lines(
+            {"demolished": oriented(Part.makeCompound(shapes))},
+            [oriented(Part.makeCompound(list(occluders)))],
+        )
+        return found.get("demolished", "")
+
+    def shapes_of(groups):
+        return {style: [o.Shape for o in group.values()] for style, group in groups.items()}
 
     def stair_hatch(room, points):
         """A light dotted fill for a flagged stair well whose flights are not modelled."""
@@ -348,7 +531,22 @@ def sheet(objects, drawing, project):
         if presentation:
             from tetragon.presentation import coloured_faces
 
-            parts.append(coloured_faces(selected, specs, drawing, paper, path))
+            if styles:
+                # Painted in one depth order, existing faces halftone in it; demolished
+                # elements over it.
+                groups = phase_groups(selected, styles)
+                standing = {**groups["halftone"], **groups["by_category"]}
+                if standing:
+                    parts.append(
+                        coloured_faces(standing, specs, drawing, paper, path, styles=styles)
+                    )
+                if groups["demolished"]:
+                    shapes = [o.Shape for o in groups["demolished"].values()]
+                    parts += phase_wrap({"demolished": demolished_lines(shapes)}, scale)
+            else:
+                parts.append(coloured_faces(selected, specs, drawing, paper, path))
+        elif styles:
+            parts += phase_wrap(project_layers(shapes_of(phase_groups(selected, styles))), scale)
         else:
             parts.append(project_svg(compound))
     else:
@@ -359,7 +557,11 @@ def sheet(objects, drawing, project):
                 and drawing.get("show_rooms", True)
             ):
                 for room in project.get("rooms", []):
-                    if room["storey"] == active_storey["id"]:
+                    outline = room["outline"]
+                    if crop and room["storey"] == active_storey["id"]:
+                        outline = clip_polygon(outline, crop)
+                    if room["storey"] == active_storey["id"] and len(outline) >= 3:
+                        room = dict(room, outline=[list(p) for p in outline])
                         points = [paper((*p, pos)) for p in room["outline"]]
                         wet = "bad" in room["name"].lower()
                         fill = "#ffffff"
@@ -407,12 +609,13 @@ def sheet(objects, drawing, project):
                 parts.append(
                     f'<g class="projection" data-role="balcony-support-ledge" data-element="{balcony_id}" data-support="{wall_id}" data-area-mm2="{face.Area:.4f}"><path d="{contours}" fill="#eeeeee" fill-rule="evenodd" stroke="#74796e" stroke-width=".13"/></g>'
                 )
-            background = [
-                o.Shape
+            below = {
+                id: o
                 for id, o in selected.items()
                 if specs[id]["kind"] == "balcony"
                 or (specs[id]["kind"] in ("slab", "sweep") and o.Shape.BoundBox.ZMax < pos)
-            ]
+            }
+            background = [o.Shape for id, o in below.items() if id not in styles]
             # Show the actual lower geometry visible through active-floor voids.
             # A shaft reveals only the clipped objects below it, not the whole lower floor.
             from tetragon.freecad_native import prism
@@ -441,6 +644,10 @@ def sheet(objects, drawing, project):
                             background.append(clipped)
             if background:
                 parts.append(project_svg(Part.makeCompound(background)))
+            overridden = {id: o for id, o in below.items() if id in styles}
+            if overridden:
+                groups = shapes_of(phase_groups(overridden, styles))
+                parts += phase_wrap(project_layers(groups), scale)
         else:
             mins, maxs = (
                 [bounds.XMin - 1, bounds.YMin - 1, bounds.ZMin - 1],
@@ -453,9 +660,16 @@ def sheet(objects, drawing, project):
                 mins[index] = max(mins[index], pos)
             if all(b > a for a, b in zip(mins, maxs, strict=True)):
                 clip = Part.makeBox(*(b - a for a, b in zip(mins, maxs, strict=True)), vector(mins))
-                beyond = compound.common(clip)
-                if not beyond.isNull():
-                    parts.append(project_svg(beyond))
+                if styles:
+                    groups = {}
+                    for style, group in shapes_of(phase_groups(selected, styles)).items():
+                        shape = Part.makeCompound(group).common(clip) if group else None
+                        groups[style] = [shape] if shape and not shape.isNull() else []
+                    parts += phase_wrap(project_layers(groups), scale)
+                else:
+                    beyond = compound.common(clip)
+                    if not beyond.isNull():
+                        parts.append(project_svg(beyond))
         normal = vector({"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}[axis])
         cut_count = 0
 
@@ -464,116 +678,136 @@ def sheet(objects, drawing, project):
                 shapes[0].multiFuse(shapes[1:]).removeSplitter() if len(shapes) > 1 else shapes[0]
             )
 
-        # The envelope (exterior and unspecified walls) keeps the hatched cut. Partitions get
-        # their own solid infill, cut back by the envelope so they butt against its inner
-        # face, as the model's junction ownership does.
-        walls = [
-            obj.Shape
-            for id, obj in selected.items()
-            if specs[id]["kind"] == "wall" and specs[id].get("role") != "interior"
-        ]
-        partitions = [
-            obj.Shape
-            for id, obj in selected.items()
-            if specs[id]["kind"] == "wall" and specs[id].get("role") == "interior"
-        ]
-        cuts = []
-        for id, obj in selected.items():
-            kind = specs[id]["kind"]
-            # A plan draws a stair as Revit does (its symbol below), not as a cut through it.
-            if kind == "wall" or (plan and kind == "stair"):
-                continue
-            if kind == "dormer":
-                # Its front, cheeks and roof cut as construction, its window as joinery.
-                from tetragon.dormers import PARTS
+        def cut_parts(selected):
+            """The cut through `selected`: walls fused by role, every other element on its
+            own (as one layer of phase_layers where a filter overrides elements)."""
+            nonlocal cut_count
+            parts = []
+            # The envelope (exterior and unspecified walls) keeps the hatched cut. Partitions get
+            # their own solid infill, cut back by the envelope so they butt against its inner
+            # face, as the model's junction ownership does.
+            walls = [
+                obj.Shape
+                for id, obj in selected.items()
+                if specs[id]["kind"] == "wall" and specs[id].get("role") != "interior"
+            ]
+            partitions = [
+                obj.Shape
+                for id, obj in selected.items()
+                if specs[id]["kind"] == "wall" and specs[id].get("role") == "interior"
+            ]
+            cuts = []
+            for id, obj in selected.items():
+                kind = specs[id]["kind"]
+                # A plan draws a stair as Revit does (its symbol below), not as a cut through it.
+                if kind == "wall" or (plan and kind == "stair"):
+                    continue
+                if kind == "dormer":
+                    # Its front, cheeks and roof cut as construction, its window as joinery.
+                    from tetragon.dormers import PARTS
 
-                solids = obj.Shape.Solids
-                cuts.append((id, Part.makeCompound(solids[:PARTS]), True))
-                if solids[PARTS:]:
-                    cuts.append((id, Part.makeCompound(solids[PARTS:]), False))
-                continue
-            cuts.append(
-                (
-                    id,
-                    obj.Shape,
-                    kind in ("slab", "roof", "cornice")
-                    or (kind == "sweep" and "masonry" in specs[id].get("material", "").lower()),
+                    members, _ = solid_parts(obj)  # `parts` is the sheet's own
+                    construction = [solid for index, solid in members if index < PARTS]
+                    joinery = [solid for index, solid in members if index >= PARTS]
+                    if construction:
+                        cuts.append((id, Part.makeCompound(construction), True))
+                    if joinery:
+                        cuts.append((id, Part.makeCompound(joinery), False))
+                    continue
+                cuts.append(
+                    (
+                        id,
+                        obj.Shape,
+                        kind in ("slab", "roof", "cornice")
+                        or (kind == "sweep" and "masonry" in specs[id].get("material", "").lower()),
+                    )
                 )
-            )
-        if partitions:
-            inner = fused(partitions)
+            if partitions:
+                inner = fused(partitions)
+                if walls:
+                    inner = inner.cut(fused(walls))
+                cuts.insert(0, ("interior-walls", inner, "interior"))
             if walls:
-                inner = inner.cut(fused(walls))
-            cuts.insert(0, ("interior-walls", inner, "interior"))
-        if walls:
-            cuts.insert(0, ("joined-walls", fused(walls), True))
-        for id, shape, material_cut in cuts:
-            if presentation and specs.get(id, {}).get("kind") == "window":
-                # A light symbol, as in the reference plans: a thin frame and a glass hairline
-                # in the reveal, with the sill and window-board lines across it. A heavy dark
-                # cut of every frame member read as a railing, heavier than the walls.
-                from tetragon.presentation import solid_material
+                cuts.insert(0, ("joined-walls", fused(walls), True))
+            for id, shape, material_cut in cuts:
+                if presentation and specs.get(id, {}).get("kind") == "window":
+                    # A light symbol, as in the reference plans: a thin frame and a glass hairline
+                    # in the reveal, with the sill and window-board lines across it. A heavy dark
+                    # cut of every frame member read as a railing, heavier than the walls.
+                    from tetragon.presentation import solid_material
 
-                spec, solids = specs[id], shape.Solids
-                pieces = {"window-frame": [], "window-glass": []}
-                for index, solid in enumerate(solids):
-                    glass = solid_material(spec, index, len(solids), presentation)[1] == "glass"
-                    for wire in solid.slice(normal, pos):
-                        pts = [paper((p.x, p.y, p.z)) for p in wire.discretize(Deflection=0.5)]
-                        if len(pts) > 1:
-                            role = "window-glass" if glass else "window-frame"
-                            pieces[role].append(path(pts, wire.isClosed()))
-                for role, weight in (("window-frame", ".13"), ("window-glass", ".09")):
-                    if pieces[role]:
-                        cut_count += 1
-                        parts.append(
-                            f'<path class="cut" data-element="{id}" data-role="{role}" d="{" ".join(pieces[role])}" fill="#ffffff" fill-rule="evenodd" stroke="#202b30" stroke-width="{weight}"/>'
-                        )
-                if any(pieces.values()):
-                    host = specs[spec["host"]]
-                    run = math.dist(host["start"], host["end"])
-                    ux, uy = ((host["end"][i] - host["start"][i]) / run for i in (0, 1))
-                    faces = []
-                    for side in (-0.5, 0.5):
-                        across = side * host["thickness_mm"]
-                        ends = [
-                            paper(
-                                (
-                                    host["start"][0] + ux * along - uy * across,
-                                    host["start"][1] + uy * along + ux * across,
-                                    pos,
-                                )
+                    spec = specs[id]
+                    members, count = solid_parts(selected[id])
+                    pieces = {"window-frame": [], "window-glass": []}
+                    for index, solid in members:
+                        glass = solid_material(spec, index, count, presentation)[1] == "glass"
+                        for wire in solid.slice(normal, pos):
+                            pts = [paper((p.x, p.y, p.z)) for p in wire.discretize(Deflection=0.5)]
+                            if len(pts) > 1:
+                                role = "window-glass" if glass else "window-frame"
+                                pieces[role].append(path(pts, wire.isClosed()))
+                    for role, weight in (("window-frame", ".13"), ("window-glass", ".09")):
+                        if pieces[role]:
+                            cut_count += 1
+                            parts.append(
+                                f'<path class="cut" data-element="{id}" data-role="{role}" d="{" ".join(pieces[role])}" fill="#ffffff" fill-rule="evenodd" stroke="#202b30" stroke-width="{weight}"/>'
                             )
-                            for along in (spec["offset_mm"], spec["offset_mm"] + spec["width_mm"])
-                        ]
-                        faces.append(path(ends))
+                    if any(pieces.values()):
+                        host = specs[spec["host"]]
+                        run = math.dist(host["start"], host["end"])
+                        ux, uy = ((host["end"][i] - host["start"][i]) / run for i in (0, 1))
+                        faces = []
+                        for side in (-0.5, 0.5):
+                            across = side * host["thickness_mm"]
+                            ends = [
+                                paper(
+                                    (
+                                        host["start"][0] + ux * along - uy * across,
+                                        host["start"][1] + uy * along + ux * across,
+                                        pos,
+                                    )
+                                )
+                                for along in (
+                                    spec["offset_mm"],
+                                    spec["offset_mm"] + spec["width_mm"],
+                                )
+                            ]
+                            faces.append(path(ends))
+                        parts.append(
+                            f'<path class="window-sill" data-element="{id}" d="{" ".join(faces)}" fill="none" stroke="#202b30" stroke-width=".13"/>'
+                        )
+                    continue
+                contours = []
+                polygons = []
+                for wire in shape.slice(normal, pos):
+                    pts = [paper((p.x, p.y, p.z)) for p in wire.discretize(Deflection=0.5)]
+                    if len(pts) > 1:
+                        contours.append(path(pts, wire.isClosed()))
+                        if wire.isClosed():
+                            polygons.append(pts)
+                if contours:
+                    cut_count += 1
+                    if material_cut == "interior":
+                        fill = "#a3a69e" if presentation else "#c9cdcd"
+                    else:
+                        fill = (
+                            ("#45483f" if presentation else "#e6e8e8") if material_cut else "white"
+                        )
+                    role = ' data-wall-class="interior"' if material_cut == "interior" else ""
                     parts.append(
-                        f'<path class="window-sill" data-element="{id}" d="{" ".join(faces)}" fill="none" stroke="#202b30" stroke-width=".13"/>'
+                        f'<path class="cut" data-element="{id}"{role} d="{" ".join(contours)}" fill="{fill}" fill-rule="evenodd" stroke="#202b30" stroke-width="{0.45 if material_cut else 0.22}"/>'
                     )
-                continue
-            contours = []
-            polygons = []
-            for wire in shape.slice(normal, pos):
-                pts = [paper((p.x, p.y, p.z)) for p in wire.discretize(Deflection=0.5)]
-                if len(pts) > 1:
-                    contours.append(path(pts, wire.isClosed()))
-                    if wire.isClosed():
-                        polygons.append(pts)
-            if contours:
-                cut_count += 1
-                if material_cut == "interior":
-                    fill = "#a3a69e" if presentation else "#c9cdcd"
-                else:
-                    fill = ("#45483f" if presentation else "#e6e8e8") if material_cut else "white"
-                role = ' data-wall-class="interior"' if material_cut == "interior" else ""
-                parts.append(
-                    f'<path class="cut" data-element="{id}"{role} d="{" ".join(contours)}" fill="{fill}" fill-rule="evenodd" stroke="#202b30" stroke-width="{0.45 if material_cut else 0.22}"/>'
-                )
-                if material_cut is True:
-                    hatches = " ".join(path(segment) for segment in hatch_segments(polygons))
-                    parts.append(
-                        f'<path class="material-hatch" d="{hatches}" fill="none" stroke="{"#777a70" if presentation else "#acb3b5"}" stroke-width=".13"/>'
-                    )
+                    if material_cut is True:
+                        hatches = " ".join(path(segment) for segment in hatch_segments(polygons))
+                        parts.append(
+                            f'<path class="material-hatch" d="{hatches}" fill="none" stroke="{"#777a70" if presentation else "#acb3b5"}" stroke-width=".13"/>'
+                        )
+            return parts
+
+        if styles:
+            parts += phase_layers(selected, styles, scale, lambda group: "".join(cut_parts(group)))
+        else:
+            parts += cut_parts(selected)
         if not cut_count:
             raise ValueError("Cut plane does not intersect model geometry")
 
@@ -601,6 +835,7 @@ def sheet(objects, drawing, project):
             )
 
     annotations = []
+    dimension_lines = []  # each dimension string's line on paper, which markers stand outside
 
     def text(x, y, value, size=2.5, anchor="middle", extra=""):
         return f'<text x="{x:.3f}" y="{y:.3f}" text-anchor="{anchor}" font-size="{size}" {extra}>{html.escape(str(value))}</text>'
@@ -617,6 +852,7 @@ def sheet(objects, drawing, project):
         )
         for p in (aa, bb):
             annotations.append(f'<path class="dimension" d="M{p[0] - 1},{p[1] + 1}l2,-2"/>')
+        dimension_lines.append((aa, bb))
         x, y = (aa[0] + bb[0]) / 2, (aa[1] + bb[1]) / 2
         angle = math.degrees(math.atan2(dy, dx))
         if angle > 90 or angle < -90:
@@ -690,7 +926,7 @@ def sheet(objects, drawing, project):
     gx0, gx1, gy0, gy1 = geometry_limits
     gl, gt = left + (gx0 - xmin) / scale, top + (gy0 - ymin) / scale
     gw, gh = (gx1 - gx0) / scale, (gy1 - gy0) / scale
-    if show_dimensions and not axon:
+    if show_dimensions and not axon and not partial:
         dimension((gl, gt + gh), (gl + gw, gt + gh), 22, f"{gx1 - gx0:.0f} overall")
         dimension((gl, gt), (gl, gt + gh), 22, f"{gy1 - gy0:.0f} overall")
     if plan and not top_projection:
@@ -763,6 +999,9 @@ def sheet(objects, drawing, project):
             furthest[line] = max(furthest.get(line, 0), reach)
         for line, _, spec, positions, ux, uy in chains:
             for a, b in zip(positions, positions[1:], strict=False):
+                ends = [(spec["start"][0] + ux * t, spec["start"][1] + uy * t) for t in (a, b)]
+                if not all(in_crop(end) for end in ends):
+                    continue  # a cropped plan dimensions what it shows
                 dimension(
                     paper((spec["start"][0] + ux * a, spec["start"][1] + uy * a, pos)),
                     paper((spec["start"][0] + ux * b, spec["start"][1] + uy * b, pos)),
@@ -775,6 +1014,11 @@ def sheet(objects, drawing, project):
         ):
             if room["storey"] != active_storey["id"]:
                 continue
+            if crop:  # its name where its outline, cut to the region, is
+                cut = clip_polygon(room["outline"], crop)
+                if len(cut) < 3 or not in_crop(room.get("label_position") or cut[0]):
+                    continue
+                room = dict(room, outline=[list(p) for p in cut])
             poly = room["outline"]
             area = (
                 abs(
@@ -834,7 +1078,10 @@ def sheet(objects, drawing, project):
         )
         along = spec["offset_mm"] + spec["width_mm"] / 2
         z = levels[spec["storey"]] + host["base_mm"] + spec["sill_mm"] + spec["height_mm"] / 2
-        x, y = paper((host["start"][0] + ux * along, host["start"][1] + uy * along, z))
+        middle = (host["start"][0] + ux * along, host["start"][1] + uy * along, z)
+        if not in_crop(middle):
+            continue  # tagged where it shows
+        x, y = paper(middle)
         angle = 0
         if plan:
             inside = host["thickness_mm"] / 2 + 5 * scale
@@ -881,6 +1128,14 @@ def sheet(objects, drawing, project):
             from tetragon.opening_layout import door_swings
 
             for arc, hinge_point in door_swings(spec, host):
+                if crop:
+                    runs = crop_lines([arc, [hinge_point, arc[-1]]])
+                    if runs:
+                        d = " ".join(path([paper((x, y, pos)) for x, y in r]) for r in runs)
+                        annotations.append(
+                            f'<path class="door-swing" data-element="{id}" data-host-role="{host.get("role", "exterior")}" d="{d}"/>'
+                        )
+                    continue
                 points = [paper((x, y, pos)) for x, y in arc]
                 hp = paper((*hinge_point, pos))
                 annotations.append(
@@ -893,9 +1148,16 @@ def sheet(objects, drawing, project):
             """Draw a stair's lines by role, and its walk line with the arrow at its end and
             `label` (UP or DN) before its start."""
             for role, polylines in roles:
+                polylines = crop_lines(polylines)
                 if polylines:
                     d = " ".join(path([paper((x, y, pos)) for x, y in line]) for line in polylines)
                     annotations.append(f'<path class="stair-{role}" data-element="{id}" d="{d}"/>')
+            if crop and not all(in_crop(p) for p in walk_line):
+                runs = crop_lines([walk_line])  # its walk line where it shows, unlabelled
+                if runs:
+                    d = " ".join(path([paper((x, y, pos)) for x, y in r]) for r in runs)
+                    annotations.append(f'<path class="stair-walk" data-element="{id}" d="{d}"/>')
+                return
             walk = [paper((x, y, pos)) for x, y in walk_line]
             if len(walk) < 2:
                 return
@@ -969,11 +1231,88 @@ def sheet(objects, drawing, project):
         # on the line, so sheets without them stay as they were, byte for byte.
         for separator in project.get("room_separators", []):
             if separator["storey"] == active_storey["id"]:
-                ends = [paper((*separator["start"], pos)), paper((*separator["end"], pos))]
+                line = (tuple(separator["start"]), tuple(separator["end"]))
+                line = clip_segment(*line, crop) if crop else line
+                if line is None:
+                    continue
+                ends = [paper((*line[0], pos)), paper((*line[1], pos))]
                 annotations.append(
                     f'<path class="room-separator" d="{path(ends)}" stroke="#4e676f" '
                     'stroke-width=".13" fill="none"/>'
                 )
+    if (
+        plan
+        and not top_projection
+        and active_storey is not None
+        and (not presentation or presentation.get("show_view_markers"))
+    ):
+        # Revit's section and elevation markers (tetragon.view_tools.view_markers), as working
+        # plans draw them; a presentation plan only when it opts in. They stand in the margin
+        # round the plan, its own annotations and dimension strings, 4 mm heads, section heads
+        # 8 mm and elevation markers 20 mm clear of them, and widen none of its extents, so a
+        # plan that fitted its paper still does.
+        # Styled on each mark: plans without any stay as they were.
+        from tetragon.view_tools import MARKER_MM, marker_box, marker_shapes, view_markers
+
+        size = MARKER_MM * scale
+        box = marker_box((bounds.XMin, bounds.YMin, bounds.XMax, bounds.YMax), drawing)
+        if dimension_lines:
+            # Outside the dimension strings, as Revit's drawings set them: the box grows past
+            # each side's strings and their labels (3 mm), as far as the frame leaves room for
+            # a marker and its name (9 heads' radii).
+            (x0, y0), (x1, y1) = paper((box[0], box[3], pos)), paper((box[2], box[1], pos))
+            ends = [p for line in dimension_lines for p in line]
+            beyond = (
+                x0 - min(p[0] for p in ends),
+                y0 - min(p[1] for p in ends),
+                max(p[0] for p in ends) - x1,
+                max(p[1] for p in ends) - y1,
+            )
+            room = (x0 - 10, y0 - 10, width - 10 - x1, footer - y1)
+            grow = [
+                min(max(far + 3, 0), max(free - 9 * MARKER_MM, 0))
+                for far, free in zip(beyond, room, strict=True)
+            ]
+            box = (
+                box[0] - grow[0] * scale,
+                box[1] - grow[3] * scale,
+                box[2] + grow[2] * scale,
+                box[3] + grow[1] * scale,
+            )
+        anchors = {"CENTER": "middle", "LEFT": "start", "RIGHT": "end"}
+        for marker in view_markers(project, box, size, reach=5 * size, cut_mm=pos, plan=drawing):
+            lines, fills = marker_shapes(marker, size)
+            ink = []
+            if marker["line"]:
+                ends = path([paper((*p, pos)) for p in lines.pop(0)])
+                ink.append(
+                    f'<path class="section-line" d="{ends}" stroke="#24343b" stroke-width=".3" '
+                    'stroke-dasharray="6 1.5 1.5 1.5" fill="none"/>'
+                )
+            circles = " ".join(path([paper((*p, pos)) for p in line], True) for line in lines)
+            arrows = " ".join(path([paper((*p, pos)) for p in tri], True) for tri in fills)
+            ink.append(
+                f'<path class="marker-head" d="{circles}" stroke="#24343b" stroke-width=".25" '
+                'fill="white"/>'
+            )
+            ink.append(f'<path class="marker-arrow" d="{arrows}" fill="#24343b"/>')
+            x, y = paper((*marker["label_at"], pos))
+            ink.append(
+                text(
+                    x,
+                    y + 0.9,
+                    marker["label"],
+                    2.5,
+                    anchors[marker["justify"]],
+                    'class="marker-name"',
+                )  # fmt: skip
+            )
+            views = html.escape(" ".join(marker["drawings"]))
+            annotations.append(
+                f'<g class="view-marker" data-kind="{marker["kind"]}" data-views="{views}">'
+                + "".join(ink)
+                + "</g>"
+            )
     if plan and not presentation:
         # Grid north where the site has a map origin; else a LOCAL Y orientation mark, not an
         # unverified true-north claim.
@@ -1051,6 +1390,9 @@ def sheet(objects, drawing, project):
         place_balcony_labels()
     if ca_columns:
         place_balcony_columns()
+    # Filled and masking regions lie over the model, under everything else annotated (after
+    # the balcony labels, which are placed by their index in this list).
+    annotations[:0] = render_regions(drawing.get("annotations", []), paper, scale)
     if presentation:
         from tetragon.presentation import presentation_frame
 
@@ -1067,7 +1409,6 @@ def sheet(objects, drawing, project):
     power = 10 ** math.floor(math.log10(maximum))
     bar_mm = max(value * power for value in (1, 2, 5) if value * power <= maximum)
     bar = bar_mm / scale
-    footer = height - 43
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width}mm" height="{height}mm" viewBox="0 0 {width} {height}">
 <title>{html.escape(project["name"])} — {html.escape(drawing["title"])}</title>
 <defs><pattern id="masonry" width="2" height="2" patternUnits="userSpaceOnUse"><rect width="2" height="2" fill="#e6e8e8"/><path d="M0 2L2 0" stroke="#acb3b5" stroke-width=".13"/></pattern></defs>

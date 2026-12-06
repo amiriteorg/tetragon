@@ -790,6 +790,7 @@ class Tetragon:
         grids=None,
         room_separators=None,
         remove_elements=None,
+        remove_drawings=None,
         remove_sheets=None,
         remove_grids=None,
         remove_room_separators=None,
@@ -818,6 +819,15 @@ class Tetragon:
             if missing:
                 raise ValueError("Cannot remove unknown element IDs")
             data["elements"] = [row for row in data["elements"] if row["id"] not in remove_elements]
+        if remove_drawings:
+            missing = set(remove_drawings) - {row["id"] for row in data["drawings"]}
+            if missing:
+                raise ValueError("Cannot remove unknown drawing IDs")
+            data["drawings"] = [row for row in data["drawings"] if row["id"] not in remove_drawings]
+            # A deleted view leaves the sheets it was placed on, as Revit's does; a sheet left
+            # without views stays, empty.
+            for sheet in data.get("sheets", []):
+                sheet["views"] = [v for v in sheet["views"] if v["drawing"] not in remove_drawings]
         if remove_sheets:
             missing = set(remove_sheets) - {row["id"] for row in data.get("sheets", [])}
             if missing:
@@ -1382,11 +1392,15 @@ class Tetragon:
         storey_height_mm: float | None = None,
         wall_mm: float = 360,
         heights: bool = False,
+        grid_axes: bool = False,
     ):
         """Create a new estimated project from the address building's GeoDanmark outline.
 
         heights=True measures the building in the DHM: the storey height becomes the eave height
         over the storey count (unless given) and walls on shared outline edges become party walls.
+        The local axes run square to the main walls (Revit's Project North, the turn from the
+        map grid in site.north_angle_deg), so plans stand square and elevations face the
+        facades; grid_axes=True keeps them on the map grid.
         """
         path = contained(
             self.workspace.root, self.workspace.project_dir(project_id) / "project.json"
@@ -1426,6 +1440,14 @@ class Tetragon:
             )
         )
         outer, cut_m2, filled_m2 = _mitred_corners(outer, wall_mm)
+        # Revit's Project North: the local axes turn square to the main walls (the model is
+        # made on the map grid, then turned, the site's north angle turning back by as much).
+        from tetragon.project_north import SQUARE_WITHIN_DEG, main_direction, squared
+
+        turn = 0.0 if grid_axes else main_direction(outer)
+        if abs(turn) < SQUARE_WITHIN_DEG:
+            turn = 0.0
+        cos_t, sin_t = math.cos(math.radians(turn)), math.sin(math.radians(turn))
         corners_note = (
             "Corners of the outline too sharp for mitred walls are cut or filled: "
             + ", ".join(
@@ -1682,6 +1704,12 @@ class Tetragon:
                 "wall thickness; the outline is the GeoDanmark roof edge.",
             },
         }
+        if turn:
+            record_json["derivation"]["north_angle_deg"] = turn
+            record_json["derivation"]["rule"] += (
+                " Local axes turned anticlockwise from the map grid by north_angle_deg, square "
+                "to the main walls (tetragon.coordinates.model_to_map)."
+            )
         sources = [
             self.workspace.attach_bytes(
                 project,
@@ -1789,7 +1817,10 @@ class Tetragon:
                         {
                             "parcel": own,
                             "exterior_local_mm": [
-                                [round((x - e0) * 1000, 1), round((y - n0) * 1000, 1)]
+                                [
+                                    round(((x - e0) * cos_t + (y - n0) * sin_t) * 1000, 1),
+                                    round((-(x - e0) * sin_t + (y - n0) * cos_t) * 1000, 1),
+                                ]
                                 for x, y in exterior
                             ],
                             "provenance": found_parcels["provenance"],
@@ -2065,6 +2096,13 @@ class Tetragon:
                     "a roof over it nor rectangular wings; see dhm-heights.json."
                 )
             )
+        if turn:  # made on the map grid; now turned square to the main walls
+            project = Project.model_validate(squared(project.model_dump(mode="json"), turn))
+            project.notes += (
+                f" Local axes square to the main walls, turned {turn:.1f}° anticlockwise from the "
+                "map grid (the site's north angle): plans stand square on the sheet and "
+                "elevations face the facades."
+            )
         project = Project.model_validate(project.model_dump())
         from tetragon.layout import check_layout
 
@@ -2079,6 +2117,8 @@ class Tetragon:
             "storeys": len(saved.storeys),
             "walls": walls,
         }
+        if turn:
+            result["north_angle_deg"] = turn
         if measured is not None:
             result["storey_height_mm"] = storey_height_mm
             result["storey_height_source"] = height_source
@@ -2197,12 +2237,26 @@ class Tetragon:
             else:
                 continue
             shutil.copyfile(export, target)
-        record = project.model_dump(mode="json")
-        (directory / "schedules").mkdir()
-        for kind, _ in schedules.available(record):
-            text = schedules.delimited(schedules.table(record, kind))
-            (directory / "schedules" / f"{kind}.csv").write_text(text, encoding="utf-8")
-        atomic_json(directory / "building-schedule.json", building_schedule(project))
+        from tetragon import phasing
+
+        everything = project.model_dump(mode="json")
+        # The schedules are the proposal's; a phased project's building as it stood gets its
+        # own, under schedules/existing (what is demolished is in those, not the proposal's).
+        record = phasing.proposal(everything)
+        sets = {"schedules": record}
+        if phasing.phased(everything):
+            sets["schedules/existing"] = phasing.state(everything, "existing")
+        for folder, data in sets.items():
+            (directory / folder).mkdir(parents=True)
+            for kind, _ in schedules.available(data):
+                text = schedules.delimited(schedules.table(data, kind))
+                (directory / folder / f"{kind}.csv").write_text(text, encoding="utf-8")
+        proposed = (
+            project
+            if record is everything
+            else Project.model_validate(dict(record, drawings=[], sheets=[]))
+        )
+        atomic_json(directory / "building-schedule.json", building_schedule(proposed))
         if render:
             image = Path(self.render(project_id, built["build_id"])["image"])
             shutil.copyfile(image, directory / "render.png")
@@ -2242,6 +2296,20 @@ class Tetragon:
                 "revision": project.revision,
                 "storeys": len(project.storeys),
                 "elements": len(project.elements),
+                **(
+                    {
+                        "phases": {
+                            status: sorted(
+                                e["id"]
+                                for e in everything["elements"]
+                                if phasing.status(e, "new") == status
+                            )
+                            for status in ("existing", "demolished", "new")
+                        }
+                    }
+                    if phasing.phased(everything)
+                    else {}
+                ),
             },
             "site": project.site.model_dump(mode="json"),
             "evidence": evidence,
@@ -2563,6 +2631,68 @@ class Tetragon:
             )
         return self.apply(project_id, expected_revision, elements=elements)
 
+    def add_roof_rainwater(
+        self,
+        project_id,
+        expected_revision,
+        roof_id,
+        *,
+        eaves=None,
+        outlets=None,
+        family=None,
+        downpipes=True,
+        diameter_mm=90.0,
+        wall_mm=2.0,
+        terrain_mm=None,
+        drain_mm=12000.0,
+        replace_existing=False,
+    ):
+        """A roof's rainwater that connects, in one revision: a gutter run along each run of its
+        eaves, with outlets and a downpipe from each down the facade to the ground
+        (rainwater.roof_rainwater). `family`: the runs' gutter family, from the library. The
+        roof's gutters along these eaves and the pipes in their outlets are replaced only with
+        replace_existing."""
+        from tetragon.library import FamilyLibrary
+        from tetragon.properties import deletion
+        from tetragon.rainwater import roof_rainwater
+
+        project = self.workspace.load(project_id)
+        if project.revision != expected_revision:
+            raise ConflictError("Revision conflict; reload before adding rainwater")
+        gutter = FamilyLibrary(self.workspace).instantiate(family) if family else None
+        result = roof_rainwater(
+            project,
+            roof_id,
+            eaves=eaves,
+            outlets=outlets,
+            gutter=gutter,
+            downpipes=downpipes,
+            diameter_mm=diameter_mm,
+            wall_mm=wall_mm,
+            terrain_mm=terrain_mm,
+            drain_mm=drain_mm,
+        )
+        if result["existing"] and not replace_existing:
+            raise ValueError(
+                f"Roof {roof_id} has gutters or downpipes already "
+                f"({', '.join(result['existing'])}); pass replace_existing=true to regenerate"
+            )
+        new = {e["id"] for e in result["elements"]}
+        data = project.model_dump(mode="json")
+        gone = [i for i in result["existing"] if i not in new]
+        removed, changed = deletion(data["elements"], gone) if gone else ([], [])
+        saved = self.apply(
+            project_id,
+            expected_revision,
+            elements=[*result["elements"], *(c for c in changed if c["id"] not in new)],
+            remove_elements=sorted(removed) or None,
+        )
+        return {
+            "project": saved.model_dump(mode="json"),
+            "runs": result["runs"],
+            "removed": sorted(removed),
+        }
+
     def add_facade_mouldings(
         self,
         project_id,
@@ -2692,6 +2822,302 @@ class Tetragon:
             "added": [e["id"] for e in elements],
             "clear_zones": {wid: [list(z) for z in zs] for wid, zs in clear_zones.items()},
         }
+
+    def _walls(self, project, wall_ids):
+        """The wall records of a project by id, in the order given; a ValueError naming any
+        that is missing or not a wall."""
+        by_id = {e["id"]: e for e in project["elements"]}
+        missing = [w for w in wall_ids if w not in by_id or by_id[w]["kind"] != "wall"]
+        if missing:
+            raise ValueError(f"Not walls of this project: {', '.join(missing)}")
+        if len(set(wall_ids)) != len(wall_ids):
+            raise ValueError("A wall is named twice")
+        return [by_id[w] for w in wall_ids]
+
+    def roof_over_walls(
+        self,
+        project_id,
+        expected_revision,
+        wall_ids,
+        *,
+        pitch_deg=35.0,
+        overhang_mm=400.0,
+        rafter_cut="two_cut_plumb",
+        fascia_depth_mm=20.0,
+        thickness_mm=200.0,
+        gable_wall_ids=(),
+        roof_id=None,
+        attach_walls=True,
+        material=None,
+        display_color=None,
+    ):
+        """Revit's Roof by Footprint with Pick Walls, for agents (placing.roof_by_walls): a roof
+        on the outer faces of walls enclosing it, in any order, every edge sloping but those
+        over `gable_wall_ids`, running `overhang_mm` past the faces, its underside meeting the
+        walls' top there. With `attach_walls` the walls are capped by it and raised to reach
+        it, so the gable walls become gables."""
+        from tetragon import placing
+
+        project = self.workspace.load(project_id)
+        if project.revision != expected_revision:
+            raise ConflictError("Revision conflict; reload before adding a roof")
+        data = project.model_dump(mode="json")
+        walls = placing.walls_in_order(self._walls(data, list(wall_ids)))
+        storeys = {w["storey"] for w in walls}
+        if len(storeys) != 1:
+            raise ValueError("The walls under a roof stand on one level")
+        unknown = set(gable_wall_ids) - {w["id"] for w in walls}
+        if unknown:
+            raise ValueError(
+                f"Gable walls not among the roof's walls: {', '.join(sorted(unknown))}"
+            )
+        template = {"kind": "roof", "pitch_deg": pitch_deg, "thickness_mm": thickness_mm}
+        if pitch_deg == 0:
+            template["roof_type"] = "flat"
+        if material:
+            template["material"] = material
+        if display_color:
+            template["display_color"] = display_color
+        roof, attached = placing.roof_by_walls(
+            data["elements"], walls, storeys.pop(), template, overhang_mm, rafter_cut
+        )
+        if roof_id:
+            if roof_id in {e["id"] for e in data["elements"]}:
+                raise ValueError(f"Element {roof_id} exists already")
+            for wall in attached:
+                wall["cap_by"] = [roof_id if c == roof["id"] else c for c in wall["cap_by"]]
+            roof["id"] = roof_id
+        if roof.get("rafter_cut") and fascia_depth_mm != 20:
+            roof["fascia_depth_mm"] = fascia_depth_mm
+        # Picked in order round the roof, edge i of its outline is wall i's.
+        for index, wall in enumerate(walls):
+            if wall["id"] in gable_wall_ids:
+                roof = placing.slope_toggled(roof, index)
+        elements = [roof, *attached] if attach_walls else [roof]
+        return self.apply(project_id, expected_revision, elements=elements)
+
+    def sweep_along_walls(
+        self,
+        project_id,
+        expected_revision,
+        wall_ids,
+        height_mm=None,
+        *,
+        family=None,
+        profile=None,
+        kind="cornice",
+        sweep_id=None,
+        material=None,
+        display_color=None,
+        under_roof_id=None,
+    ):
+        """Revit's Wall Sweep along walls, for agents (placing.sweep_along_walls): a cornice
+        or sweep on the walls' exterior faces at `height_mm` above their level (its profile's
+        base), in any order along the run, mitred where they meet and closed round a building.
+        Its section is a library family (`family`, e.g. "masonry-cornice") or an explicit
+        `profile` [[x, y], ...] (x out from the face, y up). With `under_roof_id` instead of a
+        height, its top is at that roof's lowest eave foot: a Two Cut - Plumb roof's level seat
+        lies on it, the fascia over its front."""
+        from tetragon import placing
+
+        project = self.workspace.load(project_id)
+        if project.revision != expected_revision:
+            raise ConflictError("Revision conflict; reload before adding a sweep")
+        if (family is None) == (profile is None):
+            raise ValueError("Give a sweep family or a profile, one of them")
+        data = project.model_dump(mode="json")
+        walls = placing.walls_in_order(self._walls(data, list(wall_ids)))
+        storeys = {w["storey"] for w in walls}
+        if len(storeys) != 1:
+            raise ValueError("A wall sweep runs along walls of one level")
+        storey = storeys.pop()
+        if (height_mm is None) == (under_roof_id is None):
+            raise ValueError("Give the sweep's height or the roof it runs under, one of them")
+        record_id = sweep_id or placing.new_id(data["elements"], kind)
+        values = {"id": record_id, "storey": storey, "path": []}
+        if material:
+            values["material"] = material
+        if display_color:
+            values["display_color"] = display_color
+        if family is not None:
+            record = self.families.instantiate(family, **values)
+            if record["kind"] not in ("cornice", "sweep"):
+                raise ValueError(f"{family} is a {record['kind']} family, not a sweep or cornice")
+        else:
+            record = {"kind": kind, "profile": profile, **values}
+        if under_roof_id is not None:
+            roof = next((e for e in data["elements"] if e["id"] == under_roof_id), None)
+            if roof is None or roof["kind"] != "roof":
+                raise ValueError(f"No roof {under_roof_id}")
+            levels = {s["id"]: s["elevation_mm"] for s in data["storeys"]}
+            feet = [e["bottom"] for e in placing.roof_eaves(roof, exact=True)]
+            if not feet:
+                raise ValueError(f"Roof {under_roof_id} has no eave")
+            rise = max(y for _, y in record["profile"])
+            height_mm = min(feet) + levels[roof["storey"]] - levels[storey] - rise
+        record["path"] = placing.sweep_along_walls(walls, height_mm)
+        return self.apply(project_id, expected_revision, elements=[record])
+
+    def attach_walls(self, project_id, expected_revision, wall_ids, target_id, *, detach=False):
+        """Revit's Attach Top/Base (or Detach Top/Base) for agents: the walls capped by the
+        roof, floor or sweep `target_id` and raised to reach it, or let go of it and back to
+        their level's height (placing.attached_tops, detached_tops)."""
+        from tetragon import placing
+
+        project = self.workspace.load(project_id)
+        if project.revision != expected_revision:
+            raise ConflictError("Revision conflict; reload before attaching walls")
+        data = project.model_dump(mode="json")
+        walls = self._walls(data, list(wall_ids))
+        target = next((e for e in data["elements"] if e["id"] == target_id), None)
+        if target is None:
+            raise ValueError(f"No element {target_id}")
+        if detach:
+            records = placing.detached_tops(walls, target, data["storeys"])
+            if not records:
+                raise ValueError(f"None of these walls is attached to {target_id}")
+        else:
+            records = placing.attached_tops(walls, target, data["storeys"])
+        return self.apply(project_id, expected_revision, elements=records)
+
+    def add_dormers(
+        self,
+        project_id,
+        expected_revision,
+        roof_id,
+        points,
+        *,
+        width_mm=None,
+        front_height_mm=None,
+        roof_type=None,
+        pitch_deg=None,
+        window=True,
+        window_width_mm=None,
+        window_height_mm=None,
+        material=None,
+        roof_material=None,
+        display_color=None,
+        roof_display_color=None,
+    ):
+        """Dormers on roof `roof_id`, each with its front's middle at a plan point [x, y]
+        (mm, the project's coordinates), as the workbench's Dormer tool places them
+        (placing.dormer): the eave it stands over, its offset along it and its set-back read
+        off the point. One batch, ids dormer_1, dormer_2, …; the build refuses a dormer that
+        crosses a ridge, hip, valley or the eave, naming it."""
+        from tetragon import placing
+
+        project = self.workspace.load(project_id)
+        if project.revision != expected_revision:
+            raise ConflictError("Revision conflict; reload before adding dormers")
+        data = project.model_dump(mode="json")
+        roof = next((e for e in data["elements"] if e["id"] == roof_id), None)
+        if roof is None or roof["kind"] != "roof":
+            raise ValueError(f"No roof {roof_id}")
+        if not points:
+            raise ValueError("Give at least one point")
+        known, records = list(data["elements"]), []
+        for point in points:
+            record = placing.dormer(known, roof, tuple(point), None, width_mm, roof_type, window)
+            for key, value in (
+                ("front_height_mm", front_height_mm),
+                ("pitch_deg", pitch_deg),
+                ("material", material),
+                ("roof_material", roof_material),
+                ("display_color", display_color),
+                ("roof_display_color", roof_display_color),
+            ):
+                if value is not None:
+                    record[key] = value
+            if record.get("window") is not None:
+                if window_width_mm is not None:
+                    record["window"]["width_mm"] = window_width_mm
+                if window_height_mm is not None:
+                    record["window"]["height_mm"] = window_height_mm
+                record["window"] = placing.fitted_window(record)  # to this front and width
+            records.append(record)
+            known.append(record)
+        return self.apply(project_id, expected_revision, elements=records)
+
+    def set_wall_join(self, project_id, expected_revision, wall_id, other_id, join, butting=None):
+        """Revit's Wall Joins for agents: the corner where two walls meet end to end joined
+        `join` ("miter", "butt", "none" for Disallow Join, or "auto"); with "butt", `butting`
+        names the wall that stops at the other's face (default: the one of lower priority)."""
+        from tetragon import placing
+        from tetragon.wall_joins import end_at, priority
+
+        if join not in ("miter", "butt", "none", "auto"):
+            raise ValueError("A join is miter, butt, none or auto")
+        project = self.workspace.load(project_id)
+        if project.revision != expected_revision:
+            raise ConflictError("Revision conflict; reload before setting a join")
+        data = project.model_dump(mode="json")
+        a, b = self._walls(data, [wall_id, other_id])
+        point = next((a[k] for k in ("start", "end") if end_at(b, a[k])), None)
+        corner = placing.join_corner([a, b], point, 1e-3) if point is not None else None
+        if corner is None:
+            raise ValueError(f"Walls {wall_id} and {other_id} don't meet end to end at a corner")
+        if join == "butt":
+            if butting is None:
+                butting = max((a, b), key=priority)["id"]
+            if butting not in (wall_id, other_id):
+                raise ValueError("The butting wall is one of the two")
+            records = []
+            for wall, end in corner[1:]:
+                record = dict(wall)
+                record.pop(f"{end}_join", None)
+                if wall["id"] == butting:
+                    record[f"{end}_join"] = "butt"
+                records.append(record)
+        else:
+            records = placing.joined_as(corner, join)
+        return self.apply(project_id, expected_revision, elements=records)
+
+    def set_phase(self, project_id, expected_revision, element_ids, created=None, demolished=None):
+        """Revit's Phase Created and Phase Demolished for agents (tetragon.phasing): the
+        elements built in `created` ("existing", the building as it stands, or "new", the work
+        proposed) and demolished in `demolished` ("new", or "none" to keep them). A hosted
+        element stands only while its host does, as in Revit: demolishing a wall demolishes its
+        doors and windows (a roof, its dormers), and a new wall's openings are new."""
+        if created not in (None, "existing", "new"):
+            raise ValueError("Phase created is existing or new")
+        if demolished not in (None, "none", "new"):
+            raise ValueError("Phase demolished is none or new")
+        if created is None and demolished is None:
+            raise ValueError("Give the phase the elements are created or demolished in")
+        project = self.workspace.load(project_id)
+        if project.revision != expected_revision:
+            raise ConflictError("Revision conflict; reload before setting phases")
+        data = project.model_dump(mode="json")
+        by_id = {e["id"]: e for e in data["elements"]}
+        unknown = sorted(set(element_ids) - by_id.keys())
+        if unknown or not element_ids:
+            raise ValueError(f"Unknown elements: {unknown}" if unknown else "Name the elements")
+        chosen = set(element_ids)
+        if demolished == "new" or created == "new":
+            hosted = [e for e in data["elements"] if e.get("host") in chosen]
+            for element in hosted:
+                if demolished == "new" and element.get("phase_created") == "new":
+                    raise ValueError(
+                        f"{element['host']} hosts new {element['id']}: move or delete it before "
+                        f"demolishing {element['host']}"
+                    )
+            chosen |= {e["id"] for e in hosted}
+        records = []
+        for element in data["elements"]:
+            if element["id"] in chosen:
+                record = dict(element)
+                if created is not None:
+                    record["phase_created"] = created
+                if demolished is not None:
+                    record["phase_demolished"] = demolished
+                records.append(record)
+        return self.apply(project_id, expected_revision, elements=records)
+
+    def demolish(self, project_id, expected_revision, element_ids):
+        """Revit's Demolish: existing elements demolished in the new phase, with the doors,
+        windows and dormers they host. They stay in the building as it stands and leave the
+        proposal (tetragon.phasing)."""
+        return self.set_phase(project_id, expected_revision, element_ids, demolished="new")
 
     def add_roof_furniture(
         self,

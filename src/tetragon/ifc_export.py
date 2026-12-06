@@ -76,7 +76,25 @@ def arched_outline(width, height, rise, segments=24):
     return [*corners, *head, (0.0, spring), (0.0, 0.0)]
 
 
-def export_ifc(doc, objects, project, path):
+def renovation_status(model, product, spec):
+    """IFC4's renovation status of a phased model's element, as Revit and ArchiCAD exchange
+    it: Status in its class's common property set (Pset_WallCommon, Pset_DoorCommon, ...),
+    the set made if the exporter left none."""
+    import ifcopenshell.api.pset
+    import ifcopenshell.util.element
+
+    name = f"Pset_{product.is_a()[3:]}Common"
+    found = ifcopenshell.util.element.get_psets(product).get(name)
+    pset = model.by_id(found["id"]) if found else None
+    if pset is None:
+        pset = ifcopenshell.api.pset.add_pset(model, product=product, name=name)
+    status = "NEW" if spec.get("phase_created") == "new" else "EXISTING"
+    ifcopenshell.api.pset.edit_pset(model, pset=pset, properties={"Status": status})
+
+
+def export_ifc(doc, objects, project, path, phased=False):
+    """`phased`: the model is a phased project's proposal (tetragon.phasing), so each element
+    carries IFC4's renovation status, Pset_<Class>Common.Status: EXISTING or NEW."""
     import ifcopenshell
     from ifcopenshell import guid
     from importers import exportIFC
@@ -390,6 +408,8 @@ def export_ifc(doc, objects, project, path):
         model.createIfcRelDefinesByProperties(
             identity(spec["id"] + "/properties"), owner, None, None, [product], pset
         )
+        if phased:
+            renovation_status(model, product, spec)
         material = model.createIfcMaterial(spec["material"], None, None)
         if spec["kind"] == "balcony":
             product.ObjectType = "Balcony assembly — inspired design"

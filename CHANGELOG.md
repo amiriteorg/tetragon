@@ -4,6 +4,171 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
+## Unreleased
+
+### Modelling
+
+- **Gutter runs**, as Revit's Roof: Gutter along connected edges. One gutter runs along a
+  roof's eaves that meet: round a hip or flat roof, along each of a gable's eaves, and along
+  an outline roof's eave edges between its gables. It is mitred where the eaves' gutter lines
+  cross, at outer and inner corners, and FreeCAD builds it as one solid. Stop-ends close its
+  free ends, and outlets go anywhere along it clear of the corners. The new field is
+  `Sweep.gutter_eaves`, from `placing.eave_runs` and `placing.eave_run_gutters`. A run
+  follows its roof and is deleted with it, and Split Element keeps each part on its eaves.
+  Gutters without the field build as before.
+
+### Workbench
+
+- **The Gutter tool hangs a run**, as Revit's Roof: Gutter: point at any eave and the run of
+  eaves connected to it shows; a click hangs one gutter along all of them, mitred, with
+  stop-ends, and with *Downpipes* (ticked as it starts) its outlets and downpipes down the
+  facade (`tetragon rainwater`). Clicking a run with a gutter hangs it again. A roof edit
+  that moves a run's gutter says its downpipes stayed behind.
+- **Flip Hand and Flip Facing**, as Revit's, in Modify › Modify Door: the selected doors swap
+  the side they are hinged on, or the side they open to, in one edit.
+- **Edit Boundary and Edit Footprint**, as Revit's (Modify › Mode): the selected floor or roof
+  by footprint, or the one clicked, shows its boundary with a square at each corner and a plus
+  at each edge's middle. Click a corner and where it goes, or a plus to add a corner; with
+  Remove Vertex ticked a click removes one; Enter saves, Esc cancels. A roof keeps its gables
+  on the edges they were on, and one whose slopes would no longer meet is refused.
+- **Filled Region and Masking Region** (Annotate › Detail › Region, Revit's split button):
+  sketch a boundary in a view, point by point, and fill it with a fill pattern (Solid fill,
+  Diagonal up/down, Crosshatch, Diagonal crosshatch, Horizontal, Vertical, Brick, Concrete,
+  Insulation) in a colour, its boundary in a line style (Thin, Medium or Wide Lines, Dash,
+  Hidden Lines, <Invisible lines>); a masking region is opaque white and hides the model
+  under it. Annotations of kind `filled_region` and `masking_region`, with `fill_pattern`,
+  `fill_color` and `line_style` (new fields, defaulted: older projects load and build as
+  before), placed by the tool, `apply_drawing_annotations` or `apply`. The live view and the
+  sheet draw the same pattern lines (`tetragon.detailing`), over the model and under the
+  other annotations; in a live plan, dimensions and text now draw over the cut fill.
+- **Spot Elevation** (EL, Annotate › Dimension): a click on a floor, roof or other element in
+  a plan marks its height there in metres, as a `level` annotation at the picked point, which
+  the sheet already printed; the plan now draws it too, and a click selects it.
+- **Detail Line** (DL, Annotate › Detail): lines in a view in a line style (Thin, Medium or
+  Wide Lines, Dash, Hidden Lines) from the Type Selector; two clicks a line, chained on until
+  Esc, or a rectangle by two corners. Annotations of kind `detail_line` (a polyline of model
+  points), drawn alike live and on the sheet; Properties sets its Line Style and shows its
+  Length.
+- **Annotations select in a live plan** as Revit's do: a click on a note's text, a dimension,
+  a line or a region's edge, or inside a region where nothing else is, selects it in blue.
+  Properties shows what it has (a region's Fill Pattern, Color, Line Style and Area; a
+  dimension's Value; a note's Text and Text Size) and saves an edit with the view; Move (MV)
+  and Copy (CO) take it, Delete removes it, Esc lets it go.
+- **Text as Revit's:** Text (TX) takes a text type from the Type Selector (2.5, 3, 3.5 or
+  5 mm, 3 mm Bold, 3 mm Opaque) and a Leader from the Options Bar (No Leader, One Segment, Two
+  Segments): the leader's end and elbow are clicked before the text, which may run to several
+  lines. A note gains `leader`, `arrowhead` (arrow or dot), `bold`, `background` (transparent
+  or opaque) and `align` (left, center, right), all defaulted: a plain note prints exactly as
+  before. Live, a note is drawn at its size on paper times the view's scale, where its sheet
+  prints it (it had been screen-sized and centred on its point, while the sheet set it left
+  of it); a double-click edits its lines in place, and Properties sets its alignment, bold,
+  background and arrowhead.
+- **Icons for Duplicate View, Elevation and Place View:** Duplicate shows a view and its copy
+  in front, Duplicate with Detailing the copy with a dimension in it, Elevation Revit's
+  elevation marker turned to a building, and Place View a view going onto a sheet. They had
+  been copies of Copy, Section and Sheet.
+- **Properties rows fit their boxes:** every row of the Properties palette and Type
+  Properties is as tall as its tallest editor, so View Scale's and Detail Level's boxes no
+  longer overlap the row below.
+- **Delete views and sheets from the Project Browser**, as Revit's: Delete in a view's or
+  sheet's right-click menu, or the Delete key with views or sheets selected. A deleted view
+  leaves the sheets it sat on, a sheet left without views stays, empty, and a deleted sheet of
+  views leaves its views; a view's own sheet is the view. Their open windows close, and
+  Ctrl+Z puts them back. `apply` takes `remove_drawings`, in the CLI and over MCP, where
+  `apply_building_changes` also takes `remove_sheets`.
+- **Section and elevation markers in floor plans**, as Revit draws them: each section's line
+  across the model with a head at each end, its arrow the way the view looks, and each
+  elevation's marker outside the side it looks at, named by their views. Live floor plans and
+  the build's working plans draw them; presentation plans only with
+  `presentation.show_view_markers`. They stand in a plan's margin and change none of its
+  extents. In a live plan, double-click a head to open its view.
+- **Crop Region**, as Revit's: a view's Properties have Crop View and Crop Region Visible.
+  Turned on, a view takes a crop region 1000 mm round the model; while it shows, drag its
+  edges to move them. A cropped view is clipped to it, live and in the build's drawings and
+  sheets: elements are cut at its edge, and grids, swings, stairs, tags, room names and
+  dimension chains follow it. Section and elevation markers follow a cropped view's region.
+  The new drawing fields (`crop_view`, `crop_region_visible`, `crop_region_mm`) stay out of
+  files until set, so older projects load and build unchanged.
+
+### Phasing
+
+- **Existing, demolished and new work, as Revit phases it.** Elements have
+  `phase_created` and `phase_demolished`, views a `phase` and a `phase_filter` with Revit's
+  defaults, so one model draws the building as it stands, the demolition plan (New
+  Construction, Show Previous + Demo) and the proposal. A build's model, IFC and audits are
+  the proposal; the building as it stood is built on its own where a view draws from it.
+  Existing elements draw halftone and demolished ones dashed, hidden where the building as
+  it stood hides them. Projects without phases read, build and draw as before.
+  (`tetragon.phasing`; the workbench comes next.)
+- **A phased package holds each phase.** The standard views add the building as it stands
+  (sheets E-) and the demolition plans and facades (D-: New Construction, Show Previous +
+  Demo) to the proposal's (A-). Schedules are the proposal's, with the building as it stood
+  under `schedules/existing`; the manifest lists each phase's elements. The IFC carries
+  IFC4's renovation status (`Pset_<Class>Common.Status`: EXISTING or NEW), as Revit and
+  ArchiCAD exchange it.
+- **`set_phase` and `demolish`** for agents (CLI `tetragon set-phase`, `tetragon demolish`),
+  as Revit's Phase properties and Demolish: hosted doors, windows and dormers follow their
+  host, and a wall hosting new work isn't demolished until that is moved or deleted.
+- **Each phase set's plans mark their own views.** The existing plan marks the existing
+  facades, the demolition plan the demolition facades; the three sets' markers at one place
+  were drawn as one, under all three names, and the longest ran off the sheet. The clash
+  audit of a phased build, and its reuse of an earlier one, now read the model as the
+  proposal: they refused a build with a demolished element ("inventory mismatch"). Both
+  found by packaging a phased model made from an address.
+
+### From an address to a model
+
+- **Project North:** a model made from an address stands square to its main walls, as Revit
+  draws on Project North. Its axes used to lie on the map grid, so almost every building's
+  plans stood askew on the sheet, and its elevations and sections, which look along the axes,
+  saw the facades at a slant. `outline-project` now turns the axes to the main walls' direction:
+  the outline's edge direction with the most wall length near it, with square edges counting
+  together. The site's `north_angle_deg` records the turn, so the model keeps its place on the
+  map, and the result gives it as `north_angle_deg`. `--grid-axes` (MCP `grid_axes`) keeps the
+  old axes. Projects already made are unchanged. The benchmark reads models through the site's
+  north angle.
+
+### For agents
+
+- **A roof's rainwater in one call:** `add_roof_rainwater` (MCP, CLI `tetragon rainwater`,
+  `rainwater.roof_rainwater`) hangs the gutter runs along a roof's eaves, with outlets at
+  their ends and corners (one per 12 m by default, or given) and a hollow downpipe from each.
+  A pipe goes down the facade under its eave to the terrain or the walls' foot, with a 45°
+  swan neck to 30 mm off the wall. Pipes keep clear of windows, doors, balconies and other
+  elements: a default outlet moves along its run to the first clear line, and one that can't
+  drain is refused with a message naming the run, what is in the way and the nearest clear
+  places. Ids are deterministic, and `replace_existing` regenerates.
+- **Revit's modelling operations as MCP tools and CLI commands:** `add_roof_over_walls`
+  (`roof-over-walls`), a roof by footprint on walls' outer faces with gables, overhang and Two
+  Cut - Plumb eaves, the walls attached; `add_sweep_along_walls` (`sweep-along-walls`), a
+  cornice or sweep along walls, its top at a roof's eave foot with `under_roof_id`;
+  `attach_walls` (`attach-walls`), Attach/Detach Top/Base; and `set_wall_join` (`wall-join`),
+  a corner's join. Walls may be given in any order (`placing.walls_in_order`).
+- **`add_dormers`** (`add-dormers`): dormers on a roof from plan points, each its front's
+  middle, as the Dormer tool reads a click, with width, front height, roof and window.
+- **`tetragon annotate`:** the CLI upserts a view's annotations from a JSON list and removes
+  others by `--remove`, as MCP's `apply_drawing_annotations` does, checked against
+  `--revision`.
+
+### Fixes
+
+- **Rainwater on a model made from an address:** `add_roof_rainwater` refused every
+  multi-storey one ("the facade's walls leave a gap"): its storeys' walls stop under the floor
+  between them. Downpipes now run past such floor bands. Its gutters, tucked a quarter under a
+  roof edge with no overhang, stood 37.5 mm in the walls (the clash audit flagged every eave):
+  a gutter now tucks under no further than the roof overhangs. A swan neck shorter than the pipe
+  is wide folded into an invalid solid; the pipe now drops straight there.
+- **Dormers lower or narrower than their window:** `add_dormers` with a low front had its
+  batch refused ("must fit under its eave"); the window's default sizes now fit its front.
+  `tetragon add-dormers` takes `--window-width` and `--window-height`.
+- **Section and elevation markers drawn over each other:** in a plan with the standard views
+  (a section through the middle each way, an elevation of each side), each elevation marker
+  stood on a section's line just past its head, and their names ran into each other. An
+  elevation marker now stands 4 heads' radii aside of a section's line, toward the side its
+  name is on. Markers also stand round the plan's own annotations (a filled region drawn for
+  a terrace, a note, a detail line) and, on sheets, outside the dimension strings, as far as
+  the frame leaves room.
+
 ## 0.3.0 (2026-12-06)
 
 ### Modelling

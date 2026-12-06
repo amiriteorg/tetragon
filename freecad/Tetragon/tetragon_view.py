@@ -152,6 +152,7 @@ def run(command, view=None):
         "Tetragon_Rotate": "rotate",
         "Tetragon_Trim": "trim",
         "Tetragon_DefinesSlope": "slope",
+        "Tetragon_EditBoundary": "boundary",
         "Tetragon_AttachTopBase": "attach",
         "Tetragon_DetachTopBase": "detach",
         "Tetragon_WallJoins": "wall_joins",
@@ -172,6 +173,10 @@ def run(command, view=None):
         "Tetragon_Dimension": "dimension",
         "Tetragon_Text": "text",
         "Tetragon_Tag": "tag",
+        "Tetragon_SpotElevation": "spot_elevation",
+        "Tetragon_DetailLine": "detail_line",
+        "Tetragon_FilledRegion": "filled_region",
+        "Tetragon_MaskingRegion": "masking_region",
     }
     if command in tools or command in ("Tetragon_Modify", "Tetragon_Repeat"):
         import tetragon_place
@@ -211,6 +216,9 @@ def run(command, view=None):
         return
     if command in view_tools.FALLBACKS:
         edit(command, view)
+        return
+    if command in ("Tetragon_FlipHand", "Tetragon_FlipFacing"):
+        flip(command, view)
         return
     doc, objects, elements = model(view)
     if doc is None:
@@ -295,6 +303,30 @@ def selection_box(command, view, doc, objects):
 
 # Revit's clipboard: the elements of a live model copied with Copy to Clipboard (Ctrl+C).
 _clipboard = {"doc": None, "ids": []}
+
+
+def flip(command, view):
+    """Revit's Flip Hand and Flip Facing on the selected doors of a live model, in one edit."""
+    import tetragon_live
+
+    doc = view.active_document()
+    session = tetragon_live._state["sessions"].get(doc.Name) if doc is not None else None
+    if session is None or not session.project:
+        view.message("Open a project live to flip its doors.")
+        return
+    from tetragon import placing
+
+    which = "hand" if command == "Tetragon_FlipHand" else "facing"
+    try:
+        records = placing.flipped(session.project["elements"], view.selected_ids(doc.Name), which)
+    except ValueError as exc:
+        view.message(str(exc))
+        return
+    label = f"Flip {'Hand' if which == 'hand' else 'Facing'}"
+    count = f"{len(records)} door{'s' if len(records) != 1 else ''}"
+    session.edit(
+        records, (), label, lambda ok, text: view.message(f"{label}: {count}." if ok else text)
+    )
 
 
 def edit(command, view):

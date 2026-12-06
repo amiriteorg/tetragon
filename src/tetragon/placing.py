@@ -314,6 +314,29 @@ def opening(elements, kind, host, point, template=None):
     return record
 
 
+def flipped(elements, ids, which):
+    """Revit's Flip Hand and Flip Facing for the selected doors: "hand" swaps the side the
+    hinges are on (left, right), "facing" the side the door opens to (in, out). Elements that
+    aren't doors are left out. Returns the doors' new records; a ValueError when none is a
+    door."""
+    if which not in ("hand", "facing"):
+        raise ValueError("Flip the hand or the facing")
+    chosen = set(ids)
+    out = []
+    for element in elements:
+        if element["id"] not in chosen or element["kind"] != "door":
+            continue
+        record = dict(element)
+        if which == "hand":
+            record["hinge"] = "right" if element.get("hinge", "left") == "left" else "left"
+        else:
+            record["swing"] = "out" if element.get("swing", "in") == "in" else "in"
+        out.append(record)
+    if not out:
+        raise ValueError("Select doors to flip")
+    return out
+
+
 def swing_preview(door, host, steps=12):
     """A door's swing while it is placed, as Revit shows it under the cursor: each leaf a line
     from its hinge to its open edge and the quarter arc back to the closed leaf, in plan. The
@@ -392,7 +415,32 @@ def dormer(elements, host, point, template=None, width_mm=None, roof_type=None, 
     for key, value in DEFAULT_TYPES["dormer"].items():
         record.setdefault(key, value)
     record.setdefault("window", {})
+    if record["window"] is not None:
+        record["window"] = fitted_window(record)
     return record
+
+
+# A dormer window's defaults (models.DormerWindow), which fitted_window shrinks to fit.
+DORMER_WINDOW = {"width_mm": 1000.0, "height_mm": 1100.0, "sill_mm": 300.0}
+
+
+def fitted_window(dormer):
+    """A dormer's window with the sizes it leaves to its type's defaults made to fit its front:
+    no wider than between its cheeks less 100 mm each side, and its head 100 mm under the
+    front's eave, its sill lowered first (to 150) and then its height. Sizes the window gives
+    stay as they are, so a window that can't fit is still refused."""
+    window = dict(dormer.get("window") or {})
+    clear = dormer.get("width_mm", 1800) - 2 * dormer.get("wall_thickness_mm", 150) - 200
+    front = dormer.get("front_height_mm", 1500) - 100
+    if "width_mm" not in window and DORMER_WINDOW["width_mm"] > clear:
+        window["width_mm"] = round(max(300.0, clear), 1)
+    sill = window.get("sill_mm", DORMER_WINDOW["sill_mm"])
+    height = window.get("height_mm", DORMER_WINDOW["height_mm"])
+    if sill + height > front and "sill_mm" not in window:
+        sill = window["sill_mm"] = max(150.0, front - height)
+    if sill + height > front and "height_mm" not in window:
+        window["height_mm"] = round(max(300.0, front - sill), 1)
+    return window
 
 
 def dormer_outline(record, host):
@@ -469,6 +517,46 @@ def roof(
     if rafter_cut != "plumb" and (record.get("pitch_deg", 35) > 0 or record.get("profile")):
         record["rafter_cut"] = rafter_cut
     return record
+
+
+def walls_in_order(walls, tolerance_mm=None):
+    """The walls in the order a run passes them, each meeting the next end to end or at a
+    corner: as given, if they already run so, else chained from a wall with a free end (or the
+    first, round a loop). Walls meet where an end of each lies within `tolerance_mm` (default:
+    the thicker wall's thickness) of the other's end or of where their centre lines cross. A
+    ValueError where they branch or break."""
+    walls = list(walls)
+    if len(walls) < 2:
+        return walls
+
+    def meet(a, b):
+        reach = tolerance_mm
+        if reach is None:
+            reach = max(a["thickness_mm"], b["thickness_mm"])
+        ends = [(a[k], b[j]) for k in ("start", "end") for j in ("start", "end")]
+        if any(math.dist(p, q) <= reach for p, q in ends):
+            return True
+        crossing = line_crossing(a, b)
+        return (
+            crossing is not None
+            and any(math.dist(a[k], crossing) <= reach for k in ("start", "end"))
+            and any(math.dist(b[k], crossing) <= reach for k in ("start", "end"))
+        )
+
+    if all(meet(a, b) for a, b in zip(walls, walls[1:], strict=False)):
+        return walls
+    links = {w["id"]: [o for o in walls if o["id"] != w["id"] and meet(w, o)] for w in walls}
+    if any(len(found) > 2 for found in links.values()):
+        raise ValueError("The walls branch: pass them in order along the run")
+    start = next((w for w in walls if len(links[w["id"]]) == 1), walls[0])
+    order, seen = [start], {start["id"]}
+    while len(order) < len(walls):
+        following = [o for o in links[order[-1]["id"]] if o["id"] not in seen]
+        if not following:
+            raise ValueError("The walls don't run on from one to the next: pass them in order")
+        order.append(following[0])
+        seen.add(following[0]["id"])
+    return order
 
 
 def roof_by_walls(elements, walls, storey, template=None, overhang_mm=600.0, rafter_cut="plumb"):
@@ -904,11 +992,17 @@ def dimension(drawing, start, end, z=0.0):
     return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
 
 
-def note(drawing, point, text, z=0.0):
-    """The drawing with a text note at a model point."""
-    text = text.strip()
+def note(drawing, point, text, z=0.0, *, text_type=None, leader=(), align="left"):
+    """The drawing with a text note at a model point: Revit's Text, of a text type
+    (detailing.TEXT_TYPES' name: its size, bold and background), with a leader to its plan
+    points (its end, or an elbow then its end), its lines aligned about the point."""
+    from tetragon.detailing import TEXT_ALIGNS, TEXT_TYPES
+
+    text = "\n".join(line.rstrip() for line in text.strip().splitlines())
     if not text:
         raise ValueError("A note needs text")
+    if align not in TEXT_ALIGNS:
+        raise ValueError(f"No alignment {align}")
     annotation = {
         "id": annotation_id(drawing, "note"),
         "kind": "note",
@@ -916,7 +1010,99 @@ def note(drawing, point, text, z=0.0):
         "space": "model",
         "points": [[float(point[0]), float(point[1]), z]],
     }
+    if text_type is not None:
+        found = next((t for t in TEXT_TYPES if t[0] == text_type), None)
+        if found is None:
+            raise ValueError(f"No text type {text_type}")
+        _, annotation["font_mm"], bold, background = found
+        if bold:
+            annotation["bold"] = True
+        if background != "transparent":
+            annotation["background"] = background
+    if len(leader) > 2:
+        raise ValueError("A leader has one or two segments")
+    if leader:
+        annotation["leader"] = [[float(p[0]), float(p[1]), z] for p in leader]
+    if align != "left":
+        annotation["align"] = align
     return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
+
+
+def region(drawing, points, kind="filled_region", *, fill_pattern=None, fill_color=None,
+           line_style="thin", z=0.0):  # fmt: skip
+    """The drawing with Revit's Filled Region (or a Masking Region, `kind` "masking_region")
+    sketched by its boundary's plan points, closed back to the first (a last point on the
+    first is dropped). A filled region takes a fill pattern and colour."""
+    from tetragon.detailing import DEFAULT_PATTERN, FILL_PATTERNS, LINE_STYLES
+    from tetragon.geometry2d import validate_polygon
+
+    ring = [(float(p[0]), float(p[1])) for p in points]
+    if len(ring) > 3 and math.dist(ring[0], ring[-1]) < 1:
+        ring = ring[:-1]
+    if len(ring) < 3:
+        raise ValueError("A region needs at least three points")
+    if len(ring) > 100:
+        raise ValueError("A region's boundary has at most 100 points")
+    validate_polygon(ring)
+    if line_style not in LINE_STYLES:
+        raise ValueError(f"No line style {line_style}")
+    annotation = {
+        "id": annotation_id(drawing, kind),
+        "kind": kind,
+        "space": "model",
+        "points": [[x, y, z] for x, y in ring],
+        "line_style": line_style,
+    }
+    if kind == "filled_region":
+        fill_pattern = fill_pattern or DEFAULT_PATTERN
+        if fill_pattern not in FILL_PATTERNS:
+            raise ValueError(f"No fill pattern {fill_pattern}")
+        annotation.update(fill_pattern=fill_pattern, fill_color=fill_color or "#000000")
+    elif kind != "masking_region":
+        raise ValueError(f"{kind} is not a region")
+    return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
+
+
+def detail_line(drawing, points, line_style="thin", z=0.0):
+    """The drawing with Revit's Detail Line through plan points: a line, a chain's segment, or
+    a rectangle's five corners round."""
+    from tetragon.detailing import LINE_STYLES
+
+    if line_style not in LINE_STYLES or line_style == "invisible":
+        raise ValueError(f"No line style {line_style} for a detail line")
+    path = [(float(p[0]), float(p[1])) for p in points]
+    if len(path) < 2 or any(math.dist(a, b) < 1 for a, b in zip(path, path[1:], strict=False)):
+        raise ValueError("A detail line needs two different points")
+    annotation = {
+        "id": annotation_id(drawing, "detail_line"),
+        "kind": "detail_line",
+        "space": "model",
+        "points": [[x, y, z] for x, y in path],
+        "line_style": line_style,
+    }
+    return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
+
+
+def spot_elevation(drawing, point):
+    """The drawing with Revit's Spot Elevation at a picked model point: its marker there, its
+    label the point's height (z, model mm) in metres, as the sheet prints a level marker."""
+    annotation = {
+        "id": annotation_id(drawing, "spot_elevation"),
+        "kind": "level",
+        "space": "model",
+        "points": [
+            [round(float(point[0]), 1), round(float(point[1]), 1), round(float(point[2]), 1)]
+        ],
+    }
+    return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
+
+
+def rectangle(a, b):
+    """Revit's Rectangle draw option: the plan rectangle on two opposite corners, closed."""
+    (x0, y0), (x1, y1) = a[:2], b[:2]
+    if abs(x1 - x0) < 1 or abs(y1 - y0) < 1:
+        raise ValueError("A rectangle needs two corners apart in both directions")
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
 
 
 # ---------------------------------------------------------------- rotate and mirror
@@ -1041,6 +1227,8 @@ def mirrored_all(elements, ids, a, b, copy=True):
             record["rotation_deg"] = round((2 * axis_deg - math.degrees(r) + 180) % 360, 6)
         elif kind in ("sweep", "cornice", "gutter"):
             record["path"] = [[*reflect(x, y), z] for x, y, z in reversed(record["path"])]
+            if record.get("gutter_eaves"):  # still one per segment, in order along it
+                record["gutter_eaves"] = list(reversed(record["gutter_eaves"]))
             if record.get("gutter_outlets"):
                 total = sum(
                     math.dist(p[:2], q[:2])
@@ -1541,6 +1729,36 @@ def sheet_renamed(project, sheet_id, number, name, view=False):
     if number and number in taken:
         raise ValueError(f"Sheet number {number} is in use already: enter a unique number")
     return record
+
+
+def views_deleted(project, drawing_ids=(), sheet_ids=()):
+    """Revit's Delete on views and sheets in the Project Browser: (the batch's removals, its
+    label). A deleted view also leaves the sheets of views it sits on (the project's apply
+    takes it off them), and a view's own sheet is the view; a deleted sheet of views leaves
+    its views in the project."""
+    drawings = {d["id"]: d for d in project.get("drawings", [])}
+    sheets = {s["id"]: s for s in project.get("sheets", [])}
+    drawing_ids, sheet_ids = list(dict.fromkeys(drawing_ids)), list(dict.fromkeys(sheet_ids))
+    unknown = [i for i in drawing_ids if i not in drawings]
+    unknown += [i for i in sheet_ids if i not in sheets]
+    if unknown:
+        raise ValueError(f"There is no view or sheet {unknown[0]}")
+    if not drawing_ids and not sheet_ids:
+        raise ValueError("Select the views or sheets to delete")
+    if len(drawing_ids) + len(sheet_ids) == 1:
+        if drawing_ids:
+            label = f"Delete View: {drawings[drawing_ids[0]]['title']}"
+        else:
+            sheet = sheets[sheet_ids[0]]
+            label = f"Delete Sheet: {sheet['number']} - {sheet['name']}"
+    else:
+        counts = [
+            f"{n} {word}{'s' if n != 1 else ''}"
+            for n, word in ((len(drawing_ids), "view"), (len(sheet_ids), "sheet"))
+            if n
+        ]
+        label = "Delete " + " and ".join(counts)
+    return {"remove_drawings": drawing_ids, "remove_sheets": sheet_ids}, label
 
 
 def section(project, start, end, scale=100):
@@ -2161,6 +2379,64 @@ def split_mark(element, pick):
     return (point[0], point[1]), cut, length - cut
 
 
+def _segments_between(points, s0, s1):
+    """The indices of a polyline's segments with some of their length between s0 and s1 along
+    it: the segments _between's part runs along."""
+    out, walked = [], 0.0
+    for i, (a, b) in enumerate(zip(points, points[1:], strict=False)):
+        size = math.dist(a, b)
+        if min(s1, walked + size) - max(s0, walked) > 1e-6:
+            out.append(i)
+        walked += size
+    return out
+
+
+def _split_run(element, first, second, points, cuts, length, until):
+    """Split Element on a gutter run: each part keeps the eaves of the segments it runs along,
+    and a stop-end closes it at the cut. A run round a roof has no ends: it opens at the cut
+    (with Delete Inner Segment, the part between the cuts goes) and stays one run, from the
+    last cut round to the first. Returns the parts."""
+    from tetragon.gutter_runs import closed
+
+    eaves = element["gutter_eaves"]
+    outlets = element.get("gutter_outlets", [])
+
+    def part(s0, s1):
+        return [list(p) for p in _between(points, s0, s1)], [
+            eaves[i] for i in _segments_between(points, s0, s1)
+        ]
+
+    def outside(outlet):  # clear of every cut, else refused
+        radius = outlet["diameter_mm"] / 2
+        if all(abs(outlet["offset_mm"] - cut) > radius for cut in cuts):
+            return True
+        raise ValueError(f"An outlet of {element['id']} is at the split: split beside it")
+
+    def kept(outlet):
+        return until is None or not cuts[0] < outlet["offset_mm"] < cuts[1]
+
+    if closed(element["path"]):
+        (tail, tail_eaves), (head, head_eaves) = part(cuts[-1], length), part(0, cuts[0])
+        first["path"], first["gutter_eaves"] = tail + head[1:], tail_eaves + head_eaves
+        if outlets:
+            first["gutter_outlets"] = [
+                {**o, "offset_mm": round((o["offset_mm"] - cuts[-1]) % length, 1) + 0.0}
+                for o in outlets
+                if outside(o) and kept(o)
+            ]
+        return [first]
+    first["path"], first["gutter_eaves"] = part(0, cuts[0])
+    second["path"], second["gutter_eaves"] = part(cuts[-1], length)
+    if outlets:
+        first["gutter_outlets"] = [o for o in outlets if outside(o) and o["offset_mm"] < cuts[0]]
+        second["gutter_outlets"] = [
+            {**o, "offset_mm": round(o["offset_mm"] - cuts[-1], 1) + 0.0}
+            for o in outlets
+            if outside(o) and o["offset_mm"] > cuts[-1]
+        ]
+    return [first, second]
+
+
 def split(elements, element_id, pick, until=None, drawings=()):
     """Revit's Split Element (SL): a wall, sweep, cornice or gutter cut in two at the point of
     it nearest `pick`. The part from its start keeps its id; the rest is a new element of the
@@ -2185,6 +2461,8 @@ def split(elements, element_id, pick, until=None, drawings=()):
         # Each part keeps the join at the end it keeps; the cut joins nothing yet.
         first.pop("end_join", None)
         second.pop("start_join", None)
+    elif element.get("gutter_eaves"):
+        parts = _split_run(element, first, second, points, cuts, length, until)
     else:
         first["path"], second["path"] = [list(p) for p in head], [list(p) for p in tail]
         outlets = ([], [])
@@ -2198,7 +2476,10 @@ def split(elements, element_id, pick, until=None, drawings=()):
                 raise ValueError(f"An outlet of {element['id']} is at the split: split beside it")
         if element.get("gutter_outlets"):
             first["gutter_outlets"], second["gutter_outlets"] = outlets
-    records, removed = [first, second], []
+    if not element.get("gutter_eaves"):
+        parts = [first, second]
+    records, removed = list(parts), []
+    two = any(part is second for part in parts)  # a run round a roof opens as one
     for other in elements:
         if other.get("host") == element_id and other["kind"] in ("window", "door"):
             start, end = other["offset_mm"], other["offset_mm"] + other["width_mm"]
@@ -2215,7 +2496,7 @@ def split(elements, element_id, pick, until=None, drawings=()):
             continue
         joined = {}
         for key in ("trim_by", "cap_by"):
-            if element_id in other.get(key, []):
+            if two and element_id in other.get(key, []):
                 ids = other[key]
                 at = ids.index(element_id) + 1
                 joined[key] = ids[:at] + [second["id"]] + ids[at:]
@@ -2231,7 +2512,7 @@ def split(elements, element_id, pick, until=None, drawings=()):
                 i
                 for e in selected
                 if e not in gone
-                for i in ([e, second["id"]] if e == element_id else [e])
+                for i in ([e, second["id"]] if e == element_id and two else [e])
             ]
             touched = True
         annotations = []
@@ -2416,6 +2697,79 @@ def footprint(roof):
     return [(ox + c * x - s * y, oy + s * x + c * y) for x, y in roof["outline"]]
 
 
+# Revit's Edit Boundary (a floor) and Edit Footprint (a roof by footprint): the sketch is the
+# boundary's plan points and, for each edge, the edge of the element it came from (None for
+# none), so a roof's gables stay on their edges as corners are added and removed.
+
+
+def boundary(element):
+    """The sketch of a floor's boundary or a roof by footprint's footprint: (plan points,
+    edges), edge i running from point i to i + 1 and coming from the element's edge i."""
+    if element["kind"] == "slab":
+        points = [(float(x), float(y)) for x, y in element["outline"]]
+    elif element["kind"] == "roof" and element.get("roof_type") == "outline":
+        points = footprint(element)
+    else:
+        raise ValueError("Edit Boundary edits a floor or a roof by footprint")
+    return points, list(range(len(points)))
+
+
+def vertex_inserted(points, edges, edge, point):
+    """The sketch with a corner added at `point` on edge `edge`: both halves come from it."""
+    return [*points[: edge + 1], tuple(point), *points[edge + 1 :]], [
+        *edges[: edge + 1],
+        edges[edge],
+        *edges[edge + 1 :],
+    ]
+
+
+def vertex_removed(points, edges, index):
+    """The sketch without corner `index`: the edges either side of it become one, which comes
+    from the first of them. A boundary keeps three corners."""
+    if len(points) <= 3:
+        raise ValueError("A boundary needs at least three corners")
+    return [p for i, p in enumerate(points) if i != index], [
+        e for i, e in enumerate(edges) if i != index
+    ]
+
+
+def boundary_edited(element, points, edges):
+    """The floor or roof by footprint with its boundary set to the sketch's plan points. A
+    roof keeps its origin and rotation, and its gables on the edges they came from; a roof
+    whose slopes would no longer meet is refused."""
+    if element["kind"] == "slab":
+        outline = [[round(x, 1) + 0.0, round(y, 1) + 0.0] for x, y in points]
+        return {**element, "outline": outline}
+    from tetragon.roof_skeleton import skeleton
+
+    a = math.radians(element.get("rotation_deg", 0))
+    c, s = math.cos(a), math.sin(a)
+    ox, oy = element["origin"]
+    local = [(c * (x - ox) + s * (y - oy), -s * (x - ox) + c * (y - oy)) for x, y in points]
+    area = sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(local, local[1:] + local[:1], strict=True))
+    if area <= 0:
+        raise ValueError("The footprint turned inside out: keep its corners in order")
+    gables = set(element.get("gable_edges", []))
+    gable_edges = sorted(i for i, old in enumerate(edges) if old in gables)
+    if len(gable_edges) == len(local) and element.get("pitch_deg", 35) > 0:
+        raise ValueError("At least one edge must define the roof's slope")
+    if (element.get("pitch_deg", 35) > 0 or element.get("profile")) and skeleton(
+        local, [0.0 if i in gable_edges else 1.0 for i in range(len(local))]
+    ) is None:
+        raise ValueError("The roof's slopes over this footprint would not meet")
+    xs, ys = [p[0] for p in local], [p[1] for p in local]
+    record = {
+        **element,
+        "outline": [[round(x, 1) + 0.0, round(y, 1) + 0.0] for x, y in local],
+        "length_mm": round(max(xs) - min(xs), 1),
+        "width_mm": round(max(ys) - min(ys), 1),
+    }
+    record.pop("gable_edges", None)
+    if gable_edges:
+        record["gable_edges"] = gable_edges
+    return record
+
+
 def footprint_edge(elements, point, tolerance):
     """The edge of a roof by footprint (an outline roof) nearest a plan point and within
     `tolerance` of it: (roof, edge index; edge i runs from point i to i + 1) or None."""
@@ -2456,7 +2810,7 @@ def slope_toggled(roof, index):
     return {**roof, "gable_edges": sorted(gables)}
 
 
-def roof_eaves(roof):
+def roof_eaves(roof, exact=False):
     """A roof's eave edges, which Revit's Roof: Gutter picks: where its slopes end low. A
     gable has two (its long sides), a mono-pitch roof one, a hip or flat roof four, an outline
     roof one per edge that is not a gable. Each is
@@ -2464,7 +2818,8 @@ def roof_eaves(roof):
     "bottom": the foot of its plumb cut, above its level, "inward": the plan direction into the
     roof, "fascia": whether the plumb cut is a fascia (Revit's Two Cut - Plumb) rather than the
     slab's whole depth}. The geometry is tetragon.freecad_native.roof_shape's: slopes run out
-    over the overhang and end in a plumb cut."""
+    over the overhang and end in a plumb cut. Heights are to 0.1 mm, as gutters hang; `exact`
+    keeps them unrounded, for a cornice the roof's seat must lie on without a gap."""
     o = roof.get("overhang_mm", 400)
     length, width = roof["length_mm"], roof["width_mm"]
     kind = roof.get("roof_type", "gable")
@@ -2505,10 +2860,11 @@ def roof_eaves(roof):
                 {
                     "edge": f"edge{i}",
                     "line": (world(*drip[i]), world(*drip[(i + 1) % len(points)])),
-                    "z": round(top, 1),
-                    "bottom": round(bottom, 1),
+                    "z": top if exact else round(top, 1),
+                    "bottom": bottom if exact else round(bottom, 1),
                     "inward": (round(c * ix - s * iy, 9) + 0.0, round(s * ix + c * iy, 9) + 0.0),
                     "fascia": fascia,
+                    "overhang": o,
                 }
             )
         return out
@@ -2526,10 +2882,11 @@ def roof_eaves(roof):
             {
                 "edge": name,
                 "line": (world(*first), world(*last)),
-                "z": round(top, 1),
-                "bottom": round(bottom, 1),
+                "z": top if exact else round(top, 1),
+                "bottom": bottom if exact else round(bottom, 1),
                 "inward": (round(c * ix - s * iy, 9) + 0.0, round(s * ix + c * iy, 9) + 0.0),
                 "fascia": fascia,
+                "overhang": o,
             }
         )
     return out
@@ -2539,11 +2896,14 @@ def eave_gutter(eave, profile):
     """A gutter's path along an eave: its rim at the foot of the roof's plumb cut. On a fascia
     (Revit's Two Cut - Plumb) its back is against the fascia, as Revit hangs a gutter on a
     fascia; under a plumb cut through the slab its inner edge is a quarter of its width in
-    under the roof's edge, so the roof drips into it. The profile's +x is toward the roof:
-    left of the path, as Tetragon's sweeps take a profile."""
+    under the roof's edge, so the roof drips into it, but no further in than the roof overhangs
+    the walls: a roof without an overhang (one over an address's outline) hangs it outside its
+    edge, clear of the facade. The profile's +x is toward the roof: left of the path, as
+    Tetragon's sweeps take a profile."""
     xs, ys = [p[0] for p in profile], [p[1] for p in profile]
     # The path's distance outside the edge.
-    outside = max(xs) if eave.get("fascia") else max(xs) - (max(xs) - min(xs)) / 4
+    tuck = min((max(xs) - min(xs)) / 4, max(0.0, eave.get("overhang", math.inf)))
+    outside = max(xs) if eave.get("fascia") else max(xs) - tuck
     ix, iy = eave["inward"]
     z = round(eave["bottom"] - max(ys), 1)
     return [
@@ -2552,13 +2912,100 @@ def eave_gutter(eave, profile):
     ]
 
 
+def eave_runs(roof, names=None):
+    """A roof's eaves in runs, as Revit's Roof: Gutter runs one gutter along edges that meet:
+    round a hip or flat roof, along each of a gable's two eaves, and along the eave edges of an
+    outline roof between its gables. Gables and verges break a run. With `names`, only those
+    eaves (the others break runs too).
+
+    Returns [(eaves, closed), ...]: each run's roof_eaves entries in order along it, the roof
+    on its left, and whether it comes back to its first (then it starts at the first eave in
+    roof_eaves' order); runs in the order of their first eave."""
+    eaves = roof_eaves(roof)
+    if names is not None:
+        missing = [n for n in names if n not in {e["edge"] for e in eaves}]
+        if missing:
+            raise ValueError(f"Roof {roof['id']} has no eave {missing[0]}")
+        eaves = [e for e in eaves if e["edge"] in set(names)]
+    following, leading = {}, {}
+    for a in eaves:
+        for b in eaves:
+            if a is not b and math.dist(a["line"][1], b["line"][0]) <= 1:
+                following[a["edge"]], leading[b["edge"]] = b, a
+    runs, seen = [], set()
+    for eave in eaves:
+        if eave["edge"] in seen:
+            continue
+        first, is_closed = eave, False
+        while first["edge"] in leading:
+            first = leading[first["edge"]]
+            if first is eave:  # round the roof: start at the first in roof_eaves' order
+                is_closed = True
+                break
+        run = [first]
+        while run[-1]["edge"] in following and following[run[-1]["edge"]] is not first:
+            run.append(following[run[-1]["edge"]])
+        seen |= {e["edge"] for e in run}
+        runs.append((run, is_closed))
+    return runs
+
+
+def run_gutter(eaves, is_closed, profile):
+    """A gutter run's path along connected eaves (one of eave_runs): each eave's gutter where
+    eave_gutter hangs it (on a fascia or tucked under the roof's edge), meeting the next where
+    their lines cross, so the run is mitred at every corner, outer and inner, with no gap or
+    overlap. A closed run starts and ends at the corner before its first eave. One path
+    segment per eave, in order."""
+    lines = [eave_gutter(e, profile) for e in eaves]
+
+    def meet(p, q):
+        (ax, ay, z), (bx, by, _) = p
+        (cx, cy, _), (dx, dy, _) = q
+        rx, ry, sx, sy = bx - ax, by - ay, dx - cx, dy - cy
+        denominator = rx * sy - ry * sx
+        if abs(denominator) < 1e-9 * math.hypot(rx, ry) * math.hypot(sx, sy):
+            return [bx, by, z]  # straight on
+        t = ((cx - ax) * sy - (cy - ay) * sx) / denominator
+        return [round(ax + t * rx, 1) + 0.0, round(ay + t * ry, 1) + 0.0, z]
+
+    corners = [meet(a, b) for a, b in zip(lines, lines[1:], strict=False)]
+    if is_closed:
+        first = meet(lines[-1], lines[0])
+        return [first, *corners, list(first)]
+    return [lines[0][0], *corners, lines[-1][1]]
+
+
+def eave_run_gutters(roof, profile, names=None):
+    """The gutter runs Revit's Roof: Gutter would hang along a roof's eaves (eave_runs, with
+    `names` only those eaves): [{"path", "gutter_eaves"}, ...], the fields of a run's record."""
+    return [
+        {"path": run_gutter(run, is_closed, profile), "gutter_eaves": [e["edge"] for e in run]}
+        for run, is_closed in eave_runs(roof, names)
+    ]
+
+
+def _eave_chain(roof, names, is_closed):
+    """The roof's eaves by these names, if they run on one from the next (and the last back to
+    the first, closed); else None."""
+    eaves = {e["edge"]: e for e in roof_eaves(roof)}
+    if not names or any(n not in eaves for n in names):
+        return None
+    chain = [eaves[n] for n in names]
+    pairs = list(zip(chain, chain[1:], strict=False)) + (
+        [(chain[-1], chain[0])] if is_closed else []
+    )
+    if any(math.dist(a["line"][1], b["line"][0]) > 1 for a, b in pairs):
+        return None
+    return chain
+
+
 def gutter_eave(roof, gutter):
     """The eave of a roof a gutter hangs on, as the Gutter tool hangs one (eave_gutter), or
     None. Tetragon records no host for a sweep: a gutter is the roof's while it lies where
-    that roof's eave puts it."""
+    that roof's eave puts it. A gutter run's eaves: gutter_run_eaves."""
     if gutter.get("kind") != "gutter" or len(gutter.get("path") or ()) != 2:
         return None
-    if gutter.get("storey") != roof["storey"]:
+    if gutter.get("gutter_eaves") or gutter.get("storey") != roof["storey"]:
         return None
     for eave in roof_eaves(roof):
         expected = eave_gutter(eave, gutter["profile"])
@@ -2567,15 +3014,67 @@ def gutter_eave(roof, gutter):
     return None
 
 
+def gutter_run_eaves(roof, gutter):
+    """The eaves of a roof a gutter run hangs along (its gutter_eaves), while it lies where
+    run_gutter puts a run along them: the whole run round a roof, or part of one. Else None."""
+    names = gutter.get("gutter_eaves")
+    if gutter.get("kind") != "gutter" or not names or gutter.get("storey") != roof["storey"]:
+        return None
+    from tetragon.gutter_runs import closed
+
+    is_closed = closed(gutter["path"])
+    chain = _eave_chain(roof, names, is_closed)
+    if chain is None:
+        return None
+    expected = run_gutter(chain, is_closed, gutter["profile"])
+    if len(expected) != len(gutter["path"]) or any(
+        math.dist(p, q) > 1 for p, q in zip(gutter["path"], expected, strict=True)
+    ):
+        return None
+    return tuple(names)
+
+
 def hosted_gutters(elements, roof):
-    """The gutters hung on a roof's eaves, as (gutter, eave)."""
-    return [(e, edge) for e in elements if (edge := gutter_eave(roof, e)) is not None]
+    """The gutters hung on a roof's eaves, as (gutter, its eaves' names): one for a gutter on an
+    eave, a run's in order along it."""
+    out = []
+    for element in elements:
+        if element.get("gutter_eaves"):
+            names = gutter_run_eaves(roof, element)
+        else:
+            edge = gutter_eave(roof, element)
+            names = None if edge is None else (edge,)
+        if names is not None:
+            out.append((element, names))
+    return out
+
+
+def _outlets_following(outlets, before, after, profile):
+    """A run's outlets on its new path: each the same distance from the nearer end of its
+    segment, kept clear of the corners and stop-ends (gutter_runs.outlet_places); one that no
+    longer fits its segment is dropped."""
+    from tetragon import gutter_runs
+
+    out = []
+    for outlet in outlets:
+        i, d, _ = gutter_runs.along(before, outlet["offset_mm"])
+        was = math.dist(before[i][:2], before[i + 1][:2])
+        size = math.dist(after[i][:2], after[i + 1][:2])
+        d = d if d <= was - d else size - (was - d)
+        start = gutter_runs.length(after[: i + 1])
+        low, high = gutter_runs.outlet_places(after, profile, outlet["diameter_mm"] / 2)[i]
+        if low <= high:
+            offset = min(max(start + d, low), high)
+            out.append({**outlet, "offset_mm": round(offset, 1) + 0.0})
+    return out
 
 
 def gutters_following(elements, roofs):
     """Gutters hung on these roofs' eaves, moved to the same eaves of their new records, as
-    Revit's gutters follow their roof. A gutter whose eave the roof no longer has (a gable
-    made mono-pitch) stays where it was."""
+    Revit's gutters follow their roof. A gutter run follows while its eaves still run on one
+    from the next (and round, if it went round), its outlets keeping their distance from the
+    nearer corner or end. A gutter whose eaves the roof no longer has (a gable made
+    mono-pitch, an edge made a gable) stays where it was."""
     by_id = {e["id"]: e for e in elements}
     out = []
     for after in roofs:
@@ -2583,12 +3082,28 @@ def gutters_following(elements, roofs):
         if before is None or before["kind"] != "roof" or after.get("kind") != "roof":
             continue
         eaves = {eave["edge"]: eave for eave in roof_eaves(after)}
-        for gutter, edge in hosted_gutters(elements, before):
-            if edge not in eaves:
+        for gutter, names in hosted_gutters(elements, before):
+            record = None
+            if gutter.get("gutter_eaves"):
+                from tetragon.gutter_runs import closed
+
+                is_closed = closed(gutter["path"])
+                chain = _eave_chain(after, list(names), is_closed)
+                if chain is None:
+                    continue
+                path = run_gutter(chain, is_closed, gutter["profile"])
+                record = {**gutter, "path": path}
+                if gutter.get("gutter_outlets"):
+                    record["gutter_outlets"] = _outlets_following(
+                        gutter["gutter_outlets"], gutter["path"], path, gutter["profile"]
+                    )
+            elif names[0] in eaves:
+                record = {**gutter, "path": eave_gutter(eaves[names[0]], gutter["profile"])}
+            if record is None:
                 continue
-            path = eave_gutter(eaves[edge], gutter["profile"])
-            if path != gutter["path"] or gutter["storey"] != after["storey"]:
-                out.append({**gutter, "path": path, "storey": after["storey"]})
+            record["storey"] = after["storey"]
+            if record != gutter:
+                out.append(record)
     return out
 
 

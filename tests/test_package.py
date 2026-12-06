@@ -73,6 +73,43 @@ def test_a_package_holds_the_model_sheets_schedules_and_a_manifest(tmp_path, pro
     assert inside == names | {"manifest.json", "README.txt"}
 
 
+def test_a_phased_package_holds_each_phases_sheets_and_schedules(tmp_path, project_data):
+    """Revit's phasing in the package: the window demolished, a new door put in. The sheets
+    are the proposal's (A-), the building as it stands (E-) and the demolition plans and
+    facades (D-: New Construction, Show Previous + Demo); the schedules are the proposal's,
+    and the building as it stood has its own; the manifest names each phase's elements."""
+    project_data["elements"][1]["phase_demolished"] = "new"
+    project_data["elements"].append(
+        {"kind": "door", "id": "door", "storey": "ground", "host": "wall", "offset_mm": 3500,
+         "width_mm": 900, "height_mm": 2100, "phase_created": "new"}
+    )  # fmt: skip
+    service = Tetragon(Settings(workspace=tmp_path / "ws", credentials_dir=tmp_path / "creds"))
+    project = Project.model_validate(project_data)
+    service.workspace.save(project)
+    stand_in(service, tmp_path, [])
+    result = service.package(project.id)
+    drawings = {d.id: d for d in service.workspace.load(project.id).drawings}
+    assert drawings["existing_plan_ground"].phase == "existing"
+    assert drawings["existing_plan_ground"].sheet_number == "E-101"
+    assert drawings["existing_facade_y_minus"].sheet_number == "E-203"
+    demolition = drawings["demolition_plan_ground"]
+    assert (demolition.phase, demolition.phase_filter) == ("new", "show_previous_demo")
+    assert demolition.sheet_number == "D-101" and demolition.title == "Ground - plan - demolition"
+    assert not any(id.startswith(("existing_section", "demolition_site")) for id in drawings)
+    names = set(result["files"])
+    assert {"schedules/wall.csv", "schedules/door.csv"} <= names
+    assert "schedules/window.csv" not in names  # demolished: not in the proposal
+    assert {"schedules/existing/wall.csv", "schedules/existing/window.csv"} <= names
+    assert "schedules/existing/door.csv" not in names
+    folder = Path(result["directory"])
+    manifest = json.loads((folder / "manifest.json").read_text())
+    assert manifest["project"]["phases"] == {
+        "existing": ["wall"], "demolished": ["window"], "new": ["door"]
+    }  # fmt: skip
+    schedule = json.loads((folder / "building-schedule.json").read_text())
+    assert schedule["element_counts"] == {"wall": 1, "door": 1}
+
+
 def test_a_package_without_sheets_has_no_drawing_set(tmp_path, project_data):
     service = Tetragon(Settings(workspace=tmp_path / "ws", credentials_dir=tmp_path / "creds"))
     service.workspace.save(Project.model_validate(project_data))

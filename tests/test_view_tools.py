@@ -1,3 +1,4 @@
+import math
 import re
 import subprocess
 import sys
@@ -271,6 +272,15 @@ def test_command_icons_keep_one_grid_ink_and_accent():
         assert "style" not in text and "url(" not in text, path.name
 
 
+def test_each_command_icon_is_a_drawing_of_its_own():
+    """No icon stands in for another as a copy of its file (Duplicate View, Elevation and Place
+    View were copies of Copy, Section and Sheet until they were drawn)."""
+    drawings = {}
+    for path in sorted(workbench.ICONS.glob("ribbon-*.svg")):
+        drawings.setdefault(path.read_text().strip(), []).append(path.stem)
+    assert [names for names in drawings.values() if len(names) > 1] == []
+
+
 def test_menu_icons_take_the_themes_ink(monkeypatch, tmp_path):
     """FreeCAD draws a command's Pixmap as it is: Tetragon's go to FreeCAD's cache in the
     theme's text colour, as the ribbon's."""
@@ -459,3 +469,171 @@ def test_screen_scale_counts_view_pixels_per_screen_pixel():
     assert screen_scale(view(1200, 1200)) == 1.0
     assert screen_scale(view(1000, 1200)) == 1.0  # never below one
     assert screen_scale(SimpleNamespace()) == 1.0  # no such API: as before
+
+
+def test_plans_mark_sections_and_elevations_as_revit_does():
+    """A section's line across the model with a head at each end, and an elevation's marker
+    outside the side it looks at, each named by its view; a presentation copy shares its
+    view's marker, and a detail of chosen elements has none."""
+    box, size = (0, 0, 16000, 10000), 400
+    drawings = [
+        {"id": "plan", "title": "Plan", "kind": "plan", "axis": "z", "position_mm": 1200},
+        {"id": "aa", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 7230},
+        {"id": "bb", "title": "B-B", "kind": "section", "axis": "y", "position_mm": 5000,
+         "direction": -1},
+        {"id": "south", "title": "South", "kind": "elevation", "axis": "y", "direction": -1},
+        {"id": "p_south", "title": "South", "kind": "elevation", "axis": "y", "direction": -1,
+         "presentation": {}, "detail": "architectural"},
+        {"id": "east", "title": "Elevation 1 - a", "kind": "elevation", "axis": "x",
+         "position_mm": 25000, "direction": 1},
+        {"id": "detail", "title": "Balcony", "kind": "elevation", "axis": "y",
+         "element_ids": ["b"], "direction": 1},
+    ]  # fmt: skip
+    markers = {m["label"]: m for m in view_tools.view_markers({"drawings": drawings}, box, size)}
+    assert sorted(markers) == ["A-A", "B-B", "Elevation 1 - a", "South"]
+    aa = markers["A-A"]  # along y at x = 7230, looking -x (direction 1), named east of its foot
+    assert aa["line"] == ((7230, -800), (7230, 10800)) and aa["heads"] == list(aa["line"])
+    assert aa["look"] == (-1, 0) and aa["justify"] == "LEFT" and aa["label_at"] == (7790, -800)
+    bb = markers["B-B"]  # along x, looking +y, named under its west head
+    assert bb["line"] == ((-800, 5000), (16800, 5000)) and bb["look"] == (0, 1)
+    assert bb["justify"] == "CENTER" and bb["label_at"] == (-800, 4040)
+    # 5 sizes south, past the section heads, its arrow north, 4 sizes east of A-A's line (it
+    # was 770 off it); named to the east
+    south = markers["South"]
+    assert south["drawings"] == ["south", "p_south"] and south["heads"] == [(8830, -2000)]
+    assert south["look"] == (0, 1) and south["line"] is None  # to its east, one marker for two
+    assert (south["label_at"], south["justify"]) == ((9390, -2000), "LEFT")
+    east = markers["Elevation 1 - a"]  # where it was placed, east of the model, looking west
+    assert east["heads"] == [(25000, 6600)] and east["look"] == (-1, 0)  # north of B-B's
+    assert (east["label_at"], east["justify"]) == ((25000, 7560), "CENTER")  # over it
+    near = view_tools.view_markers({"drawings": drawings}, box, size, reach=3000)
+    assert next(m for m in near if m["drawings"] == ["east"])["heads"] == [(19000, 6600)]
+    lines, fills = view_tools.marker_shapes(aa, size)
+    assert len(lines) == 3 and lines[0] == list(aa["line"]) and len(fills) == 2
+    assert fills[0][1] == (7230 - 1.8 * size, -800)  # the start head's arrow tip, to the west
+
+
+def test_an_elevation_marker_stands_aside_from_a_section_on_its_line():
+    """The standard views: a section through the middle each way and an elevation of each
+    side, its marker also in the middle of the side. Each marker sat on its section's line just
+    past the head, the two drawn into each other with their names; now it stands 4 sizes
+    aside of the line, clear of the head and its name."""
+    box, size = (0, 0, 10000, 8000), 400
+    drawings = [
+        {"id": "sx", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 5000},
+        {"id": "sy", "title": "B-B", "kind": "section", "axis": "y", "position_mm": 4000},
+        {"id": "south", "title": "South", "kind": "elevation", "axis": "y", "direction": -1},
+        {"id": "west", "title": "West", "kind": "elevation", "axis": "x", "direction": -1},
+    ]  # fmt: skip
+    markers = {m["label"]: m for m in view_tools.view_markers({"drawings": drawings}, box, size)}
+    assert markers["South"]["heads"] == [(5000 + 4 * size, -2000)]  # aside of A-A's line x 5000
+    assert markers["West"]["heads"] == [(-2000, 4000 - 4 * size)]  # south of B-B's y 4000,
+    assert markers["West"]["label_at"][1] < 4000 - 4 * size  # its name further south
+    for name, line in (("South", markers["A-A"]["line"]), ("West", markers["B-B"]["line"])):
+        (x, y), ends = markers[name]["heads"][0], line
+        nearest = min(math.dist((x, y), e) for e in ends)
+        assert nearest >= 4 * size  # clear of the section's heads
+
+
+def test_markers_stand_round_the_plans_own_annotations():
+    """A filled region drawn for a terrace south of the house, its note's leader and a detail
+    line west of it: the markers stand round them too, as the sheet's extent takes them in;
+    a sheet-space note (the title block's) and a plan without annotations change nothing."""
+    box = (0, 0, 8000, 8000)
+    drawing = {"annotations": [
+        {"kind": "filled_region", "space": "model",
+         "points": [[1500, -2600, 0], [6500, -3300, 0], [6700, -1600, 0]]},
+        {"kind": "note", "space": "model", "points": [[7600, -2800, 0]],
+         "leader": [[9000, -2400, 0]]},
+        {"kind": "detail_line", "space": "model", "points": [[-1500, 2000, 0], [-1500, 6000, 0]]},
+        {"kind": "note", "space": "sheet", "points": [[-90000, 90000, 0]]},
+    ]}  # fmt: skip
+    assert view_tools.marker_box(box, drawing) == (-1500, -3300, 9000, 8000)
+    assert view_tools.marker_box(box, {"annotations": []}) == box
+    assert view_tools.marker_box(box, None) == box
+    drawings = [{"id": "s", "title": "South", "kind": "elevation", "axis": "y", "direction": -1}]
+    (south,) = view_tools.view_markers(
+        {"drawings": drawings}, view_tools.marker_box(box, drawing), 400
+    )
+    assert south["heads"][0][1] == -3300 - 5 * 400  # 5 sizes south of the terrace
+
+
+def test_a_crop_region_is_left_out_of_files_until_it_is_set():
+    """Revit's Crop View, Crop Region Visible and crop region on a drawing: absent from a
+    drawing's record until set, so older files read and write as before; a region is a
+    rectangle of at least 100 mm each way, and a view cropped or showing one needs one."""
+    from tetragon.models import Drawing
+
+    old = {"id": "aa", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 3000}
+    dumped = Drawing.model_validate(old).model_dump(mode="json")
+    assert not {"crop_view", "crop_region_visible", "crop_region_mm"} & set(dumped)
+    cropped = dict(old, crop_view=True, crop_region_mm=[-500, 0, 10500, 9000])
+    assert Drawing.model_validate(cropped).model_dump(mode="json")["crop_region_mm"] == [
+        -500, 0, 10500, 9000
+    ]  # fmt: skip
+    for bad, why in (
+        (dict(old, crop_view=True), "need a crop region"),
+        (dict(old, crop_region_visible=True), "need a crop region"),
+        (dict(old, crop_region_mm=[0, 0, 50, 3000]), "at least 100 mm"),
+        (dict(old, crop_region_mm=[500, 0, 0, 3000]), "at least 100 mm"),
+        ({"id": "m", "title": "M", "kind": "axonometric", "axis": "z", "detail": "architectural",
+          "presentation": {}, "crop_view": True, "crop_region_mm": [0, 0, 1000, 1000]},
+         "section box"),
+    ):  # fmt: skip
+        with pytest.raises(ValueError, match=why):
+            Drawing.model_validate(bad)
+
+
+def test_a_crop_region_clips_a_view_along_its_own_axes():
+    plan = {"id": "p", "title": "P", "kind": "plan", "axis": "z", "position_mm": 1200,
+            "crop_view": True, "crop_region_mm": [0, -1000, 8000, 6000]}  # fmt: skip
+    section = {"id": "s", "title": "S", "kind": "section", "axis": "x", "position_mm": 3000,
+               "crop_region_visible": True, "crop_region_mm": [-500, -200, 10500, 9000]}  # fmt: skip
+    assert view_tools.crop_axes(plan) == (0, 1) and view_tools.crop_axes(section) == (1, 2)
+    assert view_tools.crop_axes(dict(section, axis="y")) == (0, 2)
+    project = {"storeys": [{"id": "g", "elevation_mm": 0}]}
+    spec = view_tools.view_spec(plan, project)
+    assert spec["crop"] == (0, -1000, 8000, 6000) and spec["crop_axes"] == (0, 1)
+    assert not spec["crop_visible"]
+    shown = view_tools.view_spec(section, project)  # its region shows, but crops nothing
+    assert shown["crop"] is None and shown["crop_visible"]
+    assert shown["crop_region"] == (-500, -200, 10500, 9000)
+    assert "crop" not in view_tools.view_spec(dict(plan, crop_region_mm=None, crop_view=False),
+                                              project)  # fmt: skip
+    planes = view_tools.crop_planes((0, 1), (0, -1000, 8000, 6000))
+    assert planes == [((1.0, 0.0, 0.0), 0), ((-1.0, 0.0, 0.0), -8000),
+                      ((0.0, 1.0, 0.0), -1000), ((0.0, -1.0, 0.0), -6000)]  # fmt: skip
+    outline = view_tools.crop_outline((1, 2), (-500, -200, 10500, 9000), -400)
+    assert outline[0] == (-400, -500, -200) and outline[2] == (-400, 10500, 9000)
+    assert outline[-1] == outline[0] and len(outline) == 5
+    # A dragged edge stays 300 from the one opposite.
+    region = (0, -1000, 8000, 6000)
+    assert view_tools.crop_dragged(region, 2, 10000) == [0, -1000, 10000, 6000]
+    assert view_tools.crop_dragged(region, 0, 7900) == [7700, -1000, 8000, 6000]
+    assert view_tools.crop_dragged(region, 3, -5000) == [0, -1000, 8000, -700]
+    assert view_tools.crop_default(plan, (0, -150, 0, 6000, 150, 3000), 500) == [
+        -500, -650, 6500, 650
+    ]  # fmt: skip
+    rect = (0, 0, 100, 50)
+    assert view_tools.clip_segment((-50, 25), (150, 25), rect) == ((0, 25), (100, 25))
+    assert view_tools.clip_segment((-50, 60), (150, 60), rect) is None
+    assert view_tools.clip_segment((10, 10), (20, 20), rect) == ((10, 10), (20, 20))
+    runs = view_tools.clip_polyline([(-10, 10), (50, 10), (50, 80), (80, 80), (80, 20)], rect)
+    assert runs == [[(0, 10), (50, 10), (50, 50)], [(80, 50), (80, 20)]]
+    assert view_tools.inside(rect, (100, 50)) and not view_tools.inside(rect, (101, 50))
+    assert view_tools.inside(rect, (101, 50), margin=1)
+
+
+def test_a_cropped_section_marks_the_plans_its_region_crosses_and_spans_its_width():
+    box, size = (0, 0, 16000, 10000), 400
+    section = {"id": "aa", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 7230,
+               "crop_view": True, "crop_region_mm": [2000, -300, 8000, 4500]}  # fmt: skip
+    east = {"id": "e", "title": "East", "kind": "elevation", "axis": "x", "direction": -1,
+            "crop_view": True, "crop_region_mm": [1000, 2500, 5000, 9000]}  # fmt: skip
+    project = {"drawings": [section, east]}
+    ground = view_tools.view_markers(project, box, size, cut_mm=1200)
+    assert [m["label"] for m in ground] == ["A-A"]  # the elevation's region starts at 2500
+    assert ground[0]["line"] == ((7230, 2000), (7230, 8000))
+    loft = view_tools.view_markers(project, box, size, cut_mm=7200)
+    assert [m["label"] for m in loft] == ["East"] and loft[0]["heads"][0][1] == 3000
+    assert len(view_tools.view_markers(project, box, size)) == 2  # no cut given: every one

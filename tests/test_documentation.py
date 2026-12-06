@@ -113,6 +113,43 @@ def test_annotations_and_views_save_atomically(project, tmp_path):
     assert not result.drawings[0].annotations
 
 
+def test_the_cli_annotates_a_view_as_mcp_does(project, tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    service = Tetragon(Settings(workspace=tmp_path))
+    service.workspace.save(project)
+    service.create_sheets("test", 0, 50, "A3")
+    plan = next(d for d in service.workspace.load("test").drawings if d.kind == "plan")
+
+    def run(*args, check=True):
+        return subprocess.run(
+            [sys.executable, "-m", "tetragon.cli", "--workspace", str(tmp_path), *args],
+            capture_output=True, text=True, check=check,
+        )  # fmt: skip
+
+    batch = tmp_path / "annotations.json"
+    note = {"id": "note_1", "kind": "note", "text": "Bath", "points": [[1000, 1000, 0]]}
+    dimension = {"id": "dim_1", "kind": "dimension", "points": [[0, 0, 0], [3000, 0, 0]]}
+    batch.write_text(json.dumps([note, dimension]))
+    project = json.loads(run("annotate", "test", plan.id, str(batch), "--revision", "1").stdout)
+    drawing = next(d for d in project["drawings"] if d["id"] == plan.id)
+    assert project["revision"] == 2
+    assert [a["id"] for a in drawing["annotations"]] == ["note_1", "dim_1"]
+    # Removing only, without a file; the revision is checked as MCP checks it.
+    stale = run("annotate", "test", plan.id, "--remove", "note_1", "--revision", "1", check=False)
+    assert stale.returncode != 0 and "revision" in stale.stderr.lower()
+    project = json.loads(
+        run("annotate", "test", plan.id, "--remove", "note_1", "--revision", "2").stdout
+    )
+    drawing = next(d for d in project["drawings"] if d["id"] == plan.id)
+    assert [a["id"] for a in drawing["annotations"]] == ["dim_1"]
+    batch.write_text(json.dumps({"id": "x"}))
+    wrong = run("annotate", "test", plan.id, str(batch), "--revision", "3", check=False)
+    assert wrong.returncode != 0 and "JSON list" in wrong.stderr
+
+
 def test_dimensions_cannot_claim_paper_distance_as_model_distance():
     with pytest.raises(ValueError, match="model points"):
         DrawingAnnotation(

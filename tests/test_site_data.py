@@ -834,6 +834,91 @@ def test_outline_project_with_heights_sets_datum_storeys_and_party_walls(
     assert given["storey_height_source"] == "given"
 
 
+def _turned_8(points, degrees=8, about=(700015, 6170000)):
+    a = math.radians(degrees)
+    return [
+        (
+            about[0] + (x - about[0]) * math.cos(a) - (y - about[1]) * math.sin(a),
+            about[1] + (x - about[0]) * math.sin(a) + (y - about[1]) * math.cos(a),
+        )
+        for x, y in points
+    ]
+
+
+def test_a_model_from_a_skewed_outline_stands_square_to_its_main_walls(
+    settings, monkeypatch, capsys
+):
+    """Revit's Project North: the terrace house of the heights test turned 8° off the map
+    grid, its neighbours and the scan with it. The model's axes turn with the walls (the
+    site's north angle 8°), so its plans stand square and its elevations face the facades;
+    everything keeps its place on the map, the parcel for the site plan too. --grid-axes
+    keeps the axes on the grid, the walls askew."""
+    from test_heights import NORTH, SOUTH, gable
+
+    from tetragon.coordinates import model_to_map
+
+    house = _turned_8([(700015, 6170000), (700015, 6170020), (700025, 6170020), (700025, 6170000)])
+
+    def surface(x, y):
+        ((bx, by),) = _turned_8([(x, y)], -8)
+        return gable(bx, by)
+
+    router = Router(
+        ring=[[x, y, 21.0] for x, y in [*house, house[0]]],
+        neighbours=[_turned_8(SOUTH), _turned_8(NORTH)],
+        surface=surface,
+    )
+    code, result = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "skewed", "--name", "Skewed", "--heights",
+    )  # fmt: skip
+    assert code == 0 and result["north_angle_deg"] == pytest.approx(8, abs=0.02)
+    assert result["walls"] == 12 and result["party_walls"] == 6
+    project = Tetragon(settings).workspace.load("skewed")
+    site = project.site
+    assert site.north_angle_deg == result["north_angle_deg"]
+    assert (site.origin_easting_m, site.origin_northing_m) == (
+        min(x for x, _ in house),
+        min(y for _, y in house),
+    )
+    walls = [e for e in project.elements if e.kind == "wall"]
+    for wall in walls:  # square to the axes; the party walls (the gables) along x
+        dx, dy = (b - a for a, b in zip(wall.start, wall.end, strict=True))
+        assert min(abs(dx), abs(dy)) < 3, (wall.id, dx, dy)
+        assert wall.party_wall == (abs(dy) < 3)
+    slab = next(e for e in project.elements if e.kind == "slab")
+    for x, y in slab.outline:  # on the outline on the map
+        e, n, _ = model_to_map(site, (x, y, 0))
+        assert min(math.dist((e, n), corner) for corner in house) < 0.003
+    roof = next(e for e in project.elements if e.kind == "roof")
+    assert (roof.roof_type, roof.rotation_deg) == ("outline", 0)
+    assert roof.pitch_deg == pytest.approx(40, abs=1)
+    ring = list(zip(roof.outline, roof.outline[1:] + roof.outline[:1], strict=True))
+    for i, (a, b) in enumerate(ring):
+        assert (i in roof.gable_edges) == (abs(a[1] - b[1]) < 3)
+    assert "Local axes square to the main walls, turned 8.0°" in project.notes
+    names = {r.name: r for r in project.references}
+    folder = settings.workspace / "skewed"
+    parcel = json.loads((folder / names["matrikel-parcel.json"].relative_path).read_text())
+    exterior = max((p["exterior"] for p in parcel["parcel"]["polygons"]), key=len)
+    for (x, y), (e, n) in zip(parcel["exterior_local_mm"], exterior, strict=False):
+        assert math.dist(model_to_map(site, (x, y, 0))[:2], (e, n)) < 0.001
+    derivation = json.loads((folder / names["geodanmark-outline.json"].relative_path).read_text())[
+        "derivation"
+    ]
+    assert derivation["north_angle_deg"] == result["north_angle_deg"]
+    code, grid = run_cli(
+        monkeypatch, capsys, router, "--workspace", str(settings.workspace), "outline-project",
+        DAR_ID, "grid", "--name", "Grid", "--grid-axes",
+    )  # fmt: skip
+    assert code == 0 and "north_angle_deg" not in grid
+    project = Tetragon(settings).workspace.load("grid")
+    assert project.site.north_angle_deg == 0
+    for wall in (e for e in project.elements if e.kind == "wall"):
+        dx, dy = (b - a for a, b in zip(wall.start, wall.end, strict=True))
+        assert min(abs(dx), abs(dy)) > 1000  # askew
+
+
 def test_outline_project_caps_each_wall_by_the_roof_of_its_own_wing(settings, monkeypatch, capsys):
     from test_heights import EAVE, GROUND, PITCH
 

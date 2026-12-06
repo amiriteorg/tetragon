@@ -84,6 +84,7 @@ def start(kind):
         "rotate": RotateTool,
         "trim": TrimTool,
         "slope": SlopeTool,
+        "boundary": BoundaryTool,
         "attach": AttachTool,
         "detach": AttachTool,
         "wall_joins": WallJoinsTool,
@@ -103,8 +104,12 @@ def start(kind):
         "gutter": SweepTool,
         "sweep": SweepTool,
         "dimension": AnnotationTool,
-        "text": AnnotationTool,
+        "text": TextTool,
         "tag": AnnotationTool,
+        "detail_line": DetailLineTool,
+        "spot_elevation": SpotElevationTool,
+        "filled_region": RegionTool,
+        "masking_region": RegionTool,
     }
     selected = tetragon_live.FreeCADView().selected_ids(session.doc_name)
     if kind in ("move", "copy") and held is not None and not selected:
@@ -1075,18 +1080,28 @@ class MoveTool(SelectionTool):
 
 
 class DatumMoveTool(Tool):
-    """Revit's Move (MV) and Copy (CO) on a grid line, a room separation line or a room selected
-    in a plan: click the start point, then the end. A room moves by its tag (its outline is where
-    its walls are) and isn't copied; a copied grid is named on from the last grid."""
+    """Revit's Move (MV) and Copy (CO) on a grid line, a room separation line, a room or an
+    annotation selected in a plan: click the start point, then the end. A room moves by its tag
+    (its outline is where its walls are) and isn't copied; a copied grid is named on from the
+    last grid; an annotation moves, or is copied, in its view."""
 
     def __init__(self, session, view, kind, datum):
+        import tetragon_views
+
         self.datum_kind, self.datum_id = datum
+        self.view_record = tetragon_views.active_record()
         self.base = None
         super().__init__(session, view, kind)
 
+    def drawing(self):
+        drawing_id = (self.view_record or {}).get("spec", {}).get("drawing")
+        return next((d for d in self.session.project["drawings"] if d["id"] == drawing_id), None)
+
     def record(self):
-        field = view_tools.DATUM_FIELDS[self.datum_kind]
-        rows = self.session.project.get(field, [])
+        if self.datum_kind == "annotation":
+            rows = (self.drawing() or {}).get("annotations", [])
+        else:
+            rows = self.session.project.get(view_tools.DATUM_FIELDS[self.datum_kind], [])
         return next((r for r in rows if r["id"] == self.datum_id), None)
 
     def ready(self):
@@ -1108,6 +1123,8 @@ class DatumMoveTool(Tool):
         return "Move" if self.kind == "move" else "Copy"
 
     def name(self):
+        if self.datum_kind == "annotation":
+            return view_tools.ANNOTATION_NAMES[self.record()["kind"]]
         return view_tools.datum_name(self.datum_kind, self.record())
 
     def prompt(self):
@@ -1116,6 +1133,8 @@ class DatumMoveTool(Tool):
 
     def moved(self, point):
         dx, dy = point[0] - self.base[0], point[1] - self.base[1]
+        if self.datum_kind == "annotation":
+            return view_tools.annotation_moved(self.record(), dx, dy)
         return view_tools.datum_moved(self.datum_kind, self.record(), dx, dy)
 
     def move(self, position):
@@ -1124,6 +1143,10 @@ class DatumMoveTool(Tool):
             return
         if self.base is None:
             self.draw(cross(point))
+            return
+        if self.datum_kind == "annotation":
+            lines = view_tools.annotation_lines(self.moved(point), self.drawing())
+            self.rubber_band(self.base, point, lines)
             return
         lines = view_tools.datum_lines(self.datum_kind, self.moved(point))
         if self.datum_kind == "room":  # the tag, not the room, moves
@@ -1143,7 +1166,25 @@ class DatumMoveTool(Tool):
             self.base = point
             self.prompt()
             return
-        name, field = self.name(), view_tools.DATUM_FIELDS[self.datum_kind]
+        name = self.name()
+        if self.datum_kind == "annotation":
+            dx, dy = point[0] - self.base[0], point[1] - self.base[1]
+            drawing = self.drawing()
+            if self.kind == "copy":
+                record = view_tools.annotation_copied(drawing, self.record(), dx, dy)
+            else:
+                record = self.moved(point)
+            result = f"{name} {'copied' if self.kind == 'copy' else 'moved'}."
+            self.session.edit(
+                (),
+                (),
+                f"{self.verb()} {name} in {drawing['title']}",
+                lambda ok, text: message(text if not ok else result, error=not ok),
+                drawings=[view_tools.with_annotation(drawing, record)],
+            )
+            self.finish()
+            return
+        field = view_tools.DATUM_FIELDS[self.datum_kind]
         if self.kind == "copy":
             dx, dy = point[0] - self.base[0], point[1] - self.base[1]
             record = view_tools.datum_copied(
@@ -1193,9 +1234,7 @@ class AnnotationTool(Tool):
         return None
 
     def prompt(self):
-        if self.kind == "text":
-            message("Text: click where the note goes.")
-        elif self.kind == "tag":
+        if self.kind == "tag":
             message("Tag by Category: click an element to tag it. Esc to finish.")
         else:
             step = "the first point" if not self.points else "the second point"
@@ -1215,12 +1254,7 @@ class AnnotationTool(Tool):
         if point is None:
             return
         try:
-            if self.kind == "text":
-                text, ok = QtGui.QInputDialog.getText(None, "Text", "Note:")
-                if not ok:
-                    return
-                drawing = placing.note(self.drawing(), point, text)
-            elif self.kind == "tag":
+            if self.kind == "tag":
                 element = element_at(self, position)
                 if element is None:
                     message("Click on a Tetragon element to tag it.", error=True)
@@ -1241,11 +1275,311 @@ class AnnotationTool(Tool):
             message(str(exc), error=True)
             return
         self.draw([])
-        noun = {"text": "Note", "tag": "Tag"}.get(self.kind, "Dimension")
+        noun = "Tag" if self.kind == "tag" else "Dimension"
         self.session.edit(
             (),
             (),
             f"{noun} on {drawing['title']}",
+            lambda ok, text: message(text, error=not ok),
+            drawings=[drawing],
+        )
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class TextTool(AnnotationTool):
+    """Revit's Text (TX), saved with the view's drawing. Its type (size, bold, background) is
+    chosen in the Type Selector and its Leader in the Options Bar: with none, a click places the
+    text; with one segment, click what it points to, then where the text goes; with two, the
+    leader's end, its elbow, then the text. The text, of as many lines as it needs, is typed in
+    a box; double-click a placed note to edit it."""
+
+    choice_label, choice_name = "Leader", "segments"
+
+    def __init__(self, session, view, kind):
+        self.segments = 0
+        self.choices = [("No Leader", 0), ("One Segment", 1), ("Two Segments", 2)]
+        self.type_selector = True
+        super().__init__(session, view, kind)
+
+    def types(self):
+        from tetragon.detailing import TEXT_TYPES
+
+        used = [
+            (a.get("font_mm"), a.get("bold", False), a.get("background", "transparent"))
+            for a in (self.drawing() or {}).get("annotations", [])
+            if a["kind"] == "note"
+        ]
+        return [(name, name, used.count((size, bold, back)))
+                for name, size, bold, back in TEXT_TYPES]  # fmt: skip
+
+    def default_template(self):
+        types = [t for t in self.types() if t[2]]
+        return max(types, key=lambda t: t[2])[1] if types else "3 mm"
+
+    def prompt(self):
+        if len(self.points) < self.segments:
+            step = "the leader's end" if not self.points else "the leader's elbow"
+            message(f"Text: click {step}. Esc to finish.")
+        else:
+            message("Text: click where the text goes. Esc to finish.")
+
+    def move(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        self.draw([self.points + [point]] if self.points else cross(point, 80))
+
+    def click(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if len(self.points) < self.segments:
+            self.points.append(point)
+            self.prompt()
+            return
+        text, ok = QtGui.QInputDialog.getMultiLineText(None, "Text", "Text:")
+        leader, self.points = self.points[::-1], []  # from the text out to what it notes
+        self.draw([])
+        if not ok:
+            self.prompt()
+            return
+        try:
+            drawing = placing.note(
+                self.drawing(), point, text, text_type=self.template, leader=leader
+            )
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.session.edit(
+            (),
+            (),
+            f"Text on {drawing['title']}",
+            lambda ok, text: message(text, error=not ok),
+            drawings=[drawing],
+        )
+        self.prompt()
+
+
+class SpotElevationTool(AnnotationTool):
+    """Revit's Spot Elevation (EL), saved with the view's drawing: click a floor, roof or other
+    element in a plan, and its height there is marked, in metres, as its sheet prints it."""
+
+    def prompt(self):
+        message("Spot Elevation: click a floor, roof or other element. Esc to finish.")
+
+    def move(self, position):
+        point = self.plan_point(position)
+        if point is not None:
+            self.draw(cross(point, 80))
+
+    def click(self, position):
+        element, point = pick_at(self, position)
+        if element is None:
+            message("Click on a Tetragon element: its height is marked there.", error=True)
+            return
+        drawing = placing.spot_elevation(self.drawing(), point)
+        self.session.edit(
+            (),
+            (),
+            f"Spot Elevation on {drawing['title']}",
+            lambda ok, text: message(text, error=not ok),
+            drawings=[drawing],
+        )
+
+    def escape(self):
+        self.finish()
+
+
+class DetailLineTool(AnnotationTool):
+    """Revit's Detail Line (DL), saved with the view's drawing: its Line Style chosen in the
+    Type Selector, Line or Rectangle in the Options Bar's Draw. A line is two clicks; with
+    Chain, as Revit starts it, the next runs on from its end until Esc. A rectangle is two
+    opposite corners."""
+
+    choice_label, choice_name = "Draw", "shape"
+    check_label, check_name = "Chain", "chain"
+
+    def __init__(self, session, view, kind):
+        self.shape, self.chain = "line", True
+        self.choices = [("Line", "line"), ("Rectangle", "rectangle")]
+        self.type_selector = True
+        self.added = []  # lines saved but maybe not yet in the session's project
+        super().__init__(session, view, kind)
+
+    def drawing(self):
+        """The view's drawing with this tool's lines a queued edit has yet to save: each edit
+        saves the whole drawing, so a quick second line must keep the first."""
+        drawing = super().drawing()
+        if drawing is None:
+            return None
+        have = {a["id"] for a in drawing.get("annotations", [])}
+        self.added = [a for a in self.added if a["id"] not in have]
+        return {**drawing, "annotations": [*drawing.get("annotations", []), *self.added]}
+
+    def types(self):
+        from tetragon.detailing import LINE_STYLES
+
+        used = [
+            a.get("line_style", "thin")
+            for a in (super().drawing() or {}).get("annotations", [])
+            if a["kind"] == "detail_line"
+        ]
+        return [(name, key, used.count(key)) for key, (name, *_) in LINE_STYLES.items()
+                if key != "invisible"]  # fmt: skip
+
+    def default_template(self):
+        types = [t for t in self.types() if t[2]]
+        return max(types, key=lambda t: t[2])[1] if types else "thin"
+
+    def prompt(self):
+        if self.shape == "rectangle":
+            step = "its first corner" if not self.points else "the opposite corner"
+            message(f"Detail Line, Rectangle: click {step}. Esc to finish.")
+        else:
+            step = "the start point" if not self.points else "the end point"
+            message(f"Detail Line: click {step}. Esc to finish.")
+
+    def move(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if not self.points:
+            self.draw(cross(point))
+        elif self.shape == "rectangle":
+            try:
+                self.draw([placing.rectangle(self.points[0], point)])
+            except ValueError:
+                self.draw([[self.points[0], point]])
+        else:
+            self.rubber_band(self.points[0], point)
+
+    def click(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if not self.points:
+            self.points = [point]
+            self.prompt()
+            return
+        try:
+            path = (
+                placing.rectangle(self.points[0], point)
+                if self.shape == "rectangle"
+                else [self.points[0], point]
+            )
+            drawing = placing.detail_line(self.drawing(), path, self.template or "thin")
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.added.append(drawing["annotations"][-1])
+        self.points = [point] if self.chain and self.shape == "line" else []
+        self.draw([])
+        self.session.edit(
+            (),
+            (),
+            f"Detail Line on {drawing['title']}",
+            lambda ok, text: message(text, error=not ok),
+            drawings=[drawing],
+        )
+        self.prompt()
+
+
+class RegionTool(AnnotationTool):
+    """Revit's Filled Region and Masking Region, saved with the view's drawing: sketch the
+    boundary point by point (the first point again, or Enter, finishes it; Esc drops it). A
+    filled region's type (its fill pattern) is chosen in the Type Selector, the boundary's
+    Line Style in the Options Bar."""
+
+    choice_label, choice_name = "Line Style", "line_style"
+
+    def __init__(self, session, view, kind):
+        from tetragon.detailing import LINE_STYLES
+
+        self.line_style = "thin"
+        self.choices = [(name, key) for key, (name, *_) in LINE_STYLES.items()]
+        self.type_selector = kind == "filled_region"
+        super().__init__(session, view, kind)
+
+    def name(self):
+        return "Filled Region" if self.kind == "filled_region" else "Masking Region"
+
+    def types(self):
+        """The fill patterns, each with how many of the view's regions use it."""
+        from tetragon.detailing import FILL_PATTERNS
+
+        if self.kind != "filled_region":
+            return []
+        used = [
+            a.get("fill_pattern")
+            for a in (self.drawing() or {}).get("annotations", [])
+            if a["kind"] == "filled_region"
+        ]
+        return [(label, key, used.count(key)) for key, label in FILL_PATTERNS.items()]
+
+    def default_template(self):
+        from tetragon.detailing import DEFAULT_PATTERN
+
+        types = [t for t in self.types() if t[2]]
+        return max(types, key=lambda t: t[2])[1] if types else DEFAULT_PATTERN
+
+    def prompt(self):
+        if not self.points:
+            message(f"{self.name()}: click the boundary's first point.")
+        else:
+            message(
+                f"{self.name()}: click the next point; the first point or Enter finishes, "
+                "Esc drops it."
+            )
+
+    def move(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if not self.points:
+            self.draw(cross(point))
+            return
+        closing = [[point, self.points[0]]] if len(self.points) >= 2 else []
+        self.draw([self.points + [point], *closing])
+
+    def click(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if len(self.points) >= 3 and math.dist(point, self.points[0]) <= self.tolerance(position):
+            self.enter()
+            return
+        self.points.append(point)
+        self.prompt()
+
+    def enter(self):
+        if len(self.points) < 3:
+            message(f"{self.name()}: a boundary needs at least three points.", error=True)
+            return
+        try:
+            drawing = placing.region(
+                self.drawing(),
+                self.points,
+                self.kind,
+                fill_pattern=self.template if self.kind == "filled_region" else None,
+                line_style=self.line_style,
+            )
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.points = []
+        self.draw([])
+        self.session.edit(
+            (),
+            (),
+            f"{self.name()} on {drawing['title']}",
             lambda ok, text: message(text, error=not ok),
             drawings=[drawing],
         )
@@ -1632,6 +1966,173 @@ class AttachTool(Tool):
             self.prompt()
         else:
             self.finish()
+
+
+class BoundaryTool(Tool):
+    """Revit's Edit Boundary (a floor) and Edit Footprint (a roof by footprint): the selected
+    floor or roof, or the one clicked, shows its boundary with a square at each corner and a
+    plus at each edge's middle. Click a corner, then where it goes; click a plus to add a
+    corner there and place it; with Remove Vertex ticked, a click on a corner removes it.
+    Enter (or Finish) saves the boundary in one edit; Esc cancels the edit."""
+
+    check_label, check_name = "Remove Vertex", "removing"
+
+    def __init__(self, session, view, kind):
+        self.target, self.points, self.edges, self.picked = None, [], [], None
+        self.removing = False
+        super().__init__(session, view, kind)
+        import tetragon_live
+
+        chosen = tetragon_live.FreeCADView().selected_ids(session.doc_name)
+        for element in session.project["elements"]:
+            if element["id"] in chosen:
+                try:
+                    self.start_on(element)
+                    break
+                except ValueError:
+                    continue
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def start_on(self, element):
+        self.points, self.edges = placing.boundary(element)
+        self.target, self.picked = element, None
+        try:  # the floor's or roof's own level, so the sketch draws there
+            self.level = element["storey"]
+        except KeyError:
+            pass
+
+    def check_set(self):
+        self.picked = None
+        self.prompt()
+
+    def prompt(self):
+        if self.target is None:
+            message("Edit Boundary: click a floor or a roof by footprint.")
+        elif self.picked is not None:
+            message("Edit Boundary: click where the corner goes. Esc leaves it.")
+        elif self.removing:
+            message("Edit Boundary: click a corner to remove it; Enter finishes, Esc cancels.")
+        else:
+            message(
+                "Edit Boundary: click a corner to move it, or a + to add one; Enter finishes, "
+                "Esc cancels."
+            )
+
+    def marks(self, size):
+        lines = [[*self.points, self.points[0]]]
+        for x, y in self.points:
+            lines.append([(x - size, y - size), (x + size, y - size), (x + size, y + size),
+                          (x - size, y + size), (x - size, y - size)])  # fmt: skip
+        for (x, y), (u, v) in zip(self.points, self.points[1:] + self.points[:1], strict=True):
+            lines += cross(((x + u) / 2, (y + v) / 2), size)
+        return lines
+
+    def nearest(self, point, tolerance):
+        """("vertex", index) or ("edge", index) under the point, or None."""
+        best = None
+        for i, p in enumerate(self.points):
+            d = math.dist(p, point)
+            if d <= tolerance and (best is None or d < best[0]):
+                best = (d, "vertex", i)
+        if best is None:
+            for i, (p, q) in enumerate(
+                zip(self.points, self.points[1:] + self.points[:1], strict=True)
+            ):
+                d = math.dist(((p[0] + q[0]) / 2, (p[1] + q[1]) / 2), point)
+                if d <= tolerance and (best is None or d < best[0]):
+                    best = (d, "edge", i)
+        return None if best is None else best[1:]
+
+    def move(self, position):
+        if self.target is None:
+            self.draw([])
+            return
+        size = self.tolerance(position) / 2
+        if self.picked is not None:
+            point = self.snapped(position)
+            if point is None:
+                return
+            shown = list(self.points)
+            shown[self.picked] = point
+            self.draw([[*shown, shown[0]]])
+            return
+        self.draw(self.marks(size))
+
+    def click(self, position):
+        if self.target is None:
+            element = element_at(self, position)
+            try:
+                if element is None:
+                    raise ValueError("Click a floor or a roof by footprint.")
+                self.start_on(element)
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.move(position)
+            self.prompt()
+            return
+        if self.picked is not None:
+            point = self.snapped(position)
+            if point is None:
+                return
+            self.points[self.picked] = (float(point[0]), float(point[1]))
+            self.picked = None
+            self.move(position)
+            self.prompt()
+            return
+        point = self.plan_point(position)
+        found = None if point is None else self.nearest(point, 1.5 * self.tolerance(position))
+        if found is None:
+            message("Click a corner or a + on the boundary.", error=True)
+            return
+        what, index = found
+        try:
+            if what == "vertex" and self.removing:
+                self.points, self.edges = placing.vertex_removed(self.points, self.edges, index)
+            elif what == "vertex":
+                self.picked = index
+            else:
+                (x, y), (u, v) = self.points[index], self.points[(index + 1) % len(self.points)]
+                self.points, self.edges = placing.vertex_inserted(
+                    self.points, self.edges, index, ((x + u) / 2, (y + v) / 2)
+                )
+                self.picked = index + 1
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.move(position)
+        self.prompt()
+
+    def enter(self):
+        if self.target is None:
+            return
+        try:
+            record = placing.boundary_edited(self.target, self.points, self.edges)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        name = self.target.get("name") or self.target["id"]
+        label = "Edit Footprint" if self.target["kind"] == "roof" else "Edit Boundary"
+        self.session.edit(
+            [record], (), f"{label} {name}",
+            lambda ok, text: message(f"{label}: {name} saved." if ok else text, error=not ok),
+        )  # fmt: skip
+        self.target, self.picked = None, None
+        self.draw([])
+        self.finish()
+
+    def escape(self):
+        if self.picked is not None:
+            self.picked = None
+            self.prompt()
+            return
+        self.target = None  # Revit's Cancel Edit Mode: nothing is saved
+        self.finish()
 
 
 class SectionTool(Tool):
@@ -2867,7 +3368,11 @@ class SweepTool(LibraryTool):
     it runs on their exterior faces at the Options Bar's height, mitred where they meet and
     closed round a building. Without Pick Walls, or for a gutter, click the path's points
     (snapping to wall ends) at that height; Enter finishes it. A gutter, as Revit's Roof:
-    Gutter, also hangs on a roof's eave: point at one and click."""
+    Gutter, also hangs on a roof's eaves: point at any eave and click, and one gutter runs
+    along every eave connected to it (round a hip roof, along a gable's eave, between an
+    outline roof's gables), mitred at its corners with stop-ends at its ends. With Downpipes
+    (as it starts) it gets outlets and a downpipe from each down the facade
+    (`tetragon rainwater`); clicking a run that has a gutter hangs it again."""
 
     value_label, value_name = "Height", "height"
 
@@ -2876,7 +3381,10 @@ class SweepTool(LibraryTool):
         self.points, self.walls_picked = [], []
         if kind != "gutter":
             self.check_label, self.check_name = "Pick Walls", "pick_walls"
+        else:
+            self.check_label, self.check_name = "Downpipes", "downpipes"
         self.pick_walls = kind != "gutter"
+        self.downpipes = True
         super().__init__(session, view, kind)
         storey = next(s for s in session.project["storeys"] if s["id"] == self.level)
         self.height = float(storey["height_mm"])
@@ -2919,10 +3427,29 @@ class SweepTool(LibraryTool):
                     best = (distance, roof, eave)
         return (best[1], best[2]) if best else (None, None)
 
-    def eave_path(self, roof, eave):
+    def run_at(self, position):
+        """(roof, its run of eaves under the cursor, whether it goes round) for a gutter, as
+        placing.eave_runs chains them; else (None, None, None)."""
+        roof, eave = self.eave_at(position)
+        if eave is None:
+            return None, None, None
+        for run, closed in placing.eave_runs(roof):
+            if eave["edge"] in {e["edge"] for e in run}:
+                return roof, run, closed
+        return None, None, None
+
+    def run_path(self, run, closed):
         row = self.family()
         profile = (row[2] if row else {}).get("profile") or [[-75, -75], [75, -75], [75, 0]]
-        return placing.eave_gutter(eave, profile)
+        return placing.run_gutter(run, closed, profile)
+
+    @staticmethod
+    def run_text(roof, run, closed):
+        """The run, as messages name it: "the eaves round roof_1", "roof_1's eave low"."""
+        if closed:
+            return f"the eaves round {roof['id']}"
+        names = ", ".join(e["edge"] for e in run)
+        return f"{roof['id']}'s eave{'s' if len(run) > 1 else ''} {names}"
 
     def move(self, position):
         if self.pick_walls:
@@ -2934,16 +3461,18 @@ class SweepTool(LibraryTool):
                 path = []
             self.draw([[p[:2] for p in path]] if path else [])
             return
-        roof, eave = self.eave_at(position)
-        if eave is not None:
-            path = self.eave_path(roof, eave)
-            message(f"Gutter: click to hang it on the {eave['edge']} eave of {roof['id']}.")
+        roof, run, closed = self.run_at(position)
+        if run is not None:
+            path = self.run_path(run, closed)
+            pipes = " with downpipes" if self.downpipes else ""
+            message(f"Gutter: click to hang it along {self.run_text(roof, run, closed)}{pipes}.")
             z = next(
                 s["elevation_mm"]
                 for s in self.session.project["storeys"]
                 if s["id"] == roof["storey"]
             )
-            self.draw([list(eave["line"]), [p[:2] for p in path]], z=z + eave["z"])
+            lines = [list(e["line"]) for e in run] + [[p[:2] for p in path]]
+            self.draw(lines, z=z + run[0]["z"])
             return
         point = self.snapped(position, self.points[-1] if self.points else None)
         if point is None:
@@ -2970,16 +3499,30 @@ class SweepTool(LibraryTool):
             self.move(position)
             self.prompt()
             return
-        roof, eave = self.eave_at(position)
-        if eave is not None:
-            path = self.eave_path(roof, eave)
-            self.draw([])
-            self.place({"path": path, "storey": roof["storey"]}, "Gutter")
+        roof, run, closed = self.run_at(position)
+        if run is not None:
+            self.hang(roof, run, closed)
             return
         point = self.snapped(position, self.points[-1] if self.points else None)
         if point is not None:
             self.points.append(point)
             self.prompt()
+
+    def hang(self, roof, run, closed):
+        """Hang a gutter run along these eaves, with its outlets and downpipes unless Downpipes
+        is off, as `tetragon rainwater` does, replacing a gutter along them: one edit."""
+        row = self.family()
+        if row is None:
+            message("Choose a family in the Options Bar first.", error=True)
+            return
+        self.draw([])
+        names = [e["edge"] for e in run]
+        args = ["rainwater", self.session.project_id, roof["id"], "--eaves", *names]
+        args += ["--family", row[1], "--replace"]
+        if not self.downpipes:
+            args.append("--no-downpipes")
+        label = f"Gutter along {self.run_text(roof, run, closed)}"
+        self.session.command(args, label, lambda ok, text: message(text, error=not ok))
 
     def enter(self):
         if self.pick_walls:
@@ -3085,6 +3628,7 @@ class OptionsBar(QtGui.QToolBar):
             "rotate": "Rotate",
             "trim": "Trim/Extend to Corner",
             "slope": "Defines Slope",
+            "boundary": "Edit Boundary",
             "attach": "Attach Top/Base",
             "detach": "Detach Top/Base",
             "wall_joins": "Wall Joins",
@@ -3109,6 +3653,10 @@ class OptionsBar(QtGui.QToolBar):
             "dimension": "Aligned Dimension",
             "tag": "Tag by Category",
             "text": "Text",
+            "detail_line": "Place Detail Lines",
+            "spot_elevation": "Spot Elevation",
+            "filled_region": "Create Filled Region Boundary",
+            "masking_region": "Create Masking Region Boundary",
         }
         noun = names.get(tool.kind) or SINGULAR[tool.kind]
         # Revit's Stair is "Create Stair", its level chosen here and its type in Properties.
@@ -3128,8 +3676,10 @@ class OptionsBar(QtGui.QToolBar):
         placing_tool = tool.kind in CATEGORIES
         for action in self.level_actions:
             action.setVisible(placing_tool)
+        # A placing tool's types, or a detail tool's own (a filled region's fill patterns).
+        typed = placing_tool or getattr(tool, "type_selector", False)
         for action in self.type_actions:
-            action.setVisible(placing_tool and not sketched)
+            action.setVisible(typed and not sketched)
         # A tool's own number (Height, Eaves, Angle) and check box (Chain, Copy).
         value = getattr(tool, "value_label", None)
         for action in (self.height_action, self.height_box):

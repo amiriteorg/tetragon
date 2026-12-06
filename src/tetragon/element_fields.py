@@ -14,7 +14,7 @@ INSTANCE_FIELDS = {
     "roof": {"origin", "rotation_deg", "eaves_mm", "length_mm", "width_mm", "trim_by",
              "outline", "gable_edges", "rafter_cut", "fascia_depth_mm"},
     "slab": {"outline", "base_mm", "openings", "trim_by"},
-    "sweep": {"path", "trim_by", "gutter_outlets"},
+    "sweep": {"path", "trim_by", "gutter_outlets", "gutter_eaves"},
     "stair": {"runs", "landings", "riser_mm"},
     "dormer": {"host", "edge", "offset_mm", "setback_mm"},
 }  # fmt: skip

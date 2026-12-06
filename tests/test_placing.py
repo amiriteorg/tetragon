@@ -824,6 +824,55 @@ def test_a_door_opens_to_the_side_of_the_wall_the_cursor_is_on():
     assert [p[0] for p in pair] == [(1500, 0), (2500, 0)]
 
 
+def test_flip_hand_and_facing_swap_the_selected_doors_hinge_and_swing():
+    project = box()
+    doors = [e for e in project["elements"] if e["kind"] == "door"]
+    (hand,) = placing.flipped(project["elements"], [doors[0]["id"], "s"], "hand")
+    assert hand["hinge"] == ("right" if doors[0].get("hinge", "left") == "left" else "left")
+    (facing,) = placing.flipped([hand], [hand["id"]], "facing")
+    assert facing["swing"] == ("out" if hand.get("swing", "in") == "in" else "in")
+    assert placing.flipped([facing], [facing["id"]], "facing")[0]["swing"] == hand.get(
+        "swing", "in"
+    )
+    with pytest.raises(ValueError, match="Select doors"):
+        placing.flipped(project["elements"], ["s"], "hand")  # a wall
+
+
+def test_edit_boundary_moves_adds_and_removes_corners_keeping_a_roofs_gables():
+    floor = {"kind": "slab", "id": "f", "storey": "ground", "thickness_mm": 200,
+             "outline": [[0, 0], [6000, 0], [6000, 4000], [0, 4000]]}  # fmt: skip
+    points, edges = placing.boundary(floor)
+    points[2] = (6500, 4500)  # a corner moved
+    points, edges = placing.vertex_inserted(points, edges, 0, (3000, -500))
+    assert edges == [0, 0, 1, 2, 3]
+    edited = placing.boundary_edited(floor, points, edges)
+    assert edited["outline"] == [[0, 0], [3000, -500], [6000, 0], [6500, 4500], [0, 4000]]
+    points, edges = placing.vertex_removed(points, edges, 1)
+    assert edges == [0, 1, 2, 3]
+    with pytest.raises(ValueError, match="three corners"):
+        placing.vertex_removed(points[:3], edges[:3], 0)
+    # A roof by footprint, turned and moved: the sketch is in plan, the outline stays local,
+    # and the gable on edge 1 stays on the edge it came from.
+    roof = {"kind": "roof", "id": "r", "storey": "ground", "roof_type": "outline",
+            "origin": [1000, 500], "rotation_deg": 90, "outline": [[0, 0], [8000, 0],
+            [8000, 5000], [0, 5000]], "gable_edges": [1], "pitch_deg": 40, "eaves_mm": 3000,
+            "overhang_mm": 0, "length_mm": 8000, "width_mm": 5000}  # fmt: skip
+    points, edges = placing.boundary(roof)
+    assert [tuple(round(v) for v in p) for p in points] == [(1000, 500), (1000, 8500),
+                                                             (-4000, 8500), (-4000, 500)]  # fmt: skip
+    points, edges = placing.vertex_inserted(points, edges, 0, (2000, 4500))  # a bay
+    edited = placing.boundary_edited(roof, points, edges)
+    assert edited["outline"][1] == [4000, -1000] and edited["gable_edges"] == [2]
+    assert edited["origin"] == [1000, 500] and edited["rotation_deg"] == 90
+    project = box()
+    Project.model_validate(dict(project, elements=project["elements"] + [edited]))
+    flipped = [points[0], points[3], points[2], points[1]]
+    with pytest.raises(ValueError, match="inside out"):
+        placing.boundary_edited(roof, flipped, [0, 1, 2, 3])
+    with pytest.raises(ValueError, match="floor or a roof by footprint"):
+        placing.boundary(project["elements"][0])
+
+
 def test_a_stair_climbs_to_the_level_above_from_the_middle_of_its_first_riser():
     import math
 
@@ -1014,6 +1063,24 @@ def test_sheets_are_renamed_with_a_number_of_their_own():
         placing.sheet_renamed(project, "plan", "A-101", "First", view=True)
     saved = dict(project, sheets=[sheet], drawings=[plan, *project["drawings"][1:]])
     Project.model_validate(saved)
+
+
+def test_views_and_sheets_deleted_from_the_browser():
+    project = three_levels()
+    project["sheets"] = [placing.new_sheet(project, ["plan_1", "plan_2"], "A-102", "Upper")]
+    batch, label = placing.views_deleted(project, ["plan_1"])
+    assert (batch, label) == ({"remove_drawings": ["plan_1"], "remove_sheets": []},
+                              "Delete View: First")  # fmt: skip
+    assert placing.views_deleted(project, (), ["sheet_1"])[1] == "Delete Sheet: A-102 - Upper"
+    batch, label = placing.views_deleted(project, ["plan_1", "plan_2", "plan_1"], ["sheet_1"])
+    assert (
+        batch["remove_drawings"] == ["plan_1", "plan_2"] and label == "Delete 2 views and 1 sheet"
+    )
+    assert placing.views_deleted(project, ["plan_1", "plan_2"])[1] == "Delete 2 views"
+    with pytest.raises(ValueError, match="no view or sheet gone"):
+        placing.views_deleted(project, ["gone"])
+    with pytest.raises(ValueError, match="Select the views"):
+        placing.views_deleted(project)
 
 
 def test_freecad_processes_get_no_keys_or_unrelated_environment():

@@ -124,6 +124,16 @@ class ElementBase(Model):
     )
     product: ProductReference | None = None
     parameter_evidence: dict[str, Evidence] = Field(default_factory=dict, max_length=100)
+    # Revit's Phase Created and Phase Demolished, over two phases: the building as it stands
+    # ("existing") and the work proposed ("new"). An existing element may be demolished in the
+    # new phase. Left out at their defaults, so older files read and write as before: every
+    # element existing and none demolished, built and drawn as it was (tetragon.phasing).
+    phase_created: Literal["existing", "new"] = Field(
+        default="existing", exclude_if=lambda v: v == "existing"
+    )
+    phase_demolished: Literal["none", "new"] = Field(
+        default="none", exclude_if=lambda v: v == "none"
+    )
 
     @model_validator(mode="after")
     def evidence_fields(self):
@@ -131,6 +141,8 @@ class ElementBase(Model):
             raise ValueError("Unknown element evidence parameter")
         if self.family_revision is not None and self.family is None:
             raise ValueError("A family revision needs its family")
+        if self.phase_demolished == "new" and self.phase_created == "new":
+            raise ValueError(f"{self.id}: only an existing element is demolished in the new phase")
         return self
 
 
@@ -482,6 +494,10 @@ class GutterOutlet(Model):
     diameter_mm: Positive
 
 
+# A roof's eave, as placing.roof_eaves names them: "low", "high", "start", "end", "edge3".
+EaveName = Annotated[str, Field(pattern=r"^[a-z]+[0-9]*$", max_length=20)]
+
+
 class Sweep(ElementBase):
     """Closed 2D profile swept along a horizontal or 3D polyline; profile x is left, y up."""
 
@@ -491,6 +507,14 @@ class Sweep(ElementBase):
     profile_voids: list[list[Point2]] = Field(default_factory=list, max_length=20)
     gutter_outlets: list[GutterOutlet] = Field(default_factory=list, max_length=100)
     trim_by: list[ID] = Field(default_factory=list, max_length=100)
+    # A gutter run (Revit's Roof: Gutter along connected edges): the roof's eaves it runs along,
+    # one per path segment, in order (placing.eave_runs). It is mitred at its corners, closed
+    # by stop-ends at its free ends, and takes outlets anywhere along it clear of both
+    # (tetragon.gutter_runs). Left out of other sweeps, so older files read, write and build
+    # as before.
+    gutter_eaves: list[EaveName] = Field(
+        default_factory=list, max_length=200, exclude_if=lambda v: not v
+    )
 
     @model_validator(mode="after")
     def geometry(self):
@@ -501,7 +525,21 @@ class Sweep(ElementBase):
         for a, b in zip(self.path, self.path[1:], strict=False):
             if math.dist(a, b) < 1:
                 raise ValueError("Sweep segments must be at least 1 mm")
-        if self.gutter_outlets:
+        if self.gutter_eaves:
+            from tetragon import gutter_runs
+
+            if self.kind != "gutter":
+                raise ValueError("Only a gutter runs along eaves")
+            if len(self.path) != len(self.gutter_eaves) + 1:
+                raise ValueError("A gutter run has one path segment per eave it runs along")
+            if any(abs(p[2] - self.path[0][2]) > 1e-6 for p in self.path):
+                raise ValueError("A gutter run is horizontal")
+            xs = [p[0] for p in self.profile]
+            gutter_runs.spans(self.path, min(xs), max(xs))
+            gutter_runs.check_outlets(
+                self.path, self.profile, [o.model_dump() for o in self.gutter_outlets]
+            )
+        elif self.gutter_outlets:
             if (
                 self.kind != "gutter"
                 or len(self.path) != 2
@@ -918,9 +956,19 @@ class Room(Model):
         return self
 
 
+FillPattern = Literal[
+    "solid", "diagonal_up", "diagonal_down", "crosshatch", "diagonal_crosshatch", "horizontal",
+    "vertical", "brick", "concrete", "insulation",
+]  # fmt: skip
+LineStyle = Literal["thin", "medium", "wide", "dashed", "hidden", "invisible"]
+
+
 class DrawingAnnotation(Model):
     id: ID
-    kind: Literal["note", "street", "address", "party_line", "dimension", "level", "section_marker"]
+    kind: Literal[
+        "note", "street", "address", "party_line", "dimension", "level", "section_marker",
+        "filled_region", "masking_region", "detail_line",
+    ]  # fmt: skip
     text: str = Field(default="", max_length=160)
     space: Literal["model", "paper"] = "model"
     points: list[Point3] = Field(min_length=1, max_length=100)
@@ -935,14 +983,47 @@ class DrawingAnnotation(Model):
     # it past the line's end when much longer; "centre" always centres it (a balcony width);
     # "beside" stands it across the line beside its middle (a short balcony depth).
     label_position: Literal["auto", "centre", "beside"] = "auto"
+    # Revit's Filled Region: its boundary (points, closed) filled with a pattern in a colour
+    # (tetragon.detailing.FILL_PATTERNS); a Masking Region is filled opaque white, hiding what
+    # lies under it. Both draw their boundary in a line style ("invisible": none), as a Detail
+    # Line (points, a polyline) draws itself.
+    fill_pattern: FillPattern = "diagonal_crosshatch"
+    fill_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] = "#000000"
+    line_style: LineStyle = "thin"
+    # Revit's Text: a leader from the note to what it notes (its end, or an elbow then its end,
+    # model points) with an arrowhead or a dot there; its type's bold and opaque background;
+    # its lines aligned left, centred or right about its point. Notes only.
+    leader: list[Point3] = Field(default_factory=list, max_length=2)
+    arrowhead: Literal["arrow", "dot"] = "arrow"
+    bold: bool = False
+    background: Literal["transparent", "opaque"] = "transparent"
+    align: Literal["left", "center", "right"] = "left"
 
     @model_validator(mode="after")
     def geometry(self):
+        if self.kind != "note" and (
+            self.leader or self.arrowhead != "arrow" or self.bold
+            or self.background != "transparent" or self.align != "left"
+        ):  # fmt: skip
+            raise ValueError("Leaders, bold, backgrounds and alignment apply only to notes")
+        if self.leader and self.space != "model":
+            raise ValueError("A note's leader needs model points")
         if self.approximate and self.kind != "dimension":
             raise ValueError("Approximate labels apply only to dimensions")
         if self.label_position != "auto" and self.kind != "dimension":
             raise ValueError("Label positions apply only to dimensions")
-        if self.kind in ("party_line", "dimension", "section_marker"):
+        region = self.kind in ("filled_region", "masking_region")
+        if self.kind != "filled_region" and (
+            self.fill_pattern != "diagonal_crosshatch" or self.fill_color != "#000000"
+        ):
+            raise ValueError("Fill patterns and colours apply only to filled regions")
+        if self.line_style != "thin" and not region and self.kind != "detail_line":
+            raise ValueError("Line styles apply only to regions and detail lines")
+        if self.kind == "detail_line" and (self.space != "model" or self.line_style == "invisible"):
+            raise ValueError("A detail line needs model points and a visible line style")
+        if region and (self.space != "model" or len(self.points) < 3):
+            raise ValueError("A region needs a boundary of at least three model points")
+        if self.kind in ("party_line", "dimension", "section_marker", "detail_line"):
             if len(self.points) < 2 or any(
                 math.dist(a, b) < 1e-6 for a, b in zip(self.points, self.points[1:], strict=False)
             ):
@@ -976,6 +1057,9 @@ class SheetPresentation(Model):
     # False: brick walls and brick arches take wall_color, not their elements' display_color (a
     # render tint), e.g. light house-style sales elevations over weathered-brick renders.
     element_wall_colors: bool = True
+    # A plan draws the project's section and elevation markers, as working plans do. Left out
+    # when False, so presentation styles without it read and write as before.
+    show_view_markers: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class SourceOverlay(Model):
@@ -1023,9 +1107,42 @@ class Drawing(Model):
     # one width, in a row under the facade ("column").
     balcony_dimension_layout: Literal["each", "column"] = "each"
     plan_mode: Literal["cut", "roof"] = "cut"
+    # Revit's view Phase and Phase Filter (tetragon.phasing.FILTERS): the phase the view shows
+    # the model in, and how it draws each element's status there (by category, overridden:
+    # existing halftone, demolished dashed; or not at all). Left out at their defaults, the
+    # proposal shown complete: as every view drew before.
+    phase: Literal["existing", "new"] = Field(default="new", exclude_if=lambda v: v == "new")
+    phase_filter: Literal[
+        "show_all",
+        "show_complete",
+        "show_demo_new",
+        "show_new",
+        "show_previous_demo",
+        "show_previous_new",
+        "show_previous_phase",
+        "none",
+    ] = Field(default="show_complete", exclude_if=lambda v: v == "show_complete")
+    # Revit's crop region: the view's extent in model mm along its two axes, (low, low, high,
+    # high): x and y in a plan; across (x for a view along y, y for one along x) and z in a
+    # section or elevation. Crop View clips the view to it, live and on its sheet; Crop Region
+    # Visible draws its boundary in the live view. Each is left out of files while unset, so
+    # views without them read, write and build as before (tetragon.view_tools.crop_axes).
+    crop_view: bool = Field(default=False, exclude_if=lambda v: not v)
+    crop_region_visible: bool = Field(default=False, exclude_if=lambda v: not v)
+    crop_region_mm: tuple[Coordinate, Coordinate, Coordinate, Coordinate] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def orientation(self):
+        if self.crop_region_mm is not None:
+            low_a, low_b, high_a, high_b = self.crop_region_mm
+            if high_a - low_a < 100 or high_b - low_b < 100:
+                raise ValueError("A crop region is at least 100 mm each way, its lows first")
+        if (self.crop_view or self.crop_region_visible) and self.crop_region_mm is None:
+            raise ValueError("Crop View and Crop Region Visible need a crop region")
+        if self.kind == "axonometric" and (self.crop_view or self.crop_region_mm is not None):
+            raise ValueError("A 3D view takes a section box, not a crop region")
         if self.plan_mode == "roof" and (
             self.kind != "plan"
             or self.detail != "architectural"
@@ -1041,6 +1158,15 @@ class Drawing(Model):
             raise ValueError("Source overlays require an architectural floor plan")
         if len({a.id for a in self.annotations}) != len(self.annotations):
             raise ValueError("Duplicate annotation IDs")
+        from tetragon.detailing import REGIONS, view_frame
+
+        to2d = view_frame({"axis": self.axis, "direction": self.direction})[0]
+        for a in self.annotations:
+            if a.kind in REGIONS:
+                try:
+                    validate_polygon([to2d(p) for p in a.points])
+                except ValueError as exc:
+                    raise ValueError(f"Region {a.id} in its view: {exc}") from None
         if self.annotations and self.detail != "architectural":
             raise ValueError("Annotations require architectural detail")
         if self.detail == "outline" and self.paper != "A3":
@@ -1077,13 +1203,14 @@ class SheetView(Model):
 class Sheet(Model):
     """A sheet of several views, as Revit places views on a sheet: each view's drawing, cropped
     to what it draws, at its place on the paper, under the sheet's title block. Each view's
-    own sheet is drawn as before; this is a page of its own (tetragon.sheet_composition)."""
+    own sheet is drawn as before; this is a page of its own (tetragon.sheet_composition). A
+    sheet whose last view was deleted stays, empty, as Revit's does."""
 
     id: ID
     number: str = Field(min_length=1, max_length=30)
     name: str = Field(min_length=1, max_length=100)
     paper: Literal["A4", "A3", "A2", "A1"] = "A3"
-    views: list[SheetView] = Field(min_length=1, max_length=12)
+    views: list[SheetView] = Field(max_length=12)
     revision_label: str = Field(default="", max_length=20)
     issue_date: str = Field(default="", max_length=30)
 
@@ -1130,6 +1257,23 @@ class RoomSeparator(Model):
         if math.dist(self.start, self.end) < 10:
             raise ValueError(f"Room separator {self.id} needs its ends at least 10 mm apart")
         return self
+
+
+def coexist(a, b):
+    """Whether two elements stand together in some phase: both in the building as it stands,
+    or both in the proposal. A demolished door and a new window in its place never do."""
+    return (a.phase_created == "existing" and b.phase_created == "existing") or (
+        a.phase_demolished == "none" and b.phase_demolished == "none"
+    )
+
+
+def phases(element, host):
+    """A hosted element (an opening, a dormer) stands only while its host does: it isn't
+    existing in a new host, and goes when its host is demolished, as in Revit."""
+    if element.phase_created == "existing" and host.phase_created == "new":
+        raise ValueError(f"{element.id}: an existing element can't stand in new {host.id}")
+    if host.phase_demolished == "new" and element.phase_demolished != "new":
+        raise ValueError(f"{element.id}: its host {host.id} is demolished; demolish it too")
 
 
 class Project(Model):
@@ -1267,8 +1411,11 @@ class Project(Model):
                 raise ValueError(f"{element.id}: unknown evidence source")
             if isinstance(element, Dormer):
                 element.check_host(elements.get(element.host))
+                phases(element, elements[element.host])
             if isinstance(element, Opening):
                 host = elements.get(element.host)
+                if isinstance(host, Wall):
+                    phases(element, host)
                 if not isinstance(host, Wall) or host.storey != element.storey:
                     raise ValueError(
                         f"{element.id}: opening must reference a wall on the same storey"
@@ -1327,6 +1474,8 @@ class Project(Model):
                     return boxes
 
                 for other in openings.setdefault(host.id, []):
+                    if not coexist(element, other):
+                        continue  # a demolished opening and one made new in its place
                     if (
                         element.offset_mm < other.offset_mm + other.width_mm
                         and other.offset_mm < element.offset_mm + element.width_mm

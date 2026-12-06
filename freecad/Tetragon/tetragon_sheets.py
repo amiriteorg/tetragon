@@ -81,11 +81,19 @@ def open_sheet(session, drawing_id):
 
 def model_changed(doc_name):
     """The live model followed a revision: its open sheets are out of date. The one in front is
-    drawn again once edits pause; the others when they are brought forward."""
+    drawn again once edits pause; the others when they are brought forward. A sheet whose view
+    or sheet was deleted closes, as Revit closes a deleted view."""
     stale = False
     for (doc, _), window in list(_sheets.items()):
-        if doc == doc_name:
-            window.stale = stale = True
+        if doc != doc_name:
+            continue
+        try:
+            if window.gone():
+                QtCore.QTimer.singleShot(0, window.frame.close)
+                continue
+        except RuntimeError:  # its window closed meanwhile
+            continue
+        window.stale = stale = True
     if not stale:
         return  # no sheet of it is open (and without FreeCAD's GUI there is none)
     timer = _state["timer"]
@@ -216,6 +224,10 @@ class SheetWindow(QtGui.QWidget):
             None,
         )
 
+    def gone(self):
+        """Its view is no longer in the project (deleted, or an undone duplicate)."""
+        return self.session.project is not None and self.drawing() is None
+
     def draw(self):
         """Draw the sheet from the live model, as the build would, in a process of its own."""
         drawing = self.drawing()
@@ -335,6 +347,9 @@ class ComposedSheetWindow(SheetWindow):
 
     def drawing(self):
         return None
+
+    def gone(self):
+        return self.session.project is not None and self.sheet() is None
 
     def draw(self):
         sheet = self.sheet()

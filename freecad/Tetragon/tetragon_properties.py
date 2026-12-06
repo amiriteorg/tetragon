@@ -81,8 +81,12 @@ class Grid(QtGui.QTreeWidget):
         self.itemExpanded.connect(lambda item: self.folded.discard(item.text(0)))
 
     def fill(self, groups, editor):
-        """`groups` as tetragon.properties makes them; `editor(row)` returns a value widget."""
+        """`groups` as tetragon.properties makes them; `editor(row)` returns a value widget.
+        Every row is as tall as the tallest editor, as Revit's palette rows hold their boxes:
+        a row is sized to its text, and a combo box (View Scale) stands taller than that, so it
+        overlapped the row below."""
         self.clear()
+        items, widgets = [], []
         for group, rows in groups:
             head = QtGui.QTreeWidgetItem([group])
             head.setFirstColumnSpanned(True)
@@ -90,6 +94,7 @@ class Grid(QtGui.QTreeWidget):
             font.setBold(True)
             head.setFont(0, font)
             self.addTopLevelItem(head)
+            items.append(head)
             for row in rows:
                 item = QtGui.QTreeWidgetItem([row["label"]])
                 spec = row["spec"] or {}
@@ -98,8 +103,14 @@ class Grid(QtGui.QTreeWidget):
                     tip = f"{tip} ({spec['unit']})".strip()
                 item.setToolTip(0, tip or row["key"])
                 head.addChild(item)
-                self.setItemWidget(item, 1, editor(row))
+                widget = editor(row)
+                self.setItemWidget(item, 1, widget)
+                items.append(item)
+                widgets.append(widget)
             head.setExpanded(group not in self.folded)
+        height = max([self.fontMetrics().height() + 4, *(w.sizeHint().height() for w in widgets)])
+        for item in items:  # uniform rows: the view takes every row's height from the first
+            item.setSizeHint(1, QtCore.QSize(1, height))
 
 
 def editor(row, commit, enabled=True):
@@ -260,7 +271,7 @@ class PropertiesPalette(QtGui.QWidget):
                 session.changed.connect(self.later)
                 session.state_changed.connect(self.later)
         self.elements, self.doc_name = elements, doc.Name if doc else None
-        self.drawing = None
+        self.drawing = self.annotation = None
         editable = bool(session and session.can_edit())
         self.types.clear()
         if not elements and self.show_view(session, editable):
@@ -348,6 +359,8 @@ class PropertiesPalette(QtGui.QWidget):
         project = tetragon_views.project_of(record) if drawing is not None else None
         if drawing is None or project is None:
             return False
+        if self.show_annotation(record, editable):
+            return True
         from tetragon.view_tools import VIEW_TITLES
 
         self.drawing = drawing["id"]
@@ -361,14 +374,68 @@ class PropertiesPalette(QtGui.QWidget):
         self.status.setText("" if editable else "Go live in the project browser to edit the view.")
         return True
 
+    def show_annotation(self, record, editable):
+        """Revit's Properties of an annotation selected in the view in front (tetragon_datums):
+        a region's fill pattern, colour, line style and area, a note's text and size."""
+        import tetragon_datums
+
+        from tetragon.detailing import FILL_PATTERNS
+        from tetragon.view_tools import ANNOTATION_NAMES
+
+        held = tetragon_datums.selected_annotation(record)
+        if held is None:
+            return False
+        annotation, drawing = held
+        self.drawing, self.annotation = drawing["id"], annotation["id"]
+        name = ANNOTATION_NAMES[annotation["kind"]]
+        kind = annotation["kind"]
+        self.types.addItem(
+            FILL_PATTERNS[annotation["fill_pattern"]] if kind == "filled_region" else name
+        )
+        self.types.setEnabled(False)
+        self.category.setText(f"{name} (1)")
+        self.edit_type.setEnabled(False)
+        groups = properties.annotation_palette(annotation, drawing)
+        self.grid.fill(groups, lambda row: editor(row, self.commit_annotation, editable))
+        self.status.setText("" if editable else "Go live in the project browser to edit it.")
+        return True
+
     # ---------------------------------------------------------------- edits
+
+    def commit_annotation(self, row, value):
+        """A value of the annotation selected in the view in front changed: its view's drawing
+        is saved with it, and it stays selected."""
+        if self.session is None or self.drawing is None:
+            return
+        drawing = next(
+            (d for d in self.session.project["drawings"] if d["id"] == self.drawing), None
+        )
+        try:
+            if drawing is None:
+                raise ValueError("Its view is gone")
+            record = properties.annotation_edited(drawing, self.annotation, row["key"], value)
+        except (TypeError, ValueError) as exc:
+            self.reported(False, f"{exc}.")
+            return
+        self.status.setText("Saving…")
+        spec = row["spec"] or {}
+        labels = dict(zip(spec.get("values", ()), spec.get("labels", ()), strict=False))
+        shown = labels.get(value, value)
+        self.session.edit((), (), f"{row['label']} = {shown}", self.reported, drawings=[record])
 
     def commit_view(self, row, value):
         """A value of the view in front changed: its drawing is saved with it."""
         if self.session is None or self.drawing is None:
             return
+        extent = None
+        if row["key"].startswith("crop_"):  # a first crop region goes round the model
+            import tetragon_views
+
+            extent = tetragon_views.model_extent(self.session.doc_name)
         try:
-            record = properties.view_edited(self.session.project, self.drawing, row["key"], value)
+            record = properties.view_edited(
+                self.session.project, self.drawing, row["key"], value, extent
+            )
         except (TypeError, ValueError) as exc:
             self.reported(False, f"{exc}.")
             return

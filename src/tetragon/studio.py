@@ -1745,6 +1745,7 @@ FORM_SECTIONS = {
         ("Sill", True, ("sill_projection_mm", "external_sill")),
         ("Head arch (stik)", True, ("head_arch",)),
         ("Appearance", True, ("display_color",)),
+        ("Phasing", True, ("phase_created", "phase_demolished")),
     ],
     "door": [
         ("Size", False, ("width_mm", "height_mm", "depth_mm", "door_type", "material")),
@@ -1768,6 +1769,7 @@ FORM_SECTIONS = {
         ),
         ("Sprosser", True, ("glazing_bars", "transom_glazing_bars")),
         ("Appearance", True, ("display_color",)),
+        ("Phasing", True, ("phase_created", "phase_demolished")),
     ],
     "balcony": [
         (
@@ -1832,6 +1834,7 @@ FORM_SECTIONS = {
         ),
         ("Frame", True, ("frame_profile", "frame_height_mm", "frame_width_mm", "steel_mm")),
         ("Appearance", True, ("display_color",)),
+        ("Phasing", True, ("phase_created", "phase_demolished")),
     ],
     "wall": [
         ("Size", False, ("thickness_mm", "height_mm", "material")),
@@ -1839,6 +1842,7 @@ FORM_SECTIONS = {
         ("Role", False, ("role", "party_wall", "adjacent_property")),
         ("Junctions", True, ("start_join", "end_join", "cap_by", "trim_by")),
         ("Advanced", True, ("grid_angle_deg", "display_color")),
+        ("Phasing", True, ("phase_created", "phase_demolished")),
     ],
 }
 # Shown above the form (product) or only when editing one placed element.

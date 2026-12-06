@@ -155,6 +155,47 @@ async def test_stdio_client_handshake_and_mutation(tmp_path):
         assert any(str(r.uri) == "tetragon://schema/project-v1" for r in resources.resources)
 
 
+async def test_apply_building_changes_deletes_views_and_sheets(tmp_path):
+    """remove_drawings deletes views, as Revit's Delete, taking them off their sheets;
+    remove_sheets deletes sheets of views."""
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "tetragon.server"],
+        env={**os.environ, "TETRAGON_WORKSPACE": str(tmp_path)},
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await client.initialize()
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        arguments = tools["apply_building_changes"].inputSchema["properties"]
+        assert {"remove_drawings", "remove_sheets"} <= set(arguments)
+        await client.call_tool("create_project", {"project_id": "views", "name": "Views"})
+        from tetragon.config import Settings
+        from tetragon.service import Tetragon
+
+        service = Tetragon(Settings(workspace=tmp_path))
+        service.apply("views", 0, drawings=[
+            {"id": "plan", "title": "Plan", "kind": "plan", "axis": "z", "position_mm": 1200},
+            {"id": "aa", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 3000},
+        ], sheets=[{"id": "s1", "number": "A-201", "name": "Plan and section", "views": [
+            {"drawing": "plan", "x_mm": 110, "y_mm": 120},
+            {"drawing": "aa", "x_mm": 310, "y_mm": 120}]}])  # fmt: skip
+
+        def payload(result):
+            assert not result.isError, result.content
+            return json.loads("".join(c.text for c in result.content if hasattr(c, "text")))
+
+        views = payload(await client.call_tool("apply_building_changes", {
+            "project_id": "views", "expected_revision": 1, "remove_drawings": ["aa"]}))  # fmt: skip
+        assert [d["id"] for d in views["drawings"]] == ["plan"]
+        assert [v["drawing"] for v in views["sheets"][0]["views"]] == ["plan"]
+        sheets = payload(await client.call_tool("apply_building_changes", {
+            "project_id": "views", "expected_revision": 2, "remove_sheets": ["s1"]}))  # fmt: skip
+        assert "sheets" not in sheets and [d["id"] for d in sheets["drawings"]] == ["plan"]
+        unknown = await client.call_tool("apply_building_changes", {
+            "project_id": "views", "expected_revision": 3, "remove_drawings": ["bb"]})  # fmt: skip
+        assert unknown.isError
+
+
 async def test_studio_site_tools_mirror_the_cli_without_key_arguments(tmp_path):
     params = StdioServerParameters(
         command=sys.executable,
@@ -171,7 +212,7 @@ async def test_studio_site_tools_mirror_the_cli_without_key_arguments(tmp_path):
             },
             "create_project_from_outline": {
                 "dar_id", "project_id", "name", "storeys", "storey_height_mm", "wall_mm",
-                "heights",
+                "heights", "grid_axes",
             },
             "building_heights": {"dar_id", "easting", "northing"},
             "site_parcels": {"dar_id", "project_id", "radius_m"},
@@ -439,5 +480,6 @@ async def test_readme_and_agent_guide_name_every_tool_and_only_tools(tmp_path):
     assert listed == tools | prompts
     guide = (root / "docs" / "agents.md").read_text()
     named = {n for n in re.findall(r"`([a-z_]+)(?:\(|`)", guide) if "_" in n}
-    arguments = {"expected_revision", "from_easting", "from_northing", "storey_height_mm"}
+    arguments = {"expected_revision", "from_easting", "from_northing", "storey_height_mm",
+                 "gable_wall_ids", "under_roof_id"}  # fmt: skip
     assert named - arguments <= tools | prompts

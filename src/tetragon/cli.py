@@ -86,6 +86,72 @@ def parser():
     c.add_argument("element_ids", nargs="+")
     c.add_argument("--revision", type=int, required=True)
     c = sub.add_parser(
+        "roof-over-walls", help="Revit's Roof by Footprint with Pick Walls: a roof over walls"
+    )
+    c.add_argument("id")
+    c.add_argument("wall_ids", nargs="+")
+    c.add_argument("--revision", type=int, required=True)
+    c.add_argument("--pitch", type=float, default=35.0, help="Degrees; 0 for a flat roof")
+    c.add_argument("--overhang", type=float, default=400.0, help="mm past the walls' faces")
+    c.add_argument("--rafter-cut", choices=("plumb", "two_cut_plumb"), default="two_cut_plumb")
+    c.add_argument("--fascia-depth", type=float, default=20.0)
+    c.add_argument("--thickness", type=float, default=200.0)
+    c.add_argument("--gable", action="append", default=[], help="A wall under a gable end")
+    c.add_argument("--roof-id")
+    c.add_argument("--no-attach", action="store_true", help="Leave the walls' tops as they are")
+    c = sub.add_parser(
+        "sweep-along-walls", help="Revit's Wall Sweep: a cornice or sweep along walls' faces"
+    )
+    c.add_argument("id")
+    c.add_argument("wall_ids", nargs="+")
+    c.add_argument("--revision", type=int, required=True)
+    c.add_argument("--height", type=float, help="mm above the walls' level: its base")
+    c.add_argument("--under-roof", help="Its top at this roof's eave foot, instead of --height")
+    c.add_argument("--family", help="A sweep or cornice family, e.g. masonry-cornice")
+    c.add_argument("--profile", type=json.loads, help="JSON [[x, y], ...], x out from the face")
+    c.add_argument("--kind", choices=("cornice", "sweep"), default="cornice")
+    c.add_argument("--sweep-id")
+    c = sub.add_parser(
+        "attach-walls", help="Revit's Attach Top/Base: walls capped by a roof, floor or sweep"
+    )
+    c.add_argument("id")
+    c.add_argument("target_id")
+    c.add_argument("wall_ids", nargs="+")
+    c.add_argument("--revision", type=int, required=True)
+    c.add_argument("--detach", action="store_true", help="Detach Top/Base instead")
+    c = sub.add_parser("add-dormers", help="Dormers on a roof, their fronts at plan points")
+    c.add_argument("id")
+    c.add_argument("roof_id")
+    c.add_argument("points", type=json.loads, help="JSON [[x, y], ...] in mm")
+    c.add_argument("--revision", type=int, required=True)
+    c.add_argument("--width", type=float)
+    c.add_argument("--front-height", type=float)
+    c.add_argument("--roof-type", choices=("gable", "hip", "shed", "flat"))
+    c.add_argument("--no-window", action="store_true")
+    c.add_argument("--window-width", type=float)
+    c.add_argument("--window-height", type=float)
+    c = sub.add_parser(
+        "set-phase", help="Revit's Phase Created / Demolished: existing or new work, demolished"
+    )
+    c.add_argument("id")
+    c.add_argument("element_ids", nargs="+")
+    c.add_argument("--revision", type=int, required=True)
+    c.add_argument("--created", choices=("existing", "new"))
+    c.add_argument("--demolished", choices=("none", "new"))
+    c = sub.add_parser(
+        "demolish", help="Revit's Demolish: existing elements demolished, with what they host"
+    )
+    c.add_argument("id")
+    c.add_argument("element_ids", nargs="+")
+    c.add_argument("--revision", type=int, required=True)
+    c = sub.add_parser("wall-join", help="Revit's Wall Joins at a corner of two walls")
+    c.add_argument("id")
+    c.add_argument("wall_id")
+    c.add_argument("other_wall_id")
+    c.add_argument("join", choices=("miter", "butt", "none", "auto"))
+    c.add_argument("--revision", type=int, required=True)
+    c.add_argument("--butting", help="With butt: the wall that stops at the other's face")
+    c = sub.add_parser(
         "update-family-instances", help="Move instances to their family's current revision"
     )
     c.add_argument("id")
@@ -135,18 +201,54 @@ def parser():
     c = sub.add_parser(
         "apply",
         help="Atomically upsert elements (wall, window, door, slab, roof, sweep, cornice, gutter, "
-        "balcony, stair, dormer), storeys and drawings, remove elements, set notes; "
-        "needs --revision",
+        "balcony, stair, dormer), storeys and drawings, remove elements, drawings and sheets, "
+        "set notes; needs --revision",
     )
     c.add_argument("id")
-    c.add_argument("file", type=Path, help="Batch JSON: elements, remove_elements, notes")
+    c.add_argument(
+        "file", type=Path, help="Batch JSON: elements, remove_elements, remove_drawings, notes"
+    )
     c.add_argument("--revision", type=int, required=True)
+    c = sub.add_parser(
+        "annotate",
+        help="Upsert a view's annotations (notes, dimensions, levels, party lines, ...) and "
+        "remove others, as MCP's apply_drawing_annotations; needs --revision",
+    )
+    c.add_argument("id")
+    c.add_argument("drawing_id")
+    c.add_argument(
+        "file", type=Path, nargs="?", help="JSON list of annotation records (none: only removes)"
+    )
+    c.add_argument("--revision", type=int, required=True)
+    c.add_argument("--remove", action="append", default=[], help="An annotation ID to remove")
     c = sub.add_parser(
         "restore", help="Save an earlier revision of a project as its newest; needs --revision"
     )
     c.add_argument("id")
     c.add_argument("from_revision", type=int)
     c.add_argument("--revision", type=int, required=True, help="The project's current revision")
+    c = sub.add_parser(
+        "rainwater",
+        help="A roof's gutter runs, outlets and downpipes to the ground (add_roof_rainwater)",
+    )
+    c.add_argument("id")
+    c.add_argument("roof_id")
+    c.add_argument("--revision", type=int, required=True)
+    c.add_argument("--eaves", nargs="+", help="Hang gutters along these eaves only")
+    c.add_argument(
+        "--outlet",
+        action="append",
+        default=[],
+        metavar="EAVE=OFFSET[,OFFSET...]",
+        help="The outlets of the run along EAVE, in mm along it (repeatable)",
+    )
+    c.add_argument("--family", help="The runs' gutter family; default half-round-gutter")
+    c.add_argument("--no-downpipes", action="store_true", help="Hang the gutter runs alone")
+    c.add_argument("--diameter-mm", type=float, default=90)
+    c.add_argument("--wall-mm", type=float, default=2)
+    c.add_argument("--terrain-mm", type=float, help="Absolute local terrain; default wall foot")
+    c.add_argument("--drain-mm", type=float, default=12000)
+    c.add_argument("--replace", action="store_true", help="Regenerate the roof's rainwater")
     c = sub.add_parser("build")
     c.add_argument("id")
     c.add_argument(
@@ -261,6 +363,12 @@ def parser():
         help="Measure the building in Danmarks Højdemodel: DVR90 ground, storey height, "
         "party walls",
     )
+    c.add_argument(
+        "--grid-axes",
+        action="store_true",
+        help="Keep the local axes on the map grid; by default they run square to the main "
+        "walls (Revit's Project North), so plans stand square and elevations face the facades",
+    )
     c = sub.add_parser(
         "parcels", help="Cadastral parcels (matrikel) around an address or a project's site"
     )
@@ -305,8 +413,8 @@ def parser():
 
 def apply_batch(service, project_id, revision, batch):
     """The CLI form of MCP apply_building_changes, limited to elements, storeys, drawings,
-    rooms, sheets, grids, room separators and notes, and removals of elements, sheets, grids,
-    room separators and rooms."""
+    rooms, sheets, grids, room separators and notes, and removals of elements, drawings,
+    sheets, grids, room separators and rooms."""
     from pydantic import TypeAdapter
 
     from tetragon.models import Drawing, Element, Grid, Room, RoomSeparator, Sheet, Storey
@@ -322,6 +430,7 @@ def apply_batch(service, project_id, revision, batch):
         "grids",
         "room_separators",
         "remove_elements",
+        "remove_drawings",
         "remove_sheets",
         "remove_grids",
         "remove_room_separators",
@@ -377,6 +486,11 @@ def apply_batch(service, project_id, revision, batch):
         isinstance(remove_rooms, list) and all(isinstance(i, str) for i in remove_rooms)
     ):
         raise ValueError("remove_rooms must be a list of room IDs")
+    remove_drawings = batch.get("remove_drawings")
+    if remove_drawings is not None and not (
+        isinstance(remove_drawings, list) and all(isinstance(i, str) for i in remove_drawings)
+    ):
+        raise ValueError("remove_drawings must be a list of drawing IDs")
     remove_sheets = batch.get("remove_sheets")
     if remove_sheets is not None and not (
         isinstance(remove_sheets, list) and all(isinstance(i, str) for i in remove_sheets)
@@ -401,6 +515,7 @@ def apply_batch(service, project_id, revision, batch):
         grids=grids,
         room_separators=separators,
         remove_elements=remove,
+        remove_drawings=remove_drawings,
         remove_sheets=remove_sheets,
         remove_grids=remove_grids,
         remove_room_separators=remove_separators,
@@ -493,6 +608,42 @@ def main():
             result = service.place_family(
                 args.id, args.revision, args.family_id, instances, args.replace
             )
+        elif command == "roof-over-walls":
+            result = service.roof_over_walls(
+                args.id, args.revision, args.wall_ids, pitch_deg=args.pitch,
+                overhang_mm=args.overhang, rafter_cut=args.rafter_cut,
+                fascia_depth_mm=args.fascia_depth, thickness_mm=args.thickness,
+                gable_wall_ids=args.gable, roof_id=args.roof_id, attach_walls=not args.no_attach,
+            ).model_dump(mode="json")  # fmt: skip
+        elif command == "sweep-along-walls":
+            result = service.sweep_along_walls(
+                args.id, args.revision, args.wall_ids, args.height, family=args.family,
+                profile=args.profile, kind=args.kind, sweep_id=args.sweep_id,
+                under_roof_id=args.under_roof,
+            ).model_dump(mode="json")  # fmt: skip
+        elif command == "attach-walls":
+            result = service.attach_walls(
+                args.id, args.revision, args.wall_ids, args.target_id, detach=args.detach
+            ).model_dump(mode="json")
+        elif command == "add-dormers":
+            result = service.add_dormers(
+                args.id, args.revision, args.roof_id, args.points, width_mm=args.width,
+                front_height_mm=args.front_height, roof_type=args.roof_type,
+                window=not args.no_window, window_width_mm=args.window_width,
+                window_height_mm=args.window_height,
+            ).model_dump(mode="json")  # fmt: skip
+        elif command == "set-phase":
+            result = service.set_phase(
+                args.id, args.revision, args.element_ids, args.created, args.demolished
+            ).model_dump(mode="json")
+        elif command == "demolish":
+            result = service.demolish(args.id, args.revision, args.element_ids).model_dump(
+                mode="json"
+            )
+        elif command == "wall-join":
+            result = service.set_wall_join(
+                args.id, args.revision, args.wall_id, args.other_wall_id, args.join, args.butting
+            ).model_dump(mode="json")
         elif command == "link-family":
             result = service.link_family(args.id, args.revision, args.family_id, args.element_ids)
         elif command == "update-family-instances":
@@ -507,8 +658,36 @@ def main():
                 raise ValueError("An element must be a JSON object")
             errors = validate_element(element)
             result = {"valid": not errors, "errors": errors}
+        elif command == "rainwater":
+            outlets = {}
+            for item in args.outlet:
+                eave, _, offsets = item.partition("=")
+                if not eave or not offsets:
+                    raise ValueError(f"--outlet takes EAVE=OFFSET[,OFFSET...], not {item}")
+                outlets[eave] = [float(o) for o in offsets.split(",")]
+            result = service.add_roof_rainwater(
+                args.id,
+                args.revision,
+                args.roof_id,
+                eaves=args.eaves,
+                outlets=outlets or None,
+                family=args.family,
+                downpipes=not args.no_downpipes,
+                diameter_mm=args.diameter_mm,
+                wall_mm=args.wall_mm,
+                terrain_mm=args.terrain_mm,
+                drain_mm=args.drain_mm,
+                replace_existing=args.replace,
+            )
         elif command == "apply":
             result = apply_batch(service, args.id, args.revision, json.loads(args.file.read_text()))
+        elif command == "annotate":
+            annotations = json.loads(args.file.read_text()) if args.file else []
+            if not isinstance(annotations, list):
+                raise ValueError("Annotations must be a JSON list of annotation records")
+            result = service.annotate(
+                args.id, args.revision, args.drawing_id, annotations, args.remove
+            ).model_dump(mode="json")
         elif command == "list":
             result = service.workspace.list()
         elif command == "create":
@@ -629,6 +808,7 @@ def main():
                 args.storey_height_mm,
                 args.wall_mm,
                 args.heights,
+                args.grid_axes,
             )
         elif command == "parcels":
             result = service.parcels(args.dar_id, args.project, args.radius)

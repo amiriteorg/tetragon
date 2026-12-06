@@ -82,6 +82,18 @@ def register(doc, spec, view, window):
     except (ImportError, AttributeError):
         pass
     try:
+        import tetragon_view_markers
+
+        tetragon_view_markers.watch(record)  # a double-click on a marker's head opens its view
+    except (ImportError, AttributeError):
+        pass
+    try:
+        import tetragon_crop
+
+        tetragon_crop.watch(record)  # a drag on its crop region's edge moves the edge
+    except (ImportError, AttributeError):
+        pass
+    try:
         import tetragon_view
 
         tetragon_view.apply_navigation(doc)
@@ -227,7 +239,9 @@ def cut(record):
     clips.removeAllChildren()
     spec = record["spec"]
     box = spec.get("section_box")  # Revit's section box (Selection Box, BX)
-    for normal, distance in [*spec["clips"], *view_tools.section_box_planes(box)]:
+    crop = spec.get("crop")  # Revit's Crop View: the model clipped to the crop region
+    cropping = view_tools.crop_planes(spec["crop_axes"], crop) if crop else []
+    for normal, distance in [*spec["clips"], *view_tools.section_box_planes(box), *cropping]:
         clip = coin.SoClipPlane()
         clip.plane.setValue(coin.SbPlane(coin.SbVec3f(*normal), distance))
         clips.addChild(clip)
@@ -241,10 +255,107 @@ def cut(record):
         if fill is not None:
             overlay.addChild(fill)
             record["nodes"].append(fill)
-    for node in (symbols_node(record), annotation_node(record), datum_node(record)):
+    cropped = [symbols_node(record), annotation_node(record)]
+    if crop:  # the cut fill, symbols and annotations, as the model; datums and markers not
+        for node in [record["fill"], *cropped]:
+            if node is not None:
+                crop_overlay(node, spec["crop_axes"], crop, cropping)
+    for node in (*cropped, datum_node(record), marker_node(record), crop_node(record)):
         if node is not None:
             overlay.addChild(node)
             record["nodes"].append(node)
+
+
+def crop_overlay(node, axes, region, planes):
+    """Crop an overlay node to the crop region as the model is: clip planes at the head of each
+    separator under it that holds no text (Coin drops text drawn after a clip plane), and its
+    texts kept only where they stand in the region."""
+    from pivy import coin
+
+    clips = []
+    for normal, distance in planes:
+        clip = coin.SoClipPlane()
+        clip.plane.setValue(coin.SbPlane(coin.SbVec3f(*normal), distance))
+        clips.append(clip)
+    separator, text = coin.SoSeparator.getClassTypeId(), coin.SoText2.getClassTypeId()
+
+    def holds_text(child):
+        search = coin.SoSearchAction()
+        search.setType(text)
+        search.setInterest(coin.SoSearchAction.FIRST)
+        search.apply(child)
+        return search.getPath() is not None
+
+    def walk(group):
+        index = 0
+        while index < group.getNumChildren():
+            child = group.getChild(index)
+            if child.isOfType(separator):
+                if not holds_text(child):
+                    for at, clip in enumerate(clips):
+                        child.insertChild(clip, at)
+                elif child.getNumChildren() and child.getChild(0).isOfType(
+                    coin.SoTranslation.getClassTypeId()
+                ):  # a text, placed by its translation (text_node)
+                    point = child.getChild(0).translation.getValue()
+                    if not view_tools.inside(region, (point[axes[0]], point[axes[1]]), 1):
+                        group.removeChild(index)
+                        continue
+                else:
+                    walk(child)
+            index += 1
+
+    walk(node)
+
+
+def crop_depth(record):
+    """Where a view's crop region's boundary is drawn along the axis it leaves out: a plan's
+    cut (or over the model in a site plan), a section's or elevation's front, toward the
+    camera; None without a model."""
+    spec = record["spec"]
+    extent = model_extent(record["doc"])
+    if extent is None:
+        return None
+    direction = tuple(spec["direction"])
+    if spec["cut"] is not None and direction == (0, 0, -1):
+        return -spec["cut"][1] - 0.5
+    if direction == (0, 0, -1):
+        return extent[5] + 1
+    axis = next(i for i, v in enumerate(direction) if v)
+    front = extent[axis] if direction[axis] > 0 else extent[axis + 3]
+    return front - 500 * direction[axis]
+
+
+def crop_node(record):
+    """Revit's crop region boundary while Crop Region Visible is on: a thin rectangle round
+    it, whose edges drag (tetragon_crop)."""
+    from pivy import coin
+
+    spec = record["spec"]
+    record["crop_frame"] = None
+    region = spec.get("crop_region")
+    if not region or not spec.get("crop_visible"):
+        return None
+    depth = crop_depth(record)
+    if depth is None:
+        return None
+    group = coin.SoSeparator()
+    pick = coin.SoPickStyle()
+    pick.style = coin.SoPickStyle.UNPICKABLE
+    material = coin.SoMaterial()
+    material.diffuseColor = CUT_LINE
+    material.emissiveColor = CUT_LINE
+    width = coin.SoDrawStyle()
+    width.lineWidth = 2
+    coords = coin.SoCoordinate3()
+    points = view_tools.crop_outline(spec["crop_axes"], region, depth)
+    coords.point.setValues(0, len(points), points)
+    line = coin.SoLineSet()
+    line.numVertices.setValue(len(points))
+    for child in (pick, material, width, coords, line):
+        group.addChild(child)
+    record["crop_frame"] = {"coords": coords, "depth": depth, "region": list(region)}
+    return group
 
 
 def box_outline(box):
@@ -441,7 +552,8 @@ def symbols_node(record):
 
 
 def annotation_node(record):
-    """The view's dimensions and notes from its drawing, in black over the model."""
+    """The view's dimensions and notes from its drawing, in black over the model, and its
+    filled and masking regions under them (tetragon_detailing)."""
     import math
 
     from pivy import coin
@@ -460,8 +572,14 @@ def annotation_node(record):
     width.lineWidth = 2  # a 1 px line can vanish on a Retina screen
     for node in (pick, material, width):
         group.addChild(node)
-    lift = 0.5 if record["spec"]["cut"] else 0.0
     plan = tuple(normal) == (0, 0, -1)
+    # In a plan, over its cut fill and its regions, as Revit draws dimensions and text.
+    lift = -1.5 if plan else 0.5 if record["spec"]["cut"] else 0.0
+    import tetragon_detailing
+
+    regions = tetragon_detailing.regions_node(drawing, -distance if plan else None)
+    if regions is not None:
+        group.addChild(regions)
 
     def at(point):
         x, y = point[0], point[1]
@@ -493,8 +611,19 @@ def annotation_node(record):
             # Above the line, as Revit sets dimension text.
             nx, ny = -(y1 - y0) / length * 180, (x1 - x0) / length * 180
             middle = ((x0 + x1) / 2 + nx, (y0 + y1) / 2 + ny, z0)
+        elif annotation["kind"] == "level" and plan:  # a spot elevation
+            spot = tetragon_detailing.spot_node(annotation, drawing, points[0][2])
+            group.addChild(spot)
+            continue
+        elif annotation["kind"] == "detail_line":
+            line = tetragon_detailing.line_node(annotation, drawing, points[0][2] if plan else None)
+            group.addChild(line)
+            continue
         elif annotation["kind"] == "note" and points:
-            label, middle = annotation.get("text", ""), points[0]
+            # At its size on paper, as its sheet prints it (tetragon_detailing).
+            note = tetragon_detailing.note_node(annotation, drawing, points[0][2] if plan else None)
+            group.addChild(note)
+            continue
         else:
             continue
         text = coin.SoSeparator()
@@ -558,10 +687,16 @@ def grid_marks(project, spec, box=None, near=None):
     from tetragon.grids import crossing
 
     grids, marks = project.get("grids", []), []
+    crop = spec.get("crop")  # a cropped view draws its datums within its crop region
     if spec.get("level") and spec["cut"] is not None:
         z = -spec["cut"][1] - 0.5
         for grid in grids:
             (x0, y0), (x1, y1) = grid["start"], grid["end"]
+            if crop:
+                part = view_tools.clip_segment((x0, y0), (x1, y1), crop)
+                if part is None:
+                    continue
+                (x0, y0), (x1, y1) = part
             length = math.hypot(x1 - x0, y1 - y0)
             ux, uy = (x1 - x0) / length, (y1 - y0) / length
             centre = (x1 + ux * GRID_BUBBLE, y1 + uy * GRID_BUBBLE, z)
@@ -577,9 +712,11 @@ def grid_marks(project, spec, box=None, near=None):
     else:
         at = (box.YMin + box.YMax) / 2 if axis == "y" else (box.XMin + box.XMax) / 2
     low, high = box.ZMin - 1000, box.ZMax + 1000
+    if crop:
+        low, high = crop[1], crop[3]
     for grid in grids:
         across = crossing(grid, axis, at)
-        if across is None:
+        if across is None or (crop and not crop[0] <= across <= crop[2]):
             continue
         x, y = (across, near) if axis == "y" else (near, across)
         marks.append(((x, y, low), (x, y, high), (x, y, high + GRID_BUBBLE), grid["name"]))
@@ -640,13 +777,23 @@ def datum_node(record):
     for node in (pick, material):
         group.addChild(node)
     direction = tuple(spec["direction"])
+    crop = spec.get("crop")  # a cropped view draws its datums and tags within its region
     if spec.get("level"):
         z = -spec["cut"][1] - 0.5 if spec["cut"] else 0
         for (x, y), name, area in room_tags(project, spec["level"]):
-            group.addChild(text_node((x, y, z), f"{name}\n{area:g} m²", 18))
-        separators = [s for s in project.get("room_separators", []) if s["storey"] == spec["level"]]
+            if not crop or view_tools.inside(crop, (x, y)):
+                group.addChild(text_node((x, y, z), f"{name}\n{area:g} m²", 18))
+        separators = [
+            (tuple(s["start"]), tuple(s["end"]))
+            for s in project.get("room_separators", [])
+            if s["storey"] == spec["level"]
+        ]
+        if crop:
+            separators = [
+                part for a, b in separators if (part := view_tools.clip_segment(a, b, crop))
+            ]
         if separators:  # Revit's room separation lines: thin, solid
-            points = [(*p, z) for s in separators for p in (s["start"], s["end"])]
+            points = [(*p, z) for ends in separators for p in ends]
             coords = coin.SoCoordinate3()
             coords.point.setValues(0, len(points), points)
             shape = coin.SoLineSet()
@@ -668,6 +815,8 @@ def datum_node(record):
         across_x = direction[1] != 0  # looking along y, levels run along x
         low, high = (box.XMin, box.XMax) if across_x else (box.YMin, box.YMax)
         low, high = low - 1500, high + 500
+        if crop:  # its levels across its crop region, their heads at its edge, as Revit's
+            low, high = crop[0], crop[2]
         # In front of the model, toward the camera.
         near = (
             min(box.YMin, box.YMax, key=lambda v: v * direction[1])
@@ -679,6 +828,8 @@ def datum_node(record):
         width.lineWidth = 1.5
         group.addChild(width)
         for storey_id, level, label in level_heads(project):
+            if crop and not crop[1] <= level <= crop[3]:
+                continue
             ends = (
                 [(low, near, level), (high, near, level)]
                 if across_x
@@ -705,6 +856,90 @@ def datum_node(record):
         record["grid_marks"] = grid_marks(project, spec, box, near)
         add_grids(group, record["grid_marks"], across_x)
     return group if group.getNumChildren() > 2 else None
+
+
+def model_extent(doc_name):
+    """The extent of the model's elements (xmin, ymin, zmin, xmax, ymax, zmax), or None."""
+    import FreeCAD as App
+
+    if doc_name not in App.listDocuments():
+        return None
+    doc = App.getDocument(doc_name)
+    shapes = [o.Shape for o in doc.Objects if hasattr(o, "TetragonId") and not o.Shape.isNull()]
+    if not shapes:
+        return None
+    box = shapes[0].BoundBox
+    for shape in shapes[1:]:
+        box.add(shape.BoundBox)
+    return (box.XMin, box.YMin, box.ZMin, box.XMax, box.YMax, box.ZMax)
+
+
+def model_box(doc_name):
+    """The plan extent of the model's elements (xmin, ymin, xmax, ymax), or None."""
+    extent = model_extent(doc_name)
+    return (extent[0], extent[1], extent[3], extent[4]) if extent else None
+
+
+def marker_node(record):
+    """Revit's section and elevation markers in a floor plan (tetragon.view_tools.view_markers):
+    each section's line with a head at each end, each elevation's marker outside the side it
+    looks at, named by its view, a head's radius 4 mm at the view's scale. A double-click on a
+    head opens its view (tetragon_view_markers)."""
+    from pivy import coin
+
+    spec, project = record["spec"], project_of(record)
+    record["view_markers"] = []  # (drawing id, head centres, radius), for double-clicks
+    if not project or not spec.get("level") or spec["cut"] is None:
+        return None
+    plan = drawing_of(record)
+    box = model_box(record["doc"])
+    box = view_tools.marker_box(box, plan) if box else None
+    size = view_tools.MARKER_MM * spec["scale"]
+    cut = -spec["cut"][1]
+    markers = view_tools.view_markers(project, box, size, cut_mm=cut, plan=plan) if box else []
+    if not markers:
+        return None
+    z = -spec["cut"][1] - 0.5
+    group = coin.SoSeparator()
+    pick = coin.SoPickStyle()
+    pick.style = coin.SoPickStyle.UNPICKABLE
+    material = coin.SoMaterial()
+    material.diffuseColor = CUT_LINE
+    material.emissiveColor = CUT_LINE
+    width = coin.SoDrawStyle()
+    width.lineWidth = 2  # 1.5 rounds to one device pixel on a Retina screen, and vanishes
+    for node in (pick, material, width):
+        group.addChild(node)
+    for marker in markers:
+        lines, fills = view_tools.marker_shapes(marker, size)
+        if marker["line"]:  # a section's line, dashed in segments as grid lines are
+            lines[0] = dashes(*marker["line"], 8 * size, size)
+        for index, points in enumerate(lines):
+            coords = coin.SoCoordinate3()
+            coords.point.setValues(0, len(points), [(x, y, z) for x, y in points])
+            shape = coin.SoLineSet()
+            if index == 0 and marker["line"]:
+                shape.numVertices.setValues(0, len(points) // 2, [2] * (len(points) // 2))
+            else:
+                shape.numVertices.setValue(len(points))
+            node = coin.SoSeparator()
+            node.addChild(coords)
+            node.addChild(shape)
+            group.addChild(node)
+        for triangle in fills:  # the arrows, solid
+            coords = coin.SoCoordinate3()
+            coords.point.setValues(0, 3, [(x, y, z) for x, y in triangle])
+            face = coin.SoFaceSet()
+            face.numVertices.setValue(3)
+            node = coin.SoSeparator()
+            node.addChild(coords)
+            node.addChild(face)
+            group.addChild(node)
+        x, y = marker["label_at"]
+        group.addChild(text_node((x, y, z), marker["label"], 18, marker["justify"]))
+        heads = [(hx, hy, z) for hx, hy in marker["heads"]]
+        record["view_markers"].append((marker["drawings"][0], heads, size))
+    return group
 
 
 def crosses(box, normal, distance):

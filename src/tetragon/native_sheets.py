@@ -31,6 +31,33 @@ def selection(ids, drawing):
     return [id for id in ids if drawing.get("element_ids") is None or id in drawing["element_ids"]]
 
 
+def phase_selection(ids, drawing, project, proposal, existing=None):
+    """The objects a view draws, by id, the styles its phase filter gives them
+    (tetragon.phasing.view_elements) and what hides its demolished elements: `proposal` holds
+    the model as proposed, `existing` the building as it stood (a build makes it where a view
+    draws from it). A model without phases draws the view's selection of `ids`, as always."""
+    from tetragon import phasing
+
+    if not phasing.phased(project):
+        return {id: proposal[id] for id in selection(ids, drawing)}, None, None
+    chosen = drawing.get("element_ids")
+    selected = {}
+    for id, (source, _) in phasing.view_elements(project, drawing).items():
+        if chosen is not None and id not in chosen:
+            continue
+        pool = existing if source == "existing" and existing is not None else proposal
+        if id in pool:
+            selected[id] = pool[id]
+    styles = phasing.styles(project, drawing) or None
+    # Demolished elements are hidden by the building as it stood, not as it is proposed.
+    occluders = None
+    if existing is not None and styles and "demolished" in styles.values():
+        occluders = {
+            id: obj for id, obj in existing.items() if id not in selected or selected[id] is not obj
+        }
+    return selected, styles, occluders
+
+
 def inputs_digest(ids, drawing, project):
     return hashlib.sha256(json.dumps([ids, drawing, project]).encode()).hexdigest()
 
@@ -60,11 +87,24 @@ class SheetProxy:
             return
         content = PREDRAWN.get((obj.Document.Name, obj.Name))
         if content is None:
+            from tetragon import phasing
+
             ids, drawing, project = sheet_inputs(obj)
+            if phasing.needs_existing(project, drawing):
+                # Drawn by the build from the building as it stood, which this model (the
+                # proposal) doesn't hold: the view keeps what the build drew.
+                if obj.Symbol:
+                    return
+                FAILED[obj.Document.Name, obj.Name] = (
+                    "a view of the building as it stood is drawn only by a build"
+                )
+                raise ValueError(FAILED[obj.Document.Name, obj.Name])
             all_objects = {o.TetragonId: o for o in obj.SourceObjects}
-            selected = {id: all_objects[id] for id in selection(ids, drawing)}
+            selected, styles, occluders = phase_selection(ids, drawing, project, all_objects)
             try:
-                content = drawing_svg(selected, drawing, project["name"], project)
+                content = drawing_svg(
+                    selected, drawing, project["name"], project, styles, occluders
+                )
             except Exception as error:
                 # FreeCAD keeps only "Invalid" from a failed execute: the reason goes to the
                 # caller through FAILED.

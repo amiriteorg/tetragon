@@ -185,6 +185,33 @@ def opening_schedule(project: Project) -> dict:
     }
 
 
+def phase_views(views, prefix="A"):
+    """A phased project's other two sets, from the proposal's plans and facades
+    (tetragon.phasing): the building as it stands (Existing, sheets E-), and the demolition
+    plans and facades (New Construction, Show Previous + Demo: what stays halftone, what goes
+    dashed; sheets D-). With another prefix than A, its letter leads (BE-, BD-)."""
+    out = []
+    for phase, letter, title, extra in (
+        ("existing", "E", "existing", {"phase": "existing"}),
+        ("demolition", "D", "demolition", {"phase_filter": "show_previous_demo"}),
+    ):
+        sheet_prefix = letter if prefix == "A" else prefix + letter
+        for view in views:
+            if view["kind"] not in ("plan", "elevation"):
+                continue
+            number = view["sheet_number"].split("-", 1)[1]
+            out.append(
+                {
+                    **view,
+                    **extra,
+                    "id": f"{phase}_{view['id']}",
+                    "title": f"{view['title']} - {title}",
+                    "sheet_number": f"{sheet_prefix}-{number}",
+                }
+            )
+    return out
+
+
 def standard_views(
     project: Project, scale=100, paper="A1", prefix="A", presentation=None, parcel=None
 ) -> list[dict]:
@@ -193,7 +220,8 @@ def standard_views(
     given) at the first, elevations, sections and the model view at the second.
 
     parcel ({"points": closed [[x, y], ...], "label", "source_id"}) draws the address's
-    registered plot boundary on the site plan."""
+    registered plot boundary on the site plan. A phased project (tetragon.phasing) also gets
+    the existing and demolition sets (phase_views)."""
     points = [p for e in project.elements if isinstance(e, Wall) for p in (e.start, e.end)]
     if not points:
         raise ValueError("Add walls before generating a view set")
@@ -275,6 +303,10 @@ def standard_views(
                 "sheet_number": f"{prefix}-{301 + i}",
             }
         )
+    from tetragon import phasing
+
+    if phasing.phased(project.model_dump(mode="json")):
+        views += phase_views(views, prefix)
     if presentation is not None:
         for view in views:
             view.update(

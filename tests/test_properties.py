@@ -208,10 +208,14 @@ def test_a_views_properties_are_revits_view_scale_detail_level_view_range_and_na
     assert rows["Associated Level"]["value"] == "First" and not rows["Associated Level"]["editable"]
     assert rows["Cut Plane Offset"]["value"] == 1200 and rows["Cut Plane Offset"]["editable"]
     assert rows["View Name"]["value"] == "First" and not rows["Sheet Number"]["editable"]
-    # A section has no view range to set; an odd scale is offered as it is.
+    assert [r["label"] for r in groups["Extents"]] == [
+        "Crop View", "Crop Region Visible", "Associated Level", "Cut Plane Offset"
+    ]  # fmt: skip
+    # A section has no view range to set, only its crop; an odd scale is offered as it is.
     section = {"id": "a", "title": "A", "kind": "section", "axis": "x", "scale": 75}
     groups = dict(properties.view_palette(section, project))
-    assert "Extents" not in groups and 75 in groups["Graphics"][0]["spec"]["values"]
+    assert [r["label"] for r in groups["Extents"]] == ["Crop View", "Crop Region Visible"]
+    assert 75 in groups["Graphics"][0]["spec"]["values"]
 
     def edit(key, value, view="plan_1"):
         return properties.view_edited(project, view, key, value)
@@ -237,3 +241,28 @@ def test_a_views_properties_are_revits_view_scale_detail_level_view_range_and_na
         edit("detail", "outline")
     with pytest.raises(ValueError, match="Only a floor plan"):
         properties.view_edited(dict(project, drawings=[section]), "a", "cut", 100)
+
+
+def test_crop_view_gives_a_view_revits_first_crop_region_round_the_model():
+    from tetragon.models import Drawing
+
+    plan = {"id": "plan", "title": "Plan", "kind": "plan", "axis": "z", "position_mm": 1200}
+    section = {"id": "aa", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 3000}
+    model = {"id": "m", "title": "Model", "kind": "axonometric", "axis": "z",
+             "detail": "architectural", "presentation": {}}  # fmt: skip
+    project = {"storeys": [], "drawings": [plan, section, model]}
+    extent = (0, -150, 0, 6000, 150, 3000)  # xmin, ymin, zmin, xmax, ymax, zmax
+    cropped = properties.view_edited(project, "plan", "crop_view", True, extent)
+    assert cropped["crop_view"] and cropped["crop_region_mm"] == [-1000, -1150, 7000, 1150]
+    Drawing.model_validate(cropped)
+    shown = properties.view_edited(project, "aa", "crop_region_visible", True, extent)
+    assert shown["crop_region_mm"] == [-1150, -1000, 1150, 4000]  # across (y) and z
+    assert not shown.get("crop_view")
+    kept = dict(cropped, crop_region_mm=[0, 0, 1000, 1000])
+    again = properties.view_edited(dict(project, drawings=[kept]), "plan", "crop_view", False)
+    assert again["crop_region_mm"] == [0, 0, 1000, 1000] and again["crop_view"] is False
+    with pytest.raises(ValueError, match="no extent"):
+        properties.view_edited(project, "plan", "crop_view", True)
+    with pytest.raises(ValueError, match="section box"):
+        properties.view_edited(project, "m", "crop_view", True, extent)
+    assert "Extents" not in dict(properties.view_palette(model, project))

@@ -3,11 +3,88 @@
 import html
 
 
-def drawing_svg(objects, drawing, project_name, project=None):
+class CroppedObject:
+    """An element's shape as a view's crop region left it, its solids keeping their places:
+    Parts lists (index among the element's own solids, the part of that solid inside the
+    region) and Count is how many solids the element has (solid_parts reads them)."""
+
+    def __init__(self, parts, count, shape=None):
+        import Part
+
+        self.Parts, self.Count = parts, count
+        self.Shape = shape if shape is not None else Part.makeCompound([s for _, s in parts])
+
+
+def solid_parts(obj):
+    """An element's solids, each with its index among the element's own, and how many it has:
+    as built, or as a crop region left them (CroppedObject). Drawings that style a solid by
+    its index (a dormer's parts, a window's frame and glass) read them so."""
+    parts = getattr(obj, "Parts", None)
+    if parts is not None:
+        return parts, obj.Count
+    solids = obj.Shape.Solids
+    return list(enumerate(solids)), len(solids)
+
+
+def cropped(objects, drawing):
+    """The elements as a view's crop region (Crop View) leaves them, and whether it left any
+    out or cut any: those inside as they are, those across its edge cut at it solid by solid,
+    those outside left out. Without Crop View, as they are."""
+    from tetragon.view_tools import crop_axes, crop_region
+
+    region = crop_region(drawing)
+    if region is None or not objects:
+        return objects, False
+    import Part
+
+    from tetragon.freecad_native import vector
+
+    boxes = {id: obj.Shape.BoundBox for id, obj in objects.items()}
+    low = [min(getattr(b, f"{c}Min") for b in boxes.values()) - 1000 for c in "XYZ"]
+    high = [max(getattr(b, f"{c}Max") for b in boxes.values()) + 1000 for c in "XYZ"]
+    a, b = crop_axes(drawing)
+    low[a], low[b], high[a], high[b] = region
+    box = Part.makeBox(*(top - bottom for bottom, top in zip(low, high, strict=True)), vector(low))
+    out, cut = {}, False
+    for id, obj in objects.items():
+        bounds = boxes[id]
+        lows = (bounds.XMin, bounds.YMin, bounds.ZMin)
+        highs = (bounds.XMax, bounds.YMax, bounds.ZMax)
+        if any(highs[i] <= low[i] or lows[i] >= high[i] for i in range(3)):
+            cut = True
+            continue
+        if all(lows[i] >= low[i] and highs[i] <= high[i] for i in range(3)):
+            out[id] = obj
+            continue
+        cut = True
+        solids = obj.Shape.Solids
+        if not solids:  # faces or a shell: cut whole
+            shape = obj.Shape.common(box)
+            if not shape.isNull() and shape.Faces:
+                out[id] = CroppedObject([], 0, shape)
+            continue
+        parts = []
+        for index, solid in enumerate(solids):
+            part = solid.common(box)
+            if not part.isNull() and part.Solids:
+                parts.append((index, part.Solids[0] if len(part.Solids) == 1 else part))
+        if parts:
+            out[id] = CroppedObject(parts, len(solids))
+    if not out:
+        raise ValueError(f"The crop region of {drawing['title']} holds none of the model")
+    return out, cut
+
+
+def drawing_svg(objects, drawing, project_name, project=None, styles=None, occluders=None):
+    """`styles`: the elements a phase filter overrides (tetragon.phasing.styles); an
+    architectural drawing draws them halftone or dashed, demolished ones hidden by
+    `occluders` (the building as it stood); an outline drawing draws them as it draws all."""
+    objects, partial = cropped(objects, drawing)
     if drawing.get("detail") == "architectural":
         from tetragon.architectural_drawings import sheet
 
-        return sheet(objects, drawing, project)
+        shapes = [o.Shape for o in (occluders or {}).values()]
+        return sheet(objects, drawing, project, partial=partial, styles=styles, occluders=shapes)
     import FreeCAD as App
     import Part
     import TechDraw

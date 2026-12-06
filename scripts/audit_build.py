@@ -80,7 +80,10 @@ def previous_results(path, build_directory, provenance, runtime):
     project_path = directory / "project.json"
     if hashlib.sha256(project_path.read_bytes()).hexdigest() != previous["source_project_sha256"]:
         raise ValueError("Previous build's project differs from its audited digest")
-    order = [e["id"] for e in json.loads(project_path.read_text())["elements"]]
+    from tetragon.phasing import proposal
+
+    # Its model is the proposal: elements demolished in the new phase aren't in it.
+    order = [e["id"] for e in proposal(json.loads(project_path.read_text()))["elements"]]
     report = json.loads((directory / "report.json").read_text())
     recorded = (previous.get("reuse") or {}).get("runtime") or report.get("freecad_version")
     if recorded != runtime:

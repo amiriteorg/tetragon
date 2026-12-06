@@ -219,6 +219,102 @@ lies left of its path, and the path keeps the walls on its right. Agents get the
 `placing.sweep_along_walls(walls, height_mm)`. Untick Pick Walls to click a path's points
 instead.
 
+## Gutter runs
+
+A gutter run is Revit's Roof: Gutter along edges that meet: one gutter along a roof's
+connected eaves. It runs round a hip or flat roof, along each of a gable's two eaves, and along
+an outline roof's eave edges between its gables. Gables and verges break a run.
+
+```json
+{"kind": "gutter", "id": "gutter_1", "storey": "loft", "profile": [...],
+ "path": [[-437.5, -437.5, 2317.2], [6437.5, -437.5, 2317.2], [6437.5, 4437.5, 2317.2],
+          [-437.5, 4437.5, 2317.2], [-437.5, -437.5, 2317.2]],
+ "gutter_eaves": ["low", "end", "high", "start"]}
+```
+
+- **Eaves.** `gutter_eaves` names the roof's eaves the run hangs along, one per path segment,
+  in order. The names are `placing.roof_eaves`': `low`, `high`, `start` and `end` on a
+  rectangular roof, and `edge<i>` on an outline roof. `placing.eave_runs(roof)` gives a roof's
+  runs, and `placing.eave_run_gutters(roof, profile)` gives each one's `path` and
+  `gutter_eaves`. Pass `names` to hang runs along some eaves only.
+- **Hanging.** Each segment hangs where `eave_gutter` hangs a gutter on that eave. On a Two
+  Cut - Plumb fascia its back is against the fascia. Under a plumb cut through the slab it is
+  tucked a quarter of its width under the edge, with its rim at the cut's foot. There the
+  drip falls into the trough and the rim stays clear of the slope (23 mm below it at 40°).
+- **Corners.** A corner lies where the two eaves' gutter lines cross, and the profile is
+  mitred there, at outer and inner corners alike. A run round the roof is closed: its last
+  point is its first. FreeCAD builds it as one solid: each segment is cut by its corners' mitre
+  planes and the segments are fused face to face. A segment too short for its profile to turn
+  both corners is refused.
+- **Stop-ends.** A plate 2 mm thick closes each free end of an open run. It spans the
+  profile's convex hull (a half-round gutter's half disc) and lies inside the run's length.
+- **Outlets.** `gutter_outlets` takes `{offset_mm, diameter_mm}` anywhere along a run. The
+  offset is measured along the whole path from its start, and the outlet is centred across
+  the profile's width. Each bore must lie along one segment, clear of the corners' mitres and
+  the stop-ends (`tetragon.gutter_runs.outlet_places`).
+- **Following the roof.** A run follows its roof, as Revit's gutters do, while its eaves still
+  run on one from the next (and round, if it went round). Its outlets keep their distance from
+  the nearer end of their segment. A run whose chain the roof breaks (a hip made a gable, an
+  edge made a gable) stays where it was. Deleting the roof deletes its runs.
+- **Hosting.** As with single gutters, nothing records the host: a run is the roof's while its
+  path is where `eave_run_gutters` puts a run along those eaves.
+- **Split Element.** Each part of a split run keeps the eaves of its segments and gets a
+  stop-end at the cut. A closed run has no ends, so a split opens it into one run from the
+  cut round to the cut.
+
+A gutter without `gutter_eaves` reads, writes and builds as before: swept with rounded
+transitions, open ends, and outlets only on a straight horizontal gutter.
+
+The workbench's Gutter tool hangs a run with one click on any eave of it, previewing the run
+under the cursor. With *Downpipes* (ticked as it starts) the click hangs it with its outlets
+and downpipes, as `add_roof_rainwater` does for those eaves; clicking a run that has a gutter
+hangs it again. After a roof edit moves a run, its downpipes stay where they were, and the
+edit's message says so: click the eave again.
+
+## A roof's rainwater
+
+`add_roof_rainwater(project_id, expected_revision, roof_id, eaves=None, outlets=None,
+family=None, downpipes=true, diameter_mm=90, wall_mm=2, terrain_mm=None, drain_mm=12000,
+replace_existing=false)` (CLI `tetragon rainwater ID ROOF --revision N`;
+`rainwater.roof_rainwater` in Python) hangs a roof's rainwater in one revision, so that it
+connects. It hangs a gutter run along each run of the roof's eaves, or of `eaves` only, with
+outlets and a hollow downpipe from each down the facade. `family` is the runs' gutter family
+(the half-round 150 by default), and `downpipes=false` hangs the runs alone.
+
+- **Outlets.** By default there is one per `drain_mm` of run (12 m), and at least one. An
+  open run's first outlet goes at its start, the second at its end, and more at the corners
+  between. A closed run's outlets go at corners spread evenly round it. Each bore is the
+  pipe's diameter plus 1 mm, so the pipe passes through it 0.5 mm clear and rises to the
+  gutter's floor. `outlets` gives a run's outlets instead: `{eave name: [offset_mm, ...]}`,
+  where the offsets are measured along the run of that eave from its start.
+- **Downpipes.** A pipe drops 100 mm under the gutter, then a 45° swan neck takes it to
+  30 mm off the facade under its eave, and it runs down to `terrain_mm` (absolute local
+  height) or to the foot of the walls. The facade is the walls facing out under the eave, in
+  the plane of the highest of them. A pipe keeps its centre 150 mm in from the facade's ends
+  (its corners), and runs along walls all the way down.
+- **Clearance.** A pipe stays clear of every other element. It keeps 100 mm beyond its radius
+  from doors and windows: from sill to head, across the wall and 300 mm in front of it, for
+  frames, sills and hoods. It keeps 100 mm from balconies, including their railings, rods,
+  brackets and screens. Walls, slabs, other roofs, sweeps and the pipes already placed are
+  taken at their extents.
+- **Moving or refusing.** A default outlet moves along its run in 50 mm steps to the first
+  clear line near its place: in from an end, or along the segment after a corner and then
+  back along the one before it, each to its middle. The result reports each outlet's offset,
+  its pipe and how far an obstacle moved it. An outlet you give is never moved. Where no
+  pipe can drop from it, it is refused with a message that names the run, what is in the
+  way, and the nearest clear places on either side.
+- **Ids and replacing.** The run ids are `<roof>_gutter_<first eave>` and the pipe ids
+  `<run>_pipe_<n>`, both deterministic. The roof's gutters along those eaves (single or
+  runs) and the pipes standing in their outlets are replaced only with `replace_existing`;
+  the result lists what it removed. Gutters along the roof's other eaves stay. Fittings added by `connect_gutter_downpipes(add_fittings=true)` are not
+  removed.
+
+The pipes are not bound to the run: when the roof changes, its runs follow it, but the
+pipes don't. Regenerate after changing the roof, the facades or the terrain. The routing
+reads elements' extents, not their solids. It knows nothing of stairs, dormers or furniture
+in front of a facade, and a band or cornice across the facade blocks a pipe rather than being
+notched for it. Hydraulic sizing, falls and brackets are not designed.
+
 ## Gutters and downpipes
 
 `connect_gutter_downpipes(project_id, expected_revision, gutter_id, offsets_mm, terrain_mm,

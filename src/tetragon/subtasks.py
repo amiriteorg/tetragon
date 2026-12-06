@@ -131,7 +131,9 @@ class Sheets:
     are drawn. Started as soon as the model is saved; `drawn` maps each sheet's inputs_digest
     (see tetragon.native_sheets) to its SVG once `wait` returns."""
 
-    def __init__(self, parts, objects, project, pdf):
+    def __init__(self, parts, objects, project, pdf, existing=None):
+        """`existing`: the building as it stood (tetragon.phasing), by id, where a view draws
+        from it."""
         import Part
 
         from tetragon.native_sheets import inputs_digest
@@ -140,6 +142,12 @@ class Sheets:
         self.snapshot = parts.path / "model.brep"
         Part.makeCompound([o.Shape for o in objects.values()]).exportBinary(str(self.snapshot))
         self.ids = list(objects)
+        self.existing = self.existing_ids = None
+        if existing:
+            self.existing = parts.path / "existing.brep"
+            shapes = [o.Shape for o in existing.values()]
+            Part.makeCompound(shapes).exportBinary(str(self.existing))
+            self.existing_ids = list(existing)
         current = {id: o.Proxy.current_spec(o) for id, o in objects.items()}
         model = json.loads(json.dumps(project))
         model["elements"] = [current.get(e["id"], e) for e in model["elements"]]
@@ -155,6 +163,8 @@ class Sheets:
                 index=index,
                 snapshot=str(self.snapshot),
                 ids=self.ids,
+                existing=str(self.existing) if self.existing else None,
+                existing_ids=self.existing_ids,
                 project=str(model_path),
                 drawing=drawing,
                 page=page,
@@ -206,7 +216,9 @@ class Sheets:
         here from a fresh copy of the snapshot. None if it fails: the view then draws it, and
         reports its error, as it always has."""
         try:
-            return draw(self.snapshot, self.ids, ids, drawing, project)
+            return draw(
+                self.snapshot, self.ids, ids, drawing, project, self.existing, self.existing_ids
+            )
         except Exception:
             return None
 
@@ -250,13 +262,14 @@ def load(snapshot, ids):
     return {id: SimpleNamespace(Shape=s) for id, s in zip(ids, shapes.childShapes(), strict=True)}
 
 
-def draw(snapshot, snapshot_ids, ids, drawing, project):
+def draw(snapshot, snapshot_ids, ids, drawing, project, existing=None, existing_ids=None):
     from tetragon.drawings import drawing_svg
-    from tetragon.native_sheets import selection
+    from tetragon.native_sheets import phase_selection
 
     objects = load(snapshot, snapshot_ids)
-    selected = {id: objects[id] for id in selection(ids, drawing)}
-    return drawing_svg(selected, drawing, project["name"], project)
+    stood = load(existing, existing_ids) if existing else None
+    selected, styles, occluders = phase_selection(ids, drawing, project, objects, stood)
+    return drawing_svg(selected, drawing, project["name"], project, styles, occluders)
 
 
 def watch_parent():
@@ -281,13 +294,22 @@ def main():
     outcome = {"ok": True}
     try:
         if part == "rooms":
+            from tetragon.phasing import proposal
             from tetragon.room_audit import audit_rooms
 
-            outcome["audit"] = audit_rooms(json.loads(job.read_text())["project"])
+            outcome["audit"] = audit_rooms(proposal(json.loads(job.read_text())["project"]))
         elif part == "sheet":
             job = json.loads(job.read_text())
             project = json.loads(Path(job["project"]).read_text())
-            svg = draw(job["snapshot"], job["ids"], job["ids"], job["drawing"], project)
+            svg = draw(
+                job["snapshot"],
+                job["ids"],
+                job["ids"],
+                job["drawing"],
+                project,
+                job.get("existing"),
+                job.get("existing_ids"),
+            )
             Path(job["svg"]).write_text(svg, encoding="utf-8")
             if job["pdf"]:
                 from tetragon.native_sheets import write_pdf

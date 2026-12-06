@@ -9,6 +9,8 @@ apply`, which validates them.
 
 from __future__ import annotations
 
+import math
+
 from tetragon.element_fields import IDENTITY, INSTANCE_FIELDS, norm
 from tetragon.live import CATEGORIES
 from tetragon.view_tools import all_instances
@@ -20,6 +22,7 @@ GROUPS = (
     "Materials and Finishes",
     "Dimensions",
     "Identity Data",
+    "Phasing",
     "Other",
 )
 
@@ -30,6 +33,8 @@ NAMES = {
         "name": ("Identity Data", "Mark"),
         "material": ("Materials and Finishes", "Material"),
         "display_color": ("Graphics", "Color"),
+        "phase_created": ("Phasing", "Phase Created"),
+        "phase_demolished": ("Phasing", "Phase Demolished"),
     },
     "wall": {
         "start": ("Constraints", "Start Point"),
@@ -445,8 +450,8 @@ DETAIL_LEVELS = (("outline", "Coarse"), ("architectural", "Fine"))
 
 def view_palette(drawing, project):
     """Revit's Properties of a view with nothing selected: [(group, [row])], rows as palette()
-    makes them. View Scale, Detail Level, a floor plan's Cut Plane Offset (its View Range) and
-    View Name are editable (view_edited)."""
+    makes them. View Scale, Detail Level, Crop View, Crop Region Visible, a floor plan's Cut
+    Plane Offset (its View Range) and View Name are editable (view_edited)."""
     from tetragon.placing import plan_level
 
     def row(key, label, value, spec=None, editable=False):
@@ -469,6 +474,21 @@ def view_palette(drawing, project):
             ],
         )
     ]
+    extents = []
+    if drawing["kind"] != "axonometric":
+        crop = {"type": "bool", "description": "Clip the view to its crop region"}
+        shown = {"type": "bool", "description": "Show the crop region's boundary; drag its "
+                 "edges to move them"}  # fmt: skip
+        extents += [
+            row("crop_view", "Crop View", bool(drawing.get("crop_view")), crop, True),
+            row(
+                "crop_region_visible",
+                "Crop Region Visible",
+                bool(drawing.get("crop_region_visible")),
+                shown,
+                True,
+            ),  # fmt: skip
+        ]
     if drawing["kind"] == "plan":
         level = plan_level(project["storeys"], drawing.get("position_mm", 0))
         offset = drawing.get("position_mm", 0) - (level["elevation_mm"] if level else 0)
@@ -476,6 +496,7 @@ def view_palette(drawing, project):
             (
                 "Extents",
                 [
+                    *extents,
                     row("level", "Associated Level", level["name"] if level else ""),
                     row(
                         "cut",
@@ -492,6 +513,8 @@ def view_palette(drawing, project):
                 ],
             )
         )
+    elif extents:
+        groups.append(("Extents", extents))
     groups.append(
         (
             "Identity Data",
@@ -504,13 +527,26 @@ def view_palette(drawing, project):
     return groups
 
 
-def view_edited(project, drawing_id, key, value):
-    """A view's drawing with one of view_palette()'s values changed, or ValueError."""
+def view_edited(project, drawing_id, key, value, extent=None):
+    """A view's drawing with one of view_palette()'s values changed, or ValueError. Crop View
+    or Crop Region Visible turned on for a view without a crop region gives it Revit's first
+    one, round the model's `extent` (xmin, ymin, zmin, xmax, ymax, zmax)."""
     from tetragon.placing import plan_level, view_renamed
 
     drawing = next((d for d in project.get("drawings", []) if d["id"] == drawing_id), None)
     if drawing is None:
         raise ValueError(f"There is no view {drawing_id}")
+    if key in ("crop_view", "crop_region_visible"):
+        from tetragon.view_tools import crop_default
+
+        if drawing["kind"] == "axonometric":
+            raise ValueError("A 3D view takes a section box, not a crop region")
+        record = {**drawing, key: bool(value)}
+        if value and not drawing.get("crop_region_mm"):
+            if extent is None:
+                raise ValueError("The model has no extent to crop the view round")
+            record["crop_region_mm"] = crop_default(drawing, extent)
+        return record
     if key == "title":
         return view_renamed(project, drawing_id, str(value))
     if key == "scale":
@@ -548,3 +584,126 @@ def view_edited(project, drawing_id, key, value):
             raise ValueError(f"The cut plane stays within {level['name']}: above 0, below {top:g}")
         return {**drawing, "position_mm": round(level["elevation_mm"] + offset, 1)}
     raise ValueError(f"A view has no {key} to set")
+
+
+# ---------------------------------------------------------------- annotations
+
+
+def annotation_palette(annotation, drawing):
+    """Revit's Properties of an annotation selected in a view: [(group, [row])], rows as
+    palette() makes them. A filled region's Fill Pattern and Color, a region's Line Style and
+    a note's Text and Size are editable (annotation_edited); a region shows its Area, a
+    dimension its Value."""
+    from tetragon.detailing import (
+        FILL_PATTERNS,
+        LINE_STYLES,
+        REGIONS,
+        TEXT_ALIGNS,
+        region_area_mm2,
+    )
+    from tetragon.view_tools import TEXT_KINDS
+
+    def row(key, label, value, spec=None, editable=False):
+        return {"key": key, "label": label, "value": value, "mixed": False, "spec": spec,
+                "editable": editable}  # fmt: skip
+
+    def choices(names):
+        return {"type": "enum", "values": list(names), "labels": list(names.values())}
+
+    kind, groups = annotation["kind"], []
+    if kind in REGIONS:
+        graphics = []
+        if kind == "filled_region":
+            graphics += [
+                row("fill_pattern", "Fill Pattern", annotation["fill_pattern"],
+                    choices(FILL_PATTERNS), True),
+                row("fill_color", "Color", annotation["fill_color"],
+                    {"type": "string", "description": "#rrggbb"}, True),
+            ]  # fmt: skip
+        styles = {key: name for key, (name, *_) in LINE_STYLES.items()}
+        graphics.append(
+            row("line_style", "Line Style", annotation.get("line_style", "thin"),
+                choices(styles), True)
+        )  # fmt: skip
+        groups.append(("Graphics", graphics))
+        area = region_area_mm2(annotation, drawing) / 1e6
+        groups.append(("Dimensions", [row("area", "Area", round(area, 3), {"unit": "m²"})]))
+    elif kind in TEXT_KINDS:
+        size = {"type": "number", "unit": "mm", "description": "On paper: 1.5 to 8"}
+        text = annotation.get("text", "")
+        lines = {"type": "string", "description": "Double-click the text in the view to edit"
+                 " its lines" if "\n" in text else "The note's text"}  # fmt: skip
+        groups.append(("Text", [
+            row("text", "Text", text.replace("\n", " / "), lines, "\n" not in text),
+            row("font_mm", "Text Size", annotation.get("font_mm", 3), size, True),
+        ]))  # fmt: skip
+        if kind == "note":
+            graphics = [
+                row("align", "Horizontal Align", annotation.get("align", "left"),
+                    choices(TEXT_ALIGNS), True),
+                row("bold", "Bold", annotation.get("bold", False), {"type": "bool"}, True),
+                row("background", "Background", annotation.get("background", "transparent"),
+                    choices({"opaque": "Opaque", "transparent": "Transparent"}), True),
+            ]  # fmt: skip
+            if annotation.get("leader"):
+                graphics.append(
+                    row("arrowhead", "Leader Arrowhead", annotation.get("arrowhead", "arrow"),
+                        choices({"arrow": "Arrow Filled 15 Degree", "dot": "Dot"}), True)
+                )  # fmt: skip
+            groups.append(("Graphics", graphics))
+    elif kind == "detail_line":
+        styles = {key: name for key, (name, *_) in LINE_STYLES.items() if key != "invisible"}
+        points = annotation["points"]
+        length = sum(math.dist(a, b) for a, b in zip(points, points[1:], strict=False))
+        groups.append(("Graphics", [
+            row("line_style", "Line Style", annotation.get("line_style", "thin"),
+                choices(styles), True),
+        ]))  # fmt: skip
+        groups.append(("Dimensions", [row("length", "Length", round(length, 1), {"unit": "mm"})]))
+    elif kind == "dimension":
+        a, b = annotation["points"][:2]
+        length = math.dist(a[:2], b[:2]) if drawing.get("axis", "z") == "z" else math.dist(a, b)
+        groups.append(("Other", [row("value", "Value", round(length, 1), {"unit": "mm"})]))
+    groups.append(("Identity Data", [row("id", "Mark", annotation["id"])]))
+    return groups
+
+
+def annotation_edited(drawing, annotation_id, key, value):
+    """A view's drawing with one of annotation_palette()'s values changed, or ValueError."""
+    import re
+
+    from tetragon.detailing import FILL_PATTERNS, LINE_STYLES
+    from tetragon.view_tools import TEXT_KINDS, with_annotation
+
+    annotation = next((a for a in drawing.get("annotations", []) if a["id"] == annotation_id), None)
+    if annotation is None:
+        raise ValueError(f"There is no annotation {annotation_id} in {drawing['title']}")
+    kind = annotation["kind"]
+    if key == "fill_pattern" and kind == "filled_region":
+        if value not in FILL_PATTERNS:
+            raise ValueError(f"No fill pattern {value}")
+    elif key == "fill_color" and kind == "filled_region":
+        value = str(value).strip()
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            raise ValueError("A colour is #rrggbb, e.g. #808080")
+        value = value.lower()
+    elif key == "line_style" and kind in ("filled_region", "masking_region", "detail_line"):
+        if value not in LINE_STYLES or (kind == "detail_line" and value == "invisible"):
+            raise ValueError(f"No line style {value} for this")
+    elif key == "text" and kind in TEXT_KINDS:
+        value = "\n".join(line.rstrip() for line in str(value).strip().splitlines())
+        if not value:
+            raise ValueError("Text cannot be empty")
+        value = value[:160]
+    elif key == "font_mm" and kind in TEXT_KINDS:
+        value = float(value)
+        if not 1.5 <= value <= 8:
+            raise ValueError("Text Size is 1.5 to 8 mm on paper")
+    elif key in ("align", "bold", "background", "arrowhead") and kind == "note":
+        allowed = {"align": ("left", "center", "right"), "bold": (True, False),
+                   "background": ("opaque", "transparent"), "arrowhead": ("arrow", "dot")}[key]  # fmt: skip
+        if value not in allowed:
+            raise ValueError(f"{key} is one of {', '.join(map(str, allowed))}")
+    else:
+        raise ValueError(f"This annotation has no {key} to set")
+    return with_annotation(drawing, {**annotation, key: value})

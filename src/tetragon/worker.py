@@ -38,32 +38,51 @@ def main():
     from tetragon.freecad_native import bootstrap
 
     App = bootstrap()
+    from tetragon import phasing
     from tetragon.freecad_native import build_document
     from tetragon.subtasks import Parts, RoomAudit, Sheets
 
     request_path, result_path = map(Path, sys.argv[1:3])
     request = json.loads(request_path.read_text())
     project = request["project"]
+    # The model built, exported and audited is the proposal: every element not demolished
+    # (tetragon.phasing). Views draw from the whole project, by their phase.
+    model = phasing.proposal(project)
     output = request_path.parent
-    doc = parts = None
+    doc = stood = parts = None
     try:
         # The room audit and the sheets run in processes of their own (see tetragon.subtasks).
         parts = Parts(output)
         rooms = RoomAudit(parts, request_path)
-        doc, objects, report = build_document(project)
-        report["room_audit"] = rooms.audit(project)
+        doc, objects, report = build_document(model)
+        report["room_audit"] = rooms.audit(model)
         exports = []
         doc.recompute()
         fcstd = output / "building.FCStd"
         doc.saveAs(str(fcstd))
         exports.append(fcstd.name)
-        sheets = None
+        sheets = existing = None
         if set(request["formats"]) & {"svg", "pdf"}:
-            sheets = Sheets(parts, objects, project, "pdf" in request["formats"])
+            if any(phasing.needs_existing(project, d) for d in project["drawings"]):
+                # The building as it stood, for the views that draw from it: built on its
+                # own, as a new door cuts an existing wall only in the proposal.
+                try:
+                    stood, existing, stood_report = build_document(
+                        phasing.state(project, "existing")
+                    )
+                except Exception as error:
+                    raise ValueError(
+                        f"The building as it stood (existing phase): {error}"
+                    ) from error
+                report["existing_phase"] = {
+                    "elements": len(existing),
+                    "valid": stood_report["valid"],
+                }
+            sheets = Sheets(parts, objects, project, "pdf" in request["formats"], existing)
         if "mesh" in request["formats"]:
             from tetragon.render_mesh import export_mesh
 
-            report["render_mesh"] = export_mesh(objects, project, output / "render-mesh.json")
+            report["render_mesh"] = export_mesh(objects, model, output / "render-mesh.json")
             exports.append("render-mesh.json")
         if "step" in request["formats"]:
             import Part
@@ -73,7 +92,9 @@ def main():
         if "ifc" in request["formats"]:
             from tetragon.ifc_export import export_ifc
 
-            report["ifc"] = export_ifc(doc, objects, project, output / "building.ifc")
+            report["ifc"] = export_ifc(
+                doc, objects, model, output / "building.ifc", phasing.phased(project)
+            )
             if not sheets:
                 doc.save()  # Persist the stable IFC identities; the sheets' save does otherwise.
             exports.append("building.ifc")
@@ -131,6 +152,8 @@ def main():
     finally:
         if parts:
             parts.close()
+        if stood:
+            App.closeDocument(stood.Name)
         if doc:
             App.closeDocument(doc.Name)
     return 0

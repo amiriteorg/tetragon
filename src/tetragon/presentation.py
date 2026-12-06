@@ -695,9 +695,12 @@ def seam_free_edges(faces):
     return result
 
 
-def coloured_faces(objects, specs, drawing, paper, path):
+def coloured_faces(objects, specs, drawing, paper, path, styles=None):
+    """`styles`: elements a phase filter shows halftone ({id: "halftone"},
+    tetragon.phasing.styles), their faces recoloured where they fall in the depth order."""
     import Part
 
+    from tetragon.drawings import solid_parts
     from tetragon.freecad_native import vector
 
     style = drawing["presentation"]
@@ -718,9 +721,9 @@ def coloured_faces(objects, specs, drawing, paper, path):
     light.normalize()
     faces, samples, curved = [], {}, []
     for id, obj in objects.items():
-        solids = obj.Shape.Solids
-        for index, solid in enumerate(solids):
-            color, material = solid_material(specs[id], index, len(solids), style)
+        parts, count = solid_parts(obj)  # a solid's index keeps its material, cropped or not
+        for index, solid in parts:
+            color, material = solid_material(specs[id], index, count, style)
             for face in solid.Faces:
                 normal = facing_normal(face, toward)
                 if normal is None:
@@ -773,6 +776,7 @@ def coloured_faces(objects, specs, drawing, paper, path):
         faces = [faces[i] for i in order]
     for face, edges in zip(faces, seam_free_edges(faces), strict=True):
         _, id, rings, color, material, normal, planar = face
+        start = len(result)
         contours = " ".join(path([paper((p.x, p.y, p.z)) for p in ring], True) for ring in rings)
         clear = see_through(face)
         fill = (
@@ -840,6 +844,10 @@ def coloured_faces(objects, specs, drawing, paper, path):
                     f'<path class="surface-pattern" data-pattern="stik" d="{" ".join(lines)}" fill="none" stroke="{shade(color, 0.82)}" stroke-width=".055"/>'
                 )
         result.append("</g>")
+        if styles and styles.get(id) == "halftone":
+            from tetragon.architectural_drawings import halftone
+
+            result[start:] = [halftone("".join(result[start:]))]
     return "".join(result)
 
 
@@ -876,13 +884,15 @@ def raster_model(objects, specs, drawing, paper):
 
     import numpy as np
 
+    from tetragon.drawings import solid_parts
+
     style = drawing["presentation"]
     triangles = []
     corners = []
     for id, obj in objects.items():
-        solids = obj.Shape.Solids
-        for index, solid in enumerate(solids):
-            color, material = solid_material(specs[id], index, len(solids), style)
+        parts, count = solid_parts(obj)  # a solid's index keeps its material, cropped or not
+        for index, solid in parts:
+            color, material = solid_material(specs[id], index, count, style)
             rgb = np.array([int(color[i : i + 2], 16) for i in (1, 3, 5)], dtype=float)
             for face in solid.Faces:
                 vertices, indices = face.tessellate(3)

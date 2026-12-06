@@ -48,7 +48,20 @@ RIBBON = (
     (
         "Annotate",
         (
-            ("Dimension", (("Tetragon_Dimension", "Aligned", "ribbon-dimension"),)),
+            (
+                "Dimension",
+                (
+                    ("Tetragon_Dimension", "Aligned", "ribbon-dimension"),
+                    ("Tetragon_SpotElevation", "Spot\nElevation", "ribbon-spot-elevation"),
+                ),
+            ),
+            (
+                "Detail",
+                (
+                    ("Tetragon_DetailLine", "Detail\nLine", "ribbon-detail-line"),
+                    ("Tetragon_FilledRegion", "Region", "ribbon-filled-region"),
+                ),
+            ),
             ("Tag", (("Tetragon_Tag", "Tag by\nCategory", "ribbon-tag"),)),
             ("Text", (("Tetragon_Text", "Text", "ribbon-text"),)),
         ),
@@ -149,7 +162,20 @@ RIBBON = (
                     ("Tetragon_DetachTopBase", "Detach Top/Base", "ribbon-detach-top-base", SMALL),
                 ),
             ),
-            ("Mode", (("Tetragon_EditFamily", "Edit\nFamily", "ribbon-edit-family"),)),
+            (
+                "Modify Door",
+                (
+                    ("Tetragon_FlipHand", "Flip Hand", "ribbon-flip-hand", SMALL),
+                    ("Tetragon_FlipFacing", "Flip Facing", "ribbon-flip-facing", SMALL),
+                ),
+            ),
+            (
+                "Mode",
+                (
+                    ("Tetragon_EditFamily", "Edit\nFamily", "ribbon-edit-family"),
+                    ("Tetragon_EditBoundary", "Edit\nBoundary", "ribbon-edit-boundary"),
+                ),
+            ),
             (
                 "Modify",
                 (
@@ -196,6 +222,8 @@ RIBBON = (
 # Split buttons' menus, as Revit's Paste drop-down (named as view_tools.SHORTCUTS names them).
 MENUS = {
     "Tetragon_DuplicateView": ("Tetragon_DuplicateView", "Tetragon_DuplicateViewDetailing"),
+    # Revit's Region: Filled Region, Masking Region.
+    "Tetragon_FilledRegion": ("Tetragon_FilledRegion", "Tetragon_MaskingRegion"),
     "Tetragon_Paste": (
         "Tetragon_Paste",
         "Tetragon_PasteAlignedLevels",
@@ -224,6 +252,7 @@ ICONS = {
     "Tetragon_HiddenLine": "ribbon-hidden-line",
     "Tetragon_ConsistentColors": "ribbon-consistent-colors",
     "Tetragon_DuplicateViewDetailing": "ribbon-duplicate-detailing",
+    "Tetragon_MaskingRegion": "ribbon-masking-region",
 }
 
 
