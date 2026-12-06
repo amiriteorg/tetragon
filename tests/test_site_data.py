@@ -877,6 +877,15 @@ def test_outline_steps_shorter_than_a_wall_collapse_into_corners(settings, monke
 SLIT = [(0, 0), (10000, 0), (10000, 9200), (6000, 9500), (10000, 9800), (10000, 20000), (0, 20000)]
 
 
+def test_the_notes_give_a_roofs_slopes_in_words():
+    from tetragon.service import _slopes_in_words
+
+    assert _slopes_in_words({"pitch_deg": 45.0}) == "at 45.0°"
+    assert _slopes_in_words({"pitch_deg": 20.0, "profile": [[2.5, 6.9]]}) == "at 70°, then 20.0°"
+    cut_flat = {"pitch_deg": 0.0, "profile": [[1.26, 2.182]]}
+    assert _slopes_in_words(cut_flat) == "at 60°, flat 2.2 m above the eave"
+
+
 def test_corners_too_sharp_to_mitre_are_cut_or_filled():
     """A spike along the south edge is cut off, the slit filled in and a wedge's 15° tip cut
     square, each to corners FreeCAD mitres; an outline whose corners all mitre is unchanged."""
@@ -975,6 +984,8 @@ def test_a_building_that_steps_down_gets_a_part_and_a_roof_each(settings, monkey
     assert any("steps down" in w for w in result["heights"]["warnings"])
     # The result says so too: no roof over the whole outline, a roof per part.
     assert result["roof"]["roof_type"] == "parts"
+    notes = Tetragon(settings).workspace.load("stepped").notes
+    assert "The roof steps down: 2 parts" in notes and "No roof" not in notes
     annex_part, main_part = result["roof"]["parts"]
     assert (annex_part["storeys"], main_part["storeys"]) == (1, 3)
     assert annex_part["roof"]["pitch_deg"] == 0

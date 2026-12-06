@@ -188,15 +188,27 @@ def opening_schedule(project: Project) -> dict:
 def standard_views(
     project: Project, scale=100, paper="A1", prefix="A", presentation=None
 ) -> list[dict]:
+    """The standard view set. `scale` is one denominator for every view, or
+    {"plan": ..., "elevation": ...}: the site plan and plans at the first, elevations,
+    sections and the model view at the second."""
     points = [p for e in project.elements if isinstance(e, Wall) for p in (e.start, e.end)]
     if not points:
         raise ValueError("Add walls before generating a view set")
     center = [sum((min(p[i] for p in points), max(p[i] for p in points))) / 2 for i in range(2)]
-    common = {"scale": scale, "paper": paper, "detail": "architectural", "show_sill_heights": True}
+    plan_scale, elevation_scale = (
+        (scale["plan"], scale["elevation"]) if isinstance(scale, dict) else (scale, scale)
+    )
+    common = {
+        "scale": elevation_scale,
+        "paper": paper,
+        "detail": "architectural",
+        "show_sill_heights": True,
+    }
     views = [
         {
             **common,
             "id": "site_plan",
+            "scale": plan_scale,
             "title": "Site plan - local coordinates",
             "kind": "site",
             "axis": "z",
@@ -209,6 +221,7 @@ def standard_views(
             {
                 **common,
                 "id": "plan_" + s.id,
+                "scale": plan_scale,
                 "title": s.name + " - plan",
                 "kind": "plan",
                 "axis": "z",

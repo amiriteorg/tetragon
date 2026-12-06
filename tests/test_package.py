@@ -113,3 +113,54 @@ def test_the_package_scale_fits_every_view_on_the_paper(project_data):
     block = Project.model_validate(block)
     assert _fitting_scale(block, "A3") == 200
     assert _fitting_scale(block, "A1") == 50  # A1 holds 33 x 21 m at 1:50
+
+
+def test_a_package_carries_the_laser_scans_warnings(tmp_path, project_data):
+    """The measurement's warnings (here an approximate roof) reach the manifest and the
+    package's README, not only the result of outline-project."""
+    service = Tetragon(Settings(workspace=tmp_path / "ws", credentials_dir=tmp_path / "creds"))
+    project = Project.model_validate(project_data)
+    service.workspace.save(project)
+    loaded = service.workspace.load(project.id)
+    stand_in_roof = "No roof form fits the scan evenly: an approximate hipped roof stands in"
+    service.workspace.attach_bytes(
+        loaded, json.dumps({"warnings": [stand_in_roof]}).encode(), "dhm-heights.json", "api",
+        "Heights from Danmarks Højdemodel",
+    )  # fmt: skip
+    service.workspace.save(loaded, expected_revision=loaded.revision)
+    stand_in(service, tmp_path, [])
+    result = service.package(project.id, sheets=False)
+    assert f"Laser scan: {stand_in_roof}" in result["warnings"]
+    folder = Path(result["directory"])
+    manifest = json.loads((folder / "manifest.json").read_text())
+    assert manifest["warnings"][0].startswith("1 elements use estimated geometry")
+    assert f"Laser scan: {stand_in_roof}" in manifest["warnings"]
+    assert f"Note: Laser scan: {stand_in_roof}" in (folder / "README.txt").read_text()
+
+
+def test_plans_and_elevations_each_get_the_largest_scale_that_fits(project_data):
+    """The 16 x 21 m block four storeys up: its plan needs 1:200 on A3 (21 m up the sheet),
+    but its elevations and sections, 21 m across and 12 m up, fit at 1:100. The package's view
+    set draws each at its own scale rather than every view at the plans'."""
+    from tetragon.documentation import standard_views
+    from tetragon.service import _fitting_scales
+
+    block = dict(
+        project_data,
+        storeys=[
+            {"id": f"l{k}", "name": f"L{k}", "elevation_mm": 3000 * k, "height_mm": 3000}
+            for k in range(4)
+        ],
+        elements=[
+            {"kind": "slab", "id": "s", "storey": "l0", "thickness_mm": 200, "base_mm": -200,
+             "outline": [[0, 0], [16000, 0], [16000, 21000], [0, 21000]]},
+            {"kind": "wall", "id": "w", "storey": "l0", "start": [0, 0], "end": [16000, 0],
+             "height_mm": 3000, "thickness_mm": 360},
+        ],
+    )  # fmt: skip
+    block = Project.model_validate(block)
+    scales = _fitting_scales(block, "A3")
+    assert scales == {"plan": 200, "elevation": 100}
+    views = {v["kind"]: v["scale"] for v in standard_views(block, scales, "A3")}
+    assert views == {"site": 200, "plan": 200, "elevation": 100, "section": 100}
+    assert {v["scale"] for v in standard_views(block, 100, "A3")} == {100}

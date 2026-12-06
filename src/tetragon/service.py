@@ -321,6 +321,22 @@ def _masked(grid, segments, distance):
     return replace(grid, values=tuple(values))
 
 
+def _slopes_in_words(roof):
+    """A roof suggestion's slopes for the project notes (its profile in metres): 'at 45°',
+    'at 70°, then 20°', or 'at 60°, flat 2.2 m above the eave' for one cut flat at the top."""
+    knees = roof.get("profile") or []
+    if not knees:
+        return f"at {roof['pitch_deg']}°"
+    slopes, prior = [], (0.0, 0.0)
+    for run, rise in knees:
+        slopes.append(f"{math.degrees(math.atan2(rise - prior[1], run - prior[0])):.0f}°")
+        prior = (run, rise)
+    if not roof["pitch_deg"]:
+        return f"at {', then '.join(slopes)}, flat {prior[1]:.1f} m above the eave"
+    slopes.append(f"{roof['pitch_deg']}°")
+    return f"at {', then '.join(slopes)}"
+
+
 def _roof_summary(roof):
     """A roof suggestion as the outline result reports it (None for no roof)."""
     if roof is None:
@@ -528,9 +544,16 @@ SCALES = (50, 100, 200, 250, 500, 1000)
 
 
 def _fitting_scale(project, paper):
-    """The smallest standard scale at which the standard views of the project fit the paper:
-    its plans (the elements' extent) and its elevations and sections (that extent across,
-    the storeys and roofs up), each inside the sheet's margins, with 10% to spare."""
+    """The smallest standard scale at which every standard view of the project fits the
+    paper (_fitting_scales, the plans' and the elevations' larger)."""
+    return max(_fitting_scales(project, paper).values())
+
+
+def _fitting_scales(project, paper):
+    """The smallest standard scale at which the project's standard plans fit the paper (the
+    elements' extent, x across and y up), and the one for its elevations and sections (that
+    extent's longer side across, the storeys and roofs up), each inside the sheet's margins
+    with 10% to spare: {"plan": scale, "elevation": scale}."""
     from tetragon.models import PAPER_MM
 
     points = []
@@ -540,7 +563,7 @@ def _fitting_scale(project, paper):
                 points.append(tuple(getattr(element, key)))
         points += [tuple(p) for p in getattr(element, "outline", None) or []]
     if not points:
-        return 100
+        return {"plan": 100, "elevation": 100}
     dx = max(x for x, _ in points) - min(x for x, _ in points)
     dy = max(y for _, y in points) - min(y for _, y in points)
     levels = {storey.id: storey for storey in project.storeys}
@@ -552,11 +575,14 @@ def _fitting_scale(project, paper):
             top = max(top, levels[element.storey].elevation_mm + element.eaves_mm + rise)
     width, height = PAPER_MM[paper]
     usable_w, usable_h = (width - 100) / 1.1, (height - 125) / 1.1
-    for scale in SCALES:
-        # A plan is dx across and dy up; an elevation dx or dy across and the top up.
-        if max(dx, dy) <= usable_w * scale and max(dy, top) <= usable_h * scale:
-            return scale
-    return SCALES[-1]
+
+    def fitting(across, up):
+        return next(
+            (s for s in SCALES if across <= usable_w * s and up <= usable_h * s), SCALES[-1]
+        )
+
+    # A plan is dx across and dy up; an elevation or a section dx or dy across and the top up.
+    return {"plan": fitting(dx, dy), "elevation": fitting(max(dx, dy), top)}
 
 
 def _offset_inward(ring, distance):
@@ -1687,8 +1713,9 @@ class Tetragon:
                         source_ids=sources[:1] + sources[-1:],
                         note=(
                             "Approximate roof: no roof form fits the laser-scanned surface "
-                            "evenly, so the simple roof (flat, or hipped to the measured ridge) "
-                            "that comes closest to it stands in; model the real roof"
+                            "evenly, so the simple roof that comes closest to it stands in "
+                            "(flat, or hipped with its pitch and flat top fitted to the scan); "
+                            "model the real roof"
                             if roof.get("approximate")
                             else "Roof from the DHM over the GeoDanmark outline (its straight "
                             "skeleton): eave height, pitch and any change of slope (profile) "
@@ -1813,14 +1840,24 @@ class Tetragon:
                 + (f" at about {measured['pitch_deg']}°" if measured["pitch_deg"] else "")
                 + f"; {len(party)} walls on shared outline edges marked as party walls."
                 + (
-                    (
-                        " Roof over the outline"
-                        if roof["roof_type"] == "outline"
-                        else f" Roof: {len(roof_ids)} wing(s)"
+                    f" The roof steps down: {len(plan)} parts, each with its own storeys and "
+                    "roof where one fits, the walls under each capped by it."
+                    if plan
+                    else (
+                        (
+                            " Roof over the outline"
+                            if roof["roof_type"] == "outline"
+                            else f" Roof: {len(roof_ids)} wing(s)"
+                        )
+                        + f" {_slopes_in_words(roof)}, eave "
+                        f"{round(roof['eave_z'] - measured['ground_z'], 2)} m, the top storey's "
+                        "walls capped by it."
+                        + (
+                            " It is an approximate stand-in: model the real roof."
+                            if roof.get("approximate")
+                            else ""
+                        )
                     )
-                    + f" at {roof['pitch_deg']}°, eave "
-                    f"{round(roof['eave_z'] - measured['ground_z'], 2)} m, the top storey's "
-                    "walls capped by it."
                     if roof
                     else " No roof: the roof doesn't rise evenly, or the outline suits neither "
                     "a roof over it nor rectangular wings; see dhm-heights.json."
@@ -1918,7 +1955,8 @@ class Tetragon:
 
         It holds the model (FreeCAD and IFC), the drawing set and each sheet as PDF (with
         sheets=True the standard views are added first when the project has none, at the given
-        scale or the smallest standard one at which every view fits the paper), the
+        scale, or the plans and the elevations and sections each at the largest standard scale
+        that fits the paper), the
         schedules as CSV, the building schedule, optionally a Cycles render, and a manifest:
         the site, every source with its hash (sources are listed, not copied), how many
         elements are measured, documented or estimated, the model's warnings, the clash audit,
@@ -1932,8 +1970,8 @@ class Tetragon:
 
         project = self.workspace.load(project_id)
         if sheets and not project.drawings and project.elements:
-            scale = scale or _fitting_scale(project, paper)
-            self.create_sheets(project_id, project.revision, scale=scale, paper=paper)
+            scales = scale or _fitting_scales(project, paper)
+            self.create_sheets(project_id, project.revision, scale=scales, paper=paper)
             project = self.workspace.load(project_id)
         formats = ["fcstd", "ifc"] + (["pdf"] if project.drawings else [])
         if render:
@@ -1975,6 +2013,19 @@ class Tetragon:
         for element in project.elements:
             evidence[element.evidence.status] = evidence.get(element.evidence.status, 0) + 1
         danish = any(r.kind == "api" for r in project.references)
+        # The laser-scan measurement's own warnings (an approximate roof, an estimated storey
+        # count, corners cut): the reader of a package needs them as much as the build's.
+        measured = []
+        folder = self.workspace.project_dir(project_id)
+        for reference in project.references:
+            if reference.name == "dhm-heights.json":
+                try:
+                    data = json.loads(
+                        contained(folder, folder / reference.relative_path).read_text()
+                    )
+                except (OSError, ValueError):
+                    continue
+                measured += [f"Laser scan: {w}" for w in data.get("warnings", [])]
         manifest = {
             "package": built["build_id"],
             "project": {
@@ -1986,7 +2037,7 @@ class Tetragon:
             },
             "site": project.site.model_dump(mode="json"),
             "evidence": evidence,
-            "warnings": built.get("warnings", []),
+            "warnings": [*built.get("warnings", []), *measured],
             "audit": {
                 "status": audit["status"],
                 "pairs_checked": audit["pairs_checked"],
