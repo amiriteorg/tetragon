@@ -57,8 +57,8 @@ def build(
                 )
             )
     formats = formats if formats is not None else ["fcstd", "step", "svg"]
-    if not set(formats) <= {"fcstd", "step", "ifc", "svg", "pdf", "mesh"}:
-        raise ValueError("Supported exports: fcstd, step, ifc, svg, pdf, mesh")
+    if not set(formats) <= {"fcstd", "step", "ifc", "svg", "pdf", "dxf", "mesh"}:
+        raise ValueError("Supported exports: fcstd, step, ifc, svg, pdf, dxf, mesh")
     if not project.elements:
         raise ValueError("Add building elements before building")
     timeout = settings.build_timeout_s

@@ -125,10 +125,12 @@ def run(command, view=None):
 
         tetragon_schedules.new_schedule()
         return
-    if command == "Tetragon_FloorPlan":
+    if command in ("Tetragon_FloorPlan", "Tetragon_CeilingPlan"):
         import tetragon_views
 
-        tetragon_views.new_floor_plan()
+        tetragon_views.new_floor_plan(
+            mode="ceiling" if command == "Tetragon_CeilingPlan" else "cut"
+        )
         return
     if command in ("Tetragon_DuplicateView", "Tetragon_DuplicateViewDetailing"):
         import tetragon_views
@@ -155,6 +157,10 @@ def run(command, view=None):
         "Tetragon_Dormer": "dormer",
         "Tetragon_Stair": "stair",
         "Tetragon_Column": "column",
+        "Tetragon_Railing": "railing",
+        "Tetragon_RailingOnStair": "railing_stair",
+        "Tetragon_Ceiling": "ceiling",
+        "Tetragon_Callout": "callout",
         "Tetragon_Move": "move",
         "Tetragon_Align": "align",
         "Tetragon_Copy": "copy",

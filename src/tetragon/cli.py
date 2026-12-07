@@ -288,7 +288,7 @@ def parser():
     c.add_argument(
         "--formats",
         nargs="+",
-        choices=["fcstd", "step", "svg", "ifc", "pdf", "mesh"],
+        choices=["fcstd", "step", "svg", "ifc", "pdf", "dxf", "mesh"],
         default=["fcstd", "step", "svg"],
     )
     c.add_argument(

@@ -21,6 +21,20 @@ SHORTCUTS = (
     ("Tetragon_Floor", "Floor", "", "Sketch a floor's boundary; Enter finishes it"),
     ("Tetragon_Component", "Component", "C, M", "Place a door, window or balcony family on a wall"),
     ("Tetragon_Column", "Column", "C, L", "Place columns: click where each stands; Space turns it"),
+    ("Tetragon_Railing", "Railing", "", "Sketch a railing's path; Enter finishes it"),
+    ("Tetragon_Ceiling", "Ceiling", "", "Place a ceiling: click inside the walls of a room"),
+    (
+        "Tetragon_Callout",
+        "Callout",
+        "",
+        "A closer view of a region of this view: click two corners of the region",
+    ),
+    (
+        "Tetragon_RailingOnStair",
+        "Railing on Stair",
+        "",
+        "Place on Stair: a railing along each side of a stair's runs, on its stringers",
+    ),
     ("Tetragon_Gutter", "Gutter", "", "A gutter along picked points; Enter finishes it"),
     (
         "Tetragon_Sweep",
@@ -161,6 +175,12 @@ SHORTCUTS = (
         "Click in a plan where to look at the building from; its view opens",
     ),
     ("Tetragon_FloorPlan", "Floor Plan", "", "Make a floor plan view of a level"),
+    (
+        "Tetragon_CeilingPlan",
+        "Reflected Ceiling Plan",
+        "",
+        "Make a reflected ceiling plan of a level: its ceilings above a cut 2300 up",
+    ),
     (
         "Tetragon_DuplicateView",
         "Duplicate",
@@ -526,6 +546,16 @@ def view_spec(drawing, project):
             below = [s for s in storeys if s["elevation_mm"] <= position] or storeys[:1]
             level = below[-1] if below else None
             spec["level"] = level["id"] if level else None
+            if drawing.get("plan_mode") == "ceiling" and level:
+                # Revit's Reflected Ceiling Plan: what stands above its cut, up to the level
+                # above, as a mirror on the floor shows it (where it lies in plan); its walls
+                # cut where the level ends, and no floor symbols (door swings, stairs).
+                top = level["elevation_mm"] + level["height_mm"] - 1
+                spec["title"] = f"Ceiling Plan: {drawing['title']}"
+                spec["ceiling"] = True
+                spec["cut"] = ((0, 0, -1), -top)
+                spec["clips"] = [((0, 0, -1), -top), ((0, 0, 1), position)]
+                return spec
             spec["cut"] = ((0, 0, -1), -position)
             spec["clips"] = [((0, 0, -1), -position)]
             if level:

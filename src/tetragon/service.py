@@ -823,6 +823,14 @@ class Tetragon:
             missing = set(remove_drawings) - {row["id"] for row in data["drawings"]}
             if missing:
                 raise ValueError("Cannot remove unknown drawing IDs")
+            # A view's callouts go with it, as Revit deletes them with their parent view.
+            removed, grown = set(remove_drawings), True
+            while grown:
+                callouts = {row["id"] for row in data["drawings"]
+                            if row.get("callout_of") in removed}  # fmt: skip
+                grown = not callouts <= removed
+                removed |= callouts
+            remove_drawings = removed
             data["drawings"] = [row for row in data["drawings"] if row["id"] not in remove_drawings]
             # A deleted view leaves the sheets it was placed on, as Revit's does; a sheet left
             # without views stays, empty.

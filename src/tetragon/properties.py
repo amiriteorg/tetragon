@@ -100,6 +100,21 @@ NAMES = {
         "width_mm": ("Dimensions", "Width"),
         "depth_mm": ("Dimensions", "Depth"),
     },
+    # Revit's ceiling: its boundary and height its own, its thickness its type's.
+    "ceiling": {
+        "outline": ("Constraints", "Boundary"),
+        "height_mm": ("Constraints", "Height Offset From Level"),
+        "thickness_mm": ("Construction", "Thickness"),
+    },
+    # Revit's railing: its path its own; its height, top rail and balusters its type's.
+    "railing": {
+        "path": ("Constraints", "Path"),
+        "height_mm": ("Construction", "Railing Height"),
+        "top_rail": ("Construction", "Top Rail Type"),
+        "top_rail_mm": ("Construction", "Top Rail Size"),
+        "baluster_mm": ("Construction", "Baluster Size"),
+        "baluster_spacing_mm": ("Construction", "Baluster Spacing"),
+    },
     # A dormer stands on its roof's slope: where along which eave, and how far up.
     "dormer": {
         "edge": ("Constraints", "Eave Edge"),
@@ -178,6 +193,10 @@ def type_name(element):
         return f"Closed timber - {norm(element['width_mm']):g} mm"
     if kind == "dormer":
         return f"{element['roof_type'].title()} - {norm(element['width_mm']):g} mm"
+    if kind == "ceiling":  # as Revit's "Compound Ceiling: Plain"
+        return f"{element.get('material') or 'Ceiling'} - {norm(element['thickness_mm']):g} mm"
+    if kind == "railing":  # as Revit's "Railing: 1100mm"
+        return f"Railing - {norm(element['height_mm']):g} mm"
     if kind == "column":  # as Revit's "Rectangular Column: 457 x 610mm"
         if element.get("profile") == "round":
             return f"Round Column - {norm(element['width_mm']):g} mm"

@@ -27,10 +27,12 @@ from tetragon.families import DEPRECATED, DEPRECATED_ALIASES, PRESETS, builtin, 
 from tetragon.models import (
     ID,
     Balcony,
+    Ceiling,
     Column,
     Door,
     Dormer,
     Model,
+    Railing,
     Roof,
     Slab,
     Sweep,
@@ -51,6 +53,8 @@ KINDS = {
     "gutter": Sweep,
     "dormer": Dormer,
     "column": Column,
+    "railing": Railing,
+    "ceiling": Ceiling,
 }
 Tag = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
 MAX_LINEAGE = 8
@@ -664,6 +668,8 @@ PLACEMENT = {
     "gutter": ("path",),
     "dormer": ("edge", "offset_mm", "setback_mm"),
     "column": ("position", "rotation_deg", "base_mm"),
+    "railing": ("path",),
+    "ceiling": ("outline", "openings", "height_mm"),
 }
 # Stand-ins for required placement, so a family's own parameters validate in isolation.
 PLACEHOLDERS = {
@@ -674,6 +680,8 @@ PLACEHOLDERS = {
     "sweep": {"path": [[0, 0, 0], [10000, 0, 0]]},
     "dormer": {"host": "preview", "offset_mm": 0},
     "column": {"position": [0, 0]},
+    "railing": {"path": [[0, 0, 0], [1000, 0, 0]]},
+    "ceiling": {"outline": [[0, 0], [1000, 0], [1000, 1000]]},
 }
 UNITS = {"_mm": "mm", "_percent": "%", "_deg": "deg"}
 # Revit's names for some fields' values, as Properties and Studio show them.
@@ -682,6 +690,7 @@ ENUM_LABELS = {
     "start_join": {"auto": "Auto", "miter": "Miter", "butt": "Butt", "none": "Disallow Join"},
     "end_join": {"auto": "Auto", "miter": "Miter", "butt": "Butt", "none": "Disallow Join"},
     "profile": {"rectangular": "Rectangular", "round": "Round"},
+    "top_rail": {"round": "Round", "rectangular": "Rectangular"},
 }
 DESCRIPTIONS = {
     "material": "Material label carried into schedules and IFC",

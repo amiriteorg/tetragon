@@ -1,5 +1,5 @@
 """Revit's schedules (View › Schedules › Schedule/Quantities) of a Tetragon project: its doors,
-windows, walls, floors, stairs, dormers and rooms as tables, and a Material Takeoff of its walls'
+windows, walls, floors, stairs, railings, columns, dormers and rooms as tables, and a Material Takeoff of its walls'
 and floors' layers, worked out from the project's records.
 
 Standard library only: the FreeCAD workbench imports this module. A schedule is a view of the
@@ -94,6 +94,16 @@ SCHEDULES = {
             ("volume", "Volume", "m³", None),
         ),
     ),
+    "railing": (
+        "Railing Schedule",
+        (
+            ("name", "Mark", "", "instance"),
+            ("type", "Type", "", None),
+            ("level", "Level", "", None),
+            ("length", "Length", "mm", None),
+            ("height_mm", "Railing Height", "mm", "type"),
+        ),
+    ),
     "dormer": (
         "Dormer Schedule",
         (
@@ -150,7 +160,9 @@ SCHEDULES = {
     ),
 }
 # The categories a material takeoff counts, as Revit names them.
-TAKEOFF = {"wall": "Walls", "slab": "Floors", "roof": "Roofs", "column": "Columns"}
+TAKEOFF = {
+    "wall": "Walls", "slab": "Floors", "roof": "Roofs", "column": "Columns", "ceiling": "Ceilings"
+}  # fmt: skip
 # Summed under a schedule, as Revit's Calculate Totals does.
 TOTALS = {"area", "length"}
 
@@ -195,6 +207,10 @@ def _value(project, record, key, levels):
         return record.get("name") or ""
     if key == "head":
         return record["sill_mm"] + record["height_mm"]
+    if key == "length" and kind == "railing":
+        from tetragon.railings import length
+
+        return length(record)
     if key == "length":
         return math.dist(record["start"], record["end"])
     if key == "risers":

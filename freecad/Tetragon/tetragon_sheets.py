@@ -185,6 +185,7 @@ class SheetWindow(QtGui.QWidget):
         self.stale = False
         self.revision = None
         self.pdf = None
+        self.svg = None
         self.started = 0.0
         layout = QtGui.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -211,6 +212,10 @@ class SheetWindow(QtGui.QWidget):
         self.export.setEnabled(False)
         self.export.clicked.connect(lambda: self.export_pdf())
         bar.addWidget(self.export)
+        self.export_cad = QtGui.QPushButton("Export DXF…")
+        self.export_cad.setEnabled(False)
+        self.export_cad.clicked.connect(lambda: self.export_dxf())
+        bar.addWidget(self.export_cad)
         layout.addWidget(strip)
         self.canvas = SheetCanvas()
         layout.addWidget(self.canvas, 1)
@@ -263,7 +268,9 @@ class SheetWindow(QtGui.QWidget):
         drawing = self.drawing() or {}
         self.canvas.set_svg(svg, PAPER.get(drawing.get("paper", "A3"), PAPER["A3"]))
         self.pdf = pdf
+        self.svg = svg.decode("utf-8") if isinstance(svg, bytes) else svg  # as the job wrote it
         self.export.setEnabled(self.pdf is not None)
+        self.export_cad.setEnabled(True)
         seconds = time.monotonic() - self.started
         note = " (out of date: drawing again…)" if self.stale else ""
         self.status.setText(
@@ -283,6 +290,28 @@ class SheetWindow(QtGui.QWidget):
             if not path:
                 return None
         shutil.copyfile(self.pdf, path)
+        self.status.setText(f"Exported {Path(path).name}.")
+        return Path(path)
+
+    def export_dxf(self, path=None):
+        """Revit's Export › CAD Formats › DXF: the view as drawn, at full size (tetragon.dxf)."""
+        from tetragon import dxf
+
+        drawing = self.drawing()
+        if self.svg is None or drawing is None:
+            return None
+        if path is None:
+            name = title(drawing).removeprefix("Sheet: ") + ".dxf"
+            path, _ = QtGui.QFileDialog.getSaveFileName(
+                self, "Export DXF", str(Path.home() / name), "DXF (*.dxf)"
+            )
+            if not path:
+                return None
+        try:
+            dxf.write(path, dxf.drawing_dxf(self.svg, drawing, self.session.project))
+        except (OSError, ValueError) as error:
+            self.status.setText(f"The DXF couldn't be written: {error}")
+            return None
         self.status.setText(f"Exported {Path(path).name}.")
         return Path(path)
 

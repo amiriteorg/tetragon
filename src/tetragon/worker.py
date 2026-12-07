@@ -62,7 +62,7 @@ def main():
         doc.saveAs(str(fcstd))
         exports.append(fcstd.name)
         sheets = existing = None
-        if set(request["formats"]) & {"svg", "pdf"}:
+        if set(request["formats"]) & {"svg", "pdf", "dxf"}:
             if any(phasing.needs_existing(project, d) for d in project["drawings"]):
                 # The building as it stood, for the views that draw from it: built on its
                 # own, as a new door cuts an existing wall only in the proposal.
@@ -98,7 +98,7 @@ def main():
             if not sheets:
                 doc.save()  # Persist the stable IFC identities; the sheets' save does otherwise.
             exports.append("building.ifc")
-        if set(request["formats"]) & {"svg", "pdf"}:
+        if set(request["formats"]) & {"svg", "pdf", "dxf"}:
             from tetragon.native_sheets import create_pages, write_pdf
 
             pages = create_pages(doc, objects, project, output, sheets.wait())
@@ -123,11 +123,18 @@ def main():
                     if not sheets.place_page(view, output / name):
                         write_pdf([(drawing, page, view)], output / name, drawing["title"])
                     exports.append(name)
+                if "dxf" in request["formats"]:
+                    # Revit's Export › CAD Formats › DXF: the view at full size (tetragon.dxf).
+                    from tetragon import dxf
+
+                    name = drawing["id"] + ".dxf"
+                    dxf.write(output / name, dxf.drawing_dxf(view.Symbol, drawing, project))
+                    exports.append(name)
             if "pdf" in request["formats"] and pages:
                 if not sheets.place_set(pages, output / "drawing-set.pdf"):
                     write_pdf(pages, output / "drawing-set.pdf", project["name"])
                 exports.append("drawing-set.pdf")
-            if project.get("sheets"):
+            if project.get("sheets") and set(request["formats"]) & {"svg", "pdf"}:
                 # Sheets of several views: pages of their own, from the views' sheets above.
                 report["composed_sheets"] = compose_sheets(
                     project, pages, output, request["formats"], exports

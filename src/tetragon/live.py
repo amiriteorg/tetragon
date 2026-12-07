@@ -28,6 +28,8 @@ CATEGORIES = {
     "gutter": "Gutters",
     "stair": "Stairs",
     "column": "Columns",
+    "railing": "Railings",
+    "ceiling": "Ceilings",
 }
 # One element of each category, as Revit names it.
 SINGULAR = {
@@ -43,10 +45,13 @@ SINGULAR = {
     "gutter": "Gutter",
     "stair": "Stair",
     "column": "Column",
+    "railing": "Railing",
+    "ceiling": "Ceiling",
 }
 # Drawing kinds as view types, as in Revit's project browser: site plans are floor plans.
 VIEW_TYPES = {
     "Floor Plans": ("site", "plan"),
+    "Ceiling Plans": ("ceiling",),
     "Elevations": ("elevation",),
     "Sections": ("section",),
     "3D Views": ("axonometric",),
@@ -127,6 +132,14 @@ def live_copy(build, root=None):
 # ---------------------------------------------------------------- project browser
 
 
+def view_type(drawing):
+    """A drawing's kind as the project browser groups views: a reflected ceiling plan is a
+    ceiling plan, not a floor plan."""
+    if drawing["kind"] == "plan" and drawing.get("plan_mode") == "ceiling":
+        return "ceiling"
+    return drawing["kind"]
+
+
 def node(key, label, detail="", ids=(), open=None, children=()):
     """A browser row. `ids` are the element ids it selects; `open` is a file it opens."""
     return {
@@ -191,7 +204,7 @@ def browser_tree(project: dict, builds=(), sheets_from=None, built_at=None) -> l
     drawings = project.get("drawings", [])
     views = []
     for label, kinds in VIEW_TYPES.items():
-        members = [d for d in drawings if d["kind"] in kinds]
+        members = [d for d in drawings if view_type(d) in kinds]
         if members:
             views.append(
                 node(

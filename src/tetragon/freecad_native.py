@@ -1184,6 +1184,40 @@ def column_shape(spec, elevation):
     return prism(corners, (0, 0, height))
 
 
+def ceiling_shape(spec, elevation):
+    """Revit's ceiling (models.Ceiling): its outline less its openings, its underside its
+    height above the level, its thickness up."""
+    z = elevation + spec["height_mm"]
+    shape = prism([(x, y, z) for x, y in spec["outline"]], (0, 0, spec["thickness_mm"]))
+    for hole in spec.get("openings", []):
+        shape = shape.cut(prism([(x, y, z - 1) for x, y in hole], (0, 0, spec["thickness_mm"] + 2)))
+    return shape.removeSplitter()
+
+
+def railing_shape(spec, elevation):
+    """Revit's railing (models.Railing): its top rail swept along the path raised to its
+    height, on square balusters standing plumb on the path (tetragon.railings), one compound."""
+    import Part
+
+    from tetragon import railings
+
+    centre = railings.top_rail(spec)
+    if spec.get("top_rail", "round") == "round":
+        # A true circle, not a polygon's facets: plans and elevations draw its two edges.
+        pts = [vector((x, y, z + elevation)) for x, y, z in centre]
+        tangent = pts[1] - pts[0]
+        circle = Part.Wire(Part.makeCircle(spec["top_rail_mm"] / 2, pts[0], tangent))
+        rail = Part.Wire(Part.makePolygon(pts).Edges).makePipeShell([circle], True, False, 2)
+    else:
+        rail = sweep_shape({"path": centre, "profile": railings.rail_profile(spec)}, elevation)
+    posts = []
+    for baluster in railings.balusters(spec):
+        _, _, z, height, _ = baluster
+        foot = [(x, y, z + elevation) for x, y in railings.baluster_outline(spec, baluster)]
+        posts.append(prism(foot, (0, 0, height)))
+    return Part.makeCompound([rail, *posts])
+
+
 def stair_shape(spec, elevation):
     """A stair's solid: its runs' treads, risers and stringers and its landings, the parts
     tetragon.stair_details.stair_parts gives, each solid of one compound."""
@@ -1811,6 +1845,8 @@ class ElementProxy(ArchComponent.Component):
             "balcony": "Building Element Proxy",
             "stair": "Stair",
             "column": "Column",
+            "railing": "Railing",
+            "ceiling": "Covering",
             # An assembly of walls, a roof and a window in the IFC (ifc_export.dormer_parts).
             "dormer": "Building Element Proxy",
         }
@@ -1875,6 +1911,8 @@ class ElementProxy(ArchComponent.Component):
                 shapes.append(shape.removeSplitter())
                 z += layer["thickness_mm"]
             obj.Shape = Part.makeCompound(shapes) if len(shapes) > 1 else shapes[0]
+        elif kind == "ceiling":
+            obj.Shape = ceiling_shape(spec, elevation)
         elif kind == "roof":
             shape = roof_shape(spec, elevation)
             # Each dormer on it opens the roof inside itself; the Openings links keep this live.
@@ -1894,6 +1932,8 @@ class ElementProxy(ArchComponent.Component):
             obj.Shape = stair_shape(spec, elevation)
         elif kind == "column":
             obj.Shape = column_shape(spec, elevation)
+        elif kind == "railing":
+            obj.Shape = railing_shape(spec, elevation)
         else:
             obj.Shape = sweep_shape(spec, elevation)
         # Explicit document links keep junction cuts live when a cutter changes.
@@ -2607,6 +2647,8 @@ def style_object(obj):
         "stair": (0.62, 0.47, 0.32),
         "dormer": (0.48, 0.50, 0.52),
         "column": (0.74, 0.74, 0.71),
+        "railing": (0.20, 0.21, 0.22),
+        "ceiling": (0.93, 0.93, 0.91),
     }
     color = (
         (0.88, 0.87, 0.82)

@@ -81,6 +81,10 @@ def start(kind):
         "dormer": DormerTool,
         "stair": StairTool,
         "column": ColumnTool,
+        "railing": RailingTool,
+        "railing_stair": RailingStairTool,
+        "ceiling": CeilingTool,
+        "callout": CalloutTool,
         "move": MoveTool,
         "copy": MoveTool,
         "align": AlignTool,
@@ -396,6 +400,18 @@ class Tool:
 
         self.session.edit([record], (), label, done)
 
+    def save_all(self, records, label):
+        """Save several new records in one edit (one undo), as `save` saves one."""
+        self.pending.extend(records)
+
+        def done(ok, text):
+            for record in records:
+                if record in self.pending:
+                    self.pending.remove(record)
+            message(text if not ok else f"{label} placed.", error=not ok)
+
+        self.session.edit(records, (), label, done)
+
     # ---------------------------------------------------------------- preview
 
     def draw(self, lines, labels=(), z=None):
@@ -488,6 +504,89 @@ class ColumnTool(Tool):
         if self.cursor is not None:
             outline = placing.column_outline(self.record_at(self.cursor))
             self.draw([[*outline, outline[0]]])
+
+
+class RailingTool(Tool):
+    """Revit's Railing (Architecture › Circulation › Railing: Sketch Path): its type chosen in
+    the Type Selector (the project's, then Revit's 1000, 1100 and 900 mm railings); click its
+    path point by point, snapped as walls are, then Enter finishes it (Revit's Finish Edit
+    Mode); Esc drops the sketch, or ends the tool with none."""
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.points = []
+
+    def prompt(self):
+        if not self.points:
+            message("Railing: click where its path starts.")
+        else:
+            message("Railing: click its next point; Enter finishes it, Esc drops it.")
+
+    def move(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        self.draw([self.points + [point]] if self.points else cross(point))
+
+    def click(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None or (self.points and math.dist(point, self.points[-1]) < 10):
+            return
+        self.points.append(point)
+        self.prompt()
+
+    def enter(self):
+        try:
+            record = placing.railing(self.known(), self.level, self.points, self.template_record())
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.points = []
+        self.draw([])
+        self.save(record, f"Railing {record['id']}")
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class RailingStairTool(Tool):
+    """Revit's Railing › Place on Stair: its type chosen in the Type Selector, as Railing's;
+    point at a stair and the railings it would get show along both sides of each run, on its
+    stringers; a click places them, until Esc."""
+
+    title = "Place Railing on Stair"
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, "railing")  # the railing's types and records
+
+    def prompt(self):
+        message("Place on Stair: click a stair; its runs get a railing each side. Esc to finish.")
+
+    def stair_at(self, position):
+        element = element_at(self, position)
+        return element if element is not None and element["kind"] == "stair" else None
+
+    def move(self, position):
+        stair = self.stair_at(position)
+        if stair is None:
+            self.draw([])
+            return
+        records = placing.stair_railings(self.known(), stair, self.template_record())
+        self.draw([[p[:2] for p in r["path"]] for r in records])
+
+    def click(self, position):
+        stair = self.stair_at(position)
+        if stair is None:
+            message("Click on a stair.", error=True)
+            return
+        records = placing.stair_railings(self.known(), stair, self.template_record())
+        self.save_all(records, f"Railings on {stair.get('name') or stair['id']}")
 
 
 class WallTool(Tool):
@@ -591,17 +690,6 @@ class WallTool(Tool):
         self.previous = (record["id"], point)
         self.start_point = point if self.chain else None
         self.prompt()
-
-    def save_all(self, records, label):
-        self.pending.extend(records)
-
-        def done(ok, text):
-            for record in records:
-                if record in self.pending:
-                    self.pending.remove(record)
-            message(text if not ok else f"{label} placed.", error=not ok)
-
-        self.session.edit(records, (), label, done)
 
     def escape(self):
         if self.start_point is not None:
@@ -1180,6 +1268,85 @@ class ViewPlane:
         model = view_frame(section)[1](p, self.depth())
         look = tuple(self.view.getViewDirection())
         return tuple(m - 5 * d for m, d in zip(model, look, strict=True))  # toward the viewer
+
+
+class CalloutTool(ViewPlane, Tool):
+    """Revit's Callout (View › Create › Callout, Rectangle): in a floor plan, section or
+    elevation opened from the project browser, click one corner of the region, then the
+    opposite one; a callout view of it is saved (placing.callout), closer, and the view marks
+    it. Esc drops the first corner, or ends the tool."""
+
+    def __init__(self, session, view, kind):
+        import tetragon_views
+
+        self.record = tetragon_views.active_record()
+        self.first = None
+        super().__init__(session, view, kind)
+
+    def drawing(self):
+        drawing_id = (self.record or {}).get("spec", {}).get("drawing")
+        return next((d for d in self.session.project["drawings"] if d["id"] == drawing_id), None)
+
+    def ready(self):
+        drawing = self.drawing()
+        if drawing is None or drawing["kind"] not in ("plan", "section", "elevation"):
+            message("Make a callout in a floor plan, section or elevation opened from the "
+                    "project browser.", error=True)  # fmt: skip
+            return False
+        return True
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        if self.first is None:
+            message("Callout: click one corner of its region. Esc to finish.")
+        else:
+            message("Callout: click the opposite corner. Esc to start again.")
+
+    @staticmethod
+    def rectangle(a, b):
+        return [[a, (b[0], a[1]), b, (a[0], b[1]), a]]
+
+    def move(self, position):
+        point = self.snapped(position, self.first)
+        if point is None:
+            return
+        self.draw(self.rectangle(self.first, point) if self.first else cross(point, 80))
+
+    def click(self, position):
+        point = self.snapped(position, self.first)
+        if point is None:
+            return
+        if self.first is None:
+            self.first = point
+            self.prompt()
+            return
+        try:
+            record = placing.callout(self.session.project, self.drawing()["id"], self.first, point)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.first = None
+        self.draw([])
+
+        def done(ok, text):
+            message(text if not ok else f"{record['title']} made, 1 : {record['scale']}.",
+                    error=not ok)  # fmt: skip
+
+        self.session.edit((), (), record["title"], done, drawings=[record])
+        self.prompt()
+
+    def escape(self):
+        if self.first is not None:
+            self.first = None
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
 
 
 class DatumMoveTool(ViewPlane, Tool):
@@ -2785,6 +2952,50 @@ class RoomTool(Tool):
         self.session.edit((), (), name, done, rooms=[room])
 
 
+class CeilingTool(RoomTool):
+    """Revit's Ceiling (Architecture › Build), as its Automatic Ceiling: point inside walls to
+    see the ceiling a click would place over the room they bound (the room audit's space, as
+    Room's, at the walls' faces); its type in the Type Selector (the project's, then Revit's
+    plasterboard and acoustic tile ceilings), its underside's height above the level in the
+    Options Bar. Each click places one, until Esc; a room with a ceiling gets no second."""
+
+    value_label, value_name = "Height Offset", "height"
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        record = self.template_record() or {}
+        self.height = float(
+            record.get("height_mm") or placing.DEFAULT_TYPES["ceiling"]["height_mm"]
+        )
+
+    def types(self):
+        return Tool.types(self)
+
+    def default_template(self):
+        return Tool.default_template(self)
+
+    def prompt(self):
+        message("Ceiling: click inside walls to place one over the room they bound; Esc ends.")
+
+    def move(self, position):
+        _, outline, _ = self.region(position)
+        self.draw([[tuple(p) for p in outline + outline[:1]]] if outline else [])
+
+    def click(self, position):
+        _, outline, why = self.region(position)
+        if outline is None:
+            message(f"{why}.", error=True)
+            return
+        known = self.known()
+        ceilings = [e for e in known if e["kind"] == "ceiling"]
+        there = placing.room_in(ceilings, self.level, outline)
+        if there is not None:
+            message(f"This room has a ceiling already ({there['id']}).", error=True)
+            return
+        record = placing.ceiling(known, self.level, outline, self.template_record(), self.height)
+        self.save(record, f"Ceiling {record['id']}")
+
+
 class SeparatorTool(Tool):
     """Revit's Room Separator (Architecture › Room & Area): in a plan, click the start, then
     each end; the lines chain until Esc, as with Revit's Chain on. Each bounds rooms where no
@@ -3996,6 +4207,8 @@ class OptionsBar(QtGui.QToolBar):
             "split": "Split Element",
             "array": "Array",
             "stair": "Create Stair",
+            "railing": "Create Railing Path",
+            "callout": "Callout",
             "dimension": "Aligned Dimension",
             "angular_dimension": "Angular Dimension",
             "tag": "Tag by Category",
@@ -4006,9 +4219,10 @@ class OptionsBar(QtGui.QToolBar):
             "revision_cloud": "Revision Cloud Sketch",
             "masking_region": "Create Masking Region Boundary",
         }
-        noun = names.get(tool.kind) or SINGULAR[tool.kind]
-        # Revit's Stair is "Create Stair", its level chosen here and its type in Properties.
-        sketched = tool.kind == "stair"
+        noun = getattr(tool, "title", None) or names.get(tool.kind) or SINGULAR[tool.kind]
+        # Revit's Stair is "Create Stair", its level chosen here and its type in Properties;
+        # its Railing is sketched, "Create Railing Path".
+        sketched = tool.kind in ("stair", "railing")
         verb = "Place " if tool.kind in CATEGORIES and not sketched else ""
         self.title.setText(f"Modify | {verb}{noun}")
         self.level.clear()

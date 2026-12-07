@@ -1267,6 +1267,281 @@ assert names == ['c1', 'c2'], names
     assert {"c1", "c2"} <= cuts, cuts
 
 
+def test_views_export_as_dxf_at_full_size_in_model_coordinates(settings, project_data):
+    """Revit's Export › CAD Formats › DXF: a build with format dxf writes each view at full
+    size, in model mm. The plan's wall is cut on A-WALL at its faces, 150 mm each side of its
+    line from x 0 to 6000, its window on A-GLAZ; the section across it at x 3000 cuts it from
+    its foot to its top, 3000 mm up. FreeCAD's own DXF importer reads both where they are."""
+    from test_dxf import entities, layer, points
+
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+        dict(id="section", title="Section", kind="section", axis="x", position_mm=3000,
+             scale=50, paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["dxf"])
+    directory = Path(result["directory"])
+    assert sorted(p.name for p in directory.glob("*.dxf")) == ["plan.dxf", "section.dxf"]
+    assert sorted(Path(e).name for e in result["exports"]) == [
+        "building.FCStd", "plan.dxf", "section.dxf"
+    ]  # fmt: skip
+
+    def read(name):
+        return entities((directory / name).read_bytes().decode("cp1252").replace("\r\n", "\n"))
+
+    plan = read("plan.dxf")
+    wall = [p for e in plan if layer(e) == "A-WALL" for p in points(e)]
+    assert {round(y, 3) for _, y in wall} == {-150, 150}, wall
+    assert min(x for x, _ in wall) == pytest.approx(0) and max(x for x, _ in wall) == 6000
+    glass = [p for e in plan if layer(e) == "A-GLAZ" for p in points(e)]
+    assert glass and 1000 <= min(x for x, _ in glass) and max(x for x, _ in glass) <= 2200
+    section = read("section.dxf")
+    cut = [p for e in section if layer(e) == "A-WALL" for p in points(e)]
+    assert {round(u, 3) for u, _ in cut} == {-150, 150}, cut
+    assert min(v for _, v in cut) == pytest.approx(0) and max(v for _, v in cut) == 3000
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+import Import
+for path, low, high in ((sys.argv[1], (0, -150), (6000, 150)), (sys.argv[2], (-150, 0), (150, 3000))):
+    doc = App.newDocument('dxf')
+    Import.readDXF(path)
+    doc.recompute()
+    boxes = [o.Shape.BoundBox for o in doc.Objects if o.TypeId == 'Part::Feature']
+    assert boxes, path
+    assert min(b.XMin for b in boxes) <= low[0] + 1e-6 and min(b.YMin for b in boxes) <= low[1] + 1e-6
+    assert max(b.XMax for b in boxes) >= high[0] - 1e-6 and max(b.YMax for b in boxes) >= high[1] - 1e-6
+    App.closeDocument(doc.Name)
+""",
+        directory / "plan.dxf",
+        directory / "section.dxf",
+    )
+
+
+def test_railings_build_as_ifc_railings_and_plans_draw_them(settings, project_data):
+    """Revit's railings: one along a balcony's edge, one up a stair's slope. Each builds as a
+    valid top rail on square balusters (a 40 mm round rail 1000 mm up, 20 mm balusters), the
+    one up the slope rising with it; both export as IfcRailing, and the plan draws the level
+    one, below its cut."""
+    from tetragon import railings
+
+    project_data["elements"] += [
+        {"kind": "railing", "id": "r1", "storey": "ground",
+         "path": [[500, 1000, 0], [2500, 1000, 0], [2500, 2000, 0]]},
+        {"kind": "railing", "id": "r2", "storey": "ground", "top_rail": "rectangular",
+         "top_rail_mm": 50, "height_mm": 1100, "path": [[3500, 1000, 0], [5500, 1000, 1250]]},
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural")
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "ifc", "svg"])
+    assert result["valid"], result
+    rows = {row["id"]: row for row in result["elements"]}
+    r1 = project.model_dump(mode="json")["elements"][2]
+    rail = math.pi * 20**2 * railings.length(r1)
+    posts = len(railings.balusters(r1)) * 20 * 20 * 980
+    # The rail's round corner and the posts' tops inside it make it a little less.
+    assert rows["r1"]["volume_m3"] == pytest.approx((rail + posts) / 1e9, rel=0.05)
+    # Up the slope, from its foot to its top rail's upper corner at the top end, square to
+    # the rail: 25 mm over its centre line, tilted with the slope.
+    low, high = rows["r2"]["bounds_mm"][2], rows["r2"]["bounds_mm"][5]
+    slope = math.atan2(1250, 2000)
+    assert low == pytest.approx(0, abs=1e-6)
+    assert high == pytest.approx(1250 + 1100 - 25 + 25 * math.cos(slope), abs=0.01)
+    directory = Path(result["directory"])
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+bootstrap()
+import ifcopenshell
+model = ifcopenshell.open(sys.argv[1])
+names = sorted(r.Name for r in model.by_type('IfcRailing'))
+assert names == ['r1', 'r2'], names
+""",
+        directory / "building.ifc",
+    )
+    svg = (directory / "plan.svg").read_text()
+    # Below the 1200 mm cut: seen from above, in the plan's projection.
+    assert svg.count('class="projection"') >= 1
+
+
+def test_railings_placed_on_a_stair_stand_on_its_stringers_and_clear_them(settings):
+    """Revit's Railing › Place on Stair: on a stair of two runs and a landing, each of the three
+    railings stands on its stringer (its lowest point within 7 mm of the stringer's top under
+    it) and overlaps no part of the stair."""
+    import json
+
+    from test_railings import STAIR
+
+    from tetragon import placing
+
+    stair = Project.model_validate(
+        {"id": "s", "name": "Stair", "storeys": [{"id": "g", "name": "Ground",
+         "elevation_mm": 0, "height_mm": 2800}], "elements": [STAIR]}
+    ).model_dump(mode="json")["elements"][0]  # fmt: skip
+    records = placing.stair_railings([stair], stair)
+    runtime_check(
+        settings,
+        """
+import json, sys
+from tetragon.freecad_native import bootstrap, railing_shape, stair_shape
+bootstrap()
+stair, railings = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+steps = stair_shape(stair, 0)
+for spec in railings:
+    shape = railing_shape(spec, 0)
+    assert shape.isValid() and len(shape.Solids) > 10, spec['id']
+    overlap = sum(shape.common(solid).Volume for solid in steps.Solids)
+    assert overlap < 1, (spec['id'], overlap)
+    gap = min(shape.distToShape(solid)[0] for solid in steps.Solids)
+    assert gap < 7, (spec['id'], gap)
+""",
+        json.dumps(stair),
+        json.dumps(records),
+    )
+
+
+def test_ceilings_build_as_ifc_coverings_and_sections_cut_them(settings, project_data):
+    """Revit's ceiling: over a room inside four 300 mm walls, at its walls' faces, its
+    underside 2600 above the level, 25 mm thick, less a 500 mm square opening. It builds as a
+    solid of that volume, touching the walls, exports as an IfcCovering, and a section across
+    the room cuts it; the plan, cut below it, draws none of it."""
+    walls = [((6000, 0), (6000, 4000)), ((6000, 4000), (0, 4000)), ((0, 4000), (0, 0))]
+    project_data["elements"] += [
+        {"kind": "wall", "id": f"wall_{i}", "storey": "ground", "start": list(a),
+         "end": list(b), "height_mm": 3000, "thickness_mm": 300}
+        for i, (a, b) in enumerate(walls)
+    ] + [
+        {"kind": "ceiling", "id": "c1", "storey": "ground",
+         "outline": [[150, 150], [5850, 150], [5850, 3850], [150, 3850]],
+         "openings": [[[2000, 2000], [2500, 2000], [2500, 2500], [2000, 2500]]]},
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+        dict(id="aa", title="A-A", kind="section", axis="x", position_mm=3000, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "ifc", "svg"])
+    assert result["valid"], result
+    row = next(r for r in result["elements"] if r["id"] == "c1")
+    assert row["volume_m3"] == pytest.approx((5.7 * 3.7 - 0.25) * 0.025, rel=1e-6)
+    assert row["bounds_mm"] == pytest.approx([150, 150, 2600, 5850, 3850, 2625], abs=1e-6)
+    directory = Path(result["directory"])
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+bootstrap()
+import ifcopenshell
+model = ifcopenshell.open(sys.argv[1])
+names = [c.Name for c in model.by_type('IfcCovering')]
+assert names == ['c1'], names
+""",
+        directory / "building.ifc",
+    )
+    ns = "{http://www.w3.org/2000/svg}"
+    cut = {
+        name: {p.get("data-element") for p in ElementTree.parse(directory / f"{name}.svg")
+               .getroot().iter(ns + "path") if p.get("class") == "cut"}
+        for name in ("plan", "aa")
+    }  # fmt: skip
+    assert "c1" in cut["aa"] and "c1" not in cut["plan"], cut
+
+
+def test_a_reflected_ceiling_plan_draws_its_levels_ceilings_and_cut_walls(settings, project_data):
+    """Revit's Reflected Ceiling Plan, cut 2300 up: the walls it cuts (with no gap where the
+    window, below the cut, stands), the acoustic tile ceiling's edges, its 600 mm grid and its
+    height tagged in it; no door swing, opening tag or anything under the cut."""
+    walls = [((6000, 0), (6000, 4000)), ((6000, 4000), (0, 4000)), ((0, 4000), (0, 0))]
+    project_data["elements"][1].update(sill_mm=300)  # the window's head at 1800, under the cut
+    project_data["elements"] += [
+        {"kind": "wall", "id": f"wall_{i}", "storey": "ground", "start": list(a),
+         "end": list(b), "height_mm": 3000, "thickness_mm": 300}
+        for i, (a, b) in enumerate(walls)
+    ] + [
+        {"kind": "door", "id": "door", "storey": "ground", "host": "wall_1", "offset_mm": 1000,
+         "width_mm": 900, "height_mm": 2100},
+        {"kind": "ceiling", "id": "c1", "storey": "ground", "material": "Acoustic tile ceiling",
+         "thickness_mm": 20, "height_mm": 2400,
+         "outline": [[150, 150], [5850, 150], [5850, 3850], [150, 3850]]},
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="rcp", title="Ground", kind="plan", axis="z", position_mm=2300, scale=50,
+             paper="A3", detail="architectural", plan_mode="ceiling"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    root = ElementTree.parse(Path(result["directory"]) / "rcp.svg").getroot()
+    ns = "{http://www.w3.org/2000/svg}"
+    paths = {}
+    for p in root.iter(ns + "path"):
+        paths.setdefault(p.get("class"), []).append(p)
+    assert {p.get("data-element") for p in paths["ceiling"]} == {"c1"}
+    grid = paths["ceiling-grid"][0].get("d")
+    # Lines at x 600 … 5400 and y 600 … 3600 inside the ceiling: 9 + 6.
+    assert grid.count("M") == 9 + 6, grid.count("M")
+    assert "door-swing" not in paths and "projection" not in {
+        g.get("class") for g in root.iter(ns + "g")
+    }
+    cut = {p.get("data-element") for p in paths["cut"]}
+    assert "joined-walls" in cut and "window" not in cut and "door" not in cut, cut
+    texts = [t.text for t in root.iter(ns + "text") if t.get("class") == "ceiling-tag"]
+    assert texts == ["2400"]
+    assert not [t for t in root.iter(ns + "text") if (t.text or "").startswith(("D0", "W0"))]
+
+
+def test_a_callout_is_drawn_closer_and_its_parent_marks_it(settings, project_data):
+    """Revit's Callout: a 2000 x 1000 region of a 1:100 plan round the window becomes a 1:20
+    view of it, cropped there; the plan marks it with a rounded rectangle round the region and
+    a numbered head with its name."""
+    from tetragon import placing
+
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=100,
+             paper="A3", detail="architectural")
+    ]  # fmt: skip
+    callout = placing.callout(project_data, "plan", (500, -500), (2500, 500))
+    assert callout["scale"] == 20
+    project_data["drawings"].append(callout)
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    ns = "{http://www.w3.org/2000/svg}"
+    plan = ElementTree.parse(directory / "plan.svg").getroot()
+    (mark,) = [g for g in plan.iter(ns + "g") if g.get("class") == "callout"]
+    region = next(r for r in mark.iter(ns + "rect") if r.get("class") == "callout-region")
+    # 2000 x 1000 mm at 1:100.
+    assert float(region.get("width")) == pytest.approx(20, abs=0.01)
+    assert float(region.get("height")) == pytest.approx(10, abs=0.01)
+    assert [t.text for t in mark.iter(ns + "text")] == ["1", "Callout of Plan"]
+    close = ElementTree.parse(directory / "callout_1.svg").getroot()
+    cut = [p for p in close.iter(ns + "path") if p.get("class") == "cut"]
+    xs = [float(v) for p in cut for v in re.findall(r"([-\d.]+),", p.get("d"))]
+    # The wall cut 0.5 m either side of the window, at 1:20: 2000 mm is 100 mm across.
+    assert max(xs) - min(xs) == pytest.approx(100, abs=0.1)
+
+
 def test_saved_model_reopens_and_updates_host_cut(settings, project):
     ws = Workspace(settings.workspace)
     ws.save(project)

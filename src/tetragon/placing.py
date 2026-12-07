@@ -22,6 +22,9 @@ DEFAULT_TYPES = {
     "dormer": {"width_mm": 1800.0, "front_height_mm": 1500.0, "roof_type": "gable"},
     "column": {"profile": "rectangular", "width_mm": 300.0, "depth_mm": 300.0,
                "height_mm": 3000.0},
+    "ceiling": {"height_mm": 2600.0, "thickness_mm": 25.0, "material": "Plasterboard ceiling"},
+    "railing": {"height_mm": 1000.0, "top_rail": "round", "top_rail_mm": 40.0,
+                "baluster_mm": 20.0, "baluster_spacing_mm": 100.0},
 }  # fmt: skip
 
 
@@ -56,7 +59,28 @@ COLUMN_TYPES = (
     ("Round Column - 450 mm", {"profile": "round", "width_mm": 450.0, "depth_mm": 450.0,
                                "material": "Concrete"}),
 )  # fmt: skip
-BUILT_INS = {"wall": WALL_TYPES, "door": DOOR_TYPES, "column": COLUMN_TYPES}
+# Revit's railings, offered by the Railing tool: a guard rail and a lower one, in steel.
+RAILING_TYPES = (
+    ("Railing - 1000 mm", {"height_mm": 1000.0, "top_rail": "round", "top_rail_mm": 40.0,
+                           "baluster_mm": 20.0, "baluster_spacing_mm": 100.0,
+                           "material": "Steel railing"}),
+    ("Railing - 1100 mm", {"height_mm": 1100.0, "top_rail": "rectangular", "top_rail_mm": 50.0,
+                           "baluster_mm": 20.0, "baluster_spacing_mm": 100.0,
+                           "material": "Steel railing"}),
+    ("Railing - 900 mm", {"height_mm": 900.0, "top_rail": "round", "top_rail_mm": 40.0,
+                          "baluster_mm": 20.0, "baluster_spacing_mm": 100.0,
+                          "material": "Steel railing"}),
+)  # fmt: skip
+# Revit's ceilings, offered by the Ceiling tool: plasterboard, and acoustic tiles in a grid.
+CEILING_TYPES = (
+    ("Plasterboard ceiling - 25 mm", {"thickness_mm": 25.0, "material": "Plasterboard ceiling"}),
+    ("Acoustic tile ceiling - 20 mm", {"thickness_mm": 20.0,
+                                       "material": "Acoustic tile ceiling"}),
+)  # fmt: skip
+BUILT_INS = {
+    "wall": WALL_TYPES, "door": DOOR_TYPES, "column": COLUMN_TYPES, "railing": RAILING_TYPES,
+    "ceiling": CEILING_TYPES,
+}  # fmt: skip
 BUILT_IN = "builtin:"
 
 
@@ -312,6 +336,58 @@ def column(elements, storey, point, template=None, height_mm=None, rotation_deg=
     if rotation_deg:
         record["rotation_deg"] = float(rotation_deg)
     return record
+
+
+def railing(elements, storey, points, template=None):
+    """A new railing record along `points` (plan, on its level; with a height above it, or 0)
+    on `storey`, of the template's type (or the default, 1000 mm): Revit's Railing sketched by
+    its path."""
+    if len(points) < 2:
+        raise ValueError("A railing's path needs two points or more")
+    path = [[round(float(x), 3), round(float(y), 3), round(float(z[0]) if z else 0.0, 3)]
+            for x, y, *z in points]  # fmt: skip
+    return {
+        "kind": "railing",
+        "id": new_id(elements, "railing"),
+        "storey": storey,
+        **dict(DEFAULT_TYPES["railing"], **type_values(template, "railing")),
+        "path": path,
+    }
+
+
+def ceiling(elements, storey, outline, template=None, height_mm=None):
+    """A new ceiling record over `outline` on `storey`, of the template's type (or the
+    default, 25 mm plasterboard), its underside `height_mm` above the level (the type's, or
+    2600): Revit's Ceiling placed in a room."""
+    if len(outline) < 3:
+        raise ValueError("A ceiling needs at least three boundary points")
+    record = {
+        "kind": "ceiling",
+        "id": new_id(elements, "ceiling"),
+        "storey": storey,
+        **dict(DEFAULT_TYPES["ceiling"], **type_values(template, "ceiling")),
+        "outline": [[round(float(x), 3), round(float(y), 3)] for x, y in outline],
+    }
+    if height_mm is not None:
+        record["height_mm"] = float(height_mm)
+    return record
+
+
+def stair_railings(elements, stair, template=None):
+    """Revit's Railing › Place on Stair: new railing records, of the template's type (or the
+    default), along both sides of each of the stair's runs, on its stringers
+    (tetragon.railings.stair_paths), their balusters clear of the stringers' slope."""
+    from tetragon import railings
+
+    if stair.get("kind") != "stair":
+        raise ValueError("Place on Stair takes a stair")
+    spec = dict(DEFAULT_TYPES["railing"], **type_values(template, "railing"))
+    known, made = list(elements), []
+    for path in railings.stair_paths(stair, railings.stair_clearance(stair, spec)):
+        record = railing(known, stair["storey"], path, template)
+        known.append(record)
+        made.append(record)
+    return made
 
 
 def column_outline(record, steps=24):
@@ -701,7 +777,7 @@ def moved(element, dx, dy, host=None):
     if kind == "wall":
         record["start"] = [record["start"][0] + dx, record["start"][1] + dy]
         record["end"] = [record["end"][0] + dx, record["end"][1] + dy]
-    elif kind == "slab":
+    elif kind in ("slab", "ceiling"):
         record["outline"] = [[x + dx, y + dy] for x, y in record["outline"]]
         record["openings"] = [
             [[x + dx, y + dy] for x, y in hole] for hole in record.get("openings", [])
@@ -710,7 +786,7 @@ def moved(element, dx, dy, host=None):
         record["origin"] = [record["origin"][0] + dx, record["origin"][1] + dy]
     elif kind == "column":
         record["position"] = [record["position"][0] + dx, record["position"][1] + dy]
-    elif kind in ("sweep", "cornice", "gutter"):
+    elif kind in ("sweep", "cornice", "gutter", "railing"):
         record["path"] = [[x + dx, y + dy, z] for x, y, z in record["path"]]
     elif kind == "stair":
         record["runs"] = [
@@ -1008,6 +1084,8 @@ def plan_outlines(elements, ids):
         elif element["kind"] == "column":
             outline = column_outline(element)
             lines.append([*outline, outline[0]])
+        elif element["kind"] == "railing":
+            lines.append([tuple(p[:2]) for p in element["path"]])
         elif element.get("outline"):
             outline = [tuple(p) for p in element["outline"]]
             lines.append([*outline, outline[0]])
@@ -1304,7 +1382,7 @@ def rotated_all(elements, ids, centre, degrees):
         kind = record["kind"]
         if kind == "wall":
             record["start"], record["end"] = turn(*record["start"]), turn(*record["end"])
-        elif kind == "slab":
+        elif kind in ("slab", "ceiling"):
             record["outline"] = [turn(x, y) for x, y in record["outline"]]
             record["openings"] = [[turn(x, y) for x, y in h] for h in record.get("openings", [])]
         elif kind in ("roof", "balcony"):
@@ -1313,7 +1391,7 @@ def rotated_all(elements, ids, centre, degrees):
         elif kind == "column":
             record["position"] = turn(*record["position"])
             record["rotation_deg"] = round((record.get("rotation_deg", 0) + degrees) % 360, 6)
-        elif kind in ("sweep", "cornice", "gutter"):
+        elif kind in ("sweep", "cornice", "gutter", "railing"):
             record["path"] = [[*turn(x, y), z] for x, y, z in record["path"]]
         elif kind == "stair":
             record["runs"] = [
@@ -1371,7 +1449,7 @@ def mirrored_all(elements, ids, a, b, copy=True):
             start_join, end_join = record.pop("start_join", None), record.pop("end_join", None)
             record.update({"end_join": start_join} if start_join else {})
             record.update({"start_join": end_join} if end_join else {})
-        elif kind == "slab":
+        elif kind in ("slab", "ceiling"):
             record["outline"] = [reflect(x, y) for x, y in reversed(record["outline"])]
             record["openings"] = [
                 [reflect(x, y) for x, y in reversed(h)] for h in record.get("openings", [])
@@ -1407,7 +1485,7 @@ def mirrored_all(elements, ids, a, b, copy=True):
             record["position"] = reflect(*record["position"])
             turned = 2 * axis_deg - record.get("rotation_deg", 0)
             record["rotation_deg"] = round(turned % 180, 6)
-        elif kind in ("sweep", "cornice", "gutter"):
+        elif kind in ("sweep", "cornice", "gutter", "railing"):
             record["path"] = [[*reflect(x, y), z] for x, y, z in reversed(record["path"])]
             if record.get("gutter_eaves"):  # still one per segment, in order along it
                 record["gutter_eaves"] = list(reversed(record["gutter_eaves"]))
@@ -2766,35 +2844,98 @@ def arrayed(elements, ids, dx, dy, number, last=False):
 
 
 PLAN_CUT_MM = 1200.0  # Revit's default cut plane above the level
+CEILING_CUT_MM = 2300.0  # and a reflected ceiling plan's
 
 
-def floor_plan(project, storey_id, scale=100):
+def floor_plan(project, storey_id, scale=100, mode="cut"):
     """A new floor plan of a level, as Revit's View › Floor Plan makes one: named after the
-    level (a second plan of it gets "(1)"), cut 1200 above it, or halfway up a low level."""
+    level (a second plan of it gets "(1)"), cut 1200 above it, or halfway up a low level. With
+    `mode` "ceiling", Revit's Reflected Ceiling Plan: cut 2300 above it (or 300 under the
+    level above), named after the level among the ceiling plans."""
     storey = next(s for s in project["storeys"] if s["id"] == storey_id)
-    titles = {d["title"] for d in project.get("drawings", [])}
+    ceiling = mode == "ceiling"
+    titles = {d["title"] for d in project.get("drawings", [])
+              if (d.get("plan_mode") == "ceiling") == ceiling}  # fmt: skip
     title, n = storey["name"], 1
     while title in titles:
         title = f"{storey['name']}({n})"
         n += 1
-    cut = min(PLAN_CUT_MM, storey["height_mm"] / 2)
+    if ceiling:
+        cut = min(CEILING_CUT_MM, storey["height_mm"] - 300)
+    else:
+        cut = min(PLAN_CUT_MM, storey["height_mm"] / 2)
     return {
-        "id": drawing_id(project, "plan"),
+        "id": drawing_id(project, "ceiling_plan" if ceiling else "plan"),
         "title": title,
         "kind": "plan",
         "axis": "z",
         "position_mm": round(storey["elevation_mm"] + cut, 1),
         "scale": scale,
         "detail": "architectural",
+        **({"plan_mode": "ceiling"} if ceiling else {}),
     }
 
 
-def planned_levels(project):
-    """The ids of levels that have a floor plan (a plan cut within them)."""
+CALLOUT_SCALES = (20, 25, 50, 100, 200)  # a new callout's: the closest its region fits at
+
+
+def callout(project, parent_id, first, second, paper=None):
+    """Revit's Callout: a new view of the view `parent_id`'s region between two corners
+    (points in the parent's own frame, as its tools pick them: tetragon.detailing.view_frame),
+    closer: the same kind of view at the same place, cropped to the region (Crop View on, its
+    crop region shown), at the largest of CALLOUT_SCALES its region fits its paper at, named
+    "Callout of <parent>". Its parent marks it (architectural_drawings)."""
+    from tetragon.detailing import view_frame
+    from tetragon.sheet_composition import PAPER
+    from tetragon.view_tools import crop_axes
+
+    drawings = project.get("drawings", [])
+    parent = next((d for d in drawings if d["id"] == parent_id), None)
+    if parent is None or parent["kind"] not in ("plan", "section", "elevation"):
+        raise ValueError("A callout is of a floor plan, section or elevation")
+    to3d, depth = view_frame(parent)[1], parent.get("position_mm", 0)
+    a, b = crop_axes(parent)
+    corners = [to3d(p, depth) for p in (first, second)]
+    low = [min(c[axis] for c in corners) for axis in (a, b)]
+    high = [max(c[axis] for c in corners) for axis in (a, b)]
+    if high[0] - low[0] < 100 or high[1] - low[1] < 100:
+        raise ValueError("A callout's region is at least 100 mm each way")
+    paper = paper or parent.get("paper", "A3")
+    width, height = PAPER[paper]
+    # Room on the paper for the view, as architectural_drawings leaves it (and some to spare).
+    room = (width - 140, height - 165)
+    scale = next((s for s in CALLOUT_SCALES
+                  if (high[0] - low[0]) / s <= room[0] and (high[1] - low[1]) / s <= room[1]),
+                 CALLOUT_SCALES[-1])  # fmt: skip
+    titles = {d["title"] for d in drawings}
+    title, n = f"Callout of {parent['title']}", 1
+    while title in titles:
+        title = f"Callout of {parent['title']} ({n})"
+        n += 1
+    kept = ("kind", "axis", "position_mm", "direction", "detail", "plan_mode", "phase",
+            "phase_filter", "element_ids", "area_scheme", "color_scheme")  # fmt: skip
+    return {
+        **{key: parent[key] for key in kept if parent.get(key) is not None},
+        "id": drawing_id(project, "callout"),
+        "title": title,
+        "scale": scale,
+        "paper": paper,
+        "crop_view": True,
+        "crop_region_visible": True,
+        "crop_region_mm": [round(v, 1) for v in (*low, *high)],
+        "callout_of": parent_id,
+    }
+
+
+def planned_levels(project, mode="cut"):
+    """The ids of levels that have a floor plan (a plan cut within them), or with `mode`
+    "ceiling" a reflected ceiling plan."""
     storeys = sorted(project["storeys"], key=lambda s: s["elevation_mm"])
     out = set()
     for drawing in project.get("drawings", []):
         if drawing["kind"] != "plan":
+            continue
+        if (drawing.get("plan_mode") == "ceiling") != (mode == "ceiling"):
             continue
         below = [s for s in storeys if s["elevation_mm"] <= drawing.get("position_mm", 0)]
         if below:

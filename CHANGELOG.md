@@ -8,6 +8,31 @@ versions.
 
 ### Modelling
 
+- **Ceilings**, as Revit's ceiling: a `ceiling` element is a board `thickness_mm` thick over
+  its `outline`, less its `openings`, its underside `height_mm` above its level (Revit's
+  Height Offset From Level). It builds as an IfcCovering; sections cut it, and floor plans,
+  cut below it, don't draw it; Move, Copy, Rotate, Mirror and Paste take it; the Material
+  Takeoff counts its area and volume. In the workbench, *Ceiling* (Architecture › Build) is
+  Revit's Automatic Ceiling: point inside walls and the ceiling a click would place shows,
+  over the room they bound (the room audit's space, at the walls' faces, as Room finds it);
+  its type in the Type Selector (the project's, then Revit's plasterboard and acoustic tile
+  ceilings), its height in the Options Bar (2600 to start with); a room that has a ceiling
+  gets no second.
+- **Railings**, as Revit's railing by its sketched path: a `railing` element is a top rail
+  `height_mm` above its `path` (plan points with their height above the level, so a railing
+  up a stair rises with it), round or rectangular, on square balusters standing plumb on the
+  path, no further apart than `baluster_spacing_mm`, one at each end and corner
+  (`tetragon.railings`). It builds as an IfcRailing; plans draw it below their cut and cut it
+  where it rises through; Move, Copy, Rotate, Mirror and Paste take it; the Railing Schedule
+  lists its type, level, length along its path and height. In the workbench, *Railing*
+  (Architecture › Circulation) sketches its path, point by point, snapped as walls are, of the
+  type chosen in the Type Selector (the project's, then Revit's 1000, 1100 and 900 mm steel
+  railings), and Enter finishes it. *Railing › Railing on Stair* is Revit's Place on Stair: a
+  click on a stair puts a railing along each side of each run, on its side stringer (up its
+  slope from the first riser, then level to the run's end), its balusters clear of the
+  stringer's slope; a side a higher run stands over (the lower flight's inner side of a
+  U-stair whose flights touch) gets none, as that run's own side guards it
+  (`placing.stair_railings`). They are placed in one edit, so one Undo takes them back.
 - **Columns**, as Revit's architectural columns: a `column` element stands on its level at
   `position`, rectangular (`width_mm` × `depth_mm`, turned by `rotation_deg`) or round
   (`width_mm` across), `height_mm` tall from `base_mm`. It builds as an IfcColumn, plans cut it
@@ -28,6 +53,35 @@ versions.
 
 ### Drawing
 
+- **DXF export**, as Revit's Export › CAD Formats › DXF: a build's `dxf` format (`tetragon
+  build --formats dxf`, `build_project`) writes each view as `<view>.dxf` at full size in model
+  millimetres: a plan in the project's x and y, so every level's plan lies over the others; a
+  section or elevation across it and up in z. Lines go on AIA layers as Revit's export puts
+  them: cut elements by category (A-WALL, A-DOOR, A-GLAZ, A-COLS, A-FLOR-STRS, ...),
+  annotations by kind (A-ANNO-DIMS, A-ANNO-TEXT, S-GRID, A-AREA-IDEN, ...), the building as it
+  stood on -E layers and what is demolished on -D, projected lines on the view's outline
+  layer. Door swings and other arcs stay arcs; dashed lines get a line type at their printed
+  dashes times the scale; text is TEXT at its printed height times the scale, turned and
+  aligned as on the sheet. Fills are written as outlines, and raster images are left out. The
+  file is DXF R12 (ASCII, ANSI_1252), which every CAD program reads. In the workbench, a
+  sheet's *Export DXF…* saves its view as drawn (`tetragon.dxf`). A view's sheet SVG now says
+  where its view lies on the paper (`data-view-frame`), and its dimension, room, opening and
+  level labels carry classes of their own; it prints as before.
+- **Callouts**, as Revit's: a view's `callout_of` makes it a closer look at a region of that
+  view, the same kind of view at the same place, cropped to the region. The view it is of
+  marks it on its sheet: a rounded rectangle round the region and a numbered head (its sheet
+  number, or its place among the callouts) with its name. *Callout* (View › Create) takes two
+  corners in a floor plan, section or elevation and saves the callout at the closest of 1:20,
+  1:25, 1:50, 1:100 and 1:200 its region fits its paper at, named "Callout of <view>"
+  (`placing.callout`). Deleting a view deletes its callouts, as Revit does.
+- **Reflected ceiling plans**, as Revit's: a plan's `plan_mode` `ceiling` draws its level's
+  ceilings above its cut (where they lie in plan, as a mirror on the floor shows them), their
+  edges and openings, an acoustic tile ceiling's 600 mm grid, and each one's height tagged in
+  it, with the walls it cuts; no door swings, opening tags, stairs or anything under the cut.
+  *Ceiling Plan* (View › Create) is Revit's New RCP: the levels without one, each made cut
+  2300 above its level (or 300 under the level above), named after it. The project browser
+  lists them under *Ceiling Plans*; a live one keeps what stands above its cut up to the
+  level above, its walls cut there, with no floor symbols.
 - **Angular dimensions**, as Revit's Angular Dimension: an `angular_dimension` annotation is
   four model points: the vertex where two lines meet, a point on each line and a point the
   arc passes through. The arc's side of the vertex picks which of the four angles the lines

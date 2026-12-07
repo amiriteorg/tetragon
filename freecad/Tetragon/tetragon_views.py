@@ -480,8 +480,8 @@ def symbols_node(record):
 
     spec = record["spec"]
     project = project_of(record)
-    if not spec.get("level") or spec["cut"] is None or not project:
-        return None
+    if not spec.get("level") or spec["cut"] is None or not project or spec.get("ceiling"):
+        return None  # a ceiling plan draws no floor symbols
     walls = {e["id"]: e for e in project["elements"] if e["kind"] == "wall"}
     z = -spec["cut"][1] - 0.5
     lines = []
@@ -1215,17 +1215,21 @@ def adopt(doc):
 
 class NewFloorPlan(QtGui.QDialog):
     """Revit's New Floor Plan: the levels to make plans of, those without one listed unless
-    Do not duplicate existing views is cleared."""
+    Do not duplicate existing views is cleared. With `mode` "ceiling", its New RCP: the levels
+    to make reflected ceiling plans of."""
 
-    def __init__(self, project, parent=None):
+    def __init__(self, project, parent=None, mode="cut"):
         super().__init__(parent)
         from tetragon import placing
 
-        self.setWindowTitle("New Floor Plan")
+        ceiling = mode == "ceiling"
+        self.setWindowTitle("New RCP" if ceiling else "New Floor Plan")
         self.project = project
-        self.planned = placing.planned_levels(project)
+        self.planned = placing.planned_levels(project, mode)
         layout = QtGui.QVBoxLayout(self)
-        layout.addWidget(QtGui.QLabel("Floor Plan views:"))
+        layout.addWidget(
+            QtGui.QLabel("Reflected Ceiling Plan views:" if ceiling else "Floor Plan views:")
+        )
         self.levels = QtGui.QListWidget()
         self.levels.setSelectionMode(QtGui.QAbstractItemView.ExtendedSelection)
         self.levels.setAccessibleName("Levels")
@@ -1293,8 +1297,9 @@ def duplicate_view(session=None, drawing_id=None, detailing=False):
     return copy
 
 
-def new_floor_plan(dialog=None):
-    """View › Floor Plan: plans of the levels chosen, saved to the project; the first opens."""
+def new_floor_plan(dialog=None, mode="cut"):
+    """View › Floor Plan: plans of the levels chosen, saved to the project; the first opens.
+    With `mode` "ceiling", View › Reflected Ceiling Plan."""
     import FreeCAD as App
     import tetragon_place
 
@@ -1305,12 +1310,12 @@ def new_floor_plan(dialog=None):
     if session is None or not session.can_edit():
         tetragon_place.message("Open a project live to make views of it.", error=True)
         return None
-    dialog = dialog or NewFloorPlan(session.project)
+    dialog = dialog or NewFloorPlan(session.project, mode=mode)
     if dialog.exec_() != QtGui.QDialog.Accepted or not dialog.chosen():
         return None
     project, plans = session.project, []
     for storey_id in dialog.chosen():
-        plan = placing.floor_plan(project, storey_id)
+        plan = placing.floor_plan(project, storey_id, mode=mode)
         plans.append(plan)
         project = {**project, "drawings": [*project.get("drawings", []), plan]}
     doc_name = session.doc_name
@@ -1322,5 +1327,6 @@ def new_floor_plan(dialog=None):
             open_drawing(App.getDocument(doc_name), saved, session.project)
 
     names = ", ".join(p["title"] for p in plans)
-    session.edit((), (), f"Floor Plan: {names}", done, drawings=plans)
+    what = "Ceiling Plan" if mode == "ceiling" else "Floor Plan"
+    session.edit((), (), f"{what}: {names}", done, drawings=plans)
     return plans

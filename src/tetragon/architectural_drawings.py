@@ -282,6 +282,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
     site_plan = drawing["kind"] == "site"
     roof_plan = drawing["kind"] == "plan" and drawing.get("plan_mode") == "roof"
     top_projection = site_plan or roof_plan
+    # Revit's Reflected Ceiling Plan: the walls it cuts, and its level's ceilings above the cut.
+    ceiling_plan = drawing["kind"] == "plan" and drawing.get("plan_mode") == "ceiling"
     plan = drawing["kind"] in ("plan", "site")
     # Revit's Crop View: the elements come cut to its region; what is drawn from records
     # (rooms, swings, stairs, grids, tags, dimension chains) is cut to it here.
@@ -511,6 +513,40 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
     def shapes_of(groups):
         return {style: [o.Shape for o in group.values()] for style, group in groups.items()}
 
+    def ceilings_seen():
+        """Revit's Reflected Ceiling Plan: the level's ceilings above the cut, their edges and
+        openings where they lie in plan (as a mirror on the floor shows them), and an acoustic
+        tile ceiling's 600 mm grid in it."""
+        from tetragon.presentation import clip_segment
+
+        out = []
+        for id in selected:
+            spec = specs[id]
+            if spec["kind"] != "ceiling" or levels[spec["storey"]] + spec["height_mm"] <= pos:
+                continue
+            rings = [[tuple(p) for p in ring] for ring in [spec["outline"], *spec["openings"]]]
+            lines = crop_lines([[*ring, ring[0]] for ring in rings])
+            d = " ".join(path([paper((*p, pos)) for p in line]) for line in lines)
+            out.append(
+                f'<path class="ceiling" data-element="{id}" d="{d}" fill="none" '
+                'stroke="#202b30" stroke-width=".25"/>'
+            )
+            if "tile" not in spec.get("material", "").lower():
+                continue
+            xs, ys = [p[0] for p in rings[0]], [p[1] for p in rings[0]]
+            segments = []
+            for x in range(math.ceil(min(xs) / 600) * 600, math.floor(max(xs)) + 1, 600):
+                segments += clip_segment(rings, (x, min(ys) - 1), (x, max(ys) + 1))
+            for y in range(math.ceil(min(ys) / 600) * 600, math.floor(max(ys)) + 1, 600):
+                segments += clip_segment(rings, (min(xs) - 1, y), (max(xs) + 1, y))
+            grid = " ".join(path([paper((*p, pos)) for p in line]) for line in crop_lines(segments))
+            if grid:
+                out.append(
+                    f'<path class="ceiling-grid" data-element="{id}" d="{grid}" fill="none" '
+                    'stroke="#8e918c" stroke-width=".13"/>'
+                )
+        return out
+
     def stair_hatch(room, points):
         """A light dotted fill for a flagged stair well whose flights are not modelled."""
         from tetragon.presentation import inside
@@ -609,9 +645,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                             parts.append(
                                 f'<path class="floor-surface" d="{strokes}" stroke="#d6d6d6" stroke-width=".08" fill="none"/>'
                             )
-            for balcony_id, wall_id, face in balcony_support_ledges(
-                objects, project, active_storey
-            ):
+            ledges = [] if ceiling_plan else balcony_support_ledges(objects, project, active_storey)
+            for balcony_id, wall_id, face in ledges:
                 contours = " ".join(
                     path([paper((v.x, v.y, v.z)) for v in wire.discretize(Deflection=0.5)], True)
                     for wire in face.Wires
@@ -623,14 +658,19 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 id: o
                 for id, o in selected.items()
                 if specs[id]["kind"] == "balcony"
-                or (specs[id]["kind"] in ("slab", "sweep") and o.Shape.BoundBox.ZMax < pos)
+                or (
+                    specs[id]["kind"] in ("slab", "sweep", "railing")
+                    and o.Shape.BoundBox.ZMax < pos
+                )
             }
+            if ceiling_plan:  # it looks up: nothing under its cut shows
+                below = {}
             background = [o.Shape for id, o in below.items() if id not in styles]
             # Show the actual lower geometry visible through active-floor voids.
             # A shaft reveals only the clipped objects below it, not the whole lower floor.
             from tetragon.freecad_native import prism
 
-            for id in selected:
+            for id in () if ceiling_plan else selected:
                 spec = specs[id]
                 if spec["kind"] != "slab" or not spec.get("openings"):
                     continue
@@ -658,6 +698,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             if overridden:
                 groups = shapes_of(phase_groups(overridden, styles))
                 parts += phase_wrap(project_layers(groups), scale)
+            if ceiling_plan:
+                parts += ceilings_seen()
         else:
             mins, maxs = (
                 [bounds.XMin - 1, bounds.YMin - 1, bounds.ZMin - 1],
@@ -896,7 +938,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             baseline,
             value,
             2.3,
-            extra=f'transform="rotate({angle} {x} {y})" paint-order="stroke" stroke="white" stroke-width="1" stroke-linejoin="round"',
+            extra=f'class="dimension-label" transform="rotate({angle} {x} {y})" paint-order="stroke" stroke="white" stroke-width="1" stroke-linejoin="round"',
         )
 
     ca_labels = []
@@ -1062,8 +1104,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 (x, y),
                 fixed=bool(room.get("label_position")),
             )
-            label_style = (
-                'paint-order="stroke" stroke="white" stroke-width=".85" stroke-linejoin="round"'
+            label_style = 'class="room-tag"' + (
+                ' paint-order="stroke" stroke="white" stroke-width=".85" stroke-linejoin="round"'
                 if presentation
                 else ""
             )
@@ -1089,7 +1131,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         for i, id in enumerate(id for id, s in specs.items() if s["kind"] in ("window", "door"))
     }
     for id in selected:
-        if top_projection or axon:
+        if top_projection or axon or ceiling_plan:  # a ceiling plan tags its ceilings
             break
         spec = specs[id]
         if spec["kind"] not in ("window", "door"):
@@ -1119,7 +1161,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             angle = math.degrees(math.atan2(-uy, ux))
             if angle > 90 or angle < -90:
                 angle += 180
-        label_extra = f'transform="rotate({angle} {x} {y})" paint-order="stroke" stroke="white" stroke-width=".7" stroke-linejoin="round"'
+        label_extra = f'class="opening-tag" transform="rotate({angle} {x} {y})" paint-order="stroke" stroke="white" stroke-width=".7" stroke-linejoin="round"'
         if drawing["kind"] == "section":
             continue
         # Elevations tag only openings facing the viewer, avoiding labels through the building.
@@ -1138,7 +1180,13 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             )
         if not plan and show_tags:
             annotations.append(
-                text(x, y + 4, f"{spec['width_mm']:.0f} × {spec['height_mm']:.0f}", 2.1)
+                text(
+                    x,
+                    y + 4,
+                    f"{spec['width_mm']:.0f} × {spec['height_mm']:.0f}",
+                    2.1,
+                    extra='class="opening-tag"',
+                )
             )
         if drawing.get("show_sill_heights") and spec["kind"] == "window":
             storey = next(s for s in project["storeys"] if s["id"] == spec["storey"])
@@ -1165,7 +1213,19 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 annotations.append(
                     f'<path class="door-swing" data-element="{id}" data-host-role="{host.get("role", "exterior")}" d="{path(points)} M{hp[0]},{hp[1]} L{points[-1][0]},{points[-1][1]}"/>'
                 )
-    if plan and not top_projection:
+    if ceiling_plan:  # each ceiling's height above its level, tagged in it as Revit's does
+        for id in selected:
+            spec = specs[id]
+            if spec["kind"] != "ceiling" or levels[spec["storey"]] + spec["height_mm"] <= pos:
+                continue
+            ring = spec["outline"]
+            middle = (sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring))
+            if in_crop((*middle, pos)):
+                x, y = paper((*middle, pos))
+                annotations.append(
+                    text(x, y, f"{spec['height_mm']:g}", 2.5, extra='class="ceiling-tag"')
+                )
+    if plan and not top_projection and not ceiling_plan:
         from tetragon.stair_details import stair_arrival, stair_plan, stairs_arriving
 
         def stair_symbol(id, roles, walk_line, label):
@@ -1240,6 +1300,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                         f"{finished / 1000:+.3f} · {storey['name']}",
                         2.5,
                         "start",
+                        'class="level-label"',
                     )
                 )
     for start, end, name in grid_lines:
@@ -1335,6 +1396,45 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             annotations.append(
                 f'<g class="view-marker" data-kind="{marker["kind"]}" data-views="{views}">'
                 + "".join(ink)
+                + "</g>"
+            )
+    if not axon and not top_projection:
+        # Revit's callouts of this view: each one's region, a rounded rectangle, and its head,
+        # a bubble with its number (its sheet number, or its place among them) off the
+        # region's top right corner on a leader, its name beside it.
+        from tetragon.view_tools import crop_axes
+
+        callouts = [d for d in project.get("drawings", []) if d.get("callout_of") == drawing["id"]]
+        for number, view in enumerate(callouts, 1):
+            low_a, low_b, high_a, high_b = view["crop_region_mm"]
+            a, b = crop_axes(drawing)
+            corners = []
+            for u, v in ((low_a, low_b), (high_a, high_b)):
+                point = [0.0, 0.0, 0.0]
+                point[3 - a - b], point[a], point[b] = pos, u, v
+                corners.append(paper(point))
+            x0, x1 = sorted(c[0] for c in corners)
+            y0, y1 = sorted(c[1] for c in corners)
+            head = (x1 + 5, y0 - 5)
+            label = view.get("sheet_number") or str(number)  # text() escapes it
+            annotations.append(
+                f'<g class="callout" data-views="{html.escape(view["id"])}">'
+                f'<rect class="callout-region" x="{x0:.3f}" y="{y0:.3f}" width="{x1 - x0:.3f}" '
+                f'height="{y1 - y0:.3f}" rx="1.5" fill="none" stroke="#24343b" '
+                'stroke-width=".35"/>'
+                f'<path class="callout-leader" d="M{x1:.3f},{y0:.3f} L{head[0] - 2.83:.3f},'
+                f'{head[1] + 2.83:.3f}" stroke="#24343b" stroke-width=".25" fill="none"/>'
+                f'<circle class="callout-head" cx="{head[0]:.3f}" cy="{head[1]:.3f}" r="4" '
+                'stroke="#24343b" stroke-width=".25" fill="white"/>'
+                + text(head[0], head[1] + 0.9, label, 2.5, "middle", 'class="callout-number"')
+                + text(
+                    head[0] + 5.5,
+                    head[1] + 0.9,
+                    view["title"],
+                    2.5,
+                    "start",
+                    'class="callout-name"',
+                )
                 + "</g>"
             )
     if plan and not presentation:
@@ -1449,10 +1549,13 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 closed=not crop,
             ),
         )
+    # Where the view lies on the paper (paper(p)), which tetragon.dxf reads to write it at
+    # full size.
+    view_frame = f'data-view-frame="{left:.6f} {top:.6f} {scale:g} {xmin:.6f} {ymin:.6f}"'
     if presentation:
         from tetragon.presentation import presentation_frame
 
-        return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width}mm" height="{height}mm" viewBox="0 0 {width} {height}">
+        return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width}mm" height="{height}mm" viewBox="0 0 {width} {height}" {view_frame}>
 <title>{html.escape(project["name"])} — {html.escape(drawing["title"])}</title>
 <defs><linearGradient id="glass-tone" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e8eeeb"/><stop offset=".6" stop-color="{presentation["glass_color"]}"/><stop offset="1" stop-color="#a8b8b3"/></linearGradient></defs>
 <style>text{{font-family:sans-serif;fill:#252b26}}.dimension{{stroke:#74796e;stroke-width:.16;fill:none}}.door-swing{{stroke:#343c33;stroke-width:.25;fill:none}}.stair-below{{stroke:#343c33;stroke-width:.18;fill:none}}.stair-above{{stroke:#343c33;stroke-width:.13;stroke-dasharray:1.2 .8;fill:none}}.stair-break{{stroke:#343c33;stroke-width:.25;fill:none}}.stair-walk{{stroke:#343c33;stroke-width:.18;fill:none}}.level{{stroke:#8f999e;stroke-width:.13;stroke-dasharray:3 2;fill:none}}.grid{{stroke:#343c33;stroke-width:.18;stroke-dasharray:8 1.5 1.5 1.5;fill:none}}.grid-head{{stroke:#343c33;stroke-width:.25;fill:white}}</style>
@@ -1465,7 +1568,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
     power = 10 ** math.floor(math.log10(maximum))
     bar_mm = max(value * power for value in (1, 2, 5) if value * power <= maximum)
     bar = bar_mm / scale
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width}mm" height="{height}mm" viewBox="0 0 {width} {height}">
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width}mm" height="{height}mm" viewBox="0 0 {width} {height}" {view_frame}>
 <title>{html.escape(project["name"])} — {html.escape(drawing["title"])}</title>
 <defs><pattern id="masonry" width="2" height="2" patternUnits="userSpaceOnUse"><rect width="2" height="2" fill="#e6e8e8"/><path d="M0 2L2 0" stroke="#acb3b5" stroke-width=".13"/></pattern></defs>
 <style>text{{font-family:sans-serif;fill:#23333b}}.dimension{{stroke:#718086;stroke-width:.15;fill:none}}.door-swing{{stroke:#4e676f;stroke-width:.18;fill:none}}.stair-below{{stroke:#4e676f;stroke-width:.15;fill:none}}.stair-above{{stroke:#4e676f;stroke-width:.11;stroke-dasharray:1.2 .8;fill:none}}.stair-break{{stroke:#4e676f;stroke-width:.2;fill:none}}.stair-walk{{stroke:#4e676f;stroke-width:.15;fill:none}}.level{{stroke:#8f999e;stroke-width:.13;stroke-dasharray:3 2;fill:none}}.grid{{stroke:#343c33;stroke-width:.18;stroke-dasharray:8 1.5 1.5 1.5;fill:none}}.grid-head{{stroke:#343c33;stroke-width:.25;fill:white}}</style>
@@ -1473,7 +1576,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
 {"".join(parts)}{"".join(annotations)}
 <path d="M10 {footer}H{width - 10} M{width - 125} {footer}V{height - 10}" stroke="#24343b" stroke-width=".25"/>
 {text(16, footer + 8, project["name"], 4, "start")}{text(16, footer + 16, drawing["title"], 3.5, "start")}
-{text(16, footer + 23, f"{drawing['kind'].upper()} · {axis.upper()} = {pos:g} mm · model rev. {project['revision']} · {drawing.get('issue_date', '')} · {drawing.get('drawn_by', '')}", 2.5, "start")}
+{text(16, footer + 23, f"{'CEILING PLAN' if ceiling_plan else drawing['kind'].upper()} · {axis.upper()} = {pos:g} mm · model rev. {project['revision']} · {drawing.get('issue_date', '')} · {drawing.get('drawn_by', '')}", 2.5, "start")}
 {text(16, footer + 29, drawing.get("status", "Source-guided study") + (" · BK* = unverified sill above finished floor" if drawing.get("show_sill_heights") else " · dimensions in mm"), 2.5, "start")}
 {schedule_svg(revisions, width - 10, footer)}
 {text(width - 118, footer + 8, drawing.get("sheet_number") or "TETRAGON", 4, "start")}{text(width - 118, footer + 15, f"{drawing['paper']} · 1:{scale} · {current(revisions, drawing.get('revision_label', ''))}", 3, "start")}

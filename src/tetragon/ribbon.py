@@ -24,12 +24,19 @@ RIBBON = (
                     ("Tetragon_Roof", "Roof", "ribbon-roof"),
                     ("Tetragon_Dormer", "Dormer", "ribbon-dormer"),
                     ("Tetragon_Floor", "Floor", "ribbon-floor"),
+                    ("Tetragon_Ceiling", "Ceiling", "ribbon-ceiling"),
                     ("Tetragon_DefinesSlope", "Defines\nSlope", "ribbon-defines-slope", SMALL),
                     ("Tetragon_Gutter", "Gutter", "ribbon-gutter", SMALL),
                     ("Tetragon_Sweep", "Sweep", "ribbon-sweep", SMALL),
                 ),
             ),
-            ("Circulation", (("Tetragon_Stair", "Stair", "ribbon-stair"),)),
+            (
+                "Circulation",
+                (
+                    ("Tetragon_Stair", "Stair", "ribbon-stair"),
+                    ("Tetragon_Railing", "Railing", "ribbon-railing"),
+                ),
+            ),
             (
                 "Room & Area",
                 (
@@ -85,8 +92,10 @@ RIBBON = (
                 (
                     ("Tetragon_Default3DView", "Default\n3D View", "ribbon-3d"),
                     ("Tetragon_FloorPlan", "Floor\nPlan", "ribbon-plan"),
+                    ("Tetragon_CeilingPlan", "Ceiling\nPlan", "ribbon-ceiling-plan"),
                     ("Tetragon_Elevation", "Elevation", "ribbon-elevation"),
                     ("Tetragon_Section", "Section", "ribbon-section"),
+                    ("Tetragon_Callout", "Callout", "ribbon-callout"),
                     ("Tetragon_DuplicateView", "Duplicate\nView", "ribbon-duplicate-view"),
                     ("Tetragon_Schedule", "Schedules", "ribbon-schedule"),
                 ),
@@ -238,6 +247,8 @@ RIBBON = (
 # Split buttons' menus, as Revit's Paste drop-down (named as view_tools.SHORTCUTS names them).
 MENUS = {
     "Tetragon_DuplicateView": ("Tetragon_DuplicateView", "Tetragon_DuplicateViewDetailing"),
+    # Revit's Railing: Sketch Path, Place on Stair.
+    "Tetragon_Railing": ("Tetragon_Railing", "Tetragon_RailingOnStair"),
     # Revit's Region: Filled Region, Masking Region.
     "Tetragon_FilledRegion": ("Tetragon_FilledRegion", "Tetragon_MaskingRegion"),
     "Tetragon_Paste": (
@@ -269,6 +280,7 @@ ICONS = {
     "Tetragon_ConsistentColors": "ribbon-consistent-colors",
     "Tetragon_DuplicateViewDetailing": "ribbon-duplicate-detailing",
     "Tetragon_MaskingRegion": "ribbon-masking-region",
+    "Tetragon_RailingOnStair": "ribbon-railing-stair",
 }
 
 

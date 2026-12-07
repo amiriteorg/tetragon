@@ -980,10 +980,10 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
     @mcp.tool()
     def build_project(
         project_id: str,
-        formats: list[Literal["fcstd", "step", "svg", "ifc", "pdf", "mesh"]] | None = None,
+        formats: list[Literal["fcstd", "step", "svg", "ifc", "pdf", "dxf", "mesh"]] | None = None,
         design: dict[str, str] | None = None,
     ) -> dict:
-        """Build a whole project in isolated FreeCAD, validate solids, and export FCStd plus requested STEP/SVG/IFC. Each build has its own directory and quantity report. No source/model file is overwritten. IFC requires FreeCAD's IfcOpenShell. With design options, it builds the main model and each set's primary option, or the option design {set_id: option_id} chooses; the report's design says which."""
+        """Build a whole project in isolated FreeCAD, validate solids, and export FCStd plus requested STEP/SVG/PDF/IFC, and DXF (each view at full size in model millimetres, on AIA layers, as Revit exports views to CAD). Each build has its own directory and quantity report. No source/model file is overwritten. IFC requires FreeCAD's IfcOpenShell. With design options, it builds the main model and each set's primary option, or the option design {set_id: option_id} chooses; the report's design says which."""
         return service.build(project_id, formats, design)
 
     @mcp.tool()

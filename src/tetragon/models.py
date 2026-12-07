@@ -426,6 +426,27 @@ class Slab(ElementBase):
         return self
 
 
+class Ceiling(ElementBase):
+    """Revit's ceiling: a board `thickness_mm` thick over `outline` (plan mm, less its
+    `openings`), its underside `height_mm` above its level (Revit's Height Offset From Level).
+    Placed in a room, its outline is the room's, at its walls' faces."""
+
+    kind: Literal["ceiling"] = "ceiling"
+    material: str = "Plasterboard ceiling"
+    outline: list[Point2] = Field(min_length=3, max_length=500)
+    openings: list[list[Point2]] = Field(default_factory=list, max_length=100)
+    height_mm: Annotated[float, Field(gt=0, le=100_000)] = 2600
+    thickness_mm: Annotated[float, Field(gt=0, le=1000)] = 25
+
+    @model_validator(mode="after")
+    def geometry(self):
+        validate_polygon(self.outline)
+        from tetragon.geometry2d import validate_holes
+
+        validate_holes(self.outline, self.openings)
+        return self
+
+
 class Column(ElementBase):
     """Revit's architectural column: a shaft standing on its level at `position` (its centre,
     plan mm), `height_mm` tall from `base_mm` above the level. Rectangular, `width_mm` along
@@ -454,6 +475,35 @@ class Column(ElementBase):
     def round_column(self):
         if self.profile == "round" and abs(self.depth_mm - self.width_mm) > 0.01:
             raise ValueError("A round column is width_mm across both ways: its depth_mm is that")
+        return self
+
+
+class Railing(ElementBase):
+    """Revit's railing: a top rail `height_mm` above its path, on balusters standing on the
+    path no further apart than `baluster_spacing_mm` (centre to centre, a baluster at each end
+    and corner). The path's points are plan mm with their height above the level, so a railing
+    up a stair rises with it; its balusters stand plumb. The top rail is round, `top_rail_mm`
+    across, or rectangular, `top_rail_mm` wide and high; the balusters are square,
+    `baluster_mm` a side (tetragon.railings)."""
+
+    kind: Literal["railing"] = "railing"
+    material: str = "Steel railing"
+    path: list[Point3] = Field(min_length=2, max_length=100)
+    height_mm: Annotated[float, Field(ge=300, le=2000)] = 1000
+    top_rail: Literal["round", "rectangular"] = "round"
+    top_rail_mm: Annotated[float, Field(ge=20, le=200)] = 40
+    baluster_mm: Annotated[float, Field(ge=8, le=100)] = 20
+    baluster_spacing_mm: Annotated[float, Field(ge=50, le=3000)] = 100
+
+    @model_validator(mode="after")
+    def runs(self):
+        for a, b in zip(self.path, self.path[1:], strict=False):
+            if math.dist(a[:2], b[:2]) < 10:
+                raise ValueError("A railing's path runs at least 10 mm in plan between its points")
+        if self.baluster_spacing_mm < self.baluster_mm + 10:
+            raise ValueError("A railing's balusters stand at least 10 mm apart")
+        if self.top_rail_mm >= self.height_mm / 2:
+            raise ValueError("A railing's top rail must be less than half its height")
         return self
 
 
@@ -994,7 +1044,18 @@ class Dormer(ElementBase):
 
 
 Element = Annotated[
-    Wall | Window | Door | Slab | Roof | Sweep | Balcony | Stair | Dormer | Column,
+    Wall
+    | Window
+    | Door
+    | Slab
+    | Roof
+    | Sweep
+    | Balcony
+    | Stair
+    | Dormer
+    | Column
+    | Railing
+    | Ceiling,
     Field(discriminator="kind"),
 ]
 
@@ -1214,7 +1275,10 @@ class Drawing(Model):
     # Elevations: a Ca. width under each balcony ("each"), or one per column of balconies of
     # one width, in a row under the facade ("column").
     balcony_dimension_layout: Literal["each", "column"] = "each"
-    plan_mode: Literal["cut", "roof"] = "cut"
+    # A plan's mode: a floor plan cut ("cut"), a roof plan seen from above ("roof"), or
+    # Revit's Reflected Ceiling Plan ("ceiling": its level's ceilings above its cut, as seen in
+    # a mirror on the floor, with the walls it cuts).
+    plan_mode: Literal["cut", "roof", "ceiling"] = "cut"
     # Revit's view Phase and Phase Filter (tetragon.phasing.FILTERS): the phase the view shows
     # the model in, and how it draws each element's status there (by category, overridden:
     # existing halftone, demolished dashed; or not at all). Left out at their defaults, the
@@ -1240,6 +1304,10 @@ class Drawing(Model):
     crop_region_mm: tuple[Coordinate, Coordinate, Coordinate, Coordinate] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    # Revit's Callout: this view is a closer look at a region of the view `callout_of` (the
+    # same kind of view at the same place, cropped to the region), which marks it. Left out
+    # when the view is no callout.
+    callout_of: ID | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def orientation(self):
@@ -1249,16 +1317,19 @@ class Drawing(Model):
                 raise ValueError("A crop region is at least 100 mm each way, its lows first")
         if (self.crop_view or self.crop_region_visible) and self.crop_region_mm is None:
             raise ValueError("Crop View and Crop Region Visible need a crop region")
+        if self.callout_of and not (self.crop_view and self.crop_region_mm is not None):
+            raise ValueError("A callout is cropped to its region: Crop View and a crop region")
         if self.kind == "axonometric" and (self.crop_view or self.crop_region_mm is not None):
             raise ValueError("A 3D view takes a section box, not a crop region")
-        if self.plan_mode == "roof" and (
+        if self.plan_mode != "cut" and (
             self.kind != "plan"
             or self.detail != "architectural"
             or self.source_overlay
             or self.show_balcony_dimensions
         ):
             raise ValueError(
-                "Roof projection requires an architectural plan without a floor overlay or balcony dimensions"
+                ("Roof projection" if self.plan_mode == "roof" else "A reflected ceiling plan")
+                + " requires an architectural plan without a floor overlay or balcony dimensions"
             )
         if self.area_scheme and (
             self.kind != "plan" or self.plan_mode != "cut" or self.detail != "architectural"
@@ -1576,7 +1647,14 @@ class Project(Model):
             tuple(TopologicalSorter(dependencies).static_order())
         except CycleError:
             raise ValueError("Element trimming creates a dependency cycle") from None
+        views = {d.id: d for d in self.drawings}
         for drawing in self.drawings:
+            if drawing.callout_of is not None:
+                parent = views.get(drawing.callout_of)
+                if parent is None or parent.id == drawing.id:
+                    raise ValueError(f"{drawing.id}: a callout of an unknown view")
+                if (parent.kind, parent.axis) != (drawing.kind, drawing.axis):
+                    raise ValueError(f"{drawing.id}: a callout is the same kind of view as its own")
             if drawing.source_overlay:
                 ref = references.get(drawing.source_overlay.reference_id)
                 if not ref or not ref.calibration or ref.calibration.unit != "pixel":

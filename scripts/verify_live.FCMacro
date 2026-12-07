@@ -1010,6 +1010,8 @@ def more_tools(session, doc, plan):
     spot_elevation(session, plan)
     angular_dimension(session, plan)
     column_tool(session, plan)
+    railing_tool(session, plan)
+    callout_tool(session, plan)
     type_keys("M, D")
     revit_modify_and_families(session, doc, plan)
 
@@ -1222,6 +1224,205 @@ def column_tool(session, plan):
     undo_key(session, "and the round one")
     check("they are gone", not {"column_1", "column_2"} & set(elements())
           and wait_until(lambda: "column_1" not in objects(session.document()), 60))
+
+
+def railing_tool(session, plan):
+    """Revit's Railing (Architecture › Circulation) with real clicks: its path sketched in the
+    courtyard, three points and Enter, of Revit's 1100 mm railing from the Type Selector; it
+    stands in the live model as a top rail on its balusters. Ctrl+Z takes it back."""
+    import math
+
+    from PySide6 import QtTest
+    import tetragon_place
+    from tetragon import railings
+
+    tetragon_place.finish()
+    near = frame(plan, 6000, 10500, 16500, 15500)  # the courtyard
+    elements = lambda: {e["id"]: e for e in session.project["elements"]}
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    ribbon.tabs.setCurrentIndex(0)  # Architecture
+    settle(200)
+    wait_until(lambda: session.can_edit(), 60)
+    (button,) = ribbon.buttons["Tetragon_Railing"]
+    button.click()
+    settle(300)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    listed = [bar.type.itemText(i) for i in range(bar.type.count())]
+    check("Railing (Architecture › Circulation) sketches its path, Revit's railings to choose",
+          tool is not None and tool.kind == "railing"
+          and bar.title.text() == "Modify | Create Railing Path"
+          and {"Railing - 1000 mm", "Railing - 1100 mm", "Railing - 900 mm"} <= set(listed),
+          {"title": bar.title.text(), "types": listed})
+    choose_type(bar, "builtin:Railing - 1100 mm")
+    revision = session.project["revision"]
+    corners = [(7000, 13000, 0), (9000, 13000, 0), (9000, 14000, 0)]
+    for point in corners:
+        click_at(plan, point)
+    viewport = plan["view"].graphicsView().viewport()
+    viewport.setFocus()
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Return)
+    saved(session, revision, "three clicks and Enter place a railing")
+    railing = elements().get("railing_1")
+    check("its path is where it was clicked, on the ground floor, 1100 mm high",
+          railing is not None and railing["height_mm"] == 1100 and railing["storey"] == "ground"
+          and len(railing["path"]) == 3
+          and all(math.dist(p[:2], c[:2]) <= near for p, c in zip(railing["path"], corners)),
+          {"railing": railing})
+    doc = session.document()
+    check("the live model has it: a top rail on its balusters",
+          wait_until(lambda: "railing_1" in objects(doc), 60)
+          and len(objects(doc)["railing_1"].Shape.Solids) == 1 + len(railings.balusters(railing))
+          and objects(doc)["railing_1"].Shape.isValid(),
+          {"solids": "railing_1" in objects(doc) and len(objects(doc)["railing_1"].Shape.Solids)})
+    view_image(plan, "plan-railing")
+    escape(plan)
+    check("Esc ends the tool", tetragon_place._state["tool"] is None)
+    undo_key(session, "Ctrl+Z takes the railing back")
+    check("it is gone", "railing_1" not in elements()
+          and wait_until(lambda: "railing_1" not in objects(session.document()), 60))
+
+
+def railings_on_stair(session, plan):
+    """Revit's Railing › Place on Stair, from the ribbon's Railing menu: a click on the stair
+    puts a railing on its stringers along each side of its runs that no higher run stands
+    over, in one edit; Ctrl+Z takes them all back."""
+    import math
+
+    import tetragon_place
+    from tetragon import railings
+
+    tetragon_place.finish()
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    ribbon.tabs.setCurrentIndex(0)  # Architecture
+    settle(200)
+    (button,) = ribbon.buttons["Tetragon_Railing"]
+    entries = [a.text() for a in button.menu().actions()] if button.menu() else []
+    check("Railing is Revit's split button: Railing, Railing on Stair",
+          entries == ["Railing", "Railing on Stair"], {"menu": entries})
+    wait_until(lambda: session.can_edit(), 60)
+    ribbon.actions["Tetragon_RailingOnStair"].trigger()
+    settle(300)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    check("Railing on Stair starts Place on Stair, with the railing types",
+          type(tool).__name__ == "RailingStairTool"
+          and bar.title.text() == "Modify | Place Railing on Stair"
+          and bar.type.findText("Railing - 1000 mm") >= 0, {"title": bar.title.text()})
+    stair = next(e for e in session.project["elements"] if e["id"] == "stair_1")
+    paths = railings.stair_paths(stair)
+    before = {e["id"] for e in session.project["elements"]}
+    revision = session.project["revision"]
+    click_at(plan, (7230, 5600, 400))  # a tread of the first run
+    saved(session, revision, "a click on the stair places its railings")
+    made = [e for e in session.project["elements"] if e["id"] not in before]
+    on_stringers = len(made) == len(paths) >= 3 and all(
+        len(e["path"]) == len(path) and all(math.dist(p[:2], q[:2]) < 0.01
+                                            for p, q in zip(e["path"], path))
+        for e, path in zip(made, paths)
+    )  # fmt: skip
+    check("a railing along each open side of its runs, on its stringers, in one edit",
+          [e["kind"] for e in made] == ["railing"] * len(made) and on_stringers,
+          {"made": [e["path"] for e in made], "paths": paths})
+    doc = session.document()
+    check("the live model has them",
+          wait_until(lambda: all(e["id"] in objects(doc) for e in made), 60))
+    view_image(plan, "view-stair-railings")
+    escape(plan)
+    undo_key(session, "Ctrl+Z takes the stair's railings back")
+    check("they are gone", not {e["id"] for e in made} & {
+        e["id"] for e in session.project["elements"]})
+
+
+def ceiling_plan_view(session):
+    """Revit's View › Reflected Ceiling Plan: its New RCP dialog offers every level (none has
+    one), the ground floor's is saved cut 2300 up and opens as "Ceiling Plan: Ground floor",
+    listed under Ceiling Plans, its view keeping what stands above the cut, with no door
+    swings or stairs drawn."""
+    from PySide6 import QtTest
+    import tetragon_views
+
+    revision = session.project["revision"]
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    ribbon.tabs.setCurrentIndex(2)  # View
+    settle(200)
+    (button,) = ribbon.buttons["Tetragon_CeilingPlan"]
+    seen = {}
+
+    def choose():
+        dialog = QtGui.QApplication.activeModalWidget()
+        if dialog is None:
+            return
+        seen["title"] = dialog.windowTitle()
+        seen["levels"] = [dialog.levels.item(i).text() for i in range(dialog.levels.count())]
+        for i in range(dialog.levels.count()):
+            item = dialog.levels.item(i)
+            item.setSelected(item.text() == "Ground floor")
+        dialog.accept()
+
+    QtCore.QTimer.singleShot(800, choose)
+    QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
+    check("Ceiling Plan offers every level, as Revit's New RCP",
+          seen.get("title") == "New RCP" and "Ground floor" in seen.get("levels", [])
+          and "Roof storey" in seen.get("levels", []), seen)
+    saved(session, revision, "and saves the ground floor's ceiling plan")
+    rcp = next((d for d in session.project["drawings"] if d.get("plan_mode") == "ceiling"), None)
+    check("it is the ground floor's plan in the ceiling mode, cut 2300 up",
+          rcp is not None and rcp["title"] == "Ground floor" and rcp["position_mm"] == 2300,
+          {"rcp": rcp})
+    view = lambda: next((r for r in tetragon_views._views.values()
+                         if r["spec"]["title"] == "Ceiling Plan: Ground floor"), None)  # fmt: skip
+    check("its view opens, keeping what stands above its cut, with no floor symbols",
+          wait_until(lambda: view() is not None, 20) and view()["spec"].get("ceiling")
+          and tetragon_views.symbols_node(view()) is None,
+          {"views": [r["spec"]["title"] for r in tetragon_views._views.values()]})
+    view_image(view(), "view-ceiling-plan")
+    tree = state["dock"].browser.tree
+
+    def parent_key():
+        for item in tree.findItems("*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive):
+            data = item.data(0, QtCore.Qt.UserRole) or {}
+            if data.get("key") == f"view/{rcp['id']}" and item.parent() is not None:
+                return (item.parent().data(0, QtCore.Qt.UserRole) or {}).get("key")
+        return None
+
+    check("the browser lists it under Ceiling Plans",
+          wait_until(lambda: parent_key() == "views/ceiling", 10), {"parent": parent_key()})
+
+
+def callout_tool(session, plan):
+    """Revit's Callout (View › Create) in the ground floor plan: two clicks round a corner of
+    the courtyard make a callout view of it, cropped there at a closer scale and named after
+    the plan; Ctrl+Z takes it back."""
+    import tetragon_place
+
+    tetragon_place.finish()
+    near = frame(plan, 6000, 10500, 16500, 15500)  # the courtyard
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    ribbon.tabs.setCurrentIndex(2)  # View
+    settle(200)
+    wait_until(lambda: session.can_edit(), 60)
+    (button,) = ribbon.buttons["Tetragon_Callout"]
+    button.click()
+    settle(300)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    check("Callout (View › Create) starts in the plan", type(tool).__name__ == "CalloutTool"
+          and bar.title.text() == "Modify | Callout", {"title": bar.title.text()})
+    revision = session.project["revision"]
+    click_at(plan, (7000, 11000, 0))
+    click_at(plan, (10000, 13000, 0))
+    saved(session, revision, "two clicks make a callout")
+    callout = next((d for d in session.project["drawings"] if d.get("callout_of")), None)
+    region = (callout or {}).get("crop_region_mm") or [0, 0, 0, 0]
+    check("a closer view of the plan, cropped to the region clicked, named after the plan",
+          callout is not None and callout["callout_of"] == plan["spec"]["drawing"]
+          and callout["kind"] == "plan" and callout["scale"] <= 25 and callout["crop_view"]
+          and callout["title"].startswith("Callout of ")
+          and all(abs(a - b) <= near for a, b in zip(region, (7000, 11000, 10000, 13000))),
+          {"callout": callout})
+    escape(plan)
+    undo_key(session, "Ctrl+Z takes the callout back")
+    check("it is gone", not any(d.get("callout_of") for d in session.project["drawings"]))
+    ribbon.tabs.setCurrentIndex(0)  # Architecture
+    settle(200)
 
 
 def detail_lines(session, plan):
@@ -1913,6 +2114,43 @@ def trim_and_pick(session, doc, plan):
           session.project["revision"] == revision and "already" in status, {"status": status})
     tetragon_place.finish()
 
+    # Revit's Ceiling (Architecture › Build): the pantry gets one over the room its walls bound,
+    # at the walls' faces, at the Options Bar's height; a second click there is refused.
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    ribbon.tabs.setCurrentIndex(0)  # Architecture
+    settle(200)
+    ribbon.buttons["Tetragon_Ceiling"][0].click()
+    settle(300)
+    bar, tool = tetragon_place._state["bar"], tetragon_place._state["tool"]
+    listed = [bar.type.itemText(i) for i in range(bar.type.count())]
+    check("the ribbon's Ceiling starts it, Revit's ceilings to choose, its height 2600",
+          bar.title.text() == "Modify | Place Ceiling" and tool.kind == "ceiling"
+          and "Acoustic tile ceiling - 20 mm" in listed and bar.height.text() == "2600",
+          {"title": bar.title.text(), "types": listed, "height": bar.height.text()})
+    choose_type(bar, "builtin:Acoustic tile ceiling - 20 mm")
+    type_value(bar, "2400")
+    revision = session.project["revision"]
+    click_at(plan, (600, 9300, 1200))
+    saved(session, revision, "a click inside the pantry's walls places a ceiling")
+    ceiling = next((e for e in elements().values() if e["kind"] == "ceiling"), None)
+    check("the ceiling is the room's outline, 2400 up, acoustic tiles 20 mm",
+          ceiling is not None and ceiling["height_mm"] == 2400 and ceiling["thickness_mm"] == 20
+          and all(abs(a - b) <= 1 for p, q in zip(sorted(map(tuple, ceiling["outline"])), corners)
+                  for a, b in zip(p, q)),
+          {"ceiling": ceiling, "corners": corners})
+    doc = session.document()
+    check("the live model has it", wait_until(lambda: ceiling["id"] in objects(doc), 60)
+          and abs(objects(doc)[ceiling["id"]].Shape.BoundBox.ZMin - 2400) < 1e-6)
+    revision = session.project["revision"]
+    click_at(plan, (900, 9500, 1200))
+    settle(500)
+    status = Gui.getMainWindow().statusBar().currentMessage()
+    check("a second ceiling in the pantry is refused",
+          session.project["revision"] == revision and "already" in status, {"status": status})
+    escape(plan)
+    undo_key(session, "Ctrl+Z takes the ceiling back")
+    check("it is gone", ceiling["id"] not in elements())
+
     # Revit's Room Separator (Architecture > Room & Area): a line across the living room, from
     # the party wall to the bedroom's partition, closes off its back as a room of its own.
     near = frame(plan, -600, -600, 4800, 5400)
@@ -2596,6 +2834,7 @@ def dimensions_align_and_plans(session, doc, plan):
         {"selected": [o.TetragonId for o in Gui.Selection.getSelection()]})
     Gui.Selection.clearSelection()
     view_image(plan, "view-stair")
+    railings_on_stair(session, plan)
 
     # Revit's New Floor Plan: the levels without a plan, and one made for the roof storey.
     revision = session.project["revision"]
@@ -2641,6 +2880,7 @@ def dimensions_align_and_plans(session, doc, plan):
                       if r["spec"]["title"] == "Floor Plan: Roof storey"), None)
     check("the roof storey's plan opens from the browser", roof_plan is not None)
     view_image(roof_plan, "view-roof-storey")
+    ceiling_plan_view(session)
     Gui.getMainWindow().findChild(QtGui.QMdiArea).setActiveSubWindow(first["window"])
     settle(300)
 
@@ -2778,6 +3018,47 @@ def family_editor(session, doc, plan):
     sheets(session, doc, plan)
 
 
+def dxf_sheet(session, window):
+    """Revit's Export › CAD Formats › DXF from a sheet: its view at full size, the walls cut on
+    A-WALL where the model's ground-floor walls stand (each wall's ends inside their outline,
+    grown by the wall's thickness, and the outline no larger than the walls)."""
+    check("Export DXF is ready once the sheet is drawn", window.export_cad.isEnabled())
+    path = window.export_dxf(OUTPUT / "sheet-a101.dxf")
+    text = path.read_bytes().decode("cp1252") if path else ""
+    lines = text.splitlines()
+    entity = layer = None
+    xs, ys, layers = [], [], set()
+    for code, value in zip(lines[0::2], lines[1::2]):
+        code = int(code)
+        if code == 0:
+            entity = value
+        elif code == 8:
+            layer = value
+            layers.add(value)
+        elif layer == "A-WALL" and entity in ("VERTEX", "LINE") and code in (10, 11):
+            xs.append(float(value))
+        elif layer == "A-WALL" and entity in ("VERTEX", "LINE") and code in (20, 21):
+            ys.append(float(value))
+    walls = [e for e in session.project["elements"]
+             if e["kind"] == "wall" and e["storey"] == "ground"]  # fmt: skip
+    ends = [(p[0], p[1], w["thickness_mm"]) for w in walls for p in (w["start"], w["end"])]
+    inside = bool(xs) and all(
+        min(xs) - t <= x <= max(xs) + t and min(ys) - t <= y <= max(ys) + t for x, y, t in ends
+    )
+    thickest = max((w["thickness_mm"] for w in walls), default=0)
+    snug = bool(xs) and (
+        min(xs) >= min(x for x, _, _ in ends) - thickest
+        and max(xs) <= max(x for x, _, _ in ends) + thickest
+        and min(ys) >= min(y for _, y, _ in ends) - thickest
+        and max(ys) <= max(y for _, y, _ in ends) + thickest
+    )
+    check("Export DXF writes the plan at full size, walls on A-WALL where they stand",
+          text.rstrip().endswith("EOF") and inside and snug
+          and {"A-WALL", "A-DOOR", "A-GLAZ", "A-ANNO-DIMS"} <= layers,
+          {"layers": sorted(layers), "box": xs and [min(xs), min(ys), max(xs), max(ys)],
+           "status": window.status.text()})  # fmt: skip
+
+
 def sheets(session, doc, plan):
     """Revit's sheets: one opened from Sheets (all), drawn from the live model as a build draws
     it and exported; a view put on a new sheet with Sheet; a sheet drawn again after an edit."""
@@ -2799,6 +3080,7 @@ def sheets(session, doc, plan):
           and 'class="stair-up"' in drawn_svg)
     pdf = window("plan").export_pdf(OUTPUT / "sheet-a101.pdf")
     check("Export PDF saves its page", pdf is not None and pdf.read_bytes()[:4] == b"%PDF")
+    dxf_sheet(session, window("plan"))
 
     # Revit's Sheet and Place View: a sheet of the plan and the south elevation.
     revision = session.project["revision"]

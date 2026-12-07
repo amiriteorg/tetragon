@@ -170,7 +170,9 @@ def drawing_svg(objects, drawing, project_name, project=None, styles=None, occlu
     bar_width = min(80, bar_mm / scale)
     bar_mm = bar_width * scale
     dim_y = top + height + 7
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="420mm" height="297mm" viewBox="0 0 420 297">
+    # Where the view lies on the paper, which tetragon.dxf reads to write it at full size.
+    frame = f"{left:.6f} {top:.6f} {scale:g} {xmin:.6f} {ymin:.6f}"
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="420mm" height="297mm" viewBox="0 0 420 297" data-view-frame="{frame}">
 <title>{name} — {title}</title>
 <rect width="420" height="297" fill="white"/>
 <g fill="none" stroke="#24343b" stroke-width="0.25"><rect x="10" y="10" width="400" height="277"/><path d="M10 252H410 M300 252V287"/></g>
