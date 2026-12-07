@@ -182,6 +182,18 @@ def test_other_annotations_leave_regions_to_render_regions():
     assert texts == ["Store"] and len(output) == 1
 
 
+def test_a_dimension_string_draws_a_segment_between_each_pair_of_its_references():
+    string = {"id": "d", "kind": "dimension", "offset_mm": [0, 10],
+              "points": [[0, -600, 0], [1200, -600, 0], [6000, -600, 0]]}  # fmt: skip
+    drawing = plan([string]).model_dump(mode="json")
+    drawn = []
+    render_annotations(
+        drawing["annotations"], lambda p: (p[0] / 50, -p[1] / 50), None,
+        lambda a, b, offset, **_: drawn.append((a, b, offset)), None, 420, 297,
+    )  # fmt: skip
+    assert drawn == [((0, 12), (24, 12), 10), ((24, 12), (120, 12), 10)]
+
+
 def test_placing_a_region_closes_and_checks_its_boundary():
     drawing = plan([]).model_dump(mode="json")
     ring = [(0, 0), (4000, 0), (4000, 3000), (0, 3000), (0.4, 0.2)]
@@ -269,7 +281,9 @@ def test_detail_line_is_revits_dl_on_the_detail_panel():
     from tetragon import ribbon, view_tools
 
     detail = dict(dict(ribbon.RIBBON)["Annotate"])["Detail"]
-    assert [b[0] for b in detail] == ["Tetragon_DetailLine", "Tetragon_FilledRegion"]
+    assert [b[0] for b in detail] == [
+        "Tetragon_DetailLine", "Tetragon_FilledRegion", "Tetragon_RevisionCloud"
+    ]  # fmt: skip
     assert ribbon.size(detail[0]) == "large"
     keys = {command: keys for command, _, keys, _ in view_tools.SHORTCUTS}
     assert keys["Tetragon_DetailLine"] == "D, L"

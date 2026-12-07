@@ -480,7 +480,13 @@ class PropertiesPalette(QtGui.QWidget):
     def commit(self, row, value):
         if self.session is None or not self.elements:
             return
-        records = properties.edited(self.elements, row["key"], value)
+        try:
+            records = properties.edited(
+                self.elements, row["key"], value, self.session.project["elements"]
+            )
+        except ValueError as exc:  # a host of new work demolished
+            self.reported(False, str(exc))
+            return
         self.status.setText("Saving…")
         self.session.edit(records, (), f"{row['label']} = {value}", self.reported)
 

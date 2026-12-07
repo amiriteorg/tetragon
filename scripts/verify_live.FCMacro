@@ -968,12 +968,22 @@ def more_tools(session, doc, plan):
           and abs(copy["start"][0] - 4500) <= near and copy["start"][1] == 5000
           and copy["end"] == [copy["start"][0], 10000.0], {"copy": copy and copy["start"]})
     Gui.Selection.clearSelection()
-    frame(plan, -800, -2500, 7600, 10800)
+    near = frame(plan, -800, -2500, 7600, 10800)
     revision = session.project["revision"]
     type_keys("D, I")
     click_at(plan, (0, -1500, 0))
     click_at(plan, (6620, -1500, 0))
     saved(session, revision, "DI and two clicks dimension the view")
+    # Revit's continuous dimension: a third click, by the partition, adds a reference to the
+    # string, squared onto its line, between the two.
+    revision = session.project["revision"]
+    click_at(plan, (4200, -1460, 0))
+    saved(session, revision, "a third click adds a reference to the dimension")
+    string = next(d for d in session.project["drawings"] if d["id"] == "plan")["annotations"][-1]
+    xs = [p[0] for p in string["points"]]
+    check("the string runs 0, by the partition, 6620, along one line",
+          len(xs) == 3 and all(abs(x - at) <= near for x, at in zip(xs, (0, 4200, 6620)))
+          and {p[1] for p in string["points"]} == {-1500.0}, {"points": string["points"]})
     revision = session.project["revision"]
     type_keys("T, X")
 
@@ -993,6 +1003,7 @@ def more_tools(session, doc, plan):
     check("the view shows them", any(n.getTypeId().getName() == "Separator" and n.getNumChildren() > 3
                                      for n in plan["nodes"]))
     regions(session, plan)
+    revision_clouds(session, plan)
     select_annotations(session, plan)
     text_tool(session, plan)
     detail_lines(session, plan)
@@ -1376,6 +1387,67 @@ def regions(session, plan):
     check("the plan fills it white over the cut wall", len(white()) == 1, {"white": len(white())})
     tetragon_place.finish()
     view_image(plan, "plan-regions")
+
+
+def revision_clouds(session, plan):
+    """Revit's Revision Cloud (Annotate > Detail), with real clicks: without a revision it
+    won't start; with P01 saved by the CLI, four clicks and Enter cloud the courtyard's brick
+    region, tagged P01, and the plan draws it scalloped."""
+    import math
+
+    from PySide6 import QtTest
+    import tetragon_place
+
+    def drawing():
+        return next(d for d in session.project["drawings"] if d["id"] == "plan")
+
+    near = frame(plan, 6000, 10500, 16500, 15500)  # the courtyard
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    ribbon.tabs.setCurrentIndex(1)  # Annotate
+    settle(200)
+    (button,) = ribbon.buttons["Tetragon_RevisionCloud"]
+    wait_until(lambda: session.can_edit(), 60)
+    button.click()
+    settle(300)
+    status = Gui.getMainWindow().statusBar().currentMessage()
+    check("Revision Cloud won't start without a revision to cloud",
+          tetragon_place._state["tool"] is None and "revision first" in status, {"status": status})
+    current = session.project["revision"]
+    cli("revision", PROJECT, "p01", "P01", "--date", "2026-12-07", "--description", "Courtyard",
+        "--revision", str(current))  # fmt: skip
+    check("the CLI's revision P01 reaches the live model",
+          wait_until(lambda: [r["number"] for r in session.project.get("revisions", [])]
+                     == ["P01"], 60), {"revisions": session.project.get("revisions")})  # fmt: skip
+    wait_until(lambda: session.can_edit(), 60)
+    button.click()
+    settle(300)
+    bar, tool = tetragon_place._state["bar"], tetragon_place._state["tool"]
+    check("the ribbon's Revision Cloud starts it, its Revision P01",
+          tool is not None and tool.kind == "revision_cloud"
+          and bar.title.text() == "Modify | Revision Cloud Sketch" and tool.revision_id == "p01"
+          and bar.choice_label.text().strip() == "Revision:"
+          and bar.choice.currentText() == "Seq. 1: P01 - Courtyard",
+          {"title": bar.title.text(), "choice": bar.choice.currentText()})
+    revision = session.project["revision"]
+    corners = [(6800, 10800, 0), (9200, 10800, 0), (9200, 12200, 0), (6800, 12200, 0)]
+    for point in corners:
+        click_at(plan, point)
+    viewport = plan["view"].graphicsView().viewport()
+    viewport.setFocus()
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Return)
+    saved(session, revision, "four clicks and Enter cloud the brick region")
+    cloud = drawing()["annotations"][-1]
+    check("the cloud is P01's, round the brick region, where it was clicked",
+          cloud["kind"] == "revision_cloud" and cloud["revision_id"] == "p01"
+          and len(cloud["points"]) == 4
+          and all(math.dist(p[:2], c[:2]) <= near for p, c in zip(cloud["points"], corners)),
+          {"cloud": cloud})
+    scallops = lambda: [len(line) for node in plan["nodes"]
+                        for line in coordinate_lines(node) if len(line) > 40]  # fmt: skip
+    check("the plan draws it scalloped", wait_until(lambda: scallops(), 30),
+          {"lines": scallops()})
+    tetragon_place.finish()
+    view_image(plan, "plan-revision-cloud")
 
 
 def revit_modify_and_families(session, doc, plan):
@@ -3060,6 +3132,8 @@ def run():
     browser_rename(session, doc)
     duplicate_views(session, doc)
     view_properties(session, doc)
+    demolish(session)
+    design_options(session)
     elevation_tool(session, doc)
     place_views(session, doc)
     delete_views(session, doc)
@@ -3446,6 +3520,148 @@ def view_properties(session, doc):
           {"plan": {k: back[k] for k in ("scale", "position_mm")}})
 
 
+def demolish(session):
+    """Revit's phasing on the ground floor: Properties shows a wall's phases (Existing, None);
+    Demolish (Modify > Geometry) and a click on the shed's east wall demolish it and its door in
+    the new phase, and they leave the live model, the proposal. A wall placed after it is New
+    Construction, and Demolish refuses it: new work is deleted. Ctrl+Z twice puts it back."""
+    import tetragon_place
+    import tetragon_properties
+    import tetragon_views
+
+    elements = lambda: {e["id"]: e for e in session.project["elements"]}
+    live = lambda: set(objects(session.document())) if session.document() is not None else set()
+    plan = next(r for r in tetragon_views._views.values()
+                if r["spec"]["title"] == "Floor Plan: Ground floor plan")
+    Gui.getMainWindow().findChild(QtGui.QMdiArea).setActiveSubWindow(plan["window"])
+    settle(300)
+    frame(plan, 0, 10300, 6000, 14800)
+    wait_until(lambda: session.can_edit(), 60)
+    doc = session.document()
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(doc.Name, objects(doc)["shed_e"].Name)
+    palette = tetragon_properties.dock().palette
+    palette.refresh()
+    rows = palette_rows(palette)
+    shown = {k: rows[k].currentText() for k in ("Phase Created", "Phase Demolished") if k in rows}
+    check("Properties shows the wall's phases, Revit's defaults",
+          shown == {"Phase Created": "Existing", "Phase Demolished": "None"}, {"rows": shown})
+    grab(tetragon_properties.dock(), "properties-phasing")
+    Gui.Selection.clearSelection()
+
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    ribbon.buttons["Tetragon_Demolish"][0].click()
+    bar = tetragon_place._state["bar"]
+    check("the ribbon's Demolish starts it", bar is not None
+          and bar.title.text() == "Modify | Demolish", {"title": bar.title.text() if bar else None})
+    tool = tetragon_place._state["tool"]
+    hover_at(plan, (5000, 13800, 1200))
+    lines = preview_lines(tool)
+    check("pointing at the shed's east wall shows its line, what a click would demolish",
+          any(len(line) == 2 and {tuple(p[:2]) for p in line} == {(5000.0, 11500.0),
+              (5000.0, 14000.0)} for line in lines), {"lines": lines})  # fmt: skip
+    revision = session.project["revision"]
+    click_at(plan, (5000, 13800, 1200))  # the shed's east wall, past its door
+    saved(session, revision, "a click on the shed's east wall demolishes it")
+    demolished = {i: elements()[i].get("phase_demolished") for i in ("shed_e", "shed_door")}
+    check("the wall and the door it hosts are demolished in the new phase",
+          demolished == {"shed_e": "new", "shed_door": "new"}, {"demolished": demolished})
+    check("they leave the live model, the proposal",
+          wait_until(lambda: not {"shed_e", "shed_door"} & live() and "shed_s" in live(), 60),
+          {"live": sorted(i for i in live() if i.startswith("shed"))})
+    view_image(plan, "demolished-shed-wall")
+    tetragon_place.finish()
+
+    revision = session.project["revision"]
+    type_keys("W, A")
+    choose_type(tetragon_place._state["bar"], "shed_s")
+    click_at(plan, (1500, 10900, 1200))
+    click_at(plan, (4500, 10900, 1200))
+    saved(session, revision, "two clicks place a wall by the shed")
+    escape(plan)
+    escape(plan)
+    new = [e for e in session.project["elements"] if e["kind"] == "wall"
+           and e["storey"] == "ground" and e["start"][1] == e["end"][1]
+           and abs(e["start"][1] - 10900) <= click_tolerance(plan)]
+    check("what is placed in a phased project is New Construction",
+          len(new) == 1 and new[0].get("phase_created") == "new",
+          {"new": [(e["id"], e.get("phase_created")) for e in new]})
+    ribbon.buttons["Tetragon_Demolish"][0].click()
+    revision = session.project["revision"]
+    click_at(plan, (3000, 10900, 1200))
+    settle(500)
+    status = Gui.getMainWindow().statusBar().currentMessage()
+    check("Demolish refuses new work: it is deleted",
+          session.project["revision"] == revision and "new work" in status, {"status": status})
+    tetragon_place.finish()
+
+    for what in ("Ctrl+Z takes the new wall back", "and the demolition"):
+        undo_key(session, what)
+    back = {i: {k: elements()[i].get(k) for k in ("phase_created", "phase_demolished")}
+            for i in ("shed_e", "shed_door")}
+    check("the shed stands as it did, without phases", all(
+        v == {"phase_created": None, "phase_demolished": None} for v in back.values())
+          and not (new and new[0]["id"] in elements())
+          and wait_until(lambda: {"shed_e", "shed_door"} <= live(), 60),
+          {"phases": back, "live": sorted(i for i in live() if i.startswith("shed"))})
+    wait_until(lambda: session.can_edit(), 60)  # done following the undos
+
+
+def design_options(session):
+    """Revit's Design Options (Manage): the dialog makes a set, Balconies, and a second
+    option; Add to Set puts the shed's window in it, and it leaves the live model, which is
+    the main model and each set's primary; made primary, it is back. Ctrl+Z four times takes
+    it all back."""
+    import tetragon_options
+
+    live = lambda: set(objects(session.document())) if session.document() is not None else set()
+    project = lambda: session.project
+    wait_until(lambda: session.can_edit(), 60)
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    check("Manage has Revit's Design Options and Add to Set",
+          {"Tetragon_DesignOptions", "Tetragon_AddToSet"} <= set(ribbon.buttons))
+    dialog = tetragon_options.show(tetragon_live.FreeCADView())
+    check("Design Options opens, without sets", dialog is not None
+          and dialog.windowTitle() == "Design Options" and dialog.tree.topLevelItemCount() == 0)
+    revision = session.project["revision"]
+    dialog.new_set("Balconies")
+    saved(session, revision, "New Set saves Balconies")
+    sets = lambda: [(s["id"], [o["id"] for o in s["options"]], s["primary"])
+                    for s in project().get("option_sets", [])]  # fmt: skip
+    check("Balconies has Option 1, primary", wait_until(
+        lambda: sets() == [("balconies", ["balconies_1"], "balconies_1")], 30), {"sets": sets()})
+    wait_until(lambda: session.can_edit() and dialog.tree.topLevelItemCount() == 1, 30)
+    revision = session.project["revision"]
+    dialog.new_option()
+    saved(session, revision, "New Option saves a second option")
+    check("Balconies has Option 2, Option 1 still primary", wait_until(
+        lambda: sets() == [("balconies", ["balconies_1", "balconies_2"], "balconies_1")], 30),
+          {"sets": sets()})
+    grab(dialog, "design-options")
+    wait_until(lambda: session.can_edit(), 60)
+    revision = session.project["revision"]
+    tetragon_options.add_to_set(session, ["shed_win"], "balconies_2")
+    saved(session, revision, "Add to Set puts the shed's window in Option 2")
+    window = lambda: next(e for e in project()["elements"] if e["id"] == "shed_win")
+    check("the window is in Option 2, and leaves the live model (Option 1 is primary)",
+          window().get("design_option") == "balconies_2"
+          and wait_until(lambda: "shed_win" not in live(), 60), {"live": "shed_win" in live()})
+    wait_until(lambda: session.can_edit() and dialog.current() == ("option", "balconies_2"), 30)
+    revision = session.project["revision"]
+    dialog.make_primary()
+    saved(session, revision, "Make Primary saves Option 2 primary")
+    check("Option 2 primary: the window is back in the live model",
+          sets()[0][2] == "balconies_2" and wait_until(lambda: "shed_win" in live(), 60),
+          {"sets": sets(), "live": "shed_win" in live()})
+    dialog.close()
+    for what in ("Ctrl+Z: not primary", "the window back", "the option", "the set"):
+        undo_key(session, what)
+    check("the project is as it was: no option sets, the window in the main model",
+          not project().get("option_sets") and "design_option" not in window()
+          and wait_until(lambda: "shed_win" in live(), 60), {"sets": sets()})
+    wait_until(lambda: session.can_edit(), 60)
+
+
 def elevation_tool(session, doc):
     """Revit's Elevation: View > Elevation in the ground floor plan; its marker follows the
     cursor, turned to the building; a click south of it places an elevation looking north,
@@ -3466,7 +3682,10 @@ def elevation_tool(session, doc):
     settle(300)
     tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
     check("the ribbon's Elevation starts it", tool is not None and tool.kind == "elevation"
-          and bar.title.text() == "Modify | Elevation", {"title": bar.title.text()})
+          and bar.title.text() == "Modify | Elevation",
+          {"title": bar.title.text(), "status": Gui.getMainWindow().statusBar().currentMessage(),
+           "ran": ran[-5:], "report": (lambda r: r.toPlainText()[-1200:] if r else None)(
+               Gui.getMainWindow().findChild(QtGui.QTextEdit, "Report view"))})
     point = (8000, -5000, 1200)
     hover_at(plan, point)
     lines = preview_lines(tool)

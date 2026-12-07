@@ -83,6 +83,8 @@ def test_a_project_offers_the_schedules_it_has_elements_for():
         ("wall", "Wall Schedule"),
         ("slab", "Floor Schedule"),
         ("room", "Room Schedule"),
+        ("material", "Material Takeoff"),
+        ("area", "Area Schedule (Gross Building)"),
     ]
 
 
@@ -128,6 +130,86 @@ def test_walls_floors_and_rooms_measure_their_length_and_area_and_total_them():
     assert [r["cells"][0] for r in rooms["rows"]] == ["Hall", "Living"]
     assert rooms["rows"][1]["cells"][column(rooms, "Area")] == "16.00 m²"
     assert rooms["total"].endswith("Area: 24.00 m²")
+
+
+def test_a_material_takeoff_sums_each_materials_area_and_volume_in_walls_and_floors():
+    """Revit's Material Takeoff: a cavity wall's two brick leaves count its area once and
+    their volume together; a wall without layers is its own material; floors apart."""
+    project = house()
+    south = next(e for e in project["elements"] if e["id"] == "s")
+    south["layers"] = [{"material": "Brick", "thickness_mm": 108},
+                       {"material": "Insulation", "thickness_mm": 125},
+                       {"material": "Brick", "thickness_mm": 67}]  # fmt: skip
+    next(e for e in project["elements"] if e["id"] == "n")["material"] = "Brick"
+    takeoff = schedules.table(project, "material", itemize=False)
+    assert [r["cells"] for r in takeoff["rows"]] == [
+        ["Brick", "Walls", "", "31.50 m²", "7.50 m³"],  # 15.60 × 0.175 + 15.90 × 0.3
+        ["Insulation", "Walls", "", "15.60 m²", "1.95 m³"],
+        ["Unspecified", "Floors", "", "22.00 m²", "4.40 m³"],
+        ["Unspecified", "Walls", "", "16.20 m²", "4.86 m³"],
+    ]
+    assert takeoff["rows"][0]["ids"] == ["n", "s"] and takeoff["rows"][0]["count"] == 2
+    assert takeoff["total"] == "Grand total: 5   Volume: 18.71 m³"
+    itemized = schedules.table(project, "material")
+    assert [(r["cells"][0], r["cells"][2]) for r in itemized["rows"]][:2] == [
+        ("Brick", "n"), ("Brick", "s"),
+    ]  # fmt: skip
+    csv_text = schedules.delimited(takeoff)
+    assert csv_text.splitlines()[1] == "Material,Category,Mark,Area (m²),Volume (m³),Count"
+    assert "Brick,Walls,,31.5,7.5,2" in csv_text
+    with pytest.raises(ValueError, match="can't be edited"):
+        schedules.edited(project, "material", ["s"], "volume", "3")
+
+
+def test_an_area_schedule_lists_each_levels_gross_area():
+    """Revit's Area Schedule (Gross Building), from tetragon.areas: the house's levels have
+    two walls each, which close no loop, so neither is measured; a closed room is."""
+    project = house()
+    schedule = schedules.table(project, "area")
+    assert [r["cells"][:2] for r in schedule["rows"]] == [["Ground", ""], ["First", ""]]
+    assert schedule["rows"][0]["cells"][2].startswith("Exterior walls don't close: n, s")
+    room = [((0, 0), (6000, 0)), ((6000, 0), (6000, 4000)), ((6000, 4000), (0, 4000)),
+            ((0, 4000), (0, 0))]  # fmt: skip
+    project["elements"] = [
+        {"kind": "wall", "id": f"w{i}", "storey": "ground", "start": list(a), "end": list(b),
+         "height_mm": 3000, "thickness_mm": 300, "role": "exterior"}
+        for i, (a, b) in enumerate(room)
+    ]  # fmt: skip
+    schedule = schedules.table(project, "area")
+    assert [r["cells"] for r in schedule["rows"]] == [["Ground", "27.09 m²", ""]]
+    assert schedule["total"] == "Grand total: 1   Area: 27.09 m²"
+
+
+def test_a_sheet_list_lists_every_sheet_with_its_current_revision():
+    """Revit's Sheet List: the views printed alone and the sheets of several, in number order,
+    each with its current revision (the latest clouded or named on it, or its own label)."""
+    project = house()
+    plan = {"id": "plan", "title": "Ground floor plan", "kind": "plan", "axis": "z",
+            "position_mm": 1200, "detail": "architectural", "sheet_number": "A-101",
+            "revisions": ["p01"]}  # fmt: skip
+    section = {"id": "aa", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 2000,
+               "sheet_number": "A-301", "revision_label": "B"}  # fmt: skip
+    project["drawings"] = [section, plan, {**plan, "id": "loose", "sheet_number": ""}]
+    project["sheets"] = [{"id": "s1", "number": "A-201", "name": "Plan and section",
+                          "views": [{"drawing": "plan", "x_mm": 120, "y_mm": 120}],
+                          "revisions": ["p02"]}]  # fmt: skip
+    project["revisions"] = [
+        {"id": "p01", "number": "P01", "date": "2026-11-20", "description": "First proposal"},
+        {"id": "p02", "number": "P02", "date": "2026-12-07", "description": "Window moved"},
+    ]
+    assert ("sheet", "Sheet List") in schedules.available(project)
+    listed = schedules.table(project, "sheet")
+    assert [r["cells"] for r in listed["rows"]] == [
+        ["A-101", "Ground floor plan", "P01", "2026-11-20", "First proposal"],
+        ["A-201", "Plan and section", "P02", "2026-12-07", "Window moved"],
+        ["A-301", "A-A", "B", "", ""],
+    ]
+    assert listed["total"] == "Grand total: 3"
+    assert schedules.delimited(listed).splitlines()[1] == (
+        "Sheet Number,Sheet Name,Current Revision,Current Revision Date,"
+        "Current Revision Description"
+    )
+    assert ("sheet", "Sheet List") not in schedules.available(house())
 
 
 def test_editing_a_mark_changes_that_window_and_a_width_every_window_of_its_type():

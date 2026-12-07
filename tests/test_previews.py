@@ -110,6 +110,18 @@ def test_door_elevation_leaves_swing_marks_and_transom():
     frame = by_role(arched, "frame")[0]
     assert frame["type"] == "poly"
     assert max(p[1] for p in frame["points"]) == pytest.approx(2190)
+    # A round-headed window: the frame follows the arch; the top lights' glass is cut to it,
+    # the panes below it stay rectangles.
+    window = studio.window_elevation(
+        {"kind": "window", "width_mm": 1300, "height_mm": 2200, "frame_mm": 60,
+         "mullion_mm": 40, "columns": 3, "rows": 2, "row_ratios": [3, 1], "sash_mm": 0,
+         "glass_mm": 24, "depth_mm": 70, "arch_rise_mm": 500}
+    )  # fmt: skip
+    assert by_role(window, "frame")[0]["type"] == "poly"
+    glass = by_role(window, "glass")
+    assert [g["type"] for g in glass] == ["rect", "poly"] * 3
+    for g in glass[1::2]:
+        assert max(p[1] for p in g["points"]) <= 2200 - 60 + 1e-6
 
 
 BALCONIES = [

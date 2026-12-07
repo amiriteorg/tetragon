@@ -1214,13 +1214,24 @@ def window_elevation(spec):
 
     validate_opening_layout(spec)
     w, h = spec["width_mm"], spec["height_mm"]
-    shapes = [_rect(0, 0, w, h, "frame")]
+    rise = spec.get("arch_rise_mm", 0)
+    shapes = [_poly(_arch(w, h, rise, 0, 0), "frame") if rise else _rect(0, 0, w, h, "frame")]
     sash = spec.get("sash_mm", 0)
+    inner = _arch(w, h, rise, spec["frame_mm"], 0) if rise else None
+
+    def pane_shape(x, z, pw, ph, role):
+        # Under an arched head a pane is cut to the frame's inner arch, as the solid is.
+        if inner is None or z + ph <= h - rise:
+            return _rect(x, z, pw, ph, role)
+        from tetragon.view_tools import clip_polygon
+
+        return _poly(clip_polygon(inner, (x, z, x + pw, z + ph)), role)
+
     for pane in window_panes(spec):
         x, z, pw, ph = pane["x_mm"], pane["z_mm"], pane["width_mm"], pane["height_mm"]
         if sash:
-            shapes.append(_rect(x, z, pw, ph, "sash"))
-        shapes.append(_rect(x + sash, z + sash, pw - 2 * sash, ph - 2 * sash, "glass"))
+            shapes.append(pane_shape(x, z, pw, ph, "sash"))
+        shapes.append(pane_shape(x + sash, z + sash, pw - 2 * sash, ph - 2 * sash, "glass"))
         shapes += _bars(pane["glazing_bars"], x + sash, z + sash, pw - 2 * sash, ph - 2 * sash)
     sill = spec.get("external_sill")
     if sill:
@@ -1262,7 +1273,7 @@ def door_elevation(spec):
     shapes = [_poly(_arch(w, h, rise, 0, 0), "frame") if rise else _rect(0, 0, w, h, "frame")]
     lf = spec.get("leaf_frame_mm", 60)
     inward = spec.get("swing", "in") == "in"
-    for column in door_columns(spec):
+    for column in [] if spec.get("door_type") == "opening" else door_columns(spec):
         x, cw = column["x_mm"], column["width_mm"]
         role = "sidelight" if column["role"] == "sidelight" else "leaf"
         shapes.append(_rect(x, 0, cw, leaf_h, role))
@@ -1738,7 +1749,7 @@ def insert_summary(element, project, title=""):
 
 FORM_SECTIONS = {
     "window": [
-        ("Size", False, ("width_mm", "height_mm", "depth_mm", "material")),
+        ("Size", False, ("width_mm", "height_mm", "arch_rise_mm", "depth_mm", "material")),
         ("Bays", False, ("columns", "rows", "column_ratios", "row_ratios", "mullion_mm")),
         ("Frame and sash", False, ("frame_mm", "sash_mm", "glass_mm", "recess_mm")),
         ("Sprosser", True, ("glazing_bars", "pane_overrides")),
@@ -1746,6 +1757,7 @@ FORM_SECTIONS = {
         ("Head arch (stik)", True, ("head_arch",)),
         ("Appearance", True, ("display_color",)),
         ("Phasing", True, ("phase_created", "phase_demolished")),
+        ("Design option", True, ("design_option",)),
     ],
     "door": [
         ("Size", False, ("width_mm", "height_mm", "depth_mm", "door_type", "material")),
@@ -1770,6 +1782,7 @@ FORM_SECTIONS = {
         ("Sprosser", True, ("glazing_bars", "transom_glazing_bars")),
         ("Appearance", True, ("display_color",)),
         ("Phasing", True, ("phase_created", "phase_demolished")),
+        ("Design option", True, ("design_option",)),
     ],
     "balcony": [
         (
@@ -1835,6 +1848,7 @@ FORM_SECTIONS = {
         ("Frame", True, ("frame_profile", "frame_height_mm", "frame_width_mm", "steel_mm")),
         ("Appearance", True, ("display_color",)),
         ("Phasing", True, ("phase_created", "phase_demolished")),
+        ("Design option", True, ("design_option",)),
     ],
     "wall": [
         ("Size", False, ("thickness_mm", "height_mm", "material")),
@@ -1843,6 +1857,7 @@ FORM_SECTIONS = {
         ("Junctions", True, ("start_join", "end_join", "cap_by", "trim_by")),
         ("Advanced", True, ("grid_angle_deg", "display_color")),
         ("Phasing", True, ("phase_created", "phase_demolished")),
+        ("Design option", True, ("design_option",)),
     ],
 }
 # Shown above the form (product) or only when editing one placed element.

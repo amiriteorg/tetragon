@@ -18,11 +18,21 @@ class FreeCADError(RuntimeError):
 
 
 def build(
-    settings: Settings, workspace: Workspace, project: Project, formats: list[str] | None = None
+    settings: Settings,
+    workspace: Workspace,
+    project: Project,
+    formats: list[str] | None = None,
+    design: dict | None = None,
 ) -> dict:
-    project = Project.model_validate(project.model_dump())
-    from tetragon import phasing
+    from tetragon import design_options, phasing
     from tetragon.layout import check_layout
+
+    # A build makes one design: the main model and each option set's primary option, or the
+    # options `design` ({set id: option id}) chooses.
+    data = project.model_dump(mode="json")
+    # A design naming sets the project hasn't got is refused (design_options.chosen).
+    chosen = design_options.chosen(data, design) if data.get("option_sets") or design else None
+    project = Project.model_validate(design_options.state(data, design))
 
     # Each phase's building is checked on its own (tetragon.phasing): a new wall may stand
     # where a demolished one stood.
@@ -108,6 +118,8 @@ def build(
             if not path.is_file() or path.stat().st_size == 0:
                 raise FreeCADError(f"Missing or empty export: {name}")
         report.update({"build_id": build_id, "warnings": project.quality_notes()})
+        if chosen is not None:  # the design built: {set id: option id}
+            report["design"] = chosen
         atomic_json(stage / "report.json", report)
         atomic_json(stage / "project.json", project.model_dump(mode="json"))
         request.unlink()

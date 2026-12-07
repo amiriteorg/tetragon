@@ -71,6 +71,12 @@ SHORTCUTS = (
         "Draw detail lines in this view, in a line style: two clicks a line, or a rectangle",
     ),
     (
+        "Tetragon_RevisionCloud",
+        "Revision Cloud",
+        "",
+        "Sketch a cloud round what a revision changed in this view; Enter finishes it",
+    ),
+    (
         "Tetragon_FilledRegion",
         "Filled Region",
         "",
@@ -108,6 +114,13 @@ SHORTCUTS = (
         "",
         "Click a corner of two walls to butt, mitre or disallow their join; Butt again swaps "
         "the wall that runs through",
+    ),
+    (
+        "Tetragon_Demolish",
+        "Demolish",
+        "",
+        "Click elements to demolish them in the new phase, with the doors, windows and dormers "
+        "they host: they leave the proposal and stay in the building as it stands",
     ),
     (
         "Tetragon_DefinesSlope",
@@ -302,6 +315,19 @@ SHORTCUTS = (
         "Crop the 3D view to a box around the selection",
     ),
     ("Tetragon_SectionBox", "Section Box", "", "Turn the 3D view's section box off"),
+    (
+        "Tetragon_DesignOptions",
+        "Design Options",
+        "",
+        "The project's option sets and options: new sets and options, make primary, delete "
+        "and accept primary",
+    ),
+    (
+        "Tetragon_AddToSet",
+        "Add to Set",
+        "",
+        "Put the selected elements, with what they host, in a design option or the main model",
+    ),
     ("Tetragon_KeyboardShortcuts", "Keyboard Shortcuts", "K, S", "List these shortcuts"),
 )
 
@@ -1003,6 +1029,7 @@ ANNOTATION_NAMES = {
     "filled_region": "Filled Region",
     "masking_region": "Masking Region",
     "detail_line": "Detail Lines",
+    "revision_cloud": "Revision Cloud",
 }
 TEXT_KINDS = ("note", "street", "address")
 

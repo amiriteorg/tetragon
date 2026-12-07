@@ -82,6 +82,21 @@ to a proposal package, and the rules that keep the result honest.
      - The build's model, IFC and audits are then the proposal. The package adds the building
        as it stands (sheets E-) and the demolition plans and facades (D-) to the proposal's
        (A-), with the old building's schedules under `schedules/existing`.
+   - **Revisions.** For each issue of the drawings, `set_revisions([{id, number: "P02",
+     date, description}])`; ring what it changed with a revision cloud annotation
+     (`apply_drawing_annotations`: kind revision_cloud, a closed boundary of model points and
+     the revision's id as revision_id).
+     Each sheet's title block lists the revisions clouded on its views and those in its own
+     `revisions`, and shows the latest as its revision.
+   - **Alternative designs (design options).** Where the offer shows variants (balconies
+     full width or in pairs), keep them in one project as Revit's design options:
+     - `set_option_set(set_id, name, options=[{id, name}], primary)` makes the set;
+     - `set_design_option(element_ids, option_id)` puts each variant's elements in its option
+       (doors and windows follow their wall); a variant's window may stand in a main-model
+       wall where another variant's stands.
+     - Builds, schedules and the live model make each set's primary option.
+       `make_primary_option` switches it; `accept_primary_option` keeps the chosen one and
+       deletes the rest; `delete_design_option` deletes one that isn't primary.
    - **Rainwater:** `add_roof_rainwater(project_id, expected_revision, roof_id)` hangs a
      roof's gutters as runs along its connected eaves, with stop-ends, outlets and a downpipe
      from each outlet down the facade to the ground, in one revision. The pipes keep clear of

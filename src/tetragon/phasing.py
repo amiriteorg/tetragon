@@ -85,6 +85,63 @@ def proposal(project):
     return state(project, "new") if phased(project) else project
 
 
+def phase_records(elements, ids, created=None, demolished=None):
+    """The records of `ids` (and what they host) with Phase Created `created` and Phase
+    Demolished `demolished` set, for an edit: Revit's phase properties and Demolish. A hosted
+    element stands only while its host does: demolishing a wall demolishes its doors and
+    windows (a roof, its dormers), and a new wall's openings are new. Refused, naming it: a
+    host of new work demolished (move or delete the work first)."""
+    if created not in (None, "existing", "new"):
+        raise ValueError("Phase created is existing or new")
+    if demolished not in (None, "none", "new"):
+        raise ValueError("Phase demolished is none or new")
+    if created is None and demolished is None:
+        raise ValueError("Give the phase the elements are created or demolished in")
+    by_id = {e["id"]: e for e in elements}
+    unknown = sorted(set(ids) - by_id.keys())
+    if unknown or not ids:
+        raise ValueError(f"Unknown elements: {unknown}" if unknown else "Name the elements")
+    chosen = set(ids)
+    if demolished == "new" or created == "new":
+        hosted = [e for e in elements if e.get("host") in chosen]
+        for element in hosted:
+            if demolished == "new" and element.get("phase_created") == "new":
+                raise ValueError(
+                    f"{element['host']} hosts new {element['id']}: move or delete it before "
+                    f"demolishing {element['host']}"
+                )
+        chosen |= {e["id"] for e in hosted}
+    records = []
+    for element in elements:
+        if element["id"] in chosen:
+            record = dict(element)
+            if created is not None:
+                record["phase_created"] = created
+            if demolished is not None:
+                record["phase_demolished"] = demolished
+            records.append(record)
+    return records
+
+
+def placed(project, elements):
+    """`elements`, records saved from the workbench, as Revit phases what is placed: in a phased
+    project, an element new to it is New Construction (it is placed in a view of the proposal,
+    the live model), a copy of an existing or demolished one too. A project without phases
+    places as it always did: every element existing."""
+    if not phased(project):
+        return list(elements)
+    known = {e["id"] for e in project.get("elements", [])}
+    out = []
+    for element in elements:
+        if element["id"] not in known:
+            element = {
+                k: v for k, v in element.items() if k not in ("phase_created", "phase_demolished")
+            }
+            element["phase_created"] = "new"
+        out.append(element)
+    return out
+
+
 def view_elements(project, drawing):
     """{id: (state, style)} for the elements a view draws: the state ("new" or "existing")
     whose solid it draws and its style ("by_category", "halftone" or "demolished"). A view of

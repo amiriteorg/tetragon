@@ -554,7 +554,6 @@ def symbols_node(record):
 def annotation_node(record):
     """The view's dimensions and notes from its drawing, in black over the model, and its
     filled and masking regions under them (tetragon_detailing)."""
-    import math
 
     from pivy import coin
 
@@ -588,56 +587,92 @@ def annotation_node(record):
 
     for annotation in drawing["annotations"]:
         points = [at(p) for p in annotation["points"]]
-        if annotation["kind"] == "dimension" and len(points) == 2:
-            (x0, y0, z0), (x1, y1, _) = points
-            length = math.dist((x0, y0), (x1, y1)) or 1
-            # Revit's ticks: short 45° strokes across each end.
-            tx = ((x1 - x0) - (y1 - y0)) / length * 120
-            ty = ((y1 - y0) + (x1 - x0)) / length * 120
-            for segment in (
-                [points[0], points[1]],
-                [(x0 - tx, y0 - ty, z0), (x0 + tx, y0 + ty, z0)],
-                [(x1 - tx, y1 - ty, z0), (x1 + tx, y1 + ty, z0)],
-            ):
-                coords = coin.SoCoordinate3()
-                coords.point.setValues(0, 2, segment)
-                line = coin.SoLineSet()
-                line.numVertices.setValue(2)
-                node = coin.SoSeparator()
-                node.addChild(coords)
-                node.addChild(line)
-                group.addChild(node)
-            label = f"{length:.0f}"
-            # Above the line, as Revit sets dimension text.
-            nx, ny = -(y1 - y0) / length * 180, (x1 - x0) / length * 180
-            middle = ((x0 + x1) / 2 + nx, (y0 + y1) / 2 + ny, z0)
+        if annotation["kind"] == "dimension" and len(points) >= 2:
+            # A string: a segment between each pair of its references, each labelled, as
+            # Revit's continuous dimension.
+            for start, end in zip(points, points[1:], strict=False):
+                group.addChild(dimension_segment(start, end, record["spec"]["direction"]))
         elif annotation["kind"] == "level" and plan:  # a spot elevation
-            spot = tetragon_detailing.spot_node(annotation, drawing, points[0][2])
-            group.addChild(spot)
-            continue
+            group.addChild(tetragon_detailing.spot_node(annotation, drawing, points[0][2]))
         elif annotation["kind"] == "detail_line":
             line = tetragon_detailing.line_node(annotation, drawing, points[0][2] if plan else None)
             group.addChild(line)
-            continue
+        elif annotation["kind"] == "revision_cloud" and plan:
+            # Revit's revision cloud, its scallops as on the sheet, and its revision's number.
+            from tetragon.revisions import CLOUD_ARC_MM, cloud_polyline
+
+            z = points[0][2]
+            arc = CLOUD_ARC_MM * drawing.get("scale", 100)
+            ring = cloud_polyline([p[:2] for p in annotation["points"]], arc)
+            ring = [(x, y, z) for x, y in ring]
+            coords = coin.SoCoordinate3()
+            coords.point.setValues(0, len(ring), ring)
+            line = coin.SoLineSet()
+            line.numVertices.setValue(len(ring))
+            node = coin.SoSeparator()
+            node.addChild(coords)
+            node.addChild(line)
+            group.addChild(node)
+            number = next(
+                (r["number"] for r in (project_of(record) or {}).get("revisions", [])
+                 if r["id"] == annotation["revision_id"]),
+                "?",
+            )  # fmt: skip
+            group.addChild(text_node(points[0], number))
         elif annotation["kind"] == "note" and points:
             # At its size on paper, as its sheet prints it (tetragon_detailing).
             note = tetragon_detailing.note_node(annotation, drawing, points[0][2] if plan else None)
             group.addChild(note)
-            continue
-        else:
-            continue
-        text = coin.SoSeparator()
-        move = coin.SoTranslation()
-        move.translation = middle
-        font = coin.SoFont()
-        font.size = 22  # screen points; Retina halves the drawn size
-        words = coin.SoText2()
-        words.string = label
-        words.justification = coin.SoText2.CENTER
-        for node in (move, font, words):
-            text.addChild(node)
-        group.addChild(text)
     return group
+
+
+def dimension_segment(start, end, direction):
+    """One segment of a dimension string between two model points, in a view looking along
+    `direction`: its line, Revit's ticks (short 45° strokes across each end) and its length
+    over the line, as Revit sets dimension text. In plans, sections and elevations alike."""
+    from pivy import coin
+
+    d = [b - a for a, b in zip(start, end, strict=True)]
+    length = math.sqrt(sum(v * v for v in d)) or 1
+    d = [v / length for v in d]
+    look = list(direction)
+    # Across the line, in the view's plane: to its left as the view sees it.
+    across = [d[1] * look[2] - d[2] * look[1], d[2] * look[0] - d[0] * look[2],
+              d[0] * look[1] - d[1] * look[0]]  # fmt: skip
+    size = math.sqrt(sum(v * v for v in across)) or 1
+    across = [v / size for v in across]
+    tick = [(a + b) * 120 for a, b in zip(d, across, strict=True)]
+    node = coin.SoSeparator()
+    for p, q in (
+        (start, end),
+        *(
+            ([c - t for c, t in zip(point, tick, strict=True)],
+             [c + t for c, t in zip(point, tick, strict=True)])
+            for point in (start, end)
+        ),
+    ):  # fmt: skip
+        coords = coin.SoCoordinate3()
+        coords.point.setValues(0, 2, [tuple(p), tuple(q)])
+        line = coin.SoLineSet()
+        line.numVertices.setValue(2)
+        piece = coin.SoSeparator()
+        piece.addChild(coords)
+        piece.addChild(line)
+        node.addChild(piece)
+    text = coin.SoSeparator()
+    move = coin.SoTranslation()
+    move.translation = tuple(
+        (a + b) / 2 + c * 180 for a, b, c in zip(start, end, across, strict=True)
+    )
+    font = coin.SoFont()
+    font.size = 22  # screen points; Retina halves the drawn size
+    words = coin.SoText2()
+    words.string = f"{length:.0f}"
+    words.justification = coin.SoText2.CENTER
+    for child in (move, font, words):
+        text.addChild(child)
+    node.addChild(text)
+    return node
 
 
 def text_node(point, text, size=20, justification="CENTER"):

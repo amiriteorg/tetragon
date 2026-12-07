@@ -77,6 +77,8 @@ def door_swings(spec, host, steps=18):
     """Each leaf's swing in plan, as sheets and live plan views draw it: (arc points from the
     closed leaf to 90° open, the hinge point), in model x and y. "in" swings to the left of
     the host's start→end (inside: the exterior is local -y)."""
+    if spec.get("door_type") == "opening":
+        return []  # a cased opening has no leaf to swing
     (x0, y0), (x1, y1) = host["start"], host["end"]
     length = math.dist((x0, y0), (x1, y1))
     ux, uy = (x1 - x0) / length, (y1 - y0) / length
@@ -153,6 +155,8 @@ def validate_opening_layout(spec):
             count += validate_bars(
                 pane["glazing_bars"], w, h, spec["glass_mm"], spec["depth_mm"] - (4 if sash else 0)
             )
+    elif spec.get("door_type") == "opening":
+        pass  # its frame alone: no leaves to fit (tetragon.models.Door)
     else:
         columns = door_columns(spec)
         main, transom = spec.get("glazing_bars"), spec.get("transom_glazing_bars")

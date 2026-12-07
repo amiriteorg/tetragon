@@ -174,7 +174,13 @@ def saved_sales_svg(svg, drawing, project, unframe):
     if before != geometry(after):
         raise ValueError("Sales composition changed retained native geometry")
     if drawing["kind"] == "plan" and not detail:
-        expected = 3 * sum(a["kind"] == "dimension" for a in drawing.get("annotations", []))
+        # Three paths (its line and two ticks) per segment of each dimension string.
+        # A record without its points (the booklet's own checks) counts as one segment.
+        expected = 3 * sum(
+            max(1, len(a.get("points", ())) - 1)
+            for a in drawing.get("annotations", [])
+            if a["kind"] == "dimension"
+        )
         if drawing.get("plan_mode", "cut") == "cut" and drawing.get("show_balcony_dimensions"):
             active = max(
                 (s for s in project["storeys"] if s["elevation_mm"] <= drawing["position_mm"]),

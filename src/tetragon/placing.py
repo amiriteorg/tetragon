@@ -38,22 +38,28 @@ WALL_TYPES = (
     ("Interior - 100 mm Partition", {"role": "interior", "thickness_mm": 100.0,
                                      "material": "Plasterboard on studs"}),
 )  # fmt: skip
+# Revit's cased opening (Door - Opening), offered by the Door tool: a hole through the wall in
+# its frame, no leaf.
+DOOR_TYPES = (
+    ("Opening 900 x 2100 mm", {"door_type": "opening", "width_mm": 900.0, "height_mm": 2100.0}),
+)
+BUILT_INS = {"wall": WALL_TYPES, "door": DOOR_TYPES}
 BUILT_IN = "builtin:"
 
 
 def built_in_types(kind, taken=()):
     """The built-in types of a kind the Type Selector adds to the project's: (name, source,
     0), source "builtin:<name>", leaving out names the project's types already have."""
-    if kind != "wall":
-        return []
-    return [(name, BUILT_IN + name, 0) for name, _ in WALL_TYPES if name not in set(taken)]
+    return [
+        (name, BUILT_IN + name, 0) for name, _ in BUILT_INS.get(kind, ()) if name not in set(taken)
+    ]
 
 
 def built_in_record(kind, source):
     """A built-in type as a template record (see type_values), or None."""
-    if kind != "wall" or not str(source or "").startswith(BUILT_IN):
+    if kind not in BUILT_INS or not str(source or "").startswith(BUILT_IN):
         return None
-    values = dict(WALL_TYPES).get(source[len(BUILT_IN) :])
+    values = dict(BUILT_INS[kind]).get(source[len(BUILT_IN) :])
     return None if values is None else {"kind": kind, **values}
 
 
@@ -992,6 +998,35 @@ def dimension(drawing, start, end, z=0.0):
     return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
 
 
+def dimension_added(drawing, annotation_id, point):
+    """The drawing with a reference added to a dimension string, as Revit's Aligned Dimension
+    takes one click after another: `point`, a model point, squared onto the string's line,
+    between the references it falls between or past either end. A point already dimensioned
+    is refused."""
+    annotation = next((a for a in drawing.get("annotations", []) if a["id"] == annotation_id), None)
+    if annotation is None or annotation["kind"] != "dimension":
+        raise ValueError(f"No dimension {annotation_id} on {drawing['title']}")
+    points = [list(map(float, p)) for p in annotation["points"]]
+    start, end = points[0], points[-1]
+    length = math.dist(start, end)
+    unit = [(b - a) / length for a, b in zip(start, end, strict=True)]
+    point = [float(v) for v in point] + [start[2]] * (3 - len(point))
+    t = sum((p - s) * u for p, s, u in zip(point, start, unit, strict=True))
+    along = [sum((p[i] - start[i]) * unit[i] for i in range(3)) for p in points]
+    if min(abs(t - a) for a in along) < 1:
+        raise ValueError("That point is dimensioned already")
+    squared = [round(s + t * u, 3) for s, u in zip(start, unit, strict=True)]
+    index = sum(a < t for a in along)
+    points.insert(index, squared)
+    changed = {**annotation, "points": points}
+    return {
+        **drawing,
+        "annotations": [
+            changed if a["id"] == annotation_id else a for a in drawing.get("annotations", [])
+        ],
+    }
+
+
 def note(drawing, point, text, z=0.0, *, text_type=None, leader=(), align="left"):
     """The drawing with a text note at a model point: Revit's Text, of a text type
     (detailing.TEXT_TYPES' name: its size, bold and background), with a leader to its plan
@@ -1060,6 +1095,32 @@ def region(drawing, points, kind="filled_region", *, fill_pattern=None, fill_col
         annotation.update(fill_pattern=fill_pattern, fill_color=fill_color or "#000000")
     elif kind != "masking_region":
         raise ValueError(f"{kind} is not a region")
+    return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
+
+
+def revision_cloud(drawing, points, revision_id, z=0.0):
+    """The drawing with Revit's Revision Cloud round its boundary's plan points (closed back
+    to the first; a last point on the first is dropped), tagged with a revision of the
+    project (tetragon.revisions)."""
+    from tetragon.geometry2d import validate_polygon
+
+    ring = [(float(p[0]), float(p[1])) for p in points]
+    if len(ring) > 3 and math.dist(ring[0], ring[-1]) < 1:
+        ring = ring[:-1]
+    if len(ring) < 3:
+        raise ValueError("A revision cloud needs at least three points")
+    if len(ring) > 100:
+        raise ValueError("A revision cloud's boundary has at most 100 points")
+    validate_polygon(ring)
+    if not revision_id:
+        raise ValueError("A revision cloud needs its revision")
+    annotation = {
+        "id": annotation_id(drawing, "revision_cloud"),
+        "kind": "revision_cloud",
+        "space": "model",
+        "points": [[x, y, z] for x, y in ring],
+        "revision_id": revision_id,
+    }
     return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
 
 

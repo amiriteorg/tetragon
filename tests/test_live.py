@@ -183,10 +183,14 @@ def test_browser_tree_lists_views_levels_families_and_builds(payload, tmp_path):
     assert windows["children"] == [
         live.node("family/danish-window", "danish-window", "1 instance", ["window"])
     ]
-    # Revit's schedules of what the project has: its walls and windows here.
+    # Revit's schedules of what the project has: its walls and windows here, and the
+    # material takeoff of its walls, and its sheet list.
     assert [(row["key"], row["label"]) for row in schedules["children"]] == [
         ("schedule/window", "Window Schedule"),
         ("schedule/wall", "Wall Schedule"),
+        ("schedule/material", "Material Takeoff"),
+        ("schedule/area", "Area Schedule (Gross Building)"),
+        ("schedule/sheet", "Sheet List"),
     ]
     assert built["children"][0]["label"] == "28 Nov"
     assert built["children"][0]["detail"] == "revision 3"

@@ -144,6 +144,40 @@ def parser():
     c.add_argument("id")
     c.add_argument("element_ids", nargs="+")
     c.add_argument("--revision", type=int, required=True)
+    c = sub.add_parser("revision", help="Revit's Sheet Issues/Revisions: add or change one")
+    c.add_argument("id")
+    c.add_argument("revision_id")
+    c.add_argument("number", help="as it reads on sheets: P01, A")
+    c.add_argument("--date", default="")
+    c.add_argument("--description", default="")
+    c.add_argument("--issued", action="store_true")
+    c.add_argument("--revision", type=int, required=True)
+    c = sub.add_parser(
+        "option-set", help="Revit's design options: add or change an option set (id:name ...)"
+    )
+    c.add_argument("id")
+    c.add_argument("set_id")
+    c.add_argument("name")
+    c.add_argument("options", nargs="+", help="each option as id:name")
+    c.add_argument("--primary")
+    c.add_argument("--revision", type=int, required=True)
+    c = sub.add_parser(
+        "design-option", help="Revit's Add to Set: elements into a design option (--main: back)"
+    )
+    c.add_argument("id")
+    c.add_argument("element_ids", nargs="+")
+    c.add_argument("--option")
+    c.add_argument("--main", action="store_true")
+    c.add_argument("--revision", type=int, required=True)
+    for name, target, what in (
+        ("make-primary", "option_id", "Revit's Make Primary: the option its set's primary"),
+        ("accept-primary", "set_id", "Revit's Accept Primary: the primary joins the main model"),
+        ("delete-option", "option_id", "Revit's Delete: a design option and its elements"),
+    ):
+        c = sub.add_parser(name, help=what)
+        c.add_argument("id")
+        c.add_argument(target)
+        c.add_argument("--revision", type=int, required=True)
     c = sub.add_parser("wall-join", help="Revit's Wall Joins at a corner of two walls")
     c.add_argument("id")
     c.add_argument("wall_id")
@@ -257,6 +291,10 @@ def parser():
         choices=["fcstd", "step", "svg", "ifc", "pdf", "mesh"],
         default=["fcstd", "step", "svg"],
     )
+    c.add_argument(
+        "--option", action="append", default=[], metavar="SET=OPTION",
+        help="build this design option of a set instead of its primary (repeatable)",
+    )  # fmt: skip
     c = sub.add_parser("render", help="Render an immutable mesh build using Blender Cycles")
     c.add_argument("id")
     c.add_argument("build_id")
@@ -298,6 +336,10 @@ def parser():
     c.add_argument("--scale", type=int, help="the views' scale (default: the smallest that fits)")
     c.add_argument("--paper", choices=["A4", "A3", "A2", "A1"], default="A3")
     c.add_argument("--render", action="store_true", help="also render in Blender Cycles")
+    c.add_argument(
+        "--option", action="append", default=[], metavar="SET=OPTION",
+        help="package this design option of a set instead of its primary (repeatable)",
+    )  # fmt: skip
     c = sub.add_parser(
         "site-reference",
         help="Build model-aligned orthophoto ground and GeoDanmark 3D neighbours for photoreal renders",
@@ -409,6 +451,17 @@ def parser():
     c.add_argument("--from-file", type=Path)
     c = sub.add_parser("mcp-config", help="Print a client configuration without keys")
     return p
+
+
+def design_choice(options):
+    """`--option SET=OPTION` arguments as a design: {set id: option id}, or None."""
+    design = {}
+    for text in options:
+        set_id, sep, option_id = text.partition("=")
+        if not sep or not set_id or not option_id:
+            raise ValueError(f"--option takes SET=OPTION, not {text!r}")
+        design[set_id] = option_id
+    return design or None
 
 
 def apply_batch(service, project_id, revision, batch):
@@ -640,6 +693,36 @@ def main():
             result = service.demolish(args.id, args.revision, args.element_ids).model_dump(
                 mode="json"
             )
+        elif command == "revision":
+            row = {"id": args.revision_id, "number": args.number, "date": args.date,
+                   "description": args.description, "issued": args.issued}  # fmt: skip
+            result = service.set_revisions(args.id, args.revision, [row]).model_dump(mode="json")
+        elif command == "option-set":
+            options = []
+            for text in args.options:
+                option_id, _, name = text.partition(":")
+                options.append({"id": option_id, "name": name or option_id})
+            result = service.set_option_set(
+                args.id, args.revision, args.set_id, args.name, options, args.primary
+            ).model_dump(mode="json")
+        elif command == "design-option":
+            if bool(args.option) == args.main:
+                raise ValueError("Give --option, or --main for the main model")
+            result = service.set_design_option(
+                args.id, args.revision, args.element_ids, None if args.main else args.option
+            ).model_dump(mode="json")
+        elif command == "make-primary":
+            result = service.make_primary_option(args.id, args.revision, args.option_id).model_dump(
+                mode="json"
+            )
+        elif command == "accept-primary":
+            result = service.accept_primary_option(args.id, args.revision, args.set_id).model_dump(
+                mode="json"
+            )
+        elif command == "delete-option":
+            result = service.delete_design_option(
+                args.id, args.revision, args.option_id
+            ).model_dump(mode="json")
         elif command == "wall-join":
             result = service.set_wall_join(
                 args.id, args.revision, args.wall_id, args.other_wall_id, args.join, args.butting
@@ -723,7 +806,7 @@ def main():
                 mode="json"
             )
         elif command == "build":
-            result = service.build(args.id, args.formats)
+            result = service.build(args.id, args.formats, design_choice(args.option))
         elif command == "render":
             result = service.render(
                 args.id,
@@ -768,6 +851,7 @@ def main():
                 scale=args.scale,
                 paper=args.paper,
                 render=args.render,
+                design=design_choice(args.option),
             )
         elif command == "site-reference":
             result = service.prepare_site_reference(args.id, fetch_live=args.fetch_live)

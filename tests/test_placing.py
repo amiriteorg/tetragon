@@ -173,6 +173,31 @@ def test_dimensions_and_notes_are_saved_with_their_drawing(tmp_path, project_dat
         placing.note(plan, (0, 0), "  ")
 
 
+def test_a_dimension_takes_reference_after_reference_as_a_string():
+    """Revit's Aligned Dimension: click after click adds a reference to the string, squared
+    onto its line, in order along it, before, between or past its ends."""
+    plan = {"id": "plan", "title": "Plan", "kind": "plan", "axis": "z", "position_mm": 1200}
+    plan = placing.dimension(plan, (0, -600), (6000, -600))
+    plan = placing.dimension_added(plan, "dimension_1", (2100, -580))
+    plan = placing.dimension_added(plan, "dimension_1", (1200, -650))
+    plan = placing.dimension_added(plan, "dimension_1", (8400, -600))
+    plan = placing.dimension_added(plan, "dimension_1", (-900, -600, 0))
+    (string,) = plan["annotations"]
+    assert [p[0] for p in string["points"]] == [-900, 0, 1200, 2100, 6000, 8400]
+    assert {(p[1], p[2]) for p in string["points"]} == {(-600, 0)}
+    with pytest.raises(ValueError, match="dimensioned already"):
+        placing.dimension_added(plan, "dimension_1", (1200.4, -900))
+    with pytest.raises(ValueError, match="No dimension"):
+        placing.dimension_added(plan, "note_1", (0, 0))
+    # In a section, a storey height: the string runs up its line.
+    height = {"id": "dimension_1", "kind": "dimension", "space": "model",
+              "points": [[0, 0, 0], [0, 0, 3000]]}  # fmt: skip
+    upright = {"id": "aa", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 0,
+               "annotations": [height]}  # fmt: skip
+    upright = placing.dimension_added(upright, "dimension_1", (40, 0, 2700))
+    assert upright["annotations"][0]["points"][1] == [0, 0, 2700]
+
+
 def test_door_swings_open_inside_from_their_hinge_as_the_sheets_draw_them(project_data):
     from tetragon.opening_layout import door_swings
 
@@ -770,7 +795,14 @@ def test_the_type_selector_offers_revits_basic_wall_types():
     assert placing.built_in_types("wall", ["Interior - 100 mm Partition"])[-1][0] != (
         "Interior - 100 mm Partition"
     )
-    assert placing.built_in_types("door") == []
+    assert placing.built_in_types("window") == []
+    # The Door tool offers Revit's cased opening, a type's values like any other's.
+    assert placing.built_in_types("door") == [
+        ("Opening 900 x 2100 mm", "builtin:Opening 900 x 2100 mm", 0)
+    ]
+    assert placing.built_in_types("door", ["Opening 900 x 2100 mm"]) == []
+    opening = placing.built_in_record("door", "builtin:Opening 900 x 2100 mm")
+    assert placing.type_values(opening, "door")["door_type"] == "opening"
     template = placing.built_in_record("wall", "builtin:Interior - 100 mm Partition")
     record = placing.wall([], (0, 0), (3000, 0), "ground", template, 2400)
     assert (record["role"], record["thickness_mm"], record["height_mm"]) == ("interior", 100, 2400)

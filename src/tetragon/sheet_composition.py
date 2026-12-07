@@ -29,6 +29,25 @@ ORIENTATION = (
 VIEW_TITLE_MM = 9  # Revit's view title under each view
 _TEXT_TAG = re.compile(r"<text\b([^>]*?)(/?)>")
 _ATTRIBUTE = re.compile(r'([\w:-]+)="([^"]*)"')
+_TEXT = re.compile(r"<text\b([^>]*?)>(.*?)</text>", re.S)
+_HALO_ONLY = re.compile(r'\s(?:paint-order|fill)="[^"]*"')
+_GLYPHS_ONLY = re.compile(r'\s(?:paint-order|stroke(?:-[a-z]+)?)="[^"]*"')
+
+
+def halos_under(svg):
+    """`svg` with each label's white halo drawn under its glyphs. A label haloed with
+    paint-order="stroke" is drawn as two runs, the halo alone and then the glyphs, since Qt's
+    SVG renderer ignores paint-order and would stroke over the glyphs: in a PDF, eaten letters."""
+
+    def split(match):
+        attributes, content = match.groups()
+        if 'paint-order="stroke"' not in attributes or 'stroke="' not in attributes:
+            return match.group(0)
+        halo = _HALO_ONLY.sub("", attributes) + ' fill="none"'
+        glyphs = _GLYPHS_ONLY.sub("", attributes)
+        return f"<text{halo}>{content}</text><text{glyphs}>{content}</text>"
+
+    return _TEXT.sub(split, svg)
 
 
 def qt_text(svg):
@@ -38,9 +57,9 @@ def qt_text(svg):
     font takes its caption tracking, and a 7 mm title came out 26 % wider (Qt 6.11, FreeCAD
     26.3). Positions scale with the glyphs, under a scale() appended to the run's transform, so
     the run stands where it did; text without a numeric font-size is left as it is. A stroke
-    keeps its written width: 6.8 drew it inside the scaled run too, so a label's white halo
-    (paint-order="stroke", which 6.8 ignores) stays the hairline it was rather than covering
-    the glyphs."""
+    keeps its width on paper, and a label's white halo is drawn under its glyphs
+    (halos_under): inside the scaled run it was a hairline, and a PDF viewer draws a hairline a
+    pixel wide over the glyphs, eating small letters at any zoom."""
 
     def number(value):
         return format(value, ".12g")
@@ -61,12 +80,17 @@ def qt_text(svg):
         except (KeyError, ValueError):
             return match.group(0)
         attributes["font-size"] = "100"
+        if "stroke-width" in attributes:  # a halo keeps its width on paper
+            try:
+                attributes["stroke-width"] = number(float(attributes["stroke-width"]) * k)
+            except ValueError:
+                return match.group(0)
         attributes["transform"] = f"{attributes.get('transform', '')} scale({number(size / 100)})"
         attributes["transform"] = attributes["transform"].strip()
         written = " ".join(f'{name}="{value}"' for name, value in attributes.items())
         return f"<text {written}{match.group(2)}>"
 
-    return _TEXT_TAG.sub(scaled, svg)
+    return _TEXT_TAG.sub(scaled, halos_under(svg))
 
 
 def style_of(drawing):
@@ -211,6 +235,9 @@ def compose(sheet, drawings, svgs, boxes, project):
             f'<path d="M{width - 27},38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/>'
             f'<text x="{width - 27}" y="42" text-anchor="middle" font-size="2.4">local Y</text>'
         )
+    from tetragon.revisions import current, on_sheet, schedule_svg
+
+    revisions = on_sheet({**project, "drawings": list(drawings.values())}, sheet=sheet)
     name, number = html.escape(project["name"]), html.escape(sheet["number"])
     title = html.escape(sheet["name"])
     detail = " · ".join(
@@ -218,7 +245,7 @@ def compose(sheet, drawings, svgs, boxes, project):
         for part in (
             f"model rev. {project.get('revision', 0)}",
             sheet.get("issue_date", ""),
-            sheet.get("revision_label", ""),
+            current(revisions, sheet.get("revision_label", "")),
         )
         if part
     )
@@ -230,6 +257,7 @@ def compose(sheet, drawings, svgs, boxes, project):
 <g class="sheet">{"".join(titles)}{orientation}
 <rect x="10" y="10" width="{width - 20}" height="{height - 20}" fill="none" stroke="#24343b" stroke-width=".25"/>
 <path d="M10 {footer}H{width - 10} M{width - 125} {footer}V{height - 10}" stroke="#24343b" stroke-width=".25"/>
+{schedule_svg(revisions, width - 10, footer)}
 <text x="16" y="{footer + 9}" font-size="4">{name}</text>
 <text x="16" y="{footer + 17}" font-size="3.5">{title}</text>
 <text x="16" y="{footer + 25}" font-size="2.5">SHEET · {len(views)} views · {html.escape(detail)}</text>

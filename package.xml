@@ -4,8 +4,8 @@
 <package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
   <name>Tetragon</name>
   <description>Source-aware BIM for FreeCAD, made for AI agents and Revit-style editing: buildings from Danish open data (DAR, BBR, GeoDanmark, Danmarks Højdemodel, Skråfoto), a validated project file, IFC, drawings, sheets, schedules and photoreal renders, driven by an MCP server, a CLI or the workbench.</description>
-  <version>0.4.0</version>
-  <date>2026-12-06</date>
+  <version>0.5.0</version>
+  <date>2026-12-07</date>
   <maintainer email="311940280+wckdboy@users.noreply.github.com">wckdboy</maintainer>
   <license file="LICENSE">MIT</license>
   <url type="repository" branch="main">https://github.com/amiriteorg/tetragon</url>

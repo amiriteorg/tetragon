@@ -2432,6 +2432,101 @@ assert rgb(*paper(world(750,1315,-80)))==slab_rgb,'Raised balcony frame painted 
     )
 
 
+def test_a_dimension_string_draws_a_segment_and_label_between_each_pair(settings, project_data):
+    """Revit's continuous dimension on the sheet: three references in the street draw two
+    segments, each with its witness lines, ticks and its own length."""
+    string = {"id": "string", "kind": "dimension",
+              "points": [[0, -1500, 0], [1234, -1500, 0], [4321, -1500, 0]]}  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=100,
+             paper="A3", detail="architectural", annotations=[string])
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    root = ElementTree.parse(directory / "plan.svg").getroot()
+    ns = "{http://www.w3.org/2000/svg}"
+    texts = [t.text for t in root.iter(ns + "text")]
+    assert texts.count("1234") == 1 and texts.count("3087") == 1, texts
+    # Each segment's line with its two witness lines, 12.34 and 30.87 mm long at 1:100.
+    lines = []
+    for node in root.iter(ns + "path"):
+        subpaths = (
+            re.findall(r"M[^M]*", node.get("d", "")) if node.get("class") == "dimension" else []
+        )
+        if len(subpaths) == 3:
+            (x0, y0), (x1, y1) = [
+                tuple(map(float, p)) for p in re.findall(r"([-\d.]+),([-\d.]+)", subpaths[2])
+            ]
+            lines.append(round(math.hypot(x1 - x0, y1 - y0), 2))
+    assert 12.34 in lines and 30.87 in lines, lines
+
+
+def test_a_color_scheme_fills_a_plans_rooms_under_its_walls_with_a_legend(settings, project_data):
+    """Revit's Color Fill by department: two rooms of flat A share a colour, flat B's has
+    another, filled under the cut walls; the legend lists each department and its area."""
+    storey = project_data["storeys"][0]["id"]
+
+    def room(id, name, x0, x1, department):
+        return {"id": id, "name": name, "storey": storey, "department": department,
+                "outline": [[x0, 200], [x1, 200], [x1, 2800], [x0, 2800]]}  # fmt: skip
+
+    project_data["rooms"] = [room("a1", "Kitchen", 200, 1800, "Flat A"),
+                             room("a2", "Living", 1800, 3000, "Flat A"),
+                             room("b1", "Kitchen", 3000, 4800, "Flat B")]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural", color_scheme="department")
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg", "pdf"])["directory"])
+    svg = (directory / "plan.svg").read_text()
+    root = ElementTree.fromstring(svg)
+    ns = "{http://www.w3.org/2000/svg}"
+    fills = [n.get("fill") for n in root.iter(ns + "path") if n.get("class") == "color-fill"]
+    assert len(fills) == 3 and fills[0] == fills[1] != fills[2], fills
+    # Under the walls: every fill comes before the plan's first cut.
+    assert svg.index('class="color-fill"') < svg.index('class="cut"'), "fills under the walls"
+    legend = next(g for g in root.iter(ns + "g") if g.get("class") == "color-fill-legend")
+    assert [t.text for t in legend.iter(ns + "text")] == [
+        "Color scheme: Department", "Flat A  ≈ 7.3 m²", "Flat B  ≈ 4.7 m²",
+    ]  # fmt: skip
+
+
+def test_a_cased_opening_cuts_its_wall_and_builds_its_frame_alone(settings, project_data):
+    """Revit's cased opening: the 900 × 2100 hole goes through the 300 mm wall (its volume less
+    by that much more than with the window alone), the opening is its frame (two jambs and a
+    head, 60 × 100 mm), and the plan draws no swing for it."""
+    from test_cased_openings import with_opening
+
+    plain = Project.model_validate(project_data)
+    opened = Project.model_validate(with_opening(project_data))
+    ws = Workspace(settings.workspace)
+    volumes = {}
+    for name, project in (("plain", plain), ("opened", opened)):
+        project = project.model_copy(update={"id": name})
+        ws.save(project)
+        project.drawings = []
+        result = build(settings, ws, project, ["fcstd", "ifc"])
+        assert result["valid"], result
+        volumes[name] = {e["id"]: e["volume_m3"] for e in result["elements"]}
+    hole = 0.9 * 2.1 * 0.3
+    assert volumes["plain"]["wall"] - volumes["opened"]["wall"] == pytest.approx(hole, abs=1e-6)
+    frame = 2 * 0.06 * 0.1 * 2.1 + (0.9 - 2 * 0.06) * 0.1 * 0.06
+    assert volumes["opened"]["opening"] == pytest.approx(frame, abs=1e-6)
+    drawing = dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1000,
+                   detail="architectural")  # fmt: skip
+    project = Project.model_validate(dict(with_opening(project_data), id="drawn",
+                                          drawings=[drawing]))  # fmt: skip
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    svg = (directory / "plan.svg").read_text()
+    assert 'class="door-swing"' not in svg
+
+
 def test_oblique_wall_opening_chain_sits_just_outside_its_own_face(settings, project_data):
     wall, window = project_data["elements"]
     wall.update(role="exterior", start=[0, 0], end=[20000, 0])
@@ -3918,6 +4013,68 @@ App.closeDocument(doc.Name)
 """,
         json.dumps(project.model_dump(mode="json")),
         tmp_path / "trim.FCStd",
+    )
+
+
+def test_arched_window_has_a_round_head_cut_through_its_top_lights(
+    settings, project_data, tmp_path
+):
+    """A round-headed window, an old street front's ground floor's: three bays with sashes and
+    top lights under a 500 mm arch. Its frame follows the head (no corner left above the
+    arch), its top lights' sashes and glass are cut to it, the panes below stay as they were;
+    the wall stays whole in the spandrels and its IFC void follows the arch."""
+    import json
+
+    project_data["elements"][1].update(
+        width_mm=1300, height_mm=2200, sill_mm=500, columns=3, rows=2, row_ratios=[3, 1],
+        sash_mm=50, depth_mm=80, arch_rise_mm=500,
+    )  # fmt: skip
+    p = Project.model_validate(project_data)
+    plain = p.model_dump(mode="json")
+    del plain["elements"][1]["arch_rise_mm"]
+    runtime_check(
+        settings,
+        r"""
+import sys,json
+from tetragon.freecad_native import bootstrap,build_document
+App=bootstrap()
+p=json.loads(sys.argv[1]);plain=json.loads(sys.argv[2])
+doc,objects,report=build_document(p);obj=objects['window'];s=obj.Shape
+assert report['valid'] and s.isValid()
+doc2,objects2,_=build_document(plain);r=objects2['window'].Shape
+# Frame, then each pane's sash and glass (column by column, bottom row first): the same
+# solids as the rectangular window.
+assert len(s.Solids)==len(r.Solids)==13, (len(s.Solids),len(r.Solids))
+x0,z0=1000,500
+assert not s.isInside(App.Vector(x0+15,0,z0+2190),1e-6,True), 'Rectangular corner above the arch'
+assert s.isInside(App.Vector(x0+650,0,z0+2190),1e-6,True), 'No frame at the crown'
+assert any(type(e.Curve).__name__=='Circle' for e in s.Solids[0].Edges)
+# The top lights' sashes and glass are cut to the frame's inner arch; the panes below match.
+assert s.Volume<r.Volume
+for i in (1,2,5,6,9,10):
+    assert abs(s.Solids[i].Volume-r.Solids[i].Volume)<1e-6, i
+for i in (3,4,7,8,11,12):
+    assert s.Solids[i].Volume<r.Solids[i].Volume, i
+    assert any(type(e.Curve).__name__=='Circle' for e in s.Solids[i].Edges), i
+assert all(type(e.Curve).__name__!='Circle' for e in s.Solids[2].Edges)
+w=objects['wall'].Shape
+assert w.isInside(App.Vector(x0+15,0,z0+2190),1e-6,True), 'Wall cut square above the arch'
+assert not w.isInside(App.Vector(x0+650,0,z0+2190),1e-6,True)
+assert s.common(w).Volume<1
+from tetragon.ifc_export import export_ifc
+from pathlib import Path
+export_ifc(doc,objects,p,Path(sys.argv[3]))
+import ifcopenshell
+model=ifcopenshell.open(sys.argv[3])
+(void,)=[o for o in model.by_type('IfcOpeningElement') if o.Name=='window opening']
+profile=void.Representation.Representations[0].Items[0].SweptArea
+assert profile.is_a('IfcArbitraryClosedProfileDef'), profile.is_a()
+xy=[tuple(q.Coordinates) for q in profile.OuterCurve.Points]
+assert abs(max(y for _,y in xy)-2.2)<1e-9 and (0.0,2.2) not in xy
+""",
+        json.dumps(p.model_dump(mode="json")),
+        json.dumps(plain),
+        tmp_path / "window.ifc",
     )
 
 
@@ -6461,6 +6618,52 @@ def test_a_sheet_of_several_views_composes_their_sheets_and_leaves_them_as_they_
     assert "sheet-s1.pdf" in names and "drawing-set.pdf" in names
 
 
+def test_revision_clouds_and_the_revision_schedule_print_on_their_sheets(settings, project_data):
+    """Revit's revisions: a cloud of P02 on the plan prints scalloped with its tag; the plan's
+    own sheet lists P01 (named) and P02 (clouded), and its title block reads P02; a sheet of
+    several views lists its own and those clouded on its views, and the section's sheet none."""
+    revisions = [
+        {"id": "p01", "number": "P01", "date": "2026-11-20", "description": "First proposal"},
+        {"id": "p02", "number": "P02", "date": "2026-12-07", "description": "Window moved"},
+    ]  # fmt: skip
+    cloud = {"id": "cloud", "kind": "revision_cloud", "revision_id": "p02",
+             "points": [[500, -800, 0], [3500, -800, 0], [3500, 800, 0], [500, 800, 0]]}  # fmt: skip
+    project_data["drawings"] = [
+        {"id": "plan", "title": "Ground plan", "kind": "plan", "axis": "z", "position_mm": 1200,
+         "detail": "architectural", "sheet_number": "A-101", "revisions": ["p01"],
+         "annotations": [cloud]},
+        {"id": "aa", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 2000,
+         "detail": "architectural", "sheet_number": "A-301"},
+    ]  # fmt: skip
+    sheet = {"id": "s1", "number": "A-201", "name": "Plan and section", "views": [
+        {"drawing": "plan", "x_mm": 120, "y_mm": 120}, {"drawing": "aa", "x_mm": 300, "y_mm": 120}]}  # fmt: skip
+    project = Project.model_validate(dict(project_data, revisions=revisions, sheets=[sheet]))
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg", "pdf"])["directory"])
+    ns = "{http://www.w3.org/2000/svg}"
+
+    def schedule(name):
+        root = ElementTree.parse(directory / name).getroot()
+        tables = [g for g in root.iter(ns + "g") if g.get("class") == "revision-schedule"]
+        return [[t.text for t in g.iter(ns + "text")] for g in tables], root
+
+    (rows,), root = schedule("plan.svg")
+    assert rows[3:] == ["P01", "2026-11-20", "First proposal", "P02", "2026-12-07", "Window moved"]
+    clouds = [g for g in root.iter(ns + "g") if g.get("class") == "revision-cloud"]
+    assert len(clouds) == 1 and clouds[0].get("data-annotation") == "cloud"
+    arcs = next(clouds[0].iter(ns + "path")).get("d").count("A")
+    assert arcs == 16, arcs  # scalloped: a 30 × 16 mm boundary in 6 mm arcs, 5 + 3 + 5 + 3
+    assert any(t.text == "P02" for t in clouds[0].iter(ns + "text"))
+    texts = [t.text or "" for t in root.iter(ns + "text")]
+    assert any(t.endswith("· P02") for t in texts), texts  # the title block's revision
+    assert schedule("aa.svg")[0] == []
+    (rows,), root = schedule("sheet-s1.svg")
+    assert [r for r in rows[3:] if r.startswith("P")] == ["P02"]  # clouded on its plan only
+    assert len([g for g in root.iter(ns + "g") if g.get("class") == "revision-schedule"]) == 1
+    assert (directory / "sheet-s1.pdf").read_bytes()[:4] == b"%PDF"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGCHLD")
 def test_booleans_survive_the_signal_a_child_process_sends_when_it_exits(settings):
     """OCC 7.8's thread pool ends a wait on any wakeup, and on macOS a handled signal is one. In
@@ -7414,3 +7617,34 @@ def test_filled_and_masking_regions_print_over_the_model_and_under_text(settings
     assert [(e.get("fill"), e.get("stroke")) for e in mask] == [("#ffffff", "none")]
     data = (directory / "plan.pdf").read_bytes()
     assert data.startswith(b"%PDF-") and len(data) > 10000
+
+
+def test_a_build_makes_the_main_model_and_each_sets_primary_option(settings):
+    """Revit's design options: the house's south wall takes one wide window (primary) or a
+    pair with a partition. The build, its IFC and the clash audit are the primary design;
+    made primary, the pair is built instead."""
+    from test_design_options import house
+
+    from tetragon import design_options
+    from tetragon.service import Tetragon
+
+    data = house()
+    data["drawings"] = []
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "ifc"])
+    assert result["valid"], result
+    assert {row["id"] for row in result["elements"]} == {"south", "east", "north", "west", "wide"}
+    assert result["ifc"]["elements"] == 5
+    audit = Tetragon(settings).audit_build("options", build_id=result["build_id"])
+    assert audit["pairs_checked"] > 0 and audit["build_id"] == result["build_id"]
+    assert result["design"] == {"balconies": "wide"}
+    pair = {"south", "east", "north", "west", "left", "right", "partition"}
+    chosen = build(settings, ws, project, ["fcstd"], {"balconies": "pair"})
+    assert chosen["valid"] and chosen["design"] == {"balconies": "pair"}, chosen
+    assert {row["id"] for row in chosen["elements"]} == pair
+    paired = Project.model_validate(design_options.made_primary(data, "pair"))
+    result = build(settings, ws, paired, ["fcstd"])
+    assert result["valid"], result
+    assert {row["id"] for row in result["elements"]} == pair

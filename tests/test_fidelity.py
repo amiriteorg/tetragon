@@ -818,6 +818,26 @@ def test_arched_door_contract_preserves_rectangular_default_and_validates_transo
             Door(**{**base, **update})
 
 
+def test_an_arched_window_rises_within_its_top_row_and_stays_out_of_older_files():
+    """A round-headed window (an old street front's ground floor): rectangular by default and
+    left out of the file then; its head rises at most half its width (a semicircle), and only
+    within its top row of panes, where its top lights are."""
+    from tetragon.models import Window
+
+    base = dict(id="w", storey="ground", host="wall", offset_mm=0, width_mm=1300,
+                height_mm=2200, columns=3, rows=2, row_ratios=[3, 1])  # fmt: skip
+    assert "arch_rise_mm" not in Window(**base).model_dump(mode="json")
+    arched = Window(**base, arch_rise_mm=500)
+    assert arched.model_dump(mode="json")["arch_rise_mm"] == 500
+    assert Window.model_validate_json(arched.model_dump_json()) == arched
+    # The top row starts at 60 + 1530 + 40 = 1630: a 650 rise springs at 1550, below it.
+    with pytest.raises(ValidationError, match="top row"):
+        Window(**base, arch_rise_mm=650)
+    with pytest.raises(ValidationError, match="half the window's width"):
+        Window(**{**base, "rows": 1, "row_ratios": None}, arch_rise_mm=651)
+    Window(**{**base, "rows": 1, "row_ratios": None}, arch_rise_mm=650)  # a semicircle
+
+
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
 def test_balcony_plan_dimensions_sit_just_outside_front_and_side_edges(rotation):
     from tetragon.models import Balcony

@@ -4,6 +4,110 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
+## 0.5.0 (2026-12-07)
+
+### Modelling
+
+- **Round-headed windows**, as Revit's arched window families: `Window.arch_rise_mm` gives a
+  window a circular head rising that much over its spring line (half the width: a
+  semicircle). The frame follows the head; the top row's sashes, glass and bars are cut to
+  the frame's inner arch, each sash keeping its band along it; the wall stays whole in the
+  spandrels and the IFC void follows the arch, as an arched door's do. The head stays in the
+  top row of panes. Left out of the file when 0, so older windows are unchanged.
+- **Cased openings**, as Revit's Door - Opening: a door of `door_type: "opening"` is the hole
+  through its wall in its frame, without a leaf. Plans and live views draw no swing for it,
+  the opening schedule lists it with no leaves, and the Type Selector names it "Opening 900 x
+  2100 mm"; the Door tool offers that type built in. With phasing, a new opening knocked
+  through an existing wall is one of these, new.
+- **Design options**, as Revit's: alternative designs for parts of a building in one
+  project. `Project.option_sets` holds each set's options and its primary one, and
+  `design_option` puts an element in one (left out for the main model, so older files are
+  unchanged). A set's options may stand in each other's place; a door or window is in its
+  host's design. A build, its schedules and checks and the live model make the main model and
+  each set's primary option (`tetragon.design_options.state`), with phasing applied within
+  it; `build_project` and `create_proposal_package` take `design` ({set: option}) to make
+  another (CLI `--option SET=OPTION`), and the report and manifest name the design.
+  Agents: `set_option_set`, `set_design_option` (Add to Set), `make_primary_option`,
+  `accept_primary_option` and `delete_design_option`, on MCP and the CLI (`option-set`,
+  `design-option`, `make-primary`, `accept-primary`, `delete-option`). An element's option
+  is its own, never its type's; Properties shows it, read-only, under Identity Data.
+
+### Drawing
+
+- **Room Color Fill**, as Revit's color schemes: a floor plan's `color_scheme` ("name" or
+  "department") fills each room on its level in its value's colour, under the walls, with a
+  Color Fill Legend of the values it shows and their areas. A value takes one colour across
+  the project. Rooms take Revit's `department`. Presentation plans tint their room washes
+  instead of white. Properties sets a floor plan's Color Scheme. Plans without one draw as
+  before.
+- **Revisions**, as Revit's Sheet Issues/Revisions: `Project.revisions` lists them in
+  sequence (number, date, description, issued); a `revision_cloud` annotation rings what one
+  changed, scalloped outward and tagged with its number, on sheets and in live plans; each
+  sheet's title block carries a revision schedule of the revisions clouded on its views and
+  those it names (`revisions` on a drawing or sheet, Revit's Revisions on Sheet), and shows
+  the latest as its revision unless `revision_label` is set. Agents: `set_revisions` (CLI
+  `tetragon revision`). Projects without revisions draw as before.
+- **Dimension strings**, as Revit's continuous Aligned Dimension: a dimension annotation
+  takes any number of references along one line, in order, and draws a segment, with its
+  witness lines and label, between each pair on sheets and in live views. In the workbench,
+  Aligned Dimension (DI) saves the dimension at the second click as before, then each
+  further click adds a reference to the string, squared onto its line (Esc ends the string).
+  Agents add one with `placing.dimension_added`, or pass the points to `annotate`. Properties
+  shows a string's overall value and each segment's. Two-point dimensions are unchanged.
+- Live views of sections and elevations measure and draw a dimension in the view's plane;
+  they measured only its plan length before.
+
+### Schedules
+
+- **Gross areas**, as Revit's Area Plan (Gross Building): each level's area to its exterior
+  walls' outer faces and its party walls' middles, BR18's measuring rule for a building's
+  areas (`tetragon.areas`). A level's exterior walls are chained end to end into loops; a
+  loop inside another is a courtyard, taken off. A level whose walls don't close is not
+  measured, and the schedule names the walls. It is the Area Schedule (Gross Building) in the
+  browser and packages (`schedules/area.csv`), and `gross_area_m2` per level in the building
+  schedule. Not BR18's full etageareal: attics and basements follow their own rules.
+- **Sheet List**, as Revit's: every sheet in number order, a sheet of several views and each
+  view numbered to print alone, with its current revision (the latest clouded on it or named
+  by it, or its own label) and that revision's date and description. It lists in the project
+  browser's Schedules and goes into packages as `schedules/sheet.csv`.
+- **Material Takeoff**, as Revit's: the walls' and floors' materials, a row per material and
+  category with its area (net of openings and holes) and volume, totalled by volume;
+  itemized, a row per element. A wall's layers count per material, a cavity wall's two brick
+  leaves together; an element without layers is its own material. It opens from the project
+  browser's Schedules and goes into every package as `schedules/material.csv`. Roofs aren't
+  counted yet.
+
+### Fixes
+
+- Labels print crisp in PDFs and live sheets: a label's white halo is drawn under its
+  glyphs at its width on paper. Qt's SVG renderer ignores `paint-order`, so the halo, scaled
+  down to a hairline with its text run, was drawn over the letters, and PDF viewers draw a
+  hairline a pixel wide, eating small text (dimension labels, opening tags) at any zoom.
+  SVG outputs are unchanged.
+- Phase Created and Phase Demolished are each instance's own: Edit Type no longer offers
+  them as type parameters, and switching an element's type no longer copies its phase.
+
+### Workbench
+
+- **Design Options** (Manage › Design Options), as Revit's: a dialog of the project's option
+  sets and options (the primary marked, with how many elements each holds) with New Set, New
+  Option, Make Primary, Delete and Accept Primary; and **Add to Set** for the selection, its
+  hosted doors and windows with it, into an option or back to the main model. Each runs the
+  agents' command as one edit that Undo takes back. The live model is the main model and
+  each set's primary option, so an element put in another option leaves it.
+- **Revision Cloud** (Annotate › Detail), as Revit's: sketch the boundary round what a
+  revision changed, point by point, closed on its first point or by Enter; the Options Bar
+  picks the revision, the latest by default. It won't start in a project without revisions.
+  Clouds select, move and delete in plans as other annotations do.
+- **Phasing in the workbench**, as Revit's: Modify › Geometry › **Demolish** demolishes the
+  element clicked in the new phase, with the doors, windows and dormers it hosts, and it
+  leaves the live model (the proposal). New work isn't demolished: the tool says to delete
+  it. Properties lists an element's **Phase Created** and **Phase Demolished** under
+  Phasing, labelled as Revit's (Existing, New Construction, None), and setting them there
+  carries a wall's phase to what it hosts. With nothing selected, it shows the view's
+  **Phase** and **Phase Filter**, editable. Once a project has phases, what the workbench
+  places, copies or pastes is New Construction; a project without phases places as before.
+
 ## 0.4.0 (2026-12-06)
 
 ### Modelling

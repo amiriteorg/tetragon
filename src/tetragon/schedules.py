@@ -1,5 +1,6 @@
 """Revit's schedules (View › Schedules › Schedule/Quantities) of a Tetragon project: its doors,
-windows, walls, floors, stairs, dormers and rooms as tables, worked out from the project's records.
+windows, walls, floors, stairs, dormers and rooms as tables, and a Material Takeoff of its walls'
+and floors' layers, worked out from the project's records.
 
 Standard library only: the FreeCAD workbench imports this module. A schedule is a view of the
 project, not saved in it (Tetragon's project format has no schedules): these are the schedules
@@ -104,7 +105,41 @@ SCHEDULES = {
             ("area", "Area", "m²", None),
         ),
     ),
+    # Revit's Material Takeoff: each wall's and floor's material layers (material_table).
+    "material": (
+        "Material Takeoff",
+        (
+            ("material", "Material", "", None),
+            ("category", "Category", "", None),
+            ("name", "Mark", "", None),
+            ("area", "Area", "m²", None),
+            ("volume", "Volume", "m³", None),
+        ),
+    ),
+    # Revit's Area Schedule of the Gross Building area plan: a level's area to its exterior
+    # walls' outer faces and its party walls' middles (tetragon.areas, area_table).
+    "area": (
+        "Area Schedule (Gross Building)",
+        (
+            ("level", "Level", "", None),
+            ("area", "Area", "m²", None),
+            ("note", "Note", "", None),
+        ),
+    ),
+    # Revit's Sheet List: every sheet, a view printed alone or a sheet of several (sheet_table).
+    "sheet": (
+        "Sheet List",
+        (
+            ("number", "Sheet Number", "", None),
+            ("name", "Sheet Name", "", None),
+            ("revision", "Current Revision", "", None),
+            ("date", "Current Revision Date", "", None),
+            ("description", "Current Revision Description", "", None),
+        ),
+    ),
 }
+# The categories a material takeoff counts, as Revit names them.
+TAKEOFF = {"wall": "Walls", "slab": "Floors"}
 # Summed under a schedule, as Revit's Calculate Totals does.
 TOTALS = {"area", "length"}
 
@@ -129,6 +164,12 @@ def available(project):
     kinds = {e["kind"] for e in project["elements"]}
     if project.get("rooms"):
         kinds.add("room")
+    if kinds & TAKEOFF.keys():
+        kinds.add("material")
+    if "wall" in kinds:
+        kinds.add("area")
+    if project.get("sheets") or any(d.get("sheet_number") for d in project.get("drawings", [])):
+        kinds.add("sheet")
     return [(kind, title) for kind, (title, _) in SCHEDULES.items() if kind in kinds]
 
 
@@ -172,7 +213,9 @@ def text(value, unit):
     if isinstance(value, bool):
         return "Yes" if value else "No"
     if isinstance(value, int | float):
-        return f"{value:.2f} m²" if unit == "m²" else f"{round(value):d}"
+        if unit in ("m²", "m³"):
+            return f"{value:.2f} {unit}"
+        return f"{round(value):d}"
     return str(value)
 
 
@@ -188,6 +231,12 @@ def table(project, kind, itemize=True):
     "unit", "edit"}; a row is {"ids", "cells" (text), "values", "count"}, by level (lowest
     first), then type, then mark. Without `itemize`, a row is a type and its count, as Revit's
     "Itemize every instance" off: a value its elements don't share is left blank."""
+    if kind == "material":
+        return material_table(project, itemize)
+    if kind == "sheet":
+        return sheet_table(project)
+    if kind == "area":
+        return area_table(project)
     title, fields = SCHEDULES[kind]
     columns = [{"key": k, "label": label, "unit": u, "edit": e} for k, label, u, e in fields]
     levels = {s["id"]: s for s in project["storeys"]}
@@ -238,6 +287,149 @@ def table(project, kind, itemize=True):
         "columns": columns,
         "rows": rows,
         "total": total,
+    }
+
+
+def layers_of(record):
+    """An element's materials and their thickness in it: [(material, mm)] in layer order, a
+    material's layers together (a brick cavity wall's two leaves); the element's own material
+    and thickness where it has no layers."""
+    if not record.get("layers"):
+        return [(record.get("material") or "Unspecified", record["thickness_mm"])]
+    out = {}
+    for layer in record["layers"]:
+        out[layer["material"]] = out.get(layer["material"], 0) + layer["thickness_mm"]
+    return list(out.items())
+
+
+def material_table(project, itemize=False):
+    """Revit's Material Takeoff of the project's walls and floors: a row per material and
+    category, its area (the element's, net of openings) and volume summed; itemized, a row per
+    element's layer. Totalled by volume: a layered wall's area is each layer's."""
+    title, fields = SCHEDULES["material"]
+    columns = [{"key": k, "label": label, "unit": u, "edit": e} for k, label, u, e in fields]
+    levels = {s["id"]: s for s in project["storeys"]}
+    items = []
+    for record in project["elements"]:
+        if record["kind"] not in TAKEOFF or stair_of(record["id"]) is not None:
+            continue
+        area = _value(project, record, "area", levels)
+        level = levels.get(record["storey"], {}).get("elevation_mm", 0)
+        for material, thickness in layers_of(record):
+            items.append(
+                {"material": material, "category": TAKEOFF[record["kind"]], "record": record,
+                 "area": area, "volume": area * thickness / 1000,
+                 "order": (level, record.get("name") or "", record["id"])}
+            )  # fmt: skip
+    items.sort(key=lambda i: (i["material"].casefold(), i["category"], i["order"]))
+    if itemize:
+        groups = [[item] for item in items]
+    else:
+        keyed = {}
+        for item in items:
+            keyed.setdefault((item["material"], item["category"]), []).append(item)
+        groups = list(keyed.values())
+    rows = []
+    for group in groups:
+        first = group[0]
+        mark = (first["record"].get("name") or first["record"]["id"]) if itemize else None
+        values = [first["material"], first["category"], mark,
+                  sum(i["area"] for i in group), sum(i["volume"] for i in group)]  # fmt: skip
+        rows.append(
+            {
+                "ids": sorted({i["record"]["id"] for i in group}),
+                "values": values,
+                "cells": [text(v, c["unit"]) for v, c in zip(values, columns, strict=True)],
+                "count": len(group),
+            }
+        )
+    volume = sum(i["volume"] for i in items)
+    return {
+        "kind": "material",
+        "title": title,
+        "itemize": itemize,
+        "columns": columns,
+        "rows": rows,
+        "total": f"Grand total: {len(items)}   Volume: {text(volume, 'm³')}",
+    }
+
+
+def area_table(project):
+    """Revit's Area Schedule (Gross Building): a row per level with walls, lowest first, its
+    gross area (tetragon.areas), or none where its exterior walls don't close a loop, the note
+    naming them; totalled over the levels measured."""
+    from tetragon.areas import gross_areas
+
+    title, fields = SCHEDULES["area"]
+    columns = [{"key": k, "label": label, "unit": u, "edit": e} for k, label, u, e in fields]
+    rows = []
+    for level in gross_areas(project):
+        loose = level["loose"]
+        if level["area_m2"] is None:
+            note = (
+                "Exterior walls don't close: "
+                + ", ".join(loose[:4])
+                + ("…" if len(loose) > 4 else "")
+            )
+        else:
+            note = f"{len(loose)} exterior walls in no loop" if loose else ""
+        values = [level["name"], level["area_m2"], note]
+        rows.append(
+            {
+                "ids": [level["storey"]],
+                "values": values,
+                "cells": [text(v, c["unit"]) for v, c in zip(values, columns, strict=True)],
+                "count": 1,
+            }
+        )
+    measured = sum(r["values"][1] for r in rows if r["values"][1] is not None)
+    return {
+        "kind": "area",
+        "title": title,
+        "itemize": True,
+        "columns": columns,
+        "rows": rows,
+        "total": f"Grand total: {len(rows)}   Area: {text(measured, 'm²')}",
+    }
+
+
+def sheet_table(project):
+    """Revit's Sheet List: a row per sheet in number order, a sheet of several views and each
+    view numbered to print alone, with its current revision (tetragon.revisions: the latest
+    on it, or its own label) and that revision's date and description."""
+    from tetragon.revisions import current, on_sheet
+
+    title, fields = SCHEDULES["sheet"]
+    columns = [{"key": k, "label": label, "unit": u, "edit": e} for k, label, u, e in fields]
+    revisions = {r["number"]: r for r in project.get("revisions", [])}
+    sheets = [
+        (s["number"], s["name"], s, on_sheet(project, sheet=s)) for s in project.get("sheets", [])
+    ]
+    sheets += [
+        (d["sheet_number"], d["title"], d, on_sheet(project, drawing=d))
+        for d in project.get("drawings", [])
+        if d.get("sheet_number")
+    ]
+    rows = []
+    for number, name, record, listed in sorted(sheets, key=lambda s: s[0].casefold()):
+        label = current(listed, record.get("revision_label", ""))
+        revision = revisions.get(label, {})
+        values = [number, name, label, revision.get("date", ""), revision.get("description", "")]
+        rows.append(
+            {
+                "ids": [record["id"]],
+                "values": values,
+                "cells": [text(v, c["unit"]) for v, c in zip(values, columns, strict=True)],
+                "count": 1,
+            }
+        )
+    return {
+        "kind": "sheet",
+        "title": title,
+        "itemize": True,
+        "columns": columns,
+        "rows": rows,
+        "total": f"Grand total: {len(rows)}",
     }
 
 
@@ -304,7 +496,7 @@ def _cell(value, unit):
     if value is None:
         return ""
     if isinstance(value, int | float) and not isinstance(value, bool):
-        return round(value, 2) if unit == "m²" else round(value)
+        return round(value, 2) if unit in ("m²", "m³") else round(value)
     return value
 
 

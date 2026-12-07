@@ -114,6 +114,21 @@ NAMES["door"] = {**NAMES["window"]}
 # wall's height. Edited in the palette, they become that instance's overrides.
 PALETTE_INSTANCE = {"wall": {"height_mm"}}
 
+# Revit's names for the phases (tetragon.phasing): the building as it stands is Existing, the
+# work proposed New Construction; a phase filter's names as Revit's default filters.
+PHASE_LABELS = {"existing": "Existing", "new": "New Construction", "none": "None"}
+PHASE_LABELS_FOR = {"phase_created", "phase_demolished"}
+PHASE_FILTER_LABELS = {
+    "show_all": "Show All",
+    "show_complete": "Show Complete",
+    "show_demo_new": "Show Demo + New",
+    "show_new": "Show New",
+    "show_previous_demo": "Show Previous + Demo",
+    "show_previous_new": "Show Previous + New",
+    "show_previous_phase": "Show Previous Phase",
+    "none": "None",
+}
+
 # Values the palette works out; they aren't fields of the record.
 HEAD_HEIGHT = "head_height"
 LEVEL = "storey"
@@ -145,7 +160,8 @@ def type_name(element):
             f"{str(element.get('role') or 'wall').title()} - {norm(element['thickness_mm']):g} mm"
         )
     if kind in ("window", "door"):
-        return f"{norm(element['width_mm']):g} x {norm(element['height_mm']):g} mm"
+        size = f"{norm(element['width_mm']):g} x {norm(element['height_mm']):g} mm"
+        return f"Opening {size}" if element.get("door_type") == "opening" else size
     if kind == "slab":
         return f"Floor - {norm(element['thickness_mm']):g} mm"
     if kind == "stair":
@@ -219,10 +235,15 @@ def palette(elements, schemas, levels, metrics=None):
         schema = {f["name"]: f for f in schemas.get(kind, {}).get("fields", [])}
         instance = INSTANCE_FIELDS.get(kind, set()) | PALETTE_INSTANCE.get(kind, set())
         for field, spec in schema.items():
-            if field not in instance or field == "host":
+            if field not in instance or field in ("host", "design_option"):
                 continue
             group, label = name_of(kind, field, spec)
             value, mixed = _value(elements, field)
+            if field in PHASE_LABELS_FOR:
+                # Left out of a record at its default (existing, not demolished): show that.
+                spec = {**spec, "labels": [PHASE_LABELS[v] for v in spec.get("values", [])]}
+                if value is None and not mixed:
+                    value = "existing" if field == "phase_created" else "none"
             simple = spec.get("type") in ("number", "integer", "enum", "bool", "string")
             point = spec.get("type") == "list" and field in ("start", "end", "origin")
             add(group, field, label, value, mixed, spec, simple or point)
@@ -245,6 +266,10 @@ def palette(elements, schemas, levels, metrics=None):
                 add("Dimensions", "volume", "Volume", metric["volume_m3"], False, spec, False)
     mark, mixed = _value(elements, "name")
     add("Identity Data", "name", "Mark", mark, mixed, {"type": "string"}, True)
+    if any(e.get("design_option") for e in elements):  # set by Add to Set, as in Revit
+        option, mixed = _value(elements, "design_option")
+        add("Identity Data", "design_option", "Design Option", option or "Main Model", mixed,
+            None, False)  # fmt: skip
     if len(elements) == 1:
         element = elements[0]
         add("Identity Data", "id", "Element ID", element["id"], False, None, False)
@@ -259,9 +284,16 @@ def palette(elements, schemas, levels, metrics=None):
     return [(group, rows) for group, rows in groups.items() if rows]
 
 
-def edited(elements, key, value):
+def edited(elements, key, value, every=None):
     """The records with one palette value set on each: Head Height moves the sill, as in
-    Revit."""
+    Revit. Phase Created and Phase Demolished, given `every` element of the model, set the
+    phase of what each element hosts too (tetragon.phasing.phase_records): demolishing a wall
+    demolishes its windows."""
+    if key in PHASE_LABELS_FOR and every is not None:
+        from tetragon.phasing import phase_records
+
+        which = "created" if key == "phase_created" else "demolished"
+        return phase_records(every, [e["id"] for e in elements], **{which: value})
     out = []
     for element in elements:
         record = dict(element)
@@ -451,7 +483,8 @@ DETAIL_LEVELS = (("outline", "Coarse"), ("architectural", "Fine"))
 def view_palette(drawing, project):
     """Revit's Properties of a view with nothing selected: [(group, [row])], rows as palette()
     makes them. View Scale, Detail Level, Crop View, Crop Region Visible, a floor plan's Cut
-    Plane Offset (its View Range) and View Name are editable (view_edited)."""
+    Plane Offset (its View Range), Phase Filter, Phase and View Name are editable
+    (view_edited)."""
     from tetragon.placing import plan_level
 
     def row(key, label, value, spec=None, editable=False):
@@ -474,6 +507,13 @@ def view_palette(drawing, project):
             ],
         )
     ]
+    if drawing["kind"] == "plan":  # Revit's Color Scheme (tetragon.color_fill)
+        schemes = {"type": "enum", "values": ["none", "name", "department"],
+                   "labels": ["<none>", "Name", "Department"]}  # fmt: skip
+        groups[0][1].append(
+            row("color_scheme", "Color Scheme", drawing.get("color_scheme") or "none", schemes,
+                True)
+        )  # fmt: skip
     extents = []
     if drawing["kind"] != "axonometric":
         crop = {"type": "bool", "description": "Clip the view to its crop region"}
@@ -524,6 +564,32 @@ def view_palette(drawing, project):
             ],
         )
     )
+    phases = ["existing", "new"]
+    groups.append(
+        (
+            "Phasing",
+            [
+                row(
+                    "phase_filter",
+                    "Phase Filter",
+                    drawing.get("phase_filter", "show_complete"),
+                    {
+                        "type": "enum",
+                        "values": list(PHASE_FILTER_LABELS),
+                        "labels": list(PHASE_FILTER_LABELS.values()),
+                    },
+                    True,
+                ),
+                row(
+                    "phase",
+                    "Phase",
+                    drawing.get("phase", "new"),
+                    {"type": "enum", "values": phases, "labels": [PHASE_LABELS[p] for p in phases]},
+                    True,
+                ),
+            ],  # fmt: skip
+        )
+    )
     return groups
 
 
@@ -549,6 +615,20 @@ def view_edited(project, drawing_id, key, value, extent=None):
         return record
     if key == "title":
         return view_renamed(project, drawing_id, str(value))
+    if key == "phase":
+        if value not in ("existing", "new"):
+            raise ValueError("A view's phase is Existing or New Construction")
+        return {**drawing, "phase": value}
+    if key == "phase_filter":
+        if value not in PHASE_FILTER_LABELS:
+            raise ValueError("A phase filter is one of " + ", ".join(PHASE_FILTER_LABELS.values()))
+        return {**drawing, "phase_filter": value}
+    if key == "color_scheme":
+        if drawing["kind"] != "plan" or value not in ("none", "name", "department"):
+            raise ValueError("A floor plan's color scheme is <none>, Name or Department")
+        if value == "none":
+            return {k: v for k, v in drawing.items() if k != "color_scheme"}
+        return {**drawing, "color_scheme": value}
     if key == "scale":
         scale = int(value)
         if not 1 <= scale <= 1000:
@@ -593,7 +673,7 @@ def annotation_palette(annotation, drawing):
     """Revit's Properties of an annotation selected in a view: [(group, [row])], rows as
     palette() makes them. A filled region's Fill Pattern and Color, a region's Line Style and
     a note's Text and Size are editable (annotation_edited); a region shows its Area, a
-    dimension its Value."""
+    dimension its Value (a string its overall value and each segment's)."""
     from tetragon.detailing import (
         FILL_PATTERNS,
         LINE_STYLES,
@@ -661,9 +741,15 @@ def annotation_palette(annotation, drawing):
         ]))  # fmt: skip
         groups.append(("Dimensions", [row("length", "Length", round(length, 1), {"unit": "mm"})]))
     elif kind == "dimension":
-        a, b = annotation["points"][:2]
-        length = math.dist(a[:2], b[:2]) if drawing.get("axis", "z") == "z" else math.dist(a, b)
-        groups.append(("Other", [row("value", "Value", round(length, 1), {"unit": "mm"})]))
+        points, plan = annotation["points"], drawing.get("axis", "z") == "z"
+        lengths = [
+            math.dist(a[:2], b[:2]) if plan else math.dist(a, b)
+            for a, b in zip(points, points[1:], strict=False)
+        ]
+        shown = [row("value", "Value", round(sum(lengths), 1), {"unit": "mm"})]
+        if len(lengths) > 1:  # a string: its overall value, then each segment's
+            shown.append(row("segments", "Segments", " · ".join(f"{v:.0f}" for v in lengths)))
+        groups.append(("Other", shown))
     groups.append(("Identity Data", [row("id", "Mark", annotation["id"])]))
     return groups
 

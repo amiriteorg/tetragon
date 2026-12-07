@@ -2168,9 +2168,12 @@ class Tetragon:
             "warnings": project.quality_notes(),
             "build": None,
         }
+        from tetragon.design_options import state
         from tetragon.layout import check_layout
 
-        result["layout"] = check_layout(project)
+        result["layout"] = check_layout(
+            Project.model_validate(state(project.model_dump(mode="json")))
+        )
         if pointer.exists():
             latest = json.loads(pointer.read_text())
             path = contained(
@@ -2182,8 +2185,12 @@ class Tetragon:
             }
         return result
 
-    def build(self, project_id: str, formats=None):
-        return build(self.settings, self.workspace, self.workspace.load(project_id), formats)
+    def build(self, project_id: str, formats=None, design=None):
+        """A build of the project's current revision: the main model and each option set's
+        primary option, or the options `design` ({set id: option id}) chooses."""
+        return build(
+            self.settings, self.workspace, self.workspace.load(project_id), formats, design
+        )
 
     def package(
         self,
@@ -2193,8 +2200,10 @@ class Tetragon:
         scale: int | None = None,
         paper: str = "A3",
         render: bool = False,
+        design: dict | None = None,
     ):
-        """A proposal package of the project's current revision: one folder and its zip.
+        """A proposal package of the project's current revision: one folder and its zip, of
+        one design (each option set's primary option, or those `design` chooses).
 
         It holds the model (FreeCAD and IFC), the drawing set and each sheet as PDF (with
         sheets=True the standard views are added first when the project has none, at the given
@@ -2219,7 +2228,7 @@ class Tetragon:
         formats = ["fcstd", "ifc"] + (["pdf"] if project.drawings else [])
         if render:
             formats.append("mesh")
-        built = self.build(project_id, formats)
+        built = self.build(project_id, formats, design)
         audit = self.audit_build(project_id, build_id=built["build_id"])
         directory = contained(
             self.workspace.root,
@@ -2237,9 +2246,10 @@ class Tetragon:
             else:
                 continue
             shutil.copyfile(export, target)
-        from tetragon import phasing
+        from tetragon import design_options, phasing
 
-        everything = project.model_dump(mode="json")
+        # The design built: the main model and the option of each set it chose.
+        everything = design_options.state(project.model_dump(mode="json"), design)
         # The schedules are the proposal's; a phased project's building as it stood gets its
         # own, under schedules/existing (what is demolished is in those, not the proposal's).
         record = phasing.proposal(everything)
@@ -2290,6 +2300,15 @@ class Tetragon:
                 planning["note"] = (data.get("provenance") or {}).get("note")
         manifest = {
             "package": built["build_id"],
+            **(
+                {
+                    "design": {
+                        k: design_options.label(everything, v) for k, v in built["design"].items()
+                    }
+                }
+                if built.get("design")
+                else {}
+            ),
             "project": {
                 "id": project.id,
                 "name": project.name,
@@ -3078,39 +3097,13 @@ class Tetragon:
         proposed) and demolished in `demolished` ("new", or "none" to keep them). A hosted
         element stands only while its host does, as in Revit: demolishing a wall demolishes its
         doors and windows (a roof, its dormers), and a new wall's openings are new."""
-        if created not in (None, "existing", "new"):
-            raise ValueError("Phase created is existing or new")
-        if demolished not in (None, "none", "new"):
-            raise ValueError("Phase demolished is none or new")
-        if created is None and demolished is None:
-            raise ValueError("Give the phase the elements are created or demolished in")
+        from tetragon.phasing import phase_records
+
         project = self.workspace.load(project_id)
         if project.revision != expected_revision:
             raise ConflictError("Revision conflict; reload before setting phases")
         data = project.model_dump(mode="json")
-        by_id = {e["id"]: e for e in data["elements"]}
-        unknown = sorted(set(element_ids) - by_id.keys())
-        if unknown or not element_ids:
-            raise ValueError(f"Unknown elements: {unknown}" if unknown else "Name the elements")
-        chosen = set(element_ids)
-        if demolished == "new" or created == "new":
-            hosted = [e for e in data["elements"] if e.get("host") in chosen]
-            for element in hosted:
-                if demolished == "new" and element.get("phase_created") == "new":
-                    raise ValueError(
-                        f"{element['host']} hosts new {element['id']}: move or delete it before "
-                        f"demolishing {element['host']}"
-                    )
-            chosen |= {e["id"] for e in hosted}
-        records = []
-        for element in data["elements"]:
-            if element["id"] in chosen:
-                record = dict(element)
-                if created is not None:
-                    record["phase_created"] = created
-                if demolished is not None:
-                    record["phase_demolished"] = demolished
-                records.append(record)
+        records = phase_records(data["elements"], element_ids, created, demolished)
         return self.apply(project_id, expected_revision, elements=records)
 
     def demolish(self, project_id, expected_revision, element_ids):
@@ -3118,6 +3111,72 @@ class Tetragon:
         windows and dormers they host. They stay in the building as it stands and leave the
         proposal (tetragon.phasing)."""
         return self.set_phase(project_id, expected_revision, element_ids, demolished="new")
+
+    # ---------------------------------------------------------------- design options
+
+    def set_revisions(self, project_id, expected_revision, revisions=(), remove_ids=()):
+        """Revit's Sheet Issues/Revisions (tetragon.revisions): revisions added or changed, in
+        sequence (a new one after the last), and removed. A revision still clouded on a view
+        or named by a sheet is refused: remove those first."""
+        data = self._at_revision(project_id, expected_revision)
+        rows = {r["id"]: r for r in data.get("revisions", [])}
+        unknown = sorted(set(remove_ids) - rows.keys())
+        if unknown:
+            raise ValueError(f"Unknown revisions: {unknown}")
+        for row in revisions:
+            rows[row["id"]] = {**rows.get(row["id"], {}), **row}
+        for revision_id in remove_ids:
+            rows.pop(revision_id)
+        data["revisions"] = list(rows.values())
+        return self.workspace.save(Project.model_validate(data), expected_revision)
+
+    def set_option_set(self, project_id, expected_revision, set_id, name, options, primary=None):
+        """Revit's design options for agents (tetragon.design_options): an option set added or
+        changed (New Option Set, New Option, Rename). `options` [{id, name}]; `primary` one of
+        them, the first by default, or as it was."""
+        from tetragon.design_options import with_set
+
+        data = self._at_revision(project_id, expected_revision)
+        changed = with_set(data, set_id, name, options, primary)
+        return self.workspace.save(Project.model_validate(changed), expected_revision)
+
+    def set_design_option(self, project_id, expected_revision, element_ids, option_id=None):
+        """Revit's Add to Set: elements, and what they host, into a design option, or back into
+        the main model for None."""
+        from tetragon.design_options import assigned
+
+        data = self._at_revision(project_id, expected_revision)
+        return self.apply(
+            project_id, expected_revision, elements=assigned(data, element_ids, option_id)
+        )
+
+    def make_primary_option(self, project_id, expected_revision, option_id):
+        """Revit's Make Primary: the option its set's primary, the one builds make."""
+        from tetragon.design_options import made_primary
+
+        data = self._at_revision(project_id, expected_revision)
+        return self.workspace.save(
+            Project.model_validate(made_primary(data, option_id)), expected_revision
+        )
+
+    def accept_primary_option(self, project_id, expected_revision, set_id):
+        """Revit's Accept Primary: the set's primary option joins the main model, its other
+        options and their elements are deleted, and the set is gone."""
+        from tetragon.design_options import accepted
+
+        data = self._at_revision(project_id, expected_revision)
+        return self.workspace.save(
+            Project.model_validate(accepted(data, set_id)), expected_revision
+        )
+
+    def delete_design_option(self, project_id, expected_revision, option_id):
+        """Revit's Delete option: an option that isn't primary, with its elements."""
+        from tetragon.design_options import deleted
+
+        data = self._at_revision(project_id, expected_revision)
+        return self.workspace.save(
+            Project.model_validate(deleted(data, option_id)), expected_revision
+        )
 
     def add_roof_furniture(
         self,

@@ -548,6 +548,12 @@ class LiveSession(QtCore.QObject):
         `tetragon apply`, which validates them, then follow the new revision. `done(ok, text)`
         reports the outcome."""
         done = done or (lambda ok, text: None)
+        if elements and self.project:
+            # In a phased project what is placed is new construction, as in a Revit view of
+            # the proposal (tetragon.phasing.placed); a project without phases places as before.
+            from tetragon.phasing import placed
+
+            elements = placed(self.project, elements)
         roofs = [e for e in elements if e.get("kind") == "roof"]
         if roofs:  # Revit's gutters follow their roof
             from tetragon.gutter_runs import connected_downpipes

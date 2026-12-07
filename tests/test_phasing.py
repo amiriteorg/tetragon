@@ -274,3 +274,45 @@ def test_a_phase_sets_plan_marks_only_its_own_sets_views():
     demolition = {"kind": "plan", "phase_filter": "show_previous_demo"}
     assert labels(demolition) == ["South - demolition"]
     assert labels(None) == ["A-A", "South / South - existing / South - demolition"]
+
+
+def test_phases_are_an_instances_own_never_its_types():
+    """Revit's Phase Created and Phase Demolished are instance properties: a family type never
+    carries them (Edit Type would rephase every instance of the type, and a saved family would
+    hold a phase), and the Properties palette shows them under Phasing as Revit names them."""
+    from tetragon.library import family_schema, type_keys
+    from tetragon.properties import palette
+
+    for kind in ("wall", "window", "door", "slab", "roof", "balcony", "sweep", "dormer"):
+        assert not {"phase_created", "phase_demolished"} & set(type_keys(kind)), kind
+    window = Project.model_validate(house(window=DEMOLISHED)).model_dump(mode="json")
+    record = next(e for e in window["elements"] if e["id"] == "window")
+    groups = dict(palette([record], {"window": family_schema("window")}, window["storeys"]))
+    rows = {r["key"]: r for r in groups["Phasing"]}
+    created, gone = rows["phase_created"], rows["phase_demolished"]
+    assert (created["label"], created["value"], created["editable"]) == (
+        "Phase Created", "existing", True
+    )  # fmt: skip
+    assert created["spec"]["labels"] == ["Existing", "New Construction"]
+    assert (gone["label"], gone["value"]) == ("Phase Demolished", "new")
+    assert gone["spec"]["labels"] == ["None", "New Construction"]
+
+
+def test_what_the_workbench_places_in_a_phased_project_is_new_construction():
+    """As Revit places in a New Construction view: once a project has phases, an element new
+    to it is new work, a copy of an existing or demolished one too; an edit of an existing
+    element keeps its phase. Without phases, nothing changes."""
+    plain = house()
+    door = {"kind": "door", "id": "door", "storey": "g", "host": "south", "offset_mm": 3500,
+            "width_mm": 900, "height_mm": 2100}  # fmt: skip
+    assert phasing.placed(plain, [door]) == [door]
+    project = house(window=DEMOLISHED)
+    moved = dict(project["elements"][0], end=[6100, 0])
+    copy = dict(next(e for e in project["elements"] if e["id"] == "window"), id="window_2")
+    marked = {"kind": "door", "id": "old_door", "storey": "g", "host": "west", "offset_mm": 500,
+              "width_mm": 900, "height_mm": 2100, "phase_created": "existing"}  # fmt: skip
+    out = {e["id"]: e for e in phasing.placed(project, [door, moved, copy, marked])}
+    assert out["door"]["phase_created"] == "new"
+    assert "phase_created" not in out["south"] and out["south"]["end"] == [6100, 0]
+    assert out["window_2"]["phase_created"] == "new" and "phase_demolished" not in out["window_2"]
+    assert out["old_door"]["phase_created"] == "new"

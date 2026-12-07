@@ -44,7 +44,7 @@ def test_palette_shows_instance_values_in_revits_groups(records):
     groups = properties.palette(
         [window], schemas(), records["storeys"], {"window": {"volume_m3": 0.2}}
     )
-    assert [g for g, _ in groups] == ["Constraints", "Dimensions", "Identity Data"]
+    assert [g for g, _ in groups] == ["Constraints", "Dimensions", "Identity Data", "Phasing"]
     found = rows(groups)
     assert found["sill_mm"][1]["label"] == "Sill Height" and found["sill_mm"][1]["value"] == 900
     assert found["head_height"][1]["value"] == 2400 and found["head_height"][1]["editable"]
@@ -81,6 +81,25 @@ def test_edits_set_values_and_head_height_moves_the_sill(records):
     assert moved["sill_mm"] == 700 and moved["height_mm"] == window["height_mm"]
     (named,) = properties.edited([window], "name", "W1")
     assert named["name"] == "W1" and window["name"] != "W1"
+
+
+def test_a_phase_set_in_properties_is_set_on_what_the_element_hosts(records):
+    """Phase Demolished set on a wall in Properties demolishes its windows with it, as Revit's
+    Demolish does: a window doesn't stand in a wall that is gone."""
+    elements = records["elements"]
+    wall = next(e for e in elements if e["id"] == "wall")
+    hosted = {e["id"] for e in elements if e.get("host") == "wall"}
+    out = properties.edited([wall], "phase_demolished", "new", elements)
+    assert hosted and {e["id"] for e in out} == {"wall"} | hosted
+    assert all(e["phase_demolished"] == "new" for e in out)
+    (created,) = properties.edited([wall], "phase_created", "existing", elements)
+    assert created["id"] == "wall" and created["phase_created"] == "existing"
+    with pytest.raises(ValueError, match="Phase demolished is none or new"):
+        properties.edited([wall], "phase_demolished", "existing", elements)
+    # A type switch keeps each instance's phase: the Type Selector doesn't demolish.
+    gone = [dict(e, phase_demolished="new") if e["id"] == "wide" else e for e in elements]
+    (switched,) = properties.switched(gone, ["window"], "wide")
+    assert switched["width_mm"] == 1400 and "phase_demolished" not in switched
 
 
 def test_types_are_listed_and_switched_keeping_each_instances_own_values(records):
@@ -201,7 +220,19 @@ def test_a_views_properties_are_revits_view_scale_detail_level_view_range_and_na
     plan = project["drawings"][1]  # "First", cut at 4200, 1200 above its level
     groups = dict(properties.view_palette(plan, project))
     rows = {r["label"]: r for rows in groups.values() for r in rows}
-    assert list(groups) == ["Graphics", "Extents", "Identity Data"]
+    assert list(groups) == ["Graphics", "Extents", "Identity Data", "Phasing"]
+    # Revit's Phase Filter and Phase, by their names
+    assert rows["Phase"]["value"] == "new" and rows["Phase"]["editable"]
+    assert rows["Phase"]["spec"]["labels"] == ["Existing", "New Construction"]
+    assert rows["Phase Filter"]["value"] == "show_complete"
+    assert "Show Previous + Demo" in rows["Phase Filter"]["spec"]["labels"]
+    demolition = properties.view_edited(project, "plan_1", "phase_filter", "show_previous_demo")
+    assert demolition["phase_filter"] == "show_previous_demo"
+    assert properties.view_edited(project, "plan_1", "phase", "existing")["phase"] == "existing"
+    with pytest.raises(ValueError, match="Existing or New Construction"):
+        properties.view_edited(project, "plan_1", "phase", "later")
+    with pytest.raises(ValueError, match="Show Previous"):
+        properties.view_edited(project, "plan_1", "phase_filter", "show_some")
     assert rows["View Scale"]["value"] == 100 and "1 : 50" in rows["View Scale"]["spec"]["labels"]
     assert rows["Detail Level"]["value"] == "architectural"
     assert rows["Detail Level"]["spec"]["labels"] == ["Coarse", "Fine"]

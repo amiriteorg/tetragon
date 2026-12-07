@@ -244,10 +244,31 @@ def test_qt_text_lays_each_run_out_at_100_units_where_it_stood():
     # An existing transform applies first; the scale is appended after it.
     assert ('<text transform="rotate(-90 40 50) scale(0.025)" x="1600" y="2000" font-size="100" '
             'text-anchor="middle">12.4 m</text>') in out  # fmt: skip
-    # A halo keeps its written width, as Qt 6.8 drew it inside the scaled run.
-    assert ('<text x="25 50 75" dx="12.5" font-size="100" stroke="white" stroke-width="1" '
+    # A stroke keeps its width on paper: 1 mm, 25 units in a run scaled by 0.04.
+    assert ('<text x="25 50 75" dx="12.5" font-size="100" stroke="white" stroke-width="25" '
             'transform="scale(0.04)"/>') in out  # fmt: skip
     # Text without a numeric size of its own is left as it is.
     assert '<text x="5" y="6">no size</text><text x="5" font-size="3mm">unit</text>' in out
     assert "<text x='5' font-size=\"3\">quoted</text>" in out  # attributes it can't rewrite
     assert qt_text(out) == out  # 100-unit runs are already laid out so
+
+
+def test_a_labels_halo_is_drawn_under_its_glyphs_in_a_pdf():
+    """Qt's SVG renderer ignores paint-order: a haloed label becomes the halo alone, then its
+    glyphs without a stroke, so the white never covers the letters."""
+    from tetragon.sheet_composition import halos_under, qt_text
+
+    label = ('<text x="10" y="20" font-size="2.5" fill="#24343b" paint-order="stroke" '
+             'stroke="white" stroke-width=".6" stroke-linejoin="round">5000 overall</text>')  # fmt: skip
+    plain = '<text x="1" y="2" font-size="3">A-A</text>'
+    split = halos_under(label + plain)
+    assert split == (
+        '<text x="10" y="20" font-size="2.5" stroke="white" stroke-width=".6" '
+        'stroke-linejoin="round" fill="none">5000 overall</text>'
+        '<text x="10" y="20" font-size="2.5" fill="#24343b">5000 overall</text>' + plain
+    )  # fmt: skip
+    out = qt_text(label)
+    halo, glyphs = out.split("</text>")[:2]
+    assert 'fill="none"' in halo and 'stroke-width="24"' in halo  # 0.6 mm at 100 units / 2.5
+    assert "stroke" not in glyphs and 'fill="#24343b"' in glyphs
+    assert qt_text(out) == out

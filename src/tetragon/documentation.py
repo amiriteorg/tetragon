@@ -26,10 +26,15 @@ def building_schedule(project: Project) -> dict:
             }
         )
 
+    from tetragon.areas import gross_areas
+
+    # Revit's Gross Building area per level (tetragon.areas): None where its walls don't close.
+    gross = {row["storey"]: row["area_m2"] for row in gross_areas(project.model_dump(mode="json"))}
     levels = [
         {
             "id": s.id,
             "name": s.name,
+            "gross_area_m2": gross.get(s.id),
             "datum_mm": s.elevation_mm,
             "finished_floor_mm": s.elevation_mm + s.finished_floor_offset_mm,
             "height_mm": s.height_mm,
@@ -160,6 +165,8 @@ def opening_schedule(project: Project) -> dict:
                     for pane in panes
                 ],
             )
+        elif opening.door_type == "opening":  # a cased opening: no leaf
+            item.update(leaf_count=0, swing=None, columns=[], transoms=[])
         else:
             item.update(
                 leaf_count=opening.leaves,

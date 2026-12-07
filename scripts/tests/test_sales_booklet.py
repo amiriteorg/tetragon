@@ -492,6 +492,11 @@ def test_saved_roof_plan_retains_surfaces_and_explicit_dimensions():
         saved_sales_svg(svg, drawing, {}, lambda s: s.replace("L5 5", "L5 7"))
     with pytest.raises(ValueError, match="unexpected dimensions"):
         saved_sales_svg(svg, {**drawing, "annotations": []}, {}, views.unframe)
+    # A dimension string (Revit's continuous dimension) keeps a line and ticks per segment.
+    string = dict(kind="dimension", points=[[0, 0, 0], [1200, 0, 0], [6000, 0, 0]])
+    chained = svg.replace("<text>2400</text>", "<text>2400</text>" + dim + "<text>4800</text>")
+    output, _ = saved_sales_svg(chained, {**drawing, "annotations": [string]}, {}, views.unframe)
+    assert sum(e.get("class") == "dimension" for e in ET.fromstring(output).iter()) == 6
 
 
 @pytest.mark.parametrize("tall", [False, True])

@@ -13,7 +13,7 @@ from tetragon.service import ATTRIBUTION, Tetragon
 def stand_in(service, tmp_path, calls):
     """Builds that write the files a FreeCAD build exports, and an audit without clashes."""
 
-    def build(project_id, formats):
+    def build(project_id, formats, design=None):
         calls.append(formats)
         directory = tmp_path / "builds" / f"b{len(calls)}"
         directory.mkdir(parents=True)

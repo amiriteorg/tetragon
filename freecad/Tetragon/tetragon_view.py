@@ -138,6 +138,14 @@ def run(command, view=None):
     if command == "Tetragon_KeyboardShortcuts":
         KeyboardShortcuts(view).exec_()
         return
+    if command in ("Tetragon_DesignOptions", "Tetragon_AddToSet"):
+        import tetragon_options
+
+        if command == "Tetragon_DesignOptions":
+            tetragon_options.show(view)
+        else:
+            tetragon_options.add_selection_to_set(view)
+        return
     tools = {
         "Tetragon_Wall": "wall",
         "Tetragon_Door": "door",
@@ -156,6 +164,7 @@ def run(command, view=None):
         "Tetragon_AttachTopBase": "attach",
         "Tetragon_DetachTopBase": "detach",
         "Tetragon_WallJoins": "wall_joins",
+        "Tetragon_Demolish": "demolish",
         "Tetragon_Section": "section",
         "Tetragon_Elevation": "elevation",
         "Tetragon_Level": "level",
@@ -176,6 +185,7 @@ def run(command, view=None):
         "Tetragon_SpotElevation": "spot_elevation",
         "Tetragon_DetailLine": "detail_line",
         "Tetragon_FilledRegion": "filled_region",
+        "Tetragon_RevisionCloud": "revision_cloud",
         "Tetragon_MaskingRegion": "masking_region",
     }
     if command in tools or command in ("Tetragon_Modify", "Tetragon_Repeat"):

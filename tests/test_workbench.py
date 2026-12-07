@@ -130,3 +130,37 @@ def test_browser_command_toggles_the_project_browser(monkeypatch):
     )
     workbench.ProjectBrowser().Activated()
     assert calls == [1]
+
+
+def test_every_tool_handles_the_events_its_view_sends():
+    """Tool.on_move and on_button call the tool's move and click: a tool without them raises in
+    the 3D view's event callback at every mouse move, and the view then drops the ribbon's next
+    click (Demolish did, 2026-12-07). Read from source: the workbench imports FreeCAD."""
+    import ast
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / "freecad" / "Tetragon" / "tetragon_place.py"
+    classes = {c.name: c for c in ast.parse(source.read_text()).body if isinstance(c, ast.ClassDef)}
+
+    def methods(name):
+        node = classes.get(name)
+        if node is None:
+            return set()
+        own = {f.name for f in node.body if isinstance(f, ast.FunctionDef)}
+        for base in node.bases:
+            own |= methods(base.id) if isinstance(base, ast.Name) else set()
+        return own
+
+    def is_tool(name):
+        node = classes.get(name)
+        return node is not None and any(
+            isinstance(b, ast.Name) and (b.id == "Tool" or is_tool(b.id)) for b in node.bases
+        )
+
+    bases = {b.id for c in classes.values() for b in c.bases if isinstance(b, ast.Name)}
+    # The tools a command starts: abstract bases (SelectionTool, LibraryTool) leave the events
+    # to their subclasses.
+    tools = [name for name in classes if is_tool(name) and name not in bases]
+    assert len(tools) > 30
+    missing = {name: {"move", "click"} - methods(name) for name in tools}
+    assert not {k: v for k, v in missing.items() if v}, missing

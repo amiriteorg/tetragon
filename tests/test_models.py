@@ -47,6 +47,30 @@ def test_invalid_openings(project_data, field, value):
         Project.model_validate(project_data)
 
 
+def annotated(project_data, *annotations):
+    project_data["drawings"] = [
+        {"id": "plan", "title": "Plan", "kind": "plan", "axis": "z", "position_mm": 1200,
+         "detail": "architectural", "annotations": list(annotations)},
+    ]  # fmt: skip
+    return Project.model_validate(project_data)
+
+
+def test_a_dimension_is_a_string_of_points_on_one_line_in_order(project_data):
+    """Revit's continuous dimension: one string, a segment between each pair of its
+    references, all along one line, in order along it."""
+    string = {"id": "d", "kind": "dimension", "points": [[0, -600, 0], [1200, -600, 0],
+              [2100, -600, 0], [6000, -600, 0]]}  # fmt: skip
+    (kept,) = annotated(project_data, string).drawings[0].annotations
+    assert len(kept.points) == 4
+    for points, error in (
+        ([[0, -600, 0], [1200, -500, 0], [6000, -600, 0]], "on one line"),
+        ([[0, -600, 0], [2100, -600, 0], [1200, -600, 0], [6000, -600, 0]], "in order"),
+        ([[0, -600, 0]], "distinct consecutive points"),
+    ):
+        with pytest.raises(ValidationError, match=error):
+            annotated(project_data, dict(string, points=points))
+
+
 def test_overlapping_openings(project_data):
     project_data["elements"].append(
         {**project_data["elements"][1], "id": "window2", "offset_mm": 1500}

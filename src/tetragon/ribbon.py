@@ -60,6 +60,7 @@ RIBBON = (
                 (
                     ("Tetragon_DetailLine", "Detail\nLine", "ribbon-detail-line"),
                     ("Tetragon_FilledRegion", "Region", "ribbon-filled-region"),
+                    ("Tetragon_RevisionCloud", "Revision\nCloud", "ribbon-revision-cloud"),
                 ),
             ),
             ("Tag", (("Tetragon_Tag", "Tag by\nCategory", "ribbon-tag"),)),
@@ -154,7 +155,13 @@ RIBBON = (
                     ("Tetragon_MatchType", "Match Type", "ribbon-match-type", SMALL),
                 ),
             ),
-            ("Geometry", (("Tetragon_WallJoins", "Wall\nJoins", "ribbon-wall-joins"),)),
+            (
+                "Geometry",
+                (
+                    ("Tetragon_WallJoins", "Wall\nJoins", "ribbon-wall-joins"),
+                    ("Tetragon_Demolish", "Demolish", "ribbon-demolish"),
+                ),
+            ),
             (
                 "Modify Wall",
                 (
@@ -205,6 +212,13 @@ RIBBON = (
                     ("Tetragon_Studio", "Studio", "Tetragon_Studio"),
                     ("Tetragon_Families", "Families", "Tetragon_Families"),
                     ("Tetragon_Package", "Package", "Tetragon_Package"),
+                ),
+            ),
+            (
+                "Design Options",
+                (
+                    ("Tetragon_DesignOptions", "Design\nOptions", "ribbon-design-options"),
+                    ("Tetragon_AddToSet", "Add to\nSet", "ribbon-add-to-set"),
                 ),
             ),
             (

@@ -96,6 +96,7 @@ def test_family_schema_describes_fields_for_forms(tmp_path, monkeypatch, capsys)
     assert door["door_type"]["type"] == "enum" and door["door_type"]["values"] == [
         "panel",
         "glazed",
+        "opening",
     ]
     code, balcony = run(monkeypatch, capsys, tmp_path, "family-schema", "balcony")
     balcony = {f["name"]: f for f in balcony["fields"]}

@@ -297,6 +297,16 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             return [list(line) for line in lines]
         return [run for line in lines for run in clip_polyline(line, crop)]
 
+    # Revit's Color Scheme: a plan's rooms filled by name or department (tetragon.color_fill).
+    from tetragon.color_fill import colors, legend, legend_svg
+    from tetragon.color_fill import value as color_value
+
+    scheme = drawing.get("color_scheme") if drawing["kind"] == "plan" else None
+    scheme_colors = colors(project, scheme) if scheme else {}
+
+    def room_value(room):
+        return color_value(room, scheme) if scheme else None
+
     specs = {e["id"]: e for e in project["elements"]}
     levels = {s["id"]: s["elevation_mm"] for s in project["storeys"]}
     active_storey = (
@@ -564,7 +574,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                         room = dict(room, outline=[list(p) for p in outline])
                         points = [paper((*p, pos)) for p in room["outline"]]
                         wet = "bad" in room["name"].lower()
-                        fill = "#ffffff"
+                        fill = scheme_colors.get(room_value(room), "#ffffff")
                         parts.append(
                             f'<path class="room-wash" d="{path(points, True)}" fill="{fill}"/>'
                         )
@@ -1007,6 +1017,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                     paper((spec["start"][0] + ux * b, spec["start"][1] + uy * b, pos)),
                     10 + furthest[line],
                 )
+        shown_rooms = []
         for room in (
             []
             if drawing.get("source_overlay") or not drawing.get("show_rooms", True)
@@ -1019,6 +1030,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 if len(cut) < 3 or not in_crop(room.get("label_position") or cut[0]):
                     continue
                 room = dict(room, outline=[list(p) for p in cut])
+            shown_rooms.append(room)
             poly = room["outline"]
             area = (
                 abs(
@@ -1060,6 +1072,18 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 annotations.append(
                     text(x, y + size + 1, f"≈ {area:.1f} m²", min(2.5, size), extra=label_style)
                 )
+        if scheme and shown_rooms:
+            # Revit's Color Fill: each room in its value's colour under the walls (a
+            # presentation plan's room washes take it already), and the legend in the corner.
+            if not presentation:
+                parts[:0] = [
+                    f'<path class="color-fill" d="{path([paper((*p, pos)) for p in r["outline"]], True)}" '
+                    f'fill="{scheme_colors[room_value(r)]}" stroke="none"/>'
+                    for r in shown_rooms
+                ]
+            annotations.append(
+                legend_svg(legend(shown_rooms, scheme, scheme_colors), scheme, 16, 18)
+            )
     opening_index = {
         id: i + 1
         for i, id in enumerate(id for id, s in specs.items() if s["kind"] in ("window", "door"))
@@ -1386,6 +1410,16 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             drawing.get("annotations", []), paper, text, dimension, path, width, height, gaps
         )
     )
+    # Revision clouds over the rest, each tagged with its revision's number.
+    from tetragon.revisions import cloud_svg, current, on_sheet, schedule_svg
+
+    numbers = {r["id"]: r["number"] for r in project.get("revisions", [])}
+    annotations.extend(
+        cloud_svg(a, [paper(p) for p in a["points"]], numbers.get(a["revision_id"], "?"))
+        for a in drawing.get("annotations", [])
+        if a["kind"] == "revision_cloud"
+    )
+    revisions = on_sheet(project, drawing=drawing)
     if ca_labels:
         place_balcony_labels()
     if ca_columns:
@@ -1419,7 +1453,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
 {text(16, footer + 8, project["name"], 4, "start")}{text(16, footer + 16, drawing["title"], 3.5, "start")}
 {text(16, footer + 23, f"{drawing['kind'].upper()} · {axis.upper()} = {pos:g} mm · model rev. {project['revision']} · {drawing.get('issue_date', '')} · {drawing.get('drawn_by', '')}", 2.5, "start")}
 {text(16, footer + 29, drawing.get("status", "Source-guided study") + (" · BK* = unverified sill above finished floor" if drawing.get("show_sill_heights") else " · dimensions in mm"), 2.5, "start")}
-{text(width - 118, footer + 8, drawing.get("sheet_number") or "TETRAGON", 4, "start")}{text(width - 118, footer + 15, f"{drawing['paper']} · 1:{scale} · {drawing.get('revision_label', '')}", 3, "start")}
+{schedule_svg(revisions, width - 10, footer)}
+{text(width - 118, footer + 8, drawing.get("sheet_number") or "TETRAGON", 4, "start")}{text(width - 118, footer + 15, f"{drawing['paper']} · 1:{scale} · {current(revisions, drawing.get('revision_label', ''))}", 3, "start")}
 <path d="M{width - 118} {footer + 22}h{bar}" stroke="#24343b" stroke-width=".6"/>
 {text(width - 118, footer + 28, "0", 2.5, "start")}{text(width - 118 + bar, footer + 28, f"{bar_mm / 1000:g} m", 2.5)}
 </svg>'''

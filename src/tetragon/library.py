@@ -702,7 +702,7 @@ DESCRIPTIONS = {
     "sidelight_width_mm": "Fixed sidelight width, including its own frame",
     "hinge": "Hinge side of a single leaf, seen from outside",
     "swing": "Opens inwards or outwards",
-    "arch_rise_mm": "Rise of an arched head; requires a transom",
+    "arch_rise_mm": "Rise of an arched head over its spring line (half the width: round)",
     "meeting_gap_mm": "Clearance between two leaves",
     "thickness_mm": "Overall thickness",
     "layers": "Build-up from outside in; thicknesses must sum to the total",

@@ -153,6 +153,51 @@ def arched_solid(width, height, rise, inset, bottom, depth):
     return Part.Face(wire).extrude(vector((0, depth, 0)))
 
 
+def arched_window(spec, parts, glazing, panes):
+    """A round-headed window's joinery from its rectangular one (opening_shape's `parts`: the
+    four frame members, then mullions, transoms and any bars; `glazing`: each pane's sash ring
+    and glass, or its glass alone): the frame's sides and head follow the arch, and what the
+    top row holds is cut to the frame's inner arch, each sash keeping its band along it and
+    its glass inside that. Panes below the arch are left as they are."""
+    import Part
+
+    w, h, d, f = (spec[k] for k in ("width_mm", "height_mm", "depth_mm", "frame_mm"))
+    rise, sash = spec["arch_rise_mm"], spec.get("sash_mm", 0)
+
+    def arch(inset, bottom, depth):
+        return arched_solid(w, h, rise, inset, bottom, depth)
+
+    inside = arch(f, -1, d + 2)
+    frame = arch(0, 0, d).cut(inside).removeSplitter()
+    kept = [part.common(inside) for part in parts[4:]]
+    parts = [frame, parts[3], *(part for part in kept if part.Volume > 1e-6)]
+    within = arch(f + sash, -1, d + 2) if sash else inside
+    spring = h - rise  # the outer spring line: nothing lower meets the arch
+    step = 2 if sash else 1
+    out = []
+    for k, pane in enumerate(panes):
+        items = glazing[k * step : (k + 1) * step]
+        if pane["z_mm"] + pane["height_mm"] <= spring:
+            out += items
+            continue
+        if sash:
+            ring, glass = items
+            band = (
+                Part.makeBox(
+                    pane["width_mm"],
+                    d - 4,
+                    pane["height_mm"],
+                    vector((pane["x_mm"], -d / 2 + 2, pane["z_mm"])),
+                )
+                .common(inside)
+                .cut(within)
+            )
+            out += [ring.common(inside).fuse(band).removeSplitter(), glass.common(within)]
+        else:
+            out.append(items[0].common(within))
+    return parts, out
+
+
 def opening_cutter(spec, wall, elevation, joined=None):
     import Part
 
@@ -576,6 +621,8 @@ def opening_shape(spec, wall, elevation, joined=None):
                     z + sash,
                 )
             )
+        if spec.get("arch_rise_mm"):
+            parts, glazing = arched_window(spec, parts, glazing, panes)
         if spec["sill_projection_mm"] and not spec.get("external_sill"):
             # The sill stays within the cut's vertical bounds; projects toward wall-local -y.
             parts.append(
@@ -583,6 +630,8 @@ def opening_shape(spec, wall, elevation, joined=None):
                     w, d + spec["sill_projection_mm"], 20, 0, -d / 2 - spec["sill_projection_mm"], 0
                 )
             )
+    elif spec.get("door_type") == "opening":
+        pass  # Revit's cased opening: the frame round the hole, no leaf
     elif spec.get("door_type", "panel") == "glazed":
         lf, bottom, ld = spec["leaf_frame_mm"], spec["bottom_panel_mm"], spec["leaf_mm"]
         transom = spec.get("transom_height_mm", 0)
@@ -663,7 +712,7 @@ def opening_shape(spec, wall, elevation, joined=None):
     # Crossing muntins and the projecting sill overlap the frame. Union the joinery
     # before reporting quantities; keep each glazing pane as a separate solid.
     frame = parts[0].multiFuse(parts[1:]).removeSplitter()
-    rise = spec.get("arch_rise_mm", 0)
+    rise = spec.get("arch_rise_mm", 0) if spec["kind"] == "door" else 0  # a window's: above
     if rise:
         if (
             spec.get("leaves") != 1
@@ -2327,16 +2376,18 @@ def sync_document(doc, project):
     result matches build_document(project). The model's problems are reported, not raised:
     the build stays the gate. When the storeys themselves change, nothing is touched and the
     report names why the model must be built again. The model is the proposal: elements
-    demolished in the new phase leave it (tetragon.phasing), as they leave the build's.
+    demolished in the new phase leave it (tetragon.phasing), as they leave the build's, and
+    so do the options of each option set but its primary (tetragon.design_options).
     """
     import time
 
     import FreeCAD as App
 
+    from tetragon.design_options import state
     from tetragon.live import project_changes
     from tetragon.phasing import proposal
 
-    project = proposal(project)
+    project = proposal(state(project))
     started = time.monotonic()
     building, floors, objects = model_parts(doc)
     old = json.loads(building.TetragonProject)

@@ -19,6 +19,11 @@ INSTANCE_FIELDS = {
     "dormer": {"host", "edge", "offset_mm", "setback_mm"},
 }  # fmt: skip
 INSTANCE_FIELDS["cornice"] = INSTANCE_FIELDS["gutter"] = INSTANCE_FIELDS["sweep"]
+# Revit's Phase Created, Phase Demolished and Design Option: an instance's own, never its
+# type's.
+PHASE_FIELDS = {"phase_created", "phase_demolished"}
+for _fields in INSTANCE_FIELDS.values():
+    _fields |= PHASE_FIELDS | {"design_option"}
 IDENTITY = {"id", "name", "kind", "storey", "family", "family_revision", "evidence",
             "parameter_evidence"}  # fmt: skip
 

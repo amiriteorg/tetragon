@@ -134,6 +134,9 @@ class ElementBase(Model):
     phase_demolished: Literal["none", "new"] = Field(
         default="none", exclude_if=lambda v: v == "none"
     )
+    # Revit's Design Option: the option (Project.option_sets) the element belongs to, or none,
+    # the main model. Left out for the main model, so older files read and write as before.
+    design_option: ID | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def evidence_fields(self):
@@ -299,6 +302,12 @@ class Window(Opening):
     glazing_bars: GlazingBars | None = None
     pane_overrides: list[PaneOverride] = Field(default_factory=list, max_length=144)
     external_sill: ExternalSill | None = None
+    # A round-headed window (Revit's arched window families): the frame follows a circular
+    # head rising `arch_rise_mm` over its spring line (half the width: a semicircle), and
+    # the top row's sashes, glass and bars are cut to it. Left out when 0: rectangular.
+    arch_rise_mm: Annotated[float, Field(ge=0, le=2000)] = Field(
+        default=0, exclude_if=lambda v: not v
+    )
 
     @model_validator(mode="after")
     def panes_fit(self):
@@ -310,6 +319,14 @@ class Window(Opening):
             raise ValueError("Mullions leave no glazing width")
         if self.height_mm - 2 * self.frame_mm - (self.rows - 1) * self.mullion_mm <= 0:
             raise ValueError("Transoms leave no glazing height")
+        if self.arch_rise_mm:
+            from tetragon.opening_layout import window_panes
+
+            top = max(pane["z_mm"] for pane in window_panes(self.model_dump()))
+            if self.arch_rise_mm > self.width_mm / 2:
+                raise ValueError("An arched head rises at most half the window's width")
+            if self.height_mm - self.arch_rise_mm < top:
+                raise ValueError("An arched head stays within the window's top row of panes")
         from tetragon.opening_layout import validate_opening_layout
 
         validate_opening_layout(self.model_dump())
@@ -321,7 +338,9 @@ class Door(Opening):
     leaf_mm: Positive = 45
     panels: Annotated[int, Field(ge=1, le=8)] = 3
     panel_recess_mm: Annotated[float, Field(ge=0, le=20)] = 8
-    door_type: Literal["panel", "glazed"] = "panel"
+    # "opening": Revit's cased opening (Door - Opening), a hole through the wall in its frame
+    # and no leaf, as a new opening knocked through between two rooms.
+    door_type: Literal["panel", "glazed", "opening"] = "panel"
     leaves: Annotated[int, Field(ge=1, le=2)] = 1
     leaf_frame_mm: Positive = 60
     glass_mm: Positive = 24
@@ -340,6 +359,16 @@ class Door(Opening):
 
     @model_validator(mode="after")
     def leaf_fits(self):
+        if self.door_type == "opening":
+            if (
+                self.leaves != 1 or self.sidelight_width_mm or self.transom_height_mm
+                or self.arch_rise_mm or self.glazing_bars or self.transom_glazing_bars
+                or self.meeting_gap_mm
+            ):  # fmt: skip
+                raise ValueError(
+                    "A cased opening has no leaves, sidelight, transom, arched head or glazing"
+                )
+            return self
         if self.arch_rise_mm and (
             self.door_type != "glazed"
             or self.leaves != 1
@@ -949,6 +978,9 @@ class Room(Model):
     # dotted stair hatch where no stair flight (a stair, or a sweep on its storey) is modelled
     # inside it.
     stair_well: bool = False
+    # Revit's Department, which a view's color scheme may fill by (tetragon.color_fill). Left
+    # out when blank.
+    department: str = Field(default="", max_length=80, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def boundary(self):
@@ -967,7 +999,7 @@ class DrawingAnnotation(Model):
     id: ID
     kind: Literal[
         "note", "street", "address", "party_line", "dimension", "level", "section_marker",
-        "filled_region", "masking_region", "detail_line",
+        "filled_region", "masking_region", "detail_line", "revision_cloud",
     ]  # fmt: skip
     text: str = Field(default="", max_length=160)
     space: Literal["model", "paper"] = "model"
@@ -998,6 +1030,9 @@ class DrawingAnnotation(Model):
     bold: bool = False
     background: Literal["transparent", "opaque"] = "transparent"
     align: Literal["left", "center", "right"] = "left"
+    # Revit's Revision Cloud: a closed boundary (points) clouded round what a revision changed,
+    # tagged with that revision (Project.revisions). Left out for other annotations.
+    revision_id: ID | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def geometry(self):
@@ -1019,6 +1054,10 @@ class DrawingAnnotation(Model):
             raise ValueError("Fill patterns and colours apply only to filled regions")
         if self.line_style != "thin" and not region and self.kind != "detail_line":
             raise ValueError("Line styles apply only to regions and detail lines")
+        if (self.kind == "revision_cloud") != (self.revision_id is not None):
+            raise ValueError("A revision cloud names its revision; nothing else does")
+        if self.kind == "revision_cloud" and (self.space != "model" or len(self.points) < 3):
+            raise ValueError("A revision cloud needs a boundary of at least three model points")
         if self.kind == "detail_line" and (self.space != "model" or self.line_style == "invisible"):
             raise ValueError("A detail line needs model points and a visible line style")
         if region and (self.space != "model" or len(self.points) < 3):
@@ -1028,10 +1067,27 @@ class DrawingAnnotation(Model):
                 math.dist(a, b) < 1e-6 for a, b in zip(self.points, self.points[1:], strict=False)
             ):
                 raise ValueError("Line annotations need distinct consecutive points")
-        if self.kind == "dimension" and (self.space != "model" or len(self.points) != 2):
-            raise ValueError(
-                "Dimensions require two model points; never label paper distance as building distance"
-            )
+        if self.kind == "dimension":
+            if self.space != "model" or len(self.points) < 2:
+                raise ValueError(
+                    "Dimensions require at least two model points; never label paper distance "
+                    "as building distance"
+                )
+            # Revit's continuous dimension: a string of references along one line, in order.
+            start, end = self.points[0], self.points[-1]
+            length = math.dist(start, end)
+            along = [
+                sum((p[i] - start[i]) * (end[i] - start[i]) for i in range(3)) / length
+                for p in self.points
+            ]
+            off = [
+                math.sqrt(max(0.0, math.dist(p, start) ** 2 - t * t))
+                for p, t in zip(self.points, along, strict=True)
+            ]
+            if max(off) > 1:
+                raise ValueError("A dimension string's points lie on one line")
+            if any(b - a < 1 for a, b in zip(along, along[1:], strict=False)):
+                raise ValueError("A dimension string's points run in order along its line")
         if self.kind == "level" and self.space != "model":
             raise ValueError("Level markers require a model elevation")
         if self.kind in ("note", "street", "address") and not self.text.strip():
@@ -1093,6 +1149,8 @@ class Drawing(Model):
     element_ids: list[ID] | None = Field(default=None, min_length=1, max_length=10000)
     sheet_number: str = Field(default="", max_length=30)
     revision_label: str = Field(default="", max_length=20)
+    # Revit's Revisions on Sheet: revisions its schedule lists besides those clouded on it.
+    revisions: list[ID] = Field(default_factory=list, max_length=50, exclude_if=lambda v: not v)
     issue_date: str = Field(default="", max_length=30)
     drawn_by: str = Field(default="", max_length=60)
     status: str = Field(default="Study / verify dimensions", max_length=100)
@@ -1102,6 +1160,11 @@ class Drawing(Model):
     show_rooms: bool = True
     # False keeps room names but omits their "≈ m²" areas, e.g. on visual sales sheets.
     show_room_areas: bool = True
+    # Revit's Color Scheme: a plan's rooms filled by their name or department, with a Color
+    # Fill Legend (tetragon.color_fill). Left out when none.
+    color_scheme: Literal["name", "department"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     show_balcony_dimensions: bool = False
     # Elevations: a Ca. width under each balcony ("each"), or one per column of balconies of
     # one width, in a row under the facade ("column").
@@ -1212,6 +1275,8 @@ class Sheet(Model):
     paper: Literal["A4", "A3", "A2", "A1"] = "A3"
     views: list[SheetView] = Field(max_length=12)
     revision_label: str = Field(default="", max_length=20)
+    # Revit's Revisions on Sheet, as a drawing's.
+    revisions: list[ID] = Field(default_factory=list, max_length=50, exclude_if=lambda v: not v)
     issue_date: str = Field(default="", max_length=30)
 
     @model_validator(mode="after")
@@ -1259,12 +1324,33 @@ class RoomSeparator(Model):
         return self
 
 
-def coexist(a, b):
-    """Whether two elements stand together in some phase: both in the building as it stands,
-    or both in the proposal. A demolished door and a new window in its place never do."""
+def coexist(a, b, sets=None):
+    """Whether two elements stand together in some phase and design: both in the building as
+    it stands, or both in the proposal, and not in two options of one option set (`sets`:
+    {option: its set}). A demolished door and a new window in its place never do, nor the
+    windows of two alternative designs for one facade."""
+    if (
+        sets
+        and a.design_option
+        and b.design_option
+        and a.design_option != b.design_option
+        and sets.get(a.design_option) == sets.get(b.design_option)
+    ):
+        return False
     return (a.phase_created == "existing" and b.phase_created == "existing") or (
         a.phase_demolished == "none" and b.phase_demolished == "none"
     )
+
+
+def designs(element, host):
+    """A hosted element (an opening, a dormer) is in its host's design: the main model's host
+    takes the main model's or any option's, an option's host only that option's."""
+    if host.design_option is not None and element.design_option != host.design_option:
+        where = f"option {element.design_option}" if element.design_option else "the main model"
+        raise ValueError(
+            f"{element.id} is in {where} but its host {host.id} is in option "
+            f"{host.design_option}: put it in that option"
+        )
 
 
 def phases(element, host):
@@ -1274,6 +1360,46 @@ def phases(element, host):
         raise ValueError(f"{element.id}: an existing element can't stand in new {host.id}")
     if host.phase_demolished == "new" and element.phase_demolished != "new":
         raise ValueError(f"{element.id}: its host {host.id} is demolished; demolish it too")
+
+
+class DesignOption(Model):
+    id: ID
+    name: str = Field(min_length=1, max_length=100)
+
+
+class OptionSet(Model):
+    """Revit's design option set: alternative designs for one part of the building (balconies
+    full width or in pairs, say), one of them primary. The model, its schedules and views are
+    the main model and each set's primary option, unless a build chooses others
+    (tetragon.design_options)."""
+
+    id: ID
+    name: str = Field(min_length=1, max_length=100)
+    options: list[DesignOption] = Field(min_length=1, max_length=20)
+    primary: ID
+
+    @model_validator(mode="after")
+    def primary_option(self):
+        ids = [o.id for o in self.options]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"{self.id}: its options' ids must be unique")
+        if self.primary not in ids:
+            raise ValueError(
+                f"{self.id}: its primary option {self.primary} isn't one of its options"
+            )
+        return self
+
+
+class Revision(Model):
+    """Revit's Sheet Issues/Revisions: one revision of the drawings, in the project's sequence
+    (tetragon.revisions). Its number (P01, A) tags its clouds and heads its row in a sheet's
+    revision schedule."""
+
+    id: ID
+    number: str = Field(min_length=1, max_length=20)
+    date: str = Field(default="", max_length=20)
+    description: str = Field(default="", max_length=200)
+    issued: bool = False
 
 
 class Project(Model):
@@ -1298,6 +1424,14 @@ class Project(Model):
     room_separators: list[RoomSeparator] = Field(
         default_factory=list, max_length=2000, exclude_if=lambda v: not v
     )
+    # Revit's design option sets (tetragon.design_options), likewise.
+    option_sets: list[OptionSet] = Field(
+        default_factory=list, max_length=50, exclude_if=lambda v: not v
+    )
+    # Revit's revisions, in sequence (tetragon.revisions), likewise.
+    revisions: list[Revision] = Field(
+        default_factory=list, max_length=200, exclude_if=lambda v: not v
+    )
 
     @model_validator(mode="after")
     def relationships(self):
@@ -1309,6 +1443,25 @@ class Project(Model):
         names = [g.name for g in self.grids]
         if len(set(names)) != len(names):
             raise ValueError("Grid names must be unique")
+        # Each option is named by its id across the project: an element says only its option.
+        option_sets = {o.id: s.id for s in self.option_sets for o in s.options}
+        named = [s.id for s in self.option_sets] + [
+            o.id for s in self.option_sets for o in s.options
+        ]
+        if len(set(named)) != len(named):
+            raise ValueError("Option set and design option ids must be unique")
+        for element in self.elements:
+            if element.design_option is not None and element.design_option not in option_sets:
+                raise ValueError(f"{element.id}: unknown design option {element.design_option}")
+        revisions = {r.id for r in self.revisions}
+        if len(revisions) != len(self.revisions) or len({r.number for r in self.revisions}) != len(
+            self.revisions
+        ):
+            raise ValueError("Revision ids and numbers must be unique")
+        named = [r for d in [*self.drawings, *self.sheets] for r in d.revisions]
+        named += [a.revision_id for d in self.drawings for a in d.annotations if a.revision_id]
+        if set(named) - revisions:
+            raise ValueError(f"Unknown revisions: {sorted(set(named) - revisions)}")
         drawings = {d.id for d in self.drawings}
         numbers = [d.sheet_number for d in self.drawings if d.sheet_number]
         for sheet in self.sheets:
@@ -1412,10 +1565,12 @@ class Project(Model):
             if isinstance(element, Dormer):
                 element.check_host(elements.get(element.host))
                 phases(element, elements[element.host])
+                designs(element, elements[element.host])
             if isinstance(element, Opening):
                 host = elements.get(element.host)
                 if isinstance(host, Wall):
                     phases(element, host)
+                    designs(element, host)
                 if not isinstance(host, Wall) or host.storey != element.storey:
                     raise ValueError(
                         f"{element.id}: opening must reference a wall on the same storey"
@@ -1474,7 +1629,7 @@ class Project(Model):
                     return boxes
 
                 for other in openings.setdefault(host.id, []):
-                    if not coexist(element, other):
+                    if not coexist(element, other, option_sets):
                         continue  # a demolished opening and one made new in its place
                     if (
                         element.offset_mm < other.offset_mm + other.width_mm

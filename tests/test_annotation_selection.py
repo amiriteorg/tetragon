@@ -85,6 +85,9 @@ def test_properties_of_a_region_show_its_type_and_area():
     assert "fill_pattern" not in masked and masked["line_style"]["value"] == "invisible"
     assert masked["area"]["value"] == 1.0
     assert rows(properties.annotation_palette(dim, plan))["value"]["value"] == 4000
+    string = dict(dim, points=[[0, -1000, 0], [1000, -1000, 0], [4000, -1000, 0]])
+    shown = rows(properties.annotation_palette(string, plan))
+    assert shown["value"]["value"] == 4000 and shown["segments"]["value"] == "1000 · 3000"
     text = rows(properties.annotation_palette(note, plan))
     assert text["text"]["value"] == "Store" and text["font_mm"]["value"] == 3
 

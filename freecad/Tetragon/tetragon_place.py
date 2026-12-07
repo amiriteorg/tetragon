@@ -88,6 +88,7 @@ def start(kind):
         "attach": AttachTool,
         "detach": AttachTool,
         "wall_joins": WallJoinsTool,
+        "demolish": DemolishTool,
         "section": SectionTool,
         "elevation": ElevationTool,
         "grid": GridTool,
@@ -109,6 +110,7 @@ def start(kind):
         "detail_line": DetailLineTool,
         "spot_elevation": SpotElevationTool,
         "filled_region": RegionTool,
+        "revision_cloud": RevisionCloudTool,
         "masking_region": RegionTool,
     }
     selected = tetragon_live.FreeCADView().selected_ids(session.doc_name)
@@ -1203,13 +1205,17 @@ class DatumMoveTool(Tool):
 
 class AnnotationTool(Tool):
     """Revit's Aligned Dimension (DI) and Text (TX), saved with the view's drawing: a
-    dimension by two points, a note by one and its text."""
+    dimension by two points, then a string as each click after adds a reference to it (Esc
+    ends the string), a note by one point and its text."""
 
     def __init__(self, session, view, kind):
         import tetragon_views
 
         self.record = tetragon_views.active_record()
         self.points = []
+        # The string being drawn: the drawing as last sent with it (the next reference adds to
+        # that, whether or not its save is done) and its id.
+        self.string = None
         super().__init__(session, view, kind)
 
     def drawing(self):
@@ -1236,21 +1242,24 @@ class AnnotationTool(Tool):
     def prompt(self):
         if self.kind == "tag":
             message("Tag by Category: click an element to tag it. Esc to finish.")
+        elif self.string is not None:
+            message("Aligned Dimension: click the next reference to add it to the string. "
+                    "Esc to end the string.")  # fmt: skip
         else:
             step = "the first point" if not self.points else "the second point"
             message(f"Aligned Dimension: click {step}. Esc to finish.")
 
     def move(self, position):
-        point = self.snapped(position, self.points[0] if self.points else None)
+        point = self.snapped(position, self.points[-1] if self.points else None)
         if point is None:
             return
         if self.points:
-            self.rubber_band(self.points[0], point)
+            self.rubber_band(self.points[-1], point)
         else:
             self.draw(cross(point, 80))
 
     def click(self, position):
-        point = self.snapped(position, self.points[0] if self.points else None)
+        point = self.snapped(position, self.points[-1] if self.points else None)
         if point is None:
             return
         try:
@@ -1268,26 +1277,32 @@ class AnnotationTool(Tool):
                 self.points = [point]
                 self.prompt()
                 return
-            else:
+            elif self.string is None:
                 drawing = placing.dimension(self.drawing(), self.points[0], point)
-                self.points = []
+                self.string = (drawing, drawing["annotations"][-1]["id"])
+                self.points.append(point)
+            else:  # the next reference of the string
+                drawing = placing.dimension_added(*self.string, point)
+                self.string = (drawing, self.string[1])
+                self.points.append(point)
         except ValueError as exc:
             message(str(exc), error=True)
             return
         self.draw([])
         noun = "Tag" if self.kind == "tag" else "Dimension"
-        self.session.edit(
-            (),
-            (),
-            f"{noun} on {drawing['title']}",
-            lambda ok, text: message(text, error=not ok),
-            drawings=[drawing],
-        )
+
+        def done(ok, text):
+            message(text, error=not ok)
+            if not ok and self.string is not None:  # what follows would build on it
+                self.string, self.points = None, []
+                self.prompt()
+
+        self.session.edit((), (), f"{noun} on {drawing['title']}", done, drawings=[drawing])
         self.prompt()
 
     def escape(self):
         if self.points:
-            self.points = []
+            self.points, self.string = [], None
             self.draw([])
             self.prompt()
         else:
@@ -1594,6 +1609,64 @@ class RegionTool(AnnotationTool):
             self.finish()
 
 
+class RevisionCloudTool(RegionTool):
+    """Revit's Revision Cloud (Annotate › Detail): sketch the boundary round what a revision
+    changed, point by point (the first point again, or Enter, finishes it; Esc drops it). The
+    Options Bar's Revision says which, the latest by default (tetragon.revisions)."""
+
+    choice_label, choice_name = "Revision", "revision_id"
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        revisions = self.session.project.get("revisions", [])
+        self.choices = [
+            (f"Seq. {i}: {r['number']}" + (f" - {r['description']}" if r.get("description") else ""),
+             r["id"])
+            for i, r in enumerate(revisions, 1)
+        ]  # fmt: skip
+        self.revision_id = revisions[-1]["id"] if revisions else None
+        self.type_selector = False
+
+    def name(self):
+        return "Revision Cloud"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def ready(self):
+        if not self.session.project.get("revisions"):
+            message(
+                "Add a revision first: a cloud says what a revision changed (set_revisions, "
+                "or tetragon revision).",
+                error=True,
+            )
+            return False
+        return super().ready()
+
+    def enter(self):
+        if len(self.points) < 3:
+            message(f"{self.name()}: a boundary needs at least three points.", error=True)
+            return
+        try:
+            drawing = placing.revision_cloud(self.drawing(), self.points, self.revision_id)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.points = []
+        self.draw([])
+        self.session.edit(
+            (),
+            (),
+            f"{self.name()} on {drawing['title']}",
+            lambda ok, text: message(text, error=not ok),
+            drawings=[drawing],
+        )
+        self.prompt()
+
+
 def hits(tool, position):
     """The Tetragon elements along the pick ray, nearest first, as (record, model object,
     picked point). Clipped parts don't pick, so in a plan a wall is picked by its bottom face,
@@ -1764,6 +1837,59 @@ class TrimTool(Tool):
             self.prompt()
         else:
             self.finish()
+
+
+class DemolishTool(Tool):
+    """Revit's Demolish (Modify › Geometry): click an element to demolish it in the new phase,
+    with the doors, windows and dormers it hosts (tetragon.phasing.phase_records). It leaves the
+    live model, the proposal, and stays in the building as it stands: the existing and
+    demolition views draw it. New work isn't demolished: delete it."""
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        message("Demolish: click an element to demolish it.")
+
+    def move(self, position):
+        # What a click would demolish: a wall's line under the cursor.
+        element = element_at(self, position)
+        if element is not None and element.get("kind") == "wall":
+            self.draw([[element["start"], element["end"]]])
+        else:
+            self.draw([])
+
+    def click(self, position):
+        from tetragon import phasing
+
+        element = element_at(self, position)
+        if element is None:
+            message("Click an element to demolish it.", error=True)
+            return
+        if element.get("phase_created") == "new":
+            message(f"{element['id']} is new work, not demolished: delete it.", error=True)
+            return
+        try:
+            records = phasing.phase_records(
+                self.session.project["elements"], [element["id"]], demolished="new"
+            )
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        hosted = [r["id"] for r in records if r["id"] != element["id"]]
+        label = f"Demolish {element['id']}" + (f" and {', '.join(hosted)}" if hosted else "")
+
+        def done(ok, text):
+            message(text if not ok else label + ": it stays in the building as it stands.",
+                    error=not ok)  # fmt: skip
+
+        self.session.edit(records, (), label, done)
+
+    def escape(self):
+        self.finish()
 
 
 class SlopeTool(Tool):
@@ -3632,6 +3758,7 @@ class OptionsBar(QtGui.QToolBar):
             "attach": "Attach Top/Base",
             "detach": "Detach Top/Base",
             "wall_joins": "Wall Joins",
+            "demolish": "Demolish",
             "section": "Section",
             "elevation": "Elevation",
             "grid": "Place Grid",
@@ -3656,6 +3783,7 @@ class OptionsBar(QtGui.QToolBar):
             "detail_line": "Place Detail Lines",
             "spot_elevation": "Spot Elevation",
             "filled_region": "Create Filled Region Boundary",
+            "revision_cloud": "Revision Cloud Sketch",
             "masking_region": "Create Masking Region Boundary",
         }
         noun = names.get(tool.kind) or SINGULAR[tool.kind]

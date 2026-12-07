@@ -183,7 +183,7 @@ def render_annotations(items, paper, text, dimension, path, width, height, gaps=
 
     output = []
     for a in items:
-        if a["kind"] in REGIONS:
+        if a["kind"] in REGIONS or a["kind"] == "revision_cloud":  # tetragon.revisions draws clouds
             continue
         points = [paper(p) if a["space"] == "model" else (p[0], p[1]) for p in a["points"]]
         ox, oy = a["offset_mm"]
@@ -206,16 +206,16 @@ def render_annotations(items, paper, text, dimension, path, width, height, gaps=
                 or ("Parcel boundary" if a.get("boundary_type") == "parcel" else "Party-wall line")
             ) + (" [provisional]" if provisional else "")
         elif kind == "dimension":
-            if a.get("approximate", False):
-                dimension(
-                    points[0],
-                    points[1],
-                    oy or 8,
-                    prefix="Ca. ",
-                    position=a.get("label_position", "auto"),
-                )
-            else:
-                dimension(points[0], points[1], oy or 8)
+            # A string draws a segment, with its witness lines and label, between each pair
+            # of its references, as Revit's continuous dimension.
+            for start, end in zip(points, points[1:], strict=False):
+                if a.get("approximate", False):
+                    dimension(
+                        start, end, oy or 8, prefix="Ca. ",
+                        position=a.get("label_position", "auto"),
+                    )  # fmt: skip
+                else:
+                    dimension(start, end, oy or 8)
             continue
         elif kind == "level":
             output.append(

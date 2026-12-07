@@ -197,9 +197,14 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
     @mcp.tool()
     def check_building_layout(project_id: str, tolerance_mm: float = 5) -> dict:
         """Check declared interior wall grids, unsupported endpoints and conflicts with other hosts' windows/doors. Each interior wall can declare its wing's grid_angle_deg. Errors block builds; free ends are warnings requiring review."""
+        from tetragon.design_options import state
         from tetragon.layout import check_layout
 
-        return check_layout(service.workspace.load(project_id), tolerance_mm)
+        project = service.workspace.load(project_id)
+        # The design a build makes: the main model and each option set's primary option.
+        return check_layout(
+            Project.model_validate(state(project.model_dump(mode="json"))), tolerance_mm
+        )
 
     @mcp.tool()
     def get_building_schedule(project_id: str) -> dict:
@@ -645,6 +650,65 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         return service.demolish(project_id, expected_revision, element_ids).model_dump(mode="json")
 
     @mcp.tool()
+    def set_revisions(
+        project_id: str,
+        expected_revision: int,
+        revisions: list[dict] | None = None,
+        remove_ids: list[str] | None = None,
+    ) -> dict:
+        """Revit's Sheet Issues/Revisions: add or change revisions ({id, number e.g. P01, date, description, issued}), in sequence (a new one after the last), or remove them. Cloud what a revision changes with apply_drawing_annotations (kind revision_cloud, a closed boundary of model points, revision_id); a sheet's revision schedule lists the revisions clouded on its views and those in its own revisions list, and its title block shows the latest unless revision_label is set."""
+        return service.set_revisions(
+            project_id, expected_revision, revisions or [], remove_ids or []
+        ).model_dump(mode="json")
+
+    @mcp.tool()
+    def set_option_set(
+        project_id: str,
+        expected_revision: int,
+        set_id: str,
+        name: str,
+        options: list[dict],
+        primary: str | None = None,
+    ) -> dict:
+        """Revit's design options: add or change an option set, alternative designs for one part of the building (street balconies full width or in pairs, say). options: [{id, name}]; primary: one of them (default the first, or as it was). Option ids are unique across the project. Put elements in an option with set_design_option; builds, schedules and the live model make the main model and each set's primary option. Options of a set may stand in each other's place; a door or window in an option may stand in a main-model wall, not the reverse."""
+        return service.set_option_set(
+            project_id, expected_revision, set_id, name, options, primary
+        ).model_dump(mode="json")
+
+    @mcp.tool()
+    def set_design_option(
+        project_id: str,
+        expected_revision: int,
+        element_ids: list[str],
+        option_id: str | None = None,
+    ) -> dict:
+        """Revit's Add to Set: put elements, and the doors, windows and dormers they host, in a design option (set_option_set), or back in the main model with option_id null."""
+        return service.set_design_option(
+            project_id, expected_revision, element_ids, option_id
+        ).model_dump(mode="json")
+
+    @mcp.tool()
+    def make_primary_option(project_id: str, expected_revision: int, option_id: str) -> dict:
+        """Revit's Make Primary: the design option becomes its set's primary, the one builds, schedules and the live model make."""
+        return service.make_primary_option(project_id, expected_revision, option_id).model_dump(
+            mode="json"
+        )
+
+    @mcp.tool()
+    def accept_primary_option(project_id: str, expected_revision: int, set_id: str) -> dict:
+        """Revit's Accept Primary: the set's primary option joins the main model; its other options and their elements are deleted and the set is removed. Irreversible except by Undo of the revision."""
+        return service.accept_primary_option(project_id, expected_revision, set_id).model_dump(
+            mode="json"
+        )
+
+    @mcp.tool()
+    def delete_design_option(project_id: str, expected_revision: int, option_id: str) -> dict:
+        """Revit's Delete for a design option: the option and its elements are deleted. The primary option is refused: make another primary first, or accept it."""
+        return service.delete_design_option(project_id, expected_revision, option_id).model_dump(
+            mode="json"
+        )
+
+    @mcp.tool()
     def set_wall_join(
         project_id: str,
         expected_revision: int,
@@ -665,9 +729,12 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         scale: int | None = None,
         paper: Literal["A4", "A3", "A2", "A1"] = "A3",
         render: bool = False,
+        design: dict[str, str] | None = None,
     ) -> dict:
-        """Package the project's current revision for handover: builds it (FreeCAD, IFC and, with sheets, the drawing set as PDF; the standard views are added first when the project has none, the plans and the elevations and sections each at the largest standard scale that fits the paper, unless scale is given), runs the clash audit, writes the schedules as CSV and the building schedule, and a manifest of the site, sources with their hashes (listed, not copied), evidence counts, warnings, audit, attribution and every file's SHA-256; then zips it. render=True adds a Cycles render (Blender). Check clash_count and warnings before handing it on: nothing in it is a survey."""
-        return service.package(project_id, sheets=sheets, scale=scale, paper=paper, render=render)
+        """Package the project's current revision for handover (of one design: each option set's primary option, or the option design {set_id: option_id} chooses per set, as the manifest records): builds it (FreeCAD, IFC and, with sheets, the drawing set as PDF; the standard views are added first when the project has none, the plans and the elevations and sections each at the largest standard scale that fits the paper, unless scale is given), runs the clash audit, writes the schedules as CSV and the building schedule, and a manifest of the site, sources with their hashes (listed, not copied), evidence counts, warnings, audit, attribution and every file's SHA-256; then zips it. render=True adds a Cycles render (Blender). Check clash_count and warnings before handing it on: nothing in it is a survey."""
+        return service.package(
+            project_id, sheets=sheets, scale=scale, paper=paper, render=render, design=design
+        )
 
     @mcp.tool()
     def audit_build_geometry(
@@ -720,7 +787,7 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         annotations: list[DrawingAnnotation],
         remove_ids: list[str] | None = None,
     ) -> dict:
-        """Upsert notes, street/address labels, red dash-dot party lines, dimensions, levels, section markers, and filled/masking regions (Revit's Filled Region: a closed boundary of model points filled with fill_pattern in fill_color, its boundary in line_style; a masking_region is opaque white and hides the model under it). Model points use local mm; paper points use sheet mm. Parcel boundaries are allowed only on site plans. Party-wall lines must reference a wall explicitly identified as a separating wall or adjoining gable/brandmur; ordinary partitions are not party walls. Supply positions and evidence; this tool does not discover legal boundaries."""
+        """Upsert notes, street/address labels, red dash-dot party lines, dimensions (two model points, or a string of references along one line in order: Revit's continuous dimension, a segment and label between each pair), levels, section markers, and filled/masking regions (Revit's Filled Region: a closed boundary of model points filled with fill_pattern in fill_color, its boundary in line_style; a masking_region is opaque white and hides the model under it) and revision clouds (Revit's: kind revision_cloud, a closed boundary of model points round what a revision changed, revision_id one of set_revisions'). Model points use local mm; paper points use sheet mm. Parcel boundaries are allowed only on site plans. Party-wall lines must reference a wall explicitly identified as a separating wall or adjoining gable/brandmur; ordinary partitions are not party walls. Supply positions and evidence; this tool does not discover legal boundaries."""
         return service.annotate(
             project_id, expected_revision, drawing_id, annotations, remove_ids or []
         ).model_dump(mode="json")
@@ -914,9 +981,10 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
     def build_project(
         project_id: str,
         formats: list[Literal["fcstd", "step", "svg", "ifc", "pdf", "mesh"]] | None = None,
+        design: dict[str, str] | None = None,
     ) -> dict:
-        """Build a whole project in isolated FreeCAD, validate solids, and export FCStd plus requested STEP/SVG/IFC. Each build has its own directory and quantity report. No source/model file is overwritten. IFC requires FreeCAD's IfcOpenShell."""
-        return service.build(project_id, formats)
+        """Build a whole project in isolated FreeCAD, validate solids, and export FCStd plus requested STEP/SVG/IFC. Each build has its own directory and quantity report. No source/model file is overwritten. IFC requires FreeCAD's IfcOpenShell. With design options, it builds the main model and each set's primary option, or the option design {set_id: option_id} chooses; the report's design says which."""
+        return service.build(project_id, formats, design)
 
     @mcp.tool()
     def render_project(project_id: str, build_id: str, options: dict | None = None) -> dict:
