@@ -21,6 +21,9 @@ from tetragon.live import CATEGORIES, SINGULAR
 Qt = QtCore.Qt
 BLUE = (0.0, 0.44, 1.0)
 SNAP_PIXELS = 12
+# The annotation tools that work in a section or elevation's plane as in a plan.
+SECTION_TOOLS = ("dimension", "text", "detail_line", "filled_region", "masking_region",
+                 "revision_cloud")  # fmt: skip
 LEVEL_SNAP_MM = 50.0
 _state = {"tool": None, "bar": None}
 
@@ -77,6 +80,7 @@ def start(kind):
         "roof": RoofTool,
         "dormer": DormerTool,
         "stair": StairTool,
+        "column": ColumnTool,
         "move": MoveTool,
         "copy": MoveTool,
         "align": AlignTool,
@@ -105,6 +109,7 @@ def start(kind):
         "gutter": SweepTool,
         "sweep": SweepTool,
         "dimension": AnnotationTool,
+        "angular_dimension": AngularTool,
         "text": TextTool,
         "tag": AnnotationTool,
         "detail_line": DetailLineTool,
@@ -376,6 +381,11 @@ class Tool:
         note = f"  ({self.snapped_to})" if self.snapped_to not in ("increment", "") else ""
         self.draw([[start, point], *extra], [(middle, f"{length:.0f}{note}")])
 
+    def preview_point(self, p, z, label=False):
+        """Where draw() puts a preview's point: a plan point at height `z` (a label 10 over
+        it), or a point at its own height (a dormer's outline on a slope)."""
+        return (p[0], p[1], (p[2] if len(p) > 2 else z) + (10 if label else 0))
+
     def save(self, record, label):
         self.pending.append(record)
 
@@ -412,8 +422,7 @@ class Tool:
             self.preview.addChild(node)
         for points in lines:
             coords = coin.SoCoordinate3()
-            # A point may carry its own height (a dormer's outline on a slope).
-            xyz = [(p[0], p[1], p[2] if len(p) > 2 else z) for p in points]
+            xyz = [self.preview_point(p, z) for p in points]
             coords.point.setValues(0, len(points), xyz)
             line = coin.SoLineSet()
             line.numVertices.setValue(len(points))
@@ -421,10 +430,10 @@ class Tool:
             group.addChild(coords)
             group.addChild(line)
             self.preview.addChild(group)
-        for (x, y), text in labels:
+        for point, text in labels:
             group = coin.SoSeparator()
             move = coin.SoTranslation()
-            move.translation = (x, y, z + 10)
+            move.translation = self.preview_point(point, z, label=True)
             font = coin.SoFont()
             font.size = 22  # screen points; Retina halves the drawn size
             label = coin.SoText2()
@@ -433,6 +442,52 @@ class Tool:
             for node in (move, font, label):
                 group.addChild(node)
             self.preview.addChild(group)
+
+
+class ColumnTool(Tool):
+    """Revit's Column (Architecture › Build › Column: Architectural): its type chosen in the
+    Type Selector (the project's, then Revit's rectangular and round concrete columns), its
+    height in the Options Bar (the level's height to start with); its outline follows the
+    cursor, snapped as walls are (grid crossings, wall ends), and each click places one,
+    until Esc. Space turns the next one 90°, as in Revit."""
+
+    value_label, value_name = "Height", "height"
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        record = self.template_record()
+        storey = next(s for s in session.project["storeys"] if s["id"] == self.level)
+        self.height = float((record or {}).get("height_mm") or storey["height_mm"])
+        self.turn = 0.0
+
+    def prompt(self):
+        message("Column: click where it stands. Space turns it 90°; Esc to finish.")
+
+    def record_at(self, point):
+        return placing.column(
+            self.known(), self.level, point, self.template_record(), self.height, self.turn
+        )
+
+    def move(self, position):
+        point = self.snapped(position)
+        if point is None:
+            return
+        outline = placing.column_outline(self.record_at(point))
+        self.draw([[*outline, outline[0]]])
+
+    def click(self, position):
+        point = self.snapped(position)
+        if point is None:
+            return
+        record = self.record_at(point)
+        self.save(record, f"Column {record['id']}")
+
+    def space(self):
+        """Space turns the column being placed 90°, as in Revit (tetragon_view.EditingKeys)."""
+        self.turn = (self.turn + 90.0) % 180.0
+        if self.cursor is not None:
+            outline = placing.column_outline(self.record_at(self.cursor))
+            self.draw([[*outline, outline[0]]])
 
 
 class WallTool(Tool):
@@ -1081,7 +1136,53 @@ class MoveTool(SelectionTool):
         self.finish()
 
 
-class DatumMoveTool(Tool):
+class ViewPlane:
+    """A tool's picks in its view's own plane, for a tool with the view's drawing: a plan's at
+    its level, as Tool picks them; a section's or elevation's where the pick ray meets its
+    plane at its position, in its frame (x across, y up: tetragon.detailing.view_frame),
+    snapped to its levels and grids, as Revit annotates a section."""
+
+    def section(self):
+        """The view's drawing when it is a section or an elevation, else None (a plan)."""
+        drawing = self.drawing()
+        return drawing if drawing is not None and view_tools.in_section(drawing) else None
+
+    def depth(self):
+        """Where the view's annotations lie along it: a section's or elevation's position; a
+        plan's at 0, as they always have."""
+        section = self.section()
+        return float(section.get("position_mm", 0)) if section is not None else 0.0
+
+    def snapped(self, position, start=None):
+        section = self.section()
+        if section is None:
+            return super().snapped(position, start)
+        x, y = position
+        point = view_tools.view_point(
+            section, tuple(self.view.getPoint(x, y)), tuple(self.view.getViewDirection())
+        )
+        if point is None:
+            return None
+        tolerance = self.tolerance(position)
+        point, self.snapped_to = view_tools.section_snap(
+            point, section, self.session.project, tolerance, start
+        )
+        self.mark = (point, self.snapped_to, tolerance / 2)
+        self.cursor = point
+        return point
+
+    def preview_point(self, p, z, label=False):
+        section = self.section()
+        if section is None or len(p) > 2:
+            return super().preview_point(p, z, label)
+        from tetragon.detailing import view_frame
+
+        model = view_frame(section)[1](p, self.depth())
+        look = tuple(self.view.getViewDirection())
+        return tuple(m - 5 * d for m, d in zip(model, look, strict=True))  # toward the viewer
+
+
+class DatumMoveTool(ViewPlane, Tool):
     """Revit's Move (MV) and Copy (CO) on a grid line, a room separation line, a room or an
     annotation selected in a plan: click the start point, then the end. A room moves by its tag
     (its outline is where its walls are) and isn't copied; a copied grid is named on from the
@@ -1136,7 +1237,7 @@ class DatumMoveTool(Tool):
     def moved(self, point):
         dx, dy = point[0] - self.base[0], point[1] - self.base[1]
         if self.datum_kind == "annotation":
-            return view_tools.annotation_moved(self.record(), dx, dy)
+            return view_tools.annotation_moved(self.record(), dx, dy, self.drawing())
         return view_tools.datum_moved(self.datum_kind, self.record(), dx, dy)
 
     def move(self, position):
@@ -1203,7 +1304,7 @@ class DatumMoveTool(Tool):
         self.finish()
 
 
-class AnnotationTool(Tool):
+class AnnotationTool(ViewPlane, Tool):
     """Revit's Aligned Dimension (DI) and Text (TX), saved with the view's drawing: a
     dimension by two points, then a string as each click after adds a reference to it (Esc
     ends the string), a note by one point and its text."""
@@ -1231,7 +1332,16 @@ class AnnotationTool(Tool):
         if reason:
             message(reason, error=True)
             return False
+        if self.section() is not None and self.kind not in SECTION_TOOLS:
+            names = "Aligned Dimension, Text, Detail Line, Region and Revision Cloud"
+            message(f"{self.name()} works in floor plans. In a section or elevation: {names}.",
+                    error=True)  # fmt: skip
+            return False
         return True
+
+    def name(self):
+        return {"tag": "Tag by Category", "spot_elevation": "Spot Elevation",
+                "angular_dimension": "Angular Dimension"}.get(self.kind, "This tool")  # fmt: skip
 
     def types(self):
         return []
@@ -1278,11 +1388,12 @@ class AnnotationTool(Tool):
                 self.prompt()
                 return
             elif self.string is None:
-                drawing = placing.dimension(self.drawing(), self.points[0], point)
+                drawing = placing.dimension(self.drawing(), self.points[0], point, self.depth())
                 self.string = (drawing, drawing["annotations"][-1]["id"])
                 self.points.append(point)
             else:  # the next reference of the string
-                drawing = placing.dimension_added(*self.string, point)
+                at = placing.in_view(self.string[0], point, self.depth())
+                drawing = placing.dimension_added(*self.string, at)
                 self.string = (drawing, self.string[1])
                 self.points.append(point)
         except ValueError as exc:
@@ -1303,6 +1414,108 @@ class AnnotationTool(Tool):
     def escape(self):
         if self.points:
             self.points, self.string = [], None
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class AngularTool(AnnotationTool):
+    """Revit's Angular Dimension (Annotate › Dimension), saved with the view's drawing: click a
+    line (a wall's face, a door's or window's jamb or a grid), then a second line, then where
+    the arc goes; the side of the vertex the cursor is on picks which of the four angles the
+    lines make it dimensions, as the preview shows (placing.angular_dimension). The tool stays
+    on for the next one until Esc."""
+
+    def __init__(self, session, view, kind):
+        self.lines = []  # the lines picked so far: (line, the point clicked on it)
+        super().__init__(session, view, kind)
+
+    def prompt(self):
+        if not self.lines:
+            message("Angular Dimension: click the first line (a wall's face, a door's or "
+                    "window's edge or a grid). Esc to finish.")  # fmt: skip
+        elif len(self.lines) == 1:
+            message("Angular Dimension: click the second line. Esc to start again.")
+        else:
+            message("Angular Dimension: click where the arc goes; the side you click picks "
+                    "the angle. Esc to start again.")  # fmt: skip
+
+    def line_at(self, position):
+        point = self.plan_point(position)
+        if point is None:
+            return None, None
+        _, line = placing.line_near(
+            self.session.project["elements"],
+            point,
+            self.tolerance(position),
+            self.level,
+            "faces",
+            self.session.project.get("grids", []),
+        )
+        return line, point
+
+    def placed(self, point):
+        """The drawing with the angular dimension the arc at `point` makes, or ValueError."""
+        return placing.angular_dimension(self.drawing(), *self.lines, point)
+
+    def move(self, position):
+        from tetragon.detailing import angular
+
+        picked = [list(line) for line, _ in self.lines]
+        if len(self.lines) < 2:
+            line, _ = self.line_at(position)
+            self.draw(picked + ([list(line)] if line is not None else []))
+            return
+        point = self.plan_point(position)
+        if point is None:
+            return
+        try:
+            drawing = self.placed(point)
+        except ValueError:
+            self.draw(picked)
+            return
+        scale = drawing.get("scale", 100)
+        drawn = angular(drawing["annotations"][-1]["points"], scale)
+        lines = [drawn["arc"], *drawn["witnesses"], *drawn["ticks"]]
+        self.draw(picked + lines, [(drawn["label"][:2], drawn["text"])])
+
+    def click(self, position):
+        if len(self.lines) < 2:
+            line, point = self.line_at(position)
+            if line is None:
+                message("Click on a wall's face, a door's or window's edge or a grid.", error=True)
+                return
+            if self.lines and placing.parallel(self.lines[0][0], line):
+                message("That line is parallel to the first: click one at an angle to it.",
+                        error=True)  # fmt: skip
+                return
+            self.lines.append((line, point))
+            self.draw([list(picked) for picked, _ in self.lines])
+            self.prompt()
+            return
+        point = self.plan_point(position)
+        if point is None:
+            return
+        try:
+            drawing = self.placed(point)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.lines = []
+        self.draw([])
+        self.session.edit(
+            (),
+            (),
+            f"Angular Dimension on {drawing['title']}",
+            lambda ok, text: message(text, error=not ok),
+            drawings=[drawing],
+        )
+        self.prompt()
+
+    def escape(self):
+        if self.lines:
+            self.lines = []
             self.draw([])
             self.prompt()
         else:
@@ -1368,8 +1581,9 @@ class TextTool(AnnotationTool):
             return
         try:
             drawing = placing.note(
-                self.drawing(), point, text, text_type=self.template, leader=leader
-            )
+                self.drawing(), point, text, self.depth(), text_type=self.template,
+                leader=leader,
+            )  # fmt: skip
         except ValueError as exc:
             message(str(exc), error=True)
             return
@@ -1490,7 +1704,9 @@ class DetailLineTool(AnnotationTool):
                 if self.shape == "rectangle"
                 else [self.points[0], point]
             )
-            drawing = placing.detail_line(self.drawing(), path, self.template or "thin")
+            drawing = placing.detail_line(
+                self.drawing(), path, self.template or "thin", self.depth()
+            )
         except ValueError as exc:
             message(str(exc), error=True)
             return
@@ -1585,6 +1801,7 @@ class RegionTool(AnnotationTool):
                 self.kind,
                 fill_pattern=self.template if self.kind == "filled_region" else None,
                 line_style=self.line_style,
+                z=self.depth(),
             )
         except ValueError as exc:
             message(str(exc), error=True)
@@ -1651,7 +1868,9 @@ class RevisionCloudTool(RegionTool):
             message(f"{self.name()}: a boundary needs at least three points.", error=True)
             return
         try:
-            drawing = placing.revision_cloud(self.drawing(), self.points, self.revision_id)
+            drawing = placing.revision_cloud(
+                self.drawing(), self.points, self.revision_id, self.depth()
+            )
         except ValueError as exc:
             message(str(exc), error=True)
             return
@@ -3778,6 +3997,7 @@ class OptionsBar(QtGui.QToolBar):
             "array": "Array",
             "stair": "Create Stair",
             "dimension": "Aligned Dimension",
+            "angular_dimension": "Angular Dimension",
             "tag": "Tag by Category",
             "text": "Text",
             "detail_line": "Place Detail Lines",

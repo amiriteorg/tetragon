@@ -1225,6 +1225,48 @@ assert abs(abs(volume) - 4.86) < 1e-6, volume
     )
 
 
+def test_columns_build_as_ifc_columns_and_plans_cut_them(settings, project_data):
+    """Revit's architectural columns: a 450 × 450 concrete column turned 30° and a round 400 one
+    build as solids of their volume, export as IfcColumn, and the plan cuts them, hatched as
+    walls are."""
+    project_data["elements"] += [
+        {"kind": "column", "id": "c1", "storey": "ground", "position": [1500, 2500],
+         "width_mm": 450, "depth_mm": 450, "rotation_deg": 30},
+        {"kind": "column", "id": "c2", "storey": "ground", "position": [4500, 2500],
+         "profile": "round", "width_mm": 400, "height_mm": 2800, "base_mm": 100},
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural")
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "ifc", "svg"])
+    assert result["valid"], result
+    rows = {row["id"]: row for row in result["elements"]}
+    assert rows["c1"]["volume_m3"] == pytest.approx(0.45 * 0.45 * 3.0, rel=1e-6)
+    assert rows["c2"]["volume_m3"] == pytest.approx(math.pi * 0.2**2 * 2.8, rel=1e-3)
+    directory = Path(result["directory"])
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+bootstrap()
+import ifcopenshell
+model = ifcopenshell.open(sys.argv[1])
+names = sorted(c.Name for c in model.by_type('IfcColumn'))
+assert names == ['c1', 'c2'], names
+""",
+        directory / "building.ifc",
+    )
+    root = ElementTree.parse(directory / "plan.svg").getroot()
+    ns = "{http://www.w3.org/2000/svg}"
+    cuts = {p.get("data-element") for p in root.iter(ns + "path") if p.get("class") == "cut"}
+    assert {"c1", "c2"} <= cuts, cuts
+
+
 def test_saved_model_reopens_and_updates_host_cut(settings, project):
     ws = Workspace(settings.workspace)
     ws.save(project)
@@ -2494,6 +2536,41 @@ def test_a_color_scheme_fills_a_plans_rooms_under_its_walls_with_a_legend(settin
     assert [t.text for t in legend.iter(ns + "text")] == [
         "Color scheme: Department", "Flat A  ≈ 7.3 m²", "Flat B  ≈ 4.7 m²",
     ]  # fmt: skip
+
+
+def test_an_area_plan_draws_its_levels_gross_area_on_its_sheet(settings, project_data):
+    """Revit's Area Plan (Gross Building): a plan in the scheme draws its level's area
+    boundary, violet, to the walls' outer faces, and a tag with the area the Area Schedule
+    lists; the same plan without the scheme draws neither."""
+    from tetragon.areas import BOUNDARY_COLOR, gross_areas
+
+    walls = [((6000, 0), (6000, 3000)), ((6000, 3000), (0, 3000)), ((0, 3000), (0, 0))]
+    project_data["elements"][0]["role"] = "exterior"
+    project_data["elements"] += [
+        {"kind": "wall", "id": f"wall_{i}", "storey": "ground", "start": list(a),
+         "end": list(b), "height_mm": 3000, "thickness_mm": 300, "role": "exterior"}
+        for i, (a, b) in enumerate(walls)
+    ]  # fmt: skip
+    plan = dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+                paper="A3", detail="architectural")  # fmt: skip
+    project_data["drawings"] = [dict(plan, area_scheme="gross"), dict(plan, id="plain")]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg", "pdf"])["directory"])
+    ns = "{http://www.w3.org/2000/svg}"
+    root = ElementTree.parse(directory / "plan.svg").getroot()
+    (group,) = [g for g in root.iter(ns + "g") if g.get("class") == "area-plan"]
+    (boundary,) = [p for p in group.iter(ns + "path") if p.get("class") == "area-boundary"]
+    assert boundary.get("stroke") == BOUNDARY_COLOR and boundary.get("d").endswith(" Z")
+    (level,) = gross_areas(project.model_dump(mode="json"))
+    assert level["area_m2"] == pytest.approx(6.3 * 3.3)
+    assert [t.text for t in group.iter(ns + "text")] == [
+        "Gross Building Area", f"{level['area_m2']:.2f} m²"
+    ]  # fmt: skip
+    plain = ElementTree.parse(directory / "plain.svg").getroot()
+    assert not [g for g in plain.iter(ns + "g") if g.get("class") == "area-plan"]
+    assert (directory / "plan.pdf").read_bytes()[:4] == b"%PDF"
 
 
 def test_a_cased_opening_cuts_its_wall_and_builds_its_frame_alone(settings, project_data):
@@ -6664,6 +6741,33 @@ def test_revision_clouds_and_the_revision_schedule_print_on_their_sheets(setting
     assert (directory / "sheet-s1.pdf").read_bytes()[:4] == b"%PDF"
 
 
+def test_angular_dimensions_print_on_plans_and_sections(settings, project_data):
+    """Revit's Angular Dimension on sheets: a plan's right angle between two lines reads 90°,
+    and a section's angle is measured in the section's plane (y and z for one along x)."""
+    plan_angle = {"id": "corner", "kind": "angular_dimension",
+                  "points": [[0, 0, 0], [3000, 0, 0], [0, 2000, 0], [700, 700, 0]]}  # fmt: skip
+    pitch = {"id": "pitch", "kind": "angular_dimension",
+             "points": [[2000, 0, 3000], [2000, 4000, 3000], [2000, 2000, 4000],
+                        [2000, 1500, 3300]]}  # fmt: skip
+    project_data["drawings"] = [
+        {"id": "plan", "title": "Ground plan", "kind": "plan", "axis": "z", "position_mm": 1200,
+         "detail": "architectural", "annotations": [plan_angle]},
+        {"id": "aa", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 2000,
+         "detail": "architectural", "annotations": [pitch]},
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg", "pdf"])["directory"])
+    ns = "{http://www.w3.org/2000/svg}"
+    for name, mark, value in (("plan", "corner", "90°"), ("aa", "pitch", "26.57°")):
+        root = ElementTree.parse(directory / f"{name}.svg").getroot()
+        drawn = [g for g in root.iter(ns + "g") if g.get("class") == "angular-dimension"]
+        assert [g.get("data-annotation") for g in drawn] == [mark], name
+        assert [t.text for t in drawn[0].iter(ns + "text")] == [value], name
+        assert (directory / f"{name}.pdf").read_bytes()[:4] == b"%PDF"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGCHLD")
 def test_booleans_survive_the_signal_a_child_process_sends_when_it_exits(settings):
     """OCC 7.8's thread pool ends a wait on any wakeup, and on macOS a handled signal is one. In
@@ -7617,6 +7721,50 @@ def test_filled_and_masking_regions_print_over_the_model_and_under_text(settings
     assert [(e.get("fill"), e.get("stroke")) for e in mask] == [("#ffffff", "none")]
     data = (directory / "plan.pdf").read_bytes()
     assert data.startswith(b"%PDF-") and len(data) > 10000
+
+
+def test_a_live_model_shows_the_design_option_being_edited(settings):
+    """Revit's Edit Selected: synced with the pair chosen, the live model built of the primary
+    design swaps the wide window for the pair and the partition, element by element, and
+    matches a model built of that design; Finish Editing brings the wide window back."""
+    from test_design_options import house
+
+    from tetragon import design_options
+
+    data = Project.model_validate(dict(house(), drawings=[])).model_dump(mode="json")
+    (settings.workspace / "house.json").write_text(json.dumps(data))
+    output = runtime_check(
+        settings,
+        r"""
+import json,sys
+from tetragon.design_options import state
+from tetragon.freecad_native import bootstrap,build_document,sync_document
+App=bootstrap()
+house=json.loads(open(sys.argv[1]).read())
+ids=lambda doc:sorted(o.TetragonId for o in doc.Objects if hasattr(o,'TetragonId') and hasattr(o,'Specification'))
+doc,objects,report=build_document(state(house))
+assert report['valid'],report
+shown=[ids(doc)]
+paired=sync_document(doc,house,{'balconies':'pair'})
+shown.append(ids(doc))
+fresh,_,_=build_document(state(house,{'balconies':'pair'}))
+volumes=lambda d:{o.TetragonId:round(o.Shape.Volume) for o in d.Objects if hasattr(o,'TetragonId') and hasattr(o,'Specification')}
+assert volumes(doc)==volumes(fresh),(volumes(doc),volumes(fresh))
+back=sync_document(doc,house)
+shown.append(ids(doc))
+print(json.dumps({'shown':shown,'paired':{k:sorted(paired[k]) for k in ('added','removed')},'back':{k:sorted(back[k]) for k in ('added','removed')}}))
+""",
+        settings.workspace / "house.json",
+    )
+    result = json.loads(output.strip().splitlines()[-1])
+    walls = ["east", "north", "south", "west"]
+    assert result["shown"] == [
+        sorted([*walls, "wide"]), sorted([*walls, "left", "partition", "right"]),
+        sorted([*walls, "wide"]),
+    ]  # fmt: skip
+    assert result["paired"] == {"added": ["left", "partition", "right"], "removed": ["wide"]}
+    assert result["back"] == {"added": ["wide"], "removed": ["left", "partition", "right"]}
+    assert design_options.editing(data, "pair") == {"balconies": "pair"}
 
 
 def test_a_build_makes_the_main_model_and_each_sets_primary_option(settings):

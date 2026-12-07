@@ -115,6 +115,28 @@ def line_svg(a, points):
     )
 
 
+def angular_svg(a, points, stroke="#74796e"):
+    """An angular dimension on paper, as Revit's Angular Dimension (tetragon.detailing.angular):
+    its arc, its witness lines out past the arc, a tick across each end and its value read
+    along the arc, upright. `points` are its four points on paper (y down)."""
+    import html
+
+    from tetragon.detailing import DIMENSION_TEXT_MM, angular
+
+    # detailing's geometry is y-up: paper y is flipped into it and back.
+    drawn = angular([(x, -y) for x, y in points])
+    polylines = [drawn["arc"], *drawn["witnesses"], *drawn["ticks"]]
+    d = " ".join("M" + " L".join(f"{x:.4f},{-y:.4f}" for x, y in line) for line in polylines)
+    x, y, turn = drawn["label"]
+    return (
+        f'<g class="angular-dimension" data-annotation="{a["id"]}">'
+        f'<path d="{d}" fill="none" stroke="{stroke}" stroke-width=".16"/>'
+        f'<text x="{x:.3f}" y="{-y:.3f}" text-anchor="middle" font-size="{DIMENSION_TEXT_MM}" '
+        f'transform="rotate({-turn:.3f} {x:.3f} {-y:.3f})" paint-order="stroke" stroke="white" '
+        f'stroke-width="1" stroke-linejoin="round">{html.escape(drawn["text"])}</text></g>'
+    )
+
+
 def styled(a):
     """Whether a note uses Revit's text options (more than one line, a leader, bold, an opaque
     background, alignment): plain notes print as they always have."""
@@ -235,6 +257,9 @@ def render_annotations(items, paper, text, dimension, path, width, height, gaps=
             continue
         if kind == "detail_line":
             output.append(line_svg(a, points))
+            continue
+        if kind == "angular_dimension":
+            output.append(angular_svg(a, points))
             continue
         if kind == "note" and styled(a):
             output.append(note_svg(a, x, y, [paper(p) for p in a.get("leader", [])]))

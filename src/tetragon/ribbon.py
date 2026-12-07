@@ -20,6 +20,7 @@ RIBBON = (
                     ("Tetragon_Door", "Door", "ribbon-door"),
                     ("Tetragon_Window", "Window", "ribbon-window"),
                     ("Tetragon_Component", "Component", "ribbon-component"),
+                    ("Tetragon_Column", "Column", "ribbon-column"),
                     ("Tetragon_Roof", "Roof", "ribbon-roof"),
                     ("Tetragon_Dormer", "Dormer", "ribbon-dormer"),
                     ("Tetragon_Floor", "Floor", "ribbon-floor"),
@@ -52,6 +53,7 @@ RIBBON = (
                 "Dimension",
                 (
                     ("Tetragon_Dimension", "Aligned", "ribbon-dimension"),
+                    ("Tetragon_AngularDimension", "Angular", "ribbon-angular-dimension"),
                     ("Tetragon_SpotElevation", "Spot\nElevation", "ribbon-spot-elevation"),
                 ),
             ),

@@ -308,6 +308,9 @@ class LiveSession(QtCore.QObject):
         self.undo_stack, self.redo_stack = [], []
         # Edits waiting for the one being saved, in order (a chain of walls, say).
         self.queue = []
+        # Revit's active design option: the option being edited (its set shows it, and what is
+        # placed goes into it), or None for the main model (each set shows its primary).
+        self.active_option = None
         self.watcher = QtCore.QFileSystemWatcher(self)
         self.watcher.directoryChanged.connect(self._poke)
         self.watcher.fileChanged.connect(self._poke)
@@ -473,14 +476,19 @@ class LiveSession(QtCore.QObject):
             self.apply(deferred)
 
     def _apply(self, project):
+        from tetragon.design_options import editing
         from tetragon.freecad_native import sync_document
 
         doc = self.document()
         if doc is None:
             return
+        try:
+            design = editing(project, self.active_option)
+        except ValueError:  # the option being edited is gone (deleted, or its set accepted)
+            self.active_option, design = None, {}
         self.view.busy(True)
         try:
-            report = sync_document(doc, project)
+            report = sync_document(doc, project, design)
         except Exception as exc:  # FreeCAD's own errors; the model keeps its last revision
             self._set(
                 "error", f"The model couldn't follow revision {project.get('revision')}: {exc}"
@@ -492,12 +500,45 @@ class LiveSession(QtCore.QObject):
             self.build(f"Rebuilding the model: {report['rebuild']}…")
             return
         self.project, self.report = project, report
+        self.label_model(doc)
         self.view.mark_saved(doc)
         self.view.model_changed(doc)
         summary = live.sync_summary(report)
         self.view.message(summary)
         self._set("live", summary)
         self.changed.emit(report)
+
+    def edit_option(self, option_id):
+        """Revit's Edit Selected (option_id) and Finish Editing (None) in Design Options: the
+        live model shows the option being edited in its set, each other set's primary, and what
+        is placed from now goes into it; with none, the main model and every primary, as a
+        build makes it. Not an edit of the project: Undo doesn't take it back."""
+        from tetragon.design_options import editing, label
+
+        if self.project is None or self.document() is None:
+            raise ValueError("Open a project live to edit its design options")
+        editing(self.project, option_id)  # an option the project has, or ValueError
+        if self.editing or self.queue:
+            raise ValueError("Wait for the last edit to be saved")
+        self.active_option = option_id
+        self.apply(self.project)
+        name = label(self.project, option_id)
+        self.view.message(
+            f"Editing {name}: what you place goes into it."
+            if option_id
+            else "Editing the main model: each option set shows its primary option."
+        )
+
+    def label_model(self, doc):
+        """The model's tab names the design option being edited, as Revit's status bar does."""
+        from tetragon.design_options import label
+
+        name = self.project["name"]
+        doc.Label = (
+            f"{name} (live: {label(self.project, self.active_option)})"
+            if self.active_option
+            else f"{name} (live)"
+        )
 
     def build(self, message="Building the model in FreeCAD…"):
         """Build the project's model, then reopen the session from that build. If the build
@@ -551,9 +592,12 @@ class LiveSession(QtCore.QObject):
         if elements and self.project:
             # In a phased project what is placed is new construction, as in a Revit view of
             # the proposal (tetragon.phasing.placed); a project without phases places as before.
+            # While a design option is edited, what is placed goes into it.
+            from tetragon import design_options
             from tetragon.phasing import placed
 
             elements = placed(self.project, elements)
+            elements = design_options.placed(self.project, elements, self.active_option)
         roofs = [e for e in elements if e.get("kind") == "roof"]
         if roofs:  # Revit's gutters follow their roof
             from tetragon.gutter_runs import connected_downpipes

@@ -21,9 +21,13 @@ BLUE = (0.0, 0.44, 1.0)  # Revit's selection
 
 
 def watch(record):
-    """Select datums and rooms by a click in this view, if it is a floor plan
-    (tetragon_views.register calls it once)."""
-    if not record["spec"].get("level"):
+    """Select datums and rooms by a click in this view, if it is a floor plan, and annotations
+    in a section or elevation too (tetragon_views.register calls it once)."""
+    import tetragon_views
+
+    from tetragon.view_tools import in_section
+
+    if not record["spec"].get("level") and not in_section(tetragon_views.drawing_of(record) or {}):
         return
     viewport = record["view"].graphicsView().viewport()
     picks = Picks(record, viewport)
@@ -54,23 +58,37 @@ def level_height(record):
 
 def hit_at(record, position):
     """(kind, record) of what a click selects, or None: the view's annotations ("annotation")
-    first, then datums and rooms, then the region it falls inside."""
+    first, then datums and rooms, then the region it falls inside. In a section or elevation,
+    its annotations only, picked in its plane."""
     import tetragon_views
 
-    from tetragon.view_tools import annotation_at, datum_at, region_at, screen_scale
+    from tetragon.view_tools import (
+        annotation_at,
+        datum_at,
+        in_section,
+        region_at,
+        screen_scale,
+        view_point,
+    )
 
     project = tetragon_views.project_of(record)
-    point = plan_point(record, position)
-    if not project or point is None:
-        return None
+    drawing = tetragon_views.drawing_of(record) or {}
     view = record["view"]
     x, y = position
+    if in_section(drawing):
+        point = view_point(drawing, tuple(view.getPoint(x, y)), tuple(view.getViewDirection()))
+    else:
+        point = plan_point(record, position)
+    if not project or point is None:
+        return None
     pixels = round(PICK_PIXELS * screen_scale(view))
     tolerance = math.dist(tuple(view.getPoint(x, y)), tuple(view.getPoint(x + pixels, y)))
-    drawing = tetragon_views.drawing_of(record) or {}
     found = annotation_at(drawing, point, tolerance)
     if found is not None:
         return "annotation", found
+    if in_section(drawing):
+        found = region_at(drawing, point)
+        return ("annotation", found) if found is not None else None
     found = datum_at(project, record["spec"]["level"], point, tolerance)
     if found is None and region_at(drawing, point) is not None:
         found = "annotation", region_at(drawing, point)
@@ -152,12 +170,32 @@ def select(record, kind, datum):
     import tetragon_views
     from pivy import coin
 
-    from tetragon.view_tools import ANNOTATION_NAMES, annotation_lines, datum_lines, datum_name
+    from tetragon.detailing import depth_of, view_frame
+    from tetragon.view_tools import (
+        ANNOTATION_NAMES,
+        annotation_lines,
+        datum_lines,
+        datum_name,
+        in_section,
+    )
 
     clear(record)
     Gui.Selection.clearSelection()
-    # Over the cut fill, the regions and the annotations (tetragon_detailing).
+    drawing = tetragon_views.drawing_of(record) or {}
+    # Over the cut fill, the regions and the annotations (tetragon_detailing); in a section or
+    # elevation, in its plane at the annotation's depth, a little nearer the viewer.
     z = -record["spec"]["cut"][1] + 2 if record["spec"].get("cut") else level_height(record)
+    if in_section(drawing) and kind == "annotation":
+        to3d, depth = view_frame(drawing)[1], depth_of(drawing, datum["points"][0])
+        look = record["spec"]["direction"]
+
+        def placed(q):
+            return tuple(m - 8 * d for m, d in zip(to3d(q, depth), look, strict=True))
+    else:
+
+        def placed(q):
+            return (q[0], q[1], z)
+
     node = coin.SoSeparator()
     pick = coin.SoPickStyle()
     pick.style = coin.SoPickStyle.UNPICKABLE
@@ -169,13 +207,13 @@ def select(record, kind, datum):
     for child in (pick, material, style):
         node.addChild(child)
     if kind == "annotation":
-        lines = annotation_lines(datum, tetragon_views.drawing_of(record) or {})
+        lines = annotation_lines(datum, drawing)
         name = ANNOTATION_NAMES[datum["kind"]]
     else:
         lines, name = datum_lines(kind, datum), datum_name(kind, datum)
     for line in lines:
         coords = coin.SoCoordinate3()
-        coords.point.setValues(0, len(line), [(x, y, z) for x, y in line])
+        coords.point.setValues(0, len(line), [placed(q) for q in line])
         shape = coin.SoLineSet()
         shape.numVertices.setValue(len(line))
         group = coin.SoSeparator()

@@ -17,6 +17,7 @@ INSTANCE_FIELDS = {
     "sweep": {"path", "trim_by", "gutter_outlets", "gutter_eaves"},
     "stair": {"runs", "landings", "riser_mm"},
     "dormer": {"host", "edge", "offset_mm", "setback_mm"},
+    "column": {"position", "rotation_deg", "base_mm", "height_mm"},
 }  # fmt: skip
 INSTANCE_FIELDS["cornice"] = INSTANCE_FIELDS["gutter"] = INSTANCE_FIELDS["sweep"]
 # Revit's Phase Created, Phase Demolished and Design Option: an instance's own, never its

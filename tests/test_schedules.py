@@ -1,5 +1,6 @@
 import csv
 import io
+import math
 
 import pytest
 
@@ -159,6 +160,49 @@ def test_a_material_takeoff_sums_each_materials_area_and_volume_in_walls_and_flo
     assert "Brick,Walls,,31.5,7.5,2" in csv_text
     with pytest.raises(ValueError, match="can't be edited"):
         schedules.edited(project, "material", ["s"], "volume", "3")
+
+
+def test_a_material_takeoff_counts_roofs_by_their_sloped_area():
+    """Roofs in the takeoff, as Revit's: a gable's slopes out to its overhang over the cosine
+    of their pitch; a flat roof its plan; a mansard (an outline roof's profile) each band of
+    its slopes at its own pitch."""
+    from tetragon.models import Roof
+
+    def roof(id, **fields):
+        spec = {"kind": "roof", "id": id, "storey": "first", "length_mm": 10000,
+                "width_mm": 6000, "eaves_mm": 3000, "pitch_deg": 45, "thickness_mm": 200,
+                "overhang_mm": 500, **fields}  # fmt: skip
+        return Roof.model_validate(spec).model_dump(mode="json")
+
+    project = house()
+    project["elements"] += [
+        roof("gable", material="Tiles"),
+        roof("flat", roof_type="flat", pitch_deg=0, overhang_mm=0, material="Bitumen"),
+        # 10 m square, hipped: 1 m out from the eaves at 3:1, then 20° to the top.
+        roof(
+            "mansard",
+            roof_type="outline",
+            pitch_deg=20,
+            overhang_mm=0,
+            material="Zinc",
+            outline=[[0, 0], [10000, 0], [10000, 10000], [0, 10000]],
+            profile=[[1000, 3000]],
+        ),
+    ]
+    assert ("material", "Material Takeoff") in schedules.available(project)
+    rows = {r["cells"][0]: r for r in schedules.table(project, "material", itemize=False)["rows"]}
+    assert rows["Tiles"]["cells"][1:] == ["Roofs", "", "108.89 m²", "21.78 m³"]  # 11 x 7 x √2
+    assert rows["Bitumen"]["cells"][1:] == ["Roofs", "", "60.00 m²", "12.00 m³"]
+    # The band under the knee is the 10 m square less the 8 m one, the rest is above it.
+    mansard = 36 * math.hypot(1, 3) + 64 / math.cos(math.radians(20))
+    assert rows["Zinc"]["values"][3] == pytest.approx(mansard, abs=1e-6)
+    assert schedules.roof_area(project["elements"][-1]) == pytest.approx(mansard, abs=1e-6)
+    walls_only = house()
+    walls_only["elements"] = [e for e in walls_only["elements"] if e["kind"] == "wall"]
+    walls_only["elements"].append(roof("only", material="Tiles"))
+    assert ["Roofs", "Walls"] == sorted(
+        {r["cells"][1] for r in schedules.table(walls_only, "material")["rows"]}
+    )
 
 
 def test_an_area_schedule_lists_each_levels_gross_area():

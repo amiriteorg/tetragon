@@ -20,6 +20,7 @@ SHORTCUTS = (
     ("Tetragon_Window", "Window", "W, N", "Place windows: click on a wall"),
     ("Tetragon_Floor", "Floor", "", "Sketch a floor's boundary; Enter finishes it"),
     ("Tetragon_Component", "Component", "C, M", "Place a door, window or balcony family on a wall"),
+    ("Tetragon_Column", "Column", "C, L", "Place columns: click where each stands; Space turns it"),
     ("Tetragon_Gutter", "Gutter", "", "A gutter along picked points; Enter finishes it"),
     (
         "Tetragon_Sweep",
@@ -51,6 +52,12 @@ SHORTCUTS = (
     ("Tetragon_Rotate", "Rotate", "R, O", "Rotate the selection: the centre, then two rays"),
     ("Tetragon_Mirror", "Mirror - Draw Axis", "D, M", "Mirror the selection about a drawn axis"),
     ("Tetragon_Dimension", "Aligned Dimension", "D, I", "Dimension two points in this view"),
+    (
+        "Tetragon_AngularDimension",
+        "Angular Dimension",
+        "",
+        "Dimension the angle between two lines in this view: two lines, then the arc",
+    ),
     ("Tetragon_Text", "Text", "T, X", "Place a text note in this view"),
     (
         "Tetragon_Tag",
@@ -742,7 +749,8 @@ def screen_scale(view) -> float:
 def snap_glyph(point, what, size):
     """Revit's snap mark at a snapped plan point, `size` from its middle to its edge, as
     polylines: a square at an end, a triangle at a midpoint, a cross where lines cross and an
-    hourglass on a line (Revit's Nearest); nothing for an angle or the increment."""
+    hourglass on a line, a grid or a level (Revit's Nearest); nothing for an angle or the
+    increment."""
     x, y = point
     low, high, left, right = y - size, y + size, x - size, x + size
     if what == "endpoint":
@@ -751,7 +759,7 @@ def snap_glyph(point, what, size):
         return [[(left, low), (right, low), (x, high), (left, low)]]
     if what == "intersection":
         return [[(left, low), (right, high)], [(left, high), (right, low)]]
-    if what in ("on wall", "on grid"):
+    if what in ("on wall", "on grid", "on level"):
         return [[(left, high), (right, high), (left, low), (right, low), (left, high)]]
     return []
 
@@ -1014,12 +1022,81 @@ def datum_copied(project, kind, record, dx, dy):
     return copy
 
 
-# ---------------------------------------------------------------- annotations in a plan
+# ---------------------------------------------------------------- annotating sections
 
-# The kinds of annotation a click in a live plan selects, and how the status bar and
-# Properties name each (Revit's category names).
+
+def in_section(drawing):
+    """Whether a view is annotated in its own vertical plane: a section or an elevation."""
+    return drawing.get("kind") in ("section", "elevation")
+
+
+def view_point(drawing, point, direction):
+    """Where a pick ray (a model point and the direction it runs) meets a section's or
+    elevation's plane, at its position along its axis: the point in the view's frame
+    (tetragon.detailing.view_frame), or None for a ray along the plane."""
+    from tetragon.detailing import view_frame
+
+    axis = {"x": 0, "y": 1}[drawing["axis"]]
+    if abs(direction[axis]) < 1e-9:
+        return None
+    t = (drawing.get("position_mm", 0) - point[axis]) / direction[axis]
+    model = [p + t * d for p, d in zip(point, direction, strict=True)]
+    return view_frame(drawing)[0](model)
+
+
+def section_snap(point, drawing, project, tolerance, start=None):
+    """Revit's snaps in a section or elevation, in its frame (x across, y up, model mm): onto a
+    level's line ("on level"), a grid's ("on grid"), where they cross ("intersection"), and
+    plumb above or level with the last point (`start`: "vertical", "horizontal"), each within
+    `tolerance` along its own axis, so a point both on a level and plumb above the last is
+    both. (point, what); the point as picked and "" with none in reach."""
+    from tetragon.detailing import view_frame
+    from tetragon.grids import crossing
+
+    x, y = point
+    to2d = view_frame(drawing)[0]
+    position = drawing.get("position_mm", 0)
+    across = []
+    for grid in project.get("grids", []):
+        at = crossing(grid, drawing["axis"], position)
+        if at is not None:
+            model = (position, at, 0) if drawing["axis"] == "x" else (at, position, 0)
+            across.append((to2d(model)[0], "grid"))
+    levels = [(height, "level") for height, _ in level_marks(project)]
+    aligned = [(start[0], "align")] if start is not None else []
+    level = [(start[1], "align")] if start is not None else []
+
+    def nearest(candidates, value):
+        best = min(candidates, key=lambda c: abs(c[0] - value), default=None)
+        return best if best is not None and abs(best[0] - value) <= tolerance else None
+
+    # A datum before the last point's alignment, where both are in reach.
+    sx = nearest(across, x) or nearest(aligned, x)
+    sy = nearest(levels, y) or nearest(level, y)
+    snapped = (sx[0] if sx else x, sy[0] if sy else y)
+    on = {sx and sx[1], sy and sy[1]}
+    if {"grid", "level"} <= on:
+        return snapped, "intersection"
+    if "level" in on:
+        return snapped, "on level"
+    if "grid" in on:
+        return snapped, "on grid"
+    if sx and not sy:
+        return snapped, "vertical"
+    if sy and not sx:
+        return snapped, "horizontal"
+    return (x, y), ""
+
+
+# ---------------------------------------------------------------- annotations in a view
+
+# The kinds of annotation a click in a live view selects, and how the status bar and
+# Properties name each (Revit's category names). A plan's are selected in plan; a section's
+# or elevation's in its own frame (tetragon.detailing.view_frame: x across, y up), as are the
+# points, lines and boxes below.
 ANNOTATION_NAMES = {
     "dimension": "Dimension",
+    "angular_dimension": "Angular Dimension",
     "note": "Text",
     "street": "Text",
     "address": "Text",
@@ -1034,16 +1111,24 @@ ANNOTATION_NAMES = {
 TEXT_KINDS = ("note", "street", "address")
 
 
+def seen(drawing):
+    """A model point as its view sees it: in plan, or in a section's or elevation's frame."""
+    from tetragon.detailing import view_frame
+
+    return view_frame(drawing)[0]
+
+
 def note_origin(annotation, drawing):
-    """Where a note's first line starts in plan: its point, moved by its offset on paper."""
+    """Where a note's first line starts in its view: its point, moved by its offset on
+    paper."""
     scale = drawing.get("scale", 100)
-    (x, y), (ox, oy) = annotation["points"][0][:2], annotation.get("offset_mm", (0, 0))
+    (x, y), (ox, oy) = seen(drawing)(annotation["points"][0]), annotation.get("offset_mm", (0, 0))
     return (x + ox * scale, y - oy * scale)
 
 
 def text_box(annotation, drawing):
-    """A note's text box in plan, as a live plan draws it and its sheet prints it: its size on
-    paper times the view's scale (tetragon.detailing.text_box)."""
+    """A note's text box in its view, as the live view draws it and its sheet prints it: its
+    size on paper times the view's scale (tetragon.detailing.text_box)."""
     from tetragon.detailing import text_box as box
 
     size = annotation.get("font_mm", 3) * drawing.get("scale", 100)
@@ -1051,27 +1136,38 @@ def text_box(annotation, drawing):
 
 
 def annotation_at(drawing, point, tolerance_mm):
-    """What a click at a plan point selects among a view's annotations, as Revit selects
+    """What a click at a point in the view selects among its annotations, as Revit selects
     them: a note whose text or leader it falls on, else the nearest dimension line, line or
     region edge within the tolerance. The annotation, or None; a region's inside is
     region_at's."""
     from tetragon.detailing import REGIONS
     from tetragon.placing import segment_distance
 
+    to2d = seen(drawing)
     best = None
     for a in drawing.get("annotations", []):
         if a.get("space", "model") != "model" or a["kind"] not in ANNOTATION_NAMES:
             continue
-        points = [tuple(p[:2]) for p in a["points"]]
+        points = [to2d(p) for p in a["points"]]
         if a["kind"] in TEXT_KINDS:
             x0, y0, x1, y1 = text_box(a, drawing)
             if x0 <= point[0] <= x1 and y0 <= point[1] <= y1:
                 return a
             if not a.get("leader"):
                 continue
-            points = [note_origin(a, drawing)] + [tuple(p[:2]) for p in a["leader"]]
+            points = [note_origin(a, drawing)] + [to2d(p) for p in a["leader"]]
         if a["kind"] in REGIONS:
             points = points + points[:1]
+        if a["kind"] == "angular_dimension":  # its arc or a witness line
+            lines = angular_lines(a, drawing)[:-2]  # not its ticks
+            distance = min(
+                segment_distance(segment, point)
+                for line in lines
+                for segment in zip(line, line[1:], strict=False)
+            )
+            if distance <= tolerance_mm and (best is None or distance < best[0]):
+                best = (distance, a)
+            continue
         if a["kind"] == "level":  # a spot elevation: its marker and label
             scale = drawing.get("scale", 100)
             x, y = points[0]
@@ -1092,23 +1188,26 @@ def region_at(drawing, point):
     """The filled or masking region a click inside selects: the one drawn last, on top."""
     from tetragon.detailing import REGIONS, inside
 
+    to2d = seen(drawing)
     for a in reversed(drawing.get("annotations", [])):
-        if a["kind"] in REGIONS and inside(point, [tuple(p[:2]) for p in a["points"]]):
+        if a["kind"] in REGIONS and inside(point, [to2d(p) for p in a["points"]]):
             return a
     return None
 
 
 def annotation_lines(annotation, drawing):
-    """The polylines a selected annotation is highlighted by, in plan: a note's box and leader."""
+    """The polylines a selected annotation is highlighted by, in its view: a note's box and
+    leader."""
     from tetragon.detailing import REGIONS
 
-    points = [tuple(p[:2]) for p in annotation["points"]]
+    to2d = seen(drawing)
+    points = [to2d(p) for p in annotation["points"]]
     if annotation["kind"] in TEXT_KINDS:
         x0, y0, x1, y1 = text_box(annotation, drawing)
         lines = [[(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]]
         if annotation.get("leader"):
             lines.append(
-                [note_origin(annotation, drawing)] + [tuple(p[:2]) for p in annotation["leader"]]
+                [note_origin(annotation, drawing)] + [to2d(p) for p in annotation["leader"]]
             )
         return lines
     if annotation["kind"] in REGIONS:
@@ -1117,14 +1216,35 @@ def annotation_lines(annotation, drawing):
         from tetragon.detailing import spot_marker
 
         return spot_marker(*points[0], drawing.get("scale", 100))[0]
+    if annotation["kind"] == "angular_dimension":
+        return angular_lines(annotation, drawing)
     return [points]
 
 
-def annotation_moved(annotation, dx, dy):
-    """An annotation moved by Revit's Move (MV): all its points, a note's leader with it."""
+def angular_lines(annotation, drawing):
+    """An angular dimension's polylines in its view, as the live view draws it at its scale:
+    its arc, its witness lines, then its two ticks (tetragon.detailing.angular)."""
+    from tetragon.detailing import angular
+
+    to2d = seen(drawing)
+    drawn = angular([to2d(p) for p in annotation["points"]], drawing.get("scale", 100))
+    return [drawn["arc"], *drawn["witnesses"], *drawn["ticks"]]
+
+
+def annotation_moved(annotation, dx, dy, drawing=None):
+    """An annotation moved by Revit's Move (MV): all its points, a note's leader with it, by
+    (dx, dy) in its view (`drawing`'s: in plan without one)."""
+    from tetragon.detailing import depth_of, view_frame
+
+    to2d, to3d = view_frame(drawing or {})
 
     def shifted(points):
-        return [[round(p[0] + dx, 3), round(p[1] + dy, 3), *p[2:]] for p in points]
+        moved = []
+        for p in points:
+            x, y = to2d(p)
+            q = to3d((x + dx, y + dy), depth_of(drawing or {}, p))
+            moved.append([round(v, 3) for v in q] if len(p) > 2 else [round(v, 3) for v in q[:2]])
+        return moved
 
     moved = dict(annotation, points=shifted(annotation["points"]))
     if annotation.get("leader"):
@@ -1133,10 +1253,12 @@ def annotation_moved(annotation, dx, dy):
 
 
 def annotation_copied(drawing, annotation, dx, dy):
-    """Revit's Copy (CO) of an annotation: moved, as a new one of its view."""
+    """Revit's Copy (CO) of an annotation: moved in its view, as a new one of it."""
     from tetragon.placing import annotation_id
 
-    return dict(annotation_moved(annotation, dx, dy), id=annotation_id(drawing, annotation["kind"]))
+    return dict(
+        annotation_moved(annotation, dx, dy, drawing), id=annotation_id(drawing, annotation["kind"])
+    )
 
 
 def with_annotation(drawing, annotation, remove=False):

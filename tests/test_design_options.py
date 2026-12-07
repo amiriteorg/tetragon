@@ -258,3 +258,25 @@ def test_the_workbench_names_new_sets_and_options_as_revit_does():
     ]
     Project.model_validate(design_options.with_set(project, "balconies", "Street balconies",
                                                    grown))  # fmt: skip
+
+
+def test_an_option_being_edited_shows_in_its_set_and_takes_what_is_placed():
+    """Revit's Edit Selected: the live model shows the option being edited (the other sets
+    their primary), and what is placed meanwhile goes into it; the main model's is as built."""
+    project = house()
+    assert design_options.editing(project, None) == {}
+    assert design_options.editing(project, "pair") == {"balconies": "pair"}
+    shown = design_options.state(project, design_options.editing(project, "pair"))
+    assert {"left", "right", "partition"} <= {e["id"] for e in shown["elements"]}
+    assert "wide" not in {e["id"] for e in shown["elements"]}
+    with pytest.raises(ValueError, match="no design option"):
+        design_options.editing(project, "narrow")
+    sill = {"kind": "window", "id": "sill", "storey": "g", "host": "north", "offset_mm": 2000,
+            "width_mm": 900, "height_mm": 1200, "sill_mm": 900}  # fmt: skip
+    moved = dict(project["elements"][0], start=[0, -100])  # the main model's south wall
+    own = dict(sill, id="own", design_option="wide")
+    placed = design_options.placed(project, [sill, moved, own], "pair")
+    assert placed[0]["design_option"] == "pair"  # new: into the option being edited
+    assert "design_option" not in placed[1]  # the main model's wall stays in it
+    assert placed[2]["design_option"] == "wide"  # a new one naming its own keeps it
+    assert design_options.placed(project, [sill], None) == [sill]

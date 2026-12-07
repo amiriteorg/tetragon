@@ -176,6 +176,34 @@ def deleted(project, option_id):
     return out
 
 
+def editing(project, option_id):
+    """Revit's active design option: the design a live model shows while `option_id` is being
+    edited ({its set: it}; each other set's primary), or the main model's (None: each set's
+    primary). ValueError for an option the project hasn't got."""
+    if option_id is None:
+        return {}
+    owner = option_sets(project).get(option_id)
+    if owner is None:
+        raise ValueError(f"There is no design option {option_id}")
+    return {owner: option_id}
+
+
+def placed(project, elements, option_id):
+    """Element records saved while `option_id` is the active design option: the new ones (ids
+    the project hasn't got), unless they name their own, go into it, as Revit places what is
+    drawn while an option is edited; the others keep theirs. With no active option (the main
+    model), the records as they are."""
+    if option_id is None:
+        return list(elements)
+    known = {e["id"] for e in project.get("elements", [])}
+    return [
+        dict(e, design_option=option_id)
+        if e["id"] not in known and not e.get("design_option")
+        else e
+        for e in elements
+    ]
+
+
 def label(project, option_id):
     """Revit's name for an option: "Set : Option", with "(primary)" after the primary one;
     "Main Model" for none."""

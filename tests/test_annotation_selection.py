@@ -140,6 +140,8 @@ def test_spot_elevation_marks_a_picked_height_as_its_sheet_prints_it():
     assert view_tools.annotation_at(plan, (2600, 1700), 20)["id"] == "spot_elevation_1"
     assert view_tools.annotation_lines(spot, plan) == lines
     dimension = dict(dict(ribbon.RIBBON)["Annotate"])["Dimension"]
-    assert [b[0] for b in dimension] == ["Tetragon_Dimension", "Tetragon_SpotElevation"]
+    assert [b[0] for b in dimension] == [
+        "Tetragon_Dimension", "Tetragon_AngularDimension", "Tetragon_SpotElevation"
+    ]  # fmt: skip
     keys = {command: keys for command, _, keys, _ in view_tools.SHORTCUTS}
     assert keys["Tetragon_SpotElevation"] == "E, L"

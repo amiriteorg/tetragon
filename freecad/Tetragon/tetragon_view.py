@@ -154,6 +154,7 @@ def run(command, view=None):
         "Tetragon_Roof": "roof",
         "Tetragon_Dormer": "dormer",
         "Tetragon_Stair": "stair",
+        "Tetragon_Column": "column",
         "Tetragon_Move": "move",
         "Tetragon_Align": "align",
         "Tetragon_Copy": "copy",
@@ -180,6 +181,7 @@ def run(command, view=None):
         "Tetragon_Split": "split",
         "Tetragon_Array": "array",
         "Tetragon_Dimension": "dimension",
+        "Tetragon_AngularDimension": "angular_dimension",
         "Tetragon_Text": "text",
         "Tetragon_Tag": "tag",
         "Tetragon_SpotElevation": "spot_elevation",
@@ -399,6 +401,12 @@ class EditingKeys(QtCore.QObject):
         kind = event.type()
         if kind not in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
             return False
+        turning = spacing_tool(event)
+        if turning is not None:  # Revit's Space while placing: not FreeCAD's Toggle Visibility
+            if kind == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
+                turning.space()
+            event.accept()
+            return True
         tool = typing_tool(event)
         if tool is not None:  # a length typed while drawing: not FreeCAD's 1, 2, 3 views
             if kind == QtCore.QEvent.ShortcutOverride:
@@ -428,6 +436,19 @@ TYPED_KEYS = {
     QtCore.Qt.Key_Comma,
     QtCore.Qt.Key_Backspace,
 }
+
+
+def spacing_tool(event):
+    """The placing tool Space goes to, as Revit's Space turns or flips what is being placed:
+    a tool with a space() of its own, the focus in a live model's view. None otherwise."""
+    import tetragon_place
+
+    tool = tetragon_place._state.get("tool")
+    if tool is None or not hasattr(tool, "space") or event.key() != QtCore.Qt.Key_Space:
+        return None
+    if event.modifiers() & ~QtCore.Qt.KeypadModifier:
+        return None
+    return tool if live_view_focused() else None
 
 
 def typing_tool(event):

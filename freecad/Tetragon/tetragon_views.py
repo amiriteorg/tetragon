@@ -557,8 +557,11 @@ def annotation_node(record):
 
     from pivy import coin
 
+    from tetragon.areas import area_plan
+
     drawing = drawing_of(record)
-    if not drawing or not drawing.get("annotations"):
+    shown_areas = area_plan(project_of(record) or {}, drawing) if drawing else None
+    if not drawing or (not drawing.get("annotations") and shown_areas is None):
         return None
     normal, distance = record["spec"]["cut"] or ((0, 0, 1), 0)
     group = coin.SoSeparator()
@@ -574,6 +577,10 @@ def annotation_node(record):
     plan = tuple(normal) == (0, 0, -1)
     # In a plan, over its cut fill and its regions, as Revit draws dimensions and text.
     lift = -1.5 if plan else 0.5 if record["spec"]["cut"] else 0.0
+    if not plan:  # a section's or elevation's, drawn just in front of its plane
+        toward = coin.SoTranslation()
+        toward.translation = tuple(-5 * d for d in record["spec"]["direction"])
+        group.addChild(toward)
     import tetragon_detailing
 
     regions = tetragon_detailing.regions_node(drawing, -distance if plan else None)
@@ -585,6 +592,8 @@ def annotation_node(record):
         z = (-distance - lift) if plan else (point[2] if len(point) > 2 else 0)
         return (x, y, z)
 
+    if shown_areas is not None and plan:
+        group.addChild(area_plan_node(shown_areas, at))
     for annotation in drawing["annotations"]:
         points = [at(p) for p in annotation["points"]]
         if annotation["kind"] == "dimension" and len(points) >= 2:
@@ -597,14 +606,22 @@ def annotation_node(record):
         elif annotation["kind"] == "detail_line":
             line = tetragon_detailing.line_node(annotation, drawing, points[0][2] if plan else None)
             group.addChild(line)
-        elif annotation["kind"] == "revision_cloud" and plan:
-            # Revit's revision cloud, its scallops as on the sheet, and its revision's number.
+        elif annotation["kind"] == "angular_dimension":
+            angle = tetragon_detailing.angular_node(
+                annotation, drawing, points[0][2] if plan else None
+            )
+            group.addChild(angle)
+        elif annotation["kind"] == "revision_cloud":
+            # Revit's revision cloud, its scallops as on the sheet, and its revision's number,
+            # in the view's plane.
+            from tetragon.detailing import depth_of, view_frame
             from tetragon.revisions import CLOUD_ARC_MM, cloud_polyline
 
-            z = points[0][2]
+            to2d, to3d = view_frame(drawing)
+            depth = depth_of(drawing, annotation["points"][0])
             arc = CLOUD_ARC_MM * drawing.get("scale", 100)
-            ring = cloud_polyline([p[:2] for p in annotation["points"]], arc)
-            ring = [(x, y, z) for x, y in ring]
+            ring = cloud_polyline([to2d(p) for p in annotation["points"]], arc)
+            ring = [at(to3d(q, depth)) for q in ring]
             coords = coin.SoCoordinate3()
             coords.point.setValues(0, len(ring), ring)
             line = coin.SoLineSet()
@@ -624,6 +641,22 @@ def annotation_node(record):
             note = tetragon_detailing.note_node(annotation, drawing, points[0][2] if plan else None)
             group.addChild(note)
     return group
+
+
+def area_plan_node(shown, at):
+    """Revit's Area Plan in a live floor plan, as its sheet prints it (tetragon.areas): the
+    level's area boundaries, violet, and a tag in each area, its type and its area."""
+    import tetragon_detailing
+    from pivy import coin
+
+    from tetragon.areas import BOUNDARY_COLOR
+
+    node = coin.SoSeparator()
+    rings = [[at(p) for p in [*ring, ring[0]]] for ring in shown["boundaries"]]
+    tetragon_detailing.add_lines(node, rings, BOUNDARY_COLOR, 3)
+    for tag in shown["tags"]:  # in the annotations' black
+        node.addChild(text_node(at(tag["point"]), "\n".join(tag["lines"]), 18))
+    return node
 
 
 def dimension_segment(start, end, direction):

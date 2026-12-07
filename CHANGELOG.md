@@ -4,6 +4,65 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
+## Unreleased
+
+### Modelling
+
+- **Columns**, as Revit's architectural columns: a `column` element stands on its level at
+  `position`, rectangular (`width_mm` × `depth_mm`, turned by `rotation_deg`) or round
+  (`width_mm` across), `height_mm` tall from `base_mm`. It builds as an IfcColumn, plans cut it
+  and hatch it as walls, and Move, Copy, Rotate, Mirror and Paste take it. The Column Schedule
+  lists each one's type, base level, base offset, height and volume, and the Material Takeoff
+  counts its sides and volume. In the workbench, *Column* (CL, Architecture › Build) places
+  the type chosen in the Type Selector (the project's, then Revit's rectangular and round
+  concrete columns) by a click, at the Options Bar's height, snapped to grid crossings and
+  wall ends; Space turns the next one 90°, as in Revit, rather than toggling visibility.
+
+### Workbench
+
+- **The design option being edited**, as Revit's active design option: in Design Options,
+  *Edit Selected* makes the option chosen the one the live model shows in its set (each other
+  set its primary) and puts what is placed from then on into it; *Finish Editing* returns to
+  the main model and the primaries. The model follows element by element, without a rebuild
+  (`freecad_native.sync_document`'s `design`), and its tab names the option being edited.
+
+### Drawing
+
+- **Angular dimensions**, as Revit's Angular Dimension: an `angular_dimension` annotation is
+  four model points: the vertex where two lines meet, a point on each line and a point the
+  arc passes through. The arc's side of the vertex picks which of the four angles the lines
+  make it dimensions, and its distance from the vertex is the arc's radius. Sheets and live
+  views draw its arc with a tick across each end, witness lines from the lines out past the
+  arc where it misses them, and its angle (to a hundredth of a degree) upright along the arc's
+  middle. Sections and elevations measure it in their own plane. In the workbench,
+  *Annotate › Dimension › Angular* takes a wall's face, a door's or window's jamb or a grid,
+  then a second line, then where the arc goes, as Revit's does (`placing.angular_dimension`).
+  A click on its arc selects it, Properties shows its angle, and Move, Copy and Delete take
+  it.
+- **Area plans**, as Revit's Area Plan: a floor plan's `area_scheme` (`gross`, Gross
+  Building) draws its level's gross areas, measured as the Area Schedule measures them: each
+  area's boundary violet, as Revit's area boundary lines, and a tag in it with its type and
+  area. A courtyard's area is taken off the area round it, and its tag stands clear of it. A
+  level whose exterior walls close no loop says so on the sheet. Live floor plans draw the
+  same; Properties sets a floor plan's Area Scheme. Left out of the file when none.
+- **Annotating sections and elevations**, as Revit annotates them: in a section or elevation
+  view, Aligned Dimension, Text, Detail Line, Filled and Masking Region and Revision Cloud pick
+  their points in the view's own plane, at its position, and save them as the model points the
+  sheet projects (`placing.in_view`; the placing helpers take points in the view's frame).
+  Points snap onto the view's level lines and grid lines, where they cross, and plumb above or
+  level with the last point (`view_tools.section_snap`). A click selects a section's
+  annotations as a plan's, and Move, Copy, Delete and Properties take them; live sections draw
+  revision clouds too. Spot Elevation, Angular Dimension and Tag by Category say they work in
+  floor plans. Plans place their annotations as before.
+
+### Schedules
+
+- The **Material Takeoff counts roofs**, as Revit's: a roof's area is its sloped top, each
+  slope's plan area out to the eaves' overhang over the cosine of its pitch (a flat roof its
+  plan), and a mansard's or cut-off roof's slopes each at their own, cut where the slope
+  changes as the builder cuts them (`schedules.roof_area`). Its volume is that area times its
+  thickness. Dormer and skylight openings aren't taken off yet.
+
 ## 0.5.0 (2026-12-07)
 
 ### Modelling

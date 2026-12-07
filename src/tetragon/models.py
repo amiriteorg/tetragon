@@ -426,6 +426,37 @@ class Slab(ElementBase):
         return self
 
 
+class Column(ElementBase):
+    """Revit's architectural column: a shaft standing on its level at `position` (its centre,
+    plan mm), `height_mm` tall from `base_mm` above the level. Rectangular, `width_mm` along
+    its x and `depth_mm` along its y, turned by rotation_deg about its centre; or round,
+    `width_mm` across (its depth the same)."""
+
+    kind: Literal["column"] = "column"
+    material: str = "Concrete"
+    position: Point2
+    profile: Literal["rectangular", "round"] = "rectangular"
+    width_mm: Annotated[float, Field(gt=0, le=5000)] = 300
+    depth_mm: Annotated[float, Field(gt=0, le=5000)] = 300
+    height_mm: Annotated[float, Field(gt=0, le=100_000)] = 3000
+    base_mm: Coordinate = 0
+    rotation_deg: Annotated[float, Field(ge=-360, le=360)] = 0
+
+    @model_validator(mode="before")
+    @classmethod
+    def round_depth(cls, data):
+        # A round column's depth is its width: given only its width, it takes it.
+        if isinstance(data, dict) and data.get("profile") == "round" and "depth_mm" not in data:
+            data = {**data, "depth_mm": data.get("width_mm", 300)}
+        return data
+
+    @model_validator(mode="after")
+    def round_column(self):
+        if self.profile == "round" and abs(self.depth_mm - self.width_mm) > 0.01:
+            raise ValueError("A round column is width_mm across both ways: its depth_mm is that")
+        return self
+
+
 class Roof(ElementBase):
     """A gable, hip, mono-pitch or flat roof on a rectangular footprint, rotated about origin;
     or, with roof_type "outline", a roof over any outline.
@@ -963,7 +994,7 @@ class Dormer(ElementBase):
 
 
 Element = Annotated[
-    Wall | Window | Door | Slab | Roof | Sweep | Balcony | Stair | Dormer,
+    Wall | Window | Door | Slab | Roof | Sweep | Balcony | Stair | Dormer | Column,
     Field(discriminator="kind"),
 ]
 
@@ -999,7 +1030,7 @@ class DrawingAnnotation(Model):
     id: ID
     kind: Literal[
         "note", "street", "address", "party_line", "dimension", "level", "section_marker",
-        "filled_region", "masking_region", "detail_line", "revision_cloud",
+        "filled_region", "masking_region", "detail_line", "revision_cloud", "angular_dimension",
     ]  # fmt: skip
     text: str = Field(default="", max_length=160)
     space: Literal["model", "paper"] = "model"
@@ -1088,6 +1119,16 @@ class DrawingAnnotation(Model):
                 raise ValueError("A dimension string's points lie on one line")
             if any(b - a < 1 for a, b in zip(along, along[1:], strict=False)):
                 raise ValueError("A dimension string's points run in order along its line")
+        if self.kind == "angular_dimension":
+            # Revit's Angular Dimension: its vertex, a point on each of its two lines and one
+            # on its arc (tetragon.detailing.angular), all model points.
+            if self.space != "model" or len(self.points) != 4:
+                raise ValueError(
+                    "An angular dimension is four model points: its vertex, a point on each "
+                    "line and one on its arc"
+                )
+            if any(math.dist(self.points[0], p) < 1 for p in self.points[1:]):
+                raise ValueError("An angular dimension's points lie apart from its vertex")
         if self.kind == "level" and self.space != "model":
             raise ValueError("Level markers require a model elevation")
         if self.kind in ("note", "street", "address") and not self.text.strip():
@@ -1165,6 +1206,10 @@ class Drawing(Model):
     color_scheme: Literal["name", "department"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    # Revit's Area Plan: a floor plan in an area scheme draws its level's areas, their
+    # boundaries and a tag in each (tetragon.areas: Gross Building, to the exterior walls'
+    # outer faces). Left out when none.
+    area_scheme: Literal["gross"] | None = Field(default=None, exclude_if=lambda v: v is None)
     show_balcony_dimensions: bool = False
     # Elevations: a Ca. width under each balcony ("each"), or one per column of balconies of
     # one width, in a row under the facade ("column").
@@ -1215,13 +1260,17 @@ class Drawing(Model):
             raise ValueError(
                 "Roof projection requires an architectural plan without a floor overlay or balcony dimensions"
             )
+        if self.area_scheme and (
+            self.kind != "plan" or self.plan_mode != "cut" or self.detail != "architectural"
+        ):
+            raise ValueError("An area scheme is a floor plan's, cut and architectural")
         if self.show_balcony_dimensions and self.detail != "architectural":
             raise ValueError("Balcony dimensions require architectural detail")
         if self.source_overlay and (self.kind != "plan" or self.detail != "architectural"):
             raise ValueError("Source overlays require an architectural floor plan")
         if len({a.id for a in self.annotations}) != len(self.annotations):
             raise ValueError("Duplicate annotation IDs")
-        from tetragon.detailing import REGIONS, view_frame
+        from tetragon.detailing import REGIONS, angular, view_frame
 
         to2d = view_frame({"axis": self.axis, "direction": self.direction})[0]
         for a in self.annotations:
@@ -1230,6 +1279,14 @@ class Drawing(Model):
                     validate_polygon([to2d(p) for p in a.points])
                 except ValueError as exc:
                     raise ValueError(f"Region {a.id} in its view: {exc}") from None
+            if a.kind == "angular_dimension":
+                seen = [to2d(p) for p in a.points]
+                if any(math.dist(seen[0], q) < 1 for q in seen[1:]):
+                    raise ValueError(f"Angular dimension {a.id} lies on its vertex in its view")
+                try:
+                    angular(seen)
+                except ValueError as exc:
+                    raise ValueError(f"Angular dimension {a.id} in its view: {exc}") from None
         if self.annotations and self.detail != "architectural":
             raise ValueError("Annotations require architectural detail")
         if self.detail == "outline" and self.paper != "A3":

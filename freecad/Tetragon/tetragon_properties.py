@@ -118,9 +118,9 @@ def editor(row, commit, enabled=True):
     spec = row["spec"] or {}
     kind = spec.get("type")
     if not row["editable"] or not enabled:
-        label = QtGui.QLabel(
-            shown(row) + (f" {spec['unit']}" if spec.get("unit") and shown(row) else "")
-        )
+        unit = spec.get("unit")
+        space = "" if unit == "°" else " "  # 90°, but 6000 mm
+        label = QtGui.QLabel(shown(row) + (f"{space}{unit}" if unit and shown(row) else ""))
         label.setEnabled(row["editable"] is False and enabled)
         label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         if not enabled and row["editable"]:

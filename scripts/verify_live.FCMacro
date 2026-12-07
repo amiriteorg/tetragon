@@ -1008,6 +1008,8 @@ def more_tools(session, doc, plan):
     text_tool(session, plan)
     detail_lines(session, plan)
     spot_elevation(session, plan)
+    angular_dimension(session, plan)
+    column_tool(session, plan)
     type_keys("M, D")
     revit_modify_and_families(session, doc, plan)
 
@@ -1052,6 +1054,174 @@ def spot_elevation(session, plan):
     check("the plan draws it, in metres", label in texts(), {"label": label, "texts": texts()})
     tetragon_place.finish()
     view_image(plan, "plan-spot-elevation")
+
+
+def angular_dimension(session, plan):
+    """Revit's Angular Dimension with real clicks: the ribbon's Angular, the bike shed's south
+    wall's outer face, its west wall's, then the arc outside the corner: 90° between them, its
+    witness lines from the corner out past the arc, drawn in the plan. Esc after one line
+    starts again; Esc then ends the tool. A click on its arc then selects it, Properties shows
+    its angle and Delete removes it."""
+    import math
+
+    from pivy import coin
+    import tetragon_place
+    import tetragon_properties
+    from tetragon import detailing
+
+    def drawing():
+        return next(d for d in session.project["drawings"] if d["id"] == "plan")
+
+    def strings(node, kind):
+        found = []
+        search = coin.SoSearchAction()
+        search.setType(kind.getClassTypeId())
+        search.setInterest(coin.SoSearchAction.ALL)
+        search.apply(node)
+        for i in range(search.getPaths().getLength()):
+            found += list(search.getPaths()[i].getTail().string.getValues())
+        return found
+
+    tetragon_place.finish()
+    near = frame(plan, -500, 10000, 6000, 15000)  # the bike shed: walls 150 thick, corner (1000, 11500)
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    ribbon.tabs.setCurrentIndex(1)  # Annotate
+    settle(200)
+    (button,) = ribbon.buttons["Tetragon_AngularDimension"]
+    wait_until(lambda: session.can_edit(), 60)
+    button.click()
+    settle(300)
+    bar, tool = tetragon_place._state["bar"], tetragon_place._state["tool"]
+    check("the ribbon's Angular starts Angular Dimension",
+          tool is not None and tool.kind == "angular_dimension"
+          and bar.title.text() == "Modify | Angular Dimension",
+          {"tool": tool and tool.kind, "title": bar.title.text()})
+    south, west = (3000, 11425, 0), (925, 12800, 0)  # the outer faces: y 11425, x 925
+    click_at(plan, south)
+    check("a click picks the south wall's face", len(tool.lines) == 1
+          and abs(tool.lines[0][0][0][1] - 11425) < 1 and abs(tool.lines[0][0][1][1] - 11425) < 1,
+          {"lines": tool.lines})
+    viewport = plan["view"].graphicsView().viewport()
+    viewport.setFocus()
+    from PySide6 import QtTest
+
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Escape)
+    settle(200)
+    check("Esc after one line starts again, the tool still on",
+          tetragon_place._state["tool"] is tool and tool.lines == [], {"lines": tool.lines})
+    click_at(plan, south)
+    click_at(plan, west)
+    check("a second click picks the west wall's face", len(tool.lines) == 2
+          and abs(tool.lines[1][0][0][0] - 925) < 1 and abs(tool.lines[1][0][1][0] - 925) < 1,
+          {"lines": tool.lines})
+    outside = (400, 10900, 0)  # south-west of the corner
+    hover_at(plan, outside)
+    settle(300)
+    check("the preview shows the angle the cursor's side picks",
+          "90°" in strings(tool.preview, coin.SoText2), {"preview": strings(tool.preview, coin.SoText2)})
+    revision = session.project["revision"]
+    click_at(plan, outside)
+    saved(session, revision, "two lines and a click place an angular dimension")
+    angle = drawing()["annotations"][-1]
+    drawn = detailing.angular(angle["points"], drawing().get("scale", 100))
+    check("it dimensions the 90° outside the shed's corner, from the faces' meeting point",
+          angle["kind"] == "angular_dimension" and math.dist(angle["points"][0][:2], (925, 11425)) < 1
+          and math.dist(angle["points"][3][:2], outside[:2]) <= near
+          and drawn["text"] == "90°" and len(drawn["witnesses"]) == 2,
+          {"angle": angle, "drawn": drawn["text"]})
+    labels = lambda: [t for node in plan["nodes"] for t in strings(node, coin.SoAsciiText)]
+    check("the plan draws it, its angle along the arc", wait_until(lambda: "90°" in labels(), 30),
+          {"texts": labels()})
+    # Read from the scene graph: a view's PNG can lose a thin line (view_image).
+    shown = [p[:2] for node in plan["nodes"] for line in coordinate_lines(node) for p in line]
+    ends = [w[1] for w in drawn["witnesses"]] + [drawn["arc"][0], drawn["arc"][-1]]
+    check("the plan draws its arc and its witness lines from the corner out past it",
+          all(any(math.dist(e, p) < 1 for p in shown) for e in ends),
+          {"ends": ends, "drawn": len(shown)})
+    check("the tool stays on for the next one", tetragon_place._state["tool"] is tool
+          and tool.lines == [])
+    view_image(plan, "plan-angular-dimension")
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Escape)
+    settle(200)
+    check("Esc ends it", tetragon_place._state["tool"] is None)
+    # With no tool running, a click on its arc selects it, Properties shows its angle, and the
+    # Delete key removes it.
+    held = lambda: plan.get("datum") and plan["datum"][:2]
+    click_at(plan, outside)  # the arc passes through the point it was placed by
+    palette = tetragon_properties.dock().palette
+    check("a click on its arc selects it, Properties naming it",
+          wait_until(lambda: held() == ("annotation", angle["id"]), 5)
+          and wait_until(lambda: palette.category.text() == "Angular Dimension (1)", 5),
+          {"selected": held(), "category": palette.category.text()})
+    value = palette_rows(palette).get("Value")
+    shown = getattr(value, "text", lambda: "")()
+    check("Properties shows its angle", shown.startswith("90"), {"value": shown})
+    delete_key(session, "the Delete key deletes the selected angular dimension")
+    check("it is gone from the view's drawing",
+          angle["id"] not in [a["id"] for a in drawing()["annotations"]],
+          {"left": [a["id"] for a in drawing()["annotations"]]})
+
+
+def column_tool(session, plan):
+    """Revit's Column with real keys and clicks: CL, Revit's round and rectangular concrete
+    columns in the Type Selector, a round one placed in the courtyard by a click, and a
+    rectangular one turned 90° by Space; both stand in the live model. Ctrl+Z twice takes them
+    back."""
+    import math
+
+    from pivy import coin
+    import tetragon_place
+
+    tetragon_place.finish()
+    near = frame(plan, 6000, 10500, 16500, 15500)  # the courtyard
+    elements = lambda: {e["id"]: e for e in session.project["elements"]}
+    wait_until(lambda: session.can_edit(), 60)
+    type_keys("C, L")
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    listed = [bar.type.itemText(i) for i in range(bar.type.count())]
+    check("CL starts Column, Revit's columns in the Type Selector, the level's height",
+          tool is not None and tool.kind == "column"
+          and bar.title.text() == "Modify | Place Column"
+          and "Round Column - 450 mm" in listed and "Rectangular Column - 300 x 300 mm" in listed
+          and bar.height.text() in ("3000", "3000.0"),
+          {"title": bar.title.text(), "types": listed, "height": bar.height.text()})
+    choose_type(bar, "builtin:Round Column - 450 mm")
+    revision = session.project["revision"]
+    click_at(plan, (11000, 13500, 0))
+    saved(session, revision, "a click places a round column")
+    column = elements().get("column_1")
+    check("it stands where clicked, round, 450 across, on the ground floor",
+          column is not None and column["profile"] == "round" and column["width_mm"] == 450
+          and math.dist(column["position"], (11000, 13500)) <= near
+          and column["storey"] == "ground", {"column": column})
+    doc = session.document()
+    check("the live model has it", wait_until(lambda: "column_1" in objects(doc), 60))
+    choose_type(bar, "builtin:Rectangular Column - 450 x 450 mm")
+    from PySide6 import QtTest
+
+    hover_at(plan, (13000, 13500, 0))
+    hidden = [o.Name for o in session.document().Objects
+              if getattr(o, "ViewObject", None) and not o.ViewObject.Visibility]  # fmt: skip
+    QtTest.QTest.keyClick(key_target(), QtCore.Qt.Key_Space)
+    settle(400)
+    still = [o.Name for o in session.document().Objects
+             if getattr(o, "ViewObject", None) and not o.ViewObject.Visibility]  # fmt: skip
+    check("Space turns the next column 90°, not FreeCAD's Toggle Visibility",
+          tool.turn == 90.0 and still == hidden, {"turn": tool.turn, "hidden": still})
+    revision = session.project["revision"]
+    click_at(plan, (13000, 13500, 0))
+    saved(session, revision, "a click places the turned rectangular column")
+    turned = elements().get("column_2")
+    check("it is the 450 x 450 type, turned 90°", turned is not None
+          and turned["profile"] == "rectangular" and turned.get("rotation_deg") == 90,
+          {"column": turned})
+    view_image(plan, "plan-columns")
+    escape(plan)
+    check("Esc ends the tool", tetragon_place._state["tool"] is None)
+    undo_key(session, "Ctrl+Z takes the turned column back")
+    undo_key(session, "and the round one")
+    check("they are gone", not {"column_1", "column_2"} & set(elements())
+          and wait_until(lambda: "column_1" not in objects(session.document()), 60))
 
 
 def detail_lines(session, plan):
@@ -3132,12 +3302,14 @@ def run():
     browser_rename(session, doc)
     duplicate_views(session, doc)
     view_properties(session, doc)
+    area_plan(session)
     demolish(session)
     design_options(session)
     elevation_tool(session, doc)
     place_views(session, doc)
     delete_views(session, doc)
     crop_region(session, doc)
+    section_annotations(session)
     section = next(r for r in tetragon_views._views.values() if r["spec"]["title"] == "Section: A-A")
     Gui.getMainWindow().findChild(QtGui.QMdiArea).setActiveSubWindow(section["window"])
     settle(300)
@@ -3520,6 +3692,61 @@ def view_properties(session, doc):
           {"plan": {k: back[k] for k in ("scale", "position_mm")}})
 
 
+def area_plan(session):
+    """Revit's Area Plan: the 1st floor plan's Area Scheme, Gross Building, chosen in its
+    Properties; the live plan draws the level's area boundary and a tag with the area the Area
+    Schedule lists. Ctrl+Z puts it back."""
+    from pivy import coin
+    import tetragon_properties
+    import tetragon_views
+
+    from tetragon import areas
+
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    plan = next(d for d in session.project["drawings"] if d["title"] == "1st floor")
+    record = next(r for r in tetragon_views._views.values() if r["spec"].get("drawing") == plan["id"])
+    mdi.setActiveSubWindow(record["window"])
+    Gui.Selection.clearSelection()
+    wait_until(lambda: session.can_edit(), 30)
+    palette = tetragon_properties.dock().palette
+    palette.refresh()
+    box = palette_rows(palette).get("Area Scheme")
+    choices = [box.itemText(i) for i in range(box.count())] if isinstance(box, QtGui.QComboBox) else None
+    check("a floor plan's Properties offer its Area Scheme, <none> until one is chosen",
+          choices == ["<none>", "Gross Building"] and box.currentText() == "<none>",
+          {"choices": choices, "shown": box and box.currentText()})
+    revision = session.project["revision"]
+    index = box.findData("gross")
+    box.setCurrentIndex(index)
+    box.activated.emit(index)
+    saved(session, revision, "Area Scheme Gross Building chosen saves")
+    (level,) = [r for r in areas.gross_areas(session.project) if r["name"] == "1st floor"]
+    expected = f"{level['area_m2']:.2f} m²"
+
+    def texts():
+        found = []
+        for node in record["nodes"]:
+            search = coin.SoSearchAction()
+            search.setType(coin.SoText2.getClassTypeId())
+            search.setInterest(coin.SoSearchAction.ALL)
+            search.apply(node)
+            for i in range(search.getPaths().getLength()):
+                found += list(search.getPaths()[i].getTail().string.getValues())
+        return found
+
+    check("the live plan draws the level's gross area, tagged as the Area Schedule lists it",
+          wait_until(lambda: "Gross Building Area" in texts() and expected in texts(), 20),
+          {"expected": expected, "texts": texts()})
+    view_image(record, "plan-area-gross-building")
+    mdi.setActiveSubWindow(record["window"])
+    settle(300)
+    undo_key(session, "Ctrl+Z takes the area scheme back")
+    back = next(d for d in session.project["drawings"] if d["id"] == plan["id"])
+    check("the plan is a floor plan again, its areas gone",
+          "area_scheme" not in back and wait_until(lambda: expected not in texts(), 20),
+          {"plan": back.get("area_scheme"), "texts": texts()})
+
+
 def demolish(session):
     """Revit's phasing on the ground floor: Properties shows a wall's phases (Existing, None);
     Demolish (Modify > Geometry) and a click on the shed's east wall demolish it and its door in
@@ -3610,8 +3837,9 @@ def demolish(session):
 def design_options(session):
     """Revit's Design Options (Manage): the dialog makes a set, Balconies, and a second
     option; Add to Set puts the shed's window in it, and it leaves the live model, which is
-    the main model and each set's primary; made primary, it is back. Ctrl+Z four times takes
-    it all back."""
+    the main model and each set's primary. Edit Selected shows Option 2 (the window is back)
+    and a wall placed meanwhile goes into it; Finish Editing shows the main model again; made
+    primary, the window and the wall are back. Ctrl+Z five times takes it all back."""
     import tetragon_options
 
     live = lambda: set(objects(session.document())) if session.document() is not None else set()
@@ -3647,18 +3875,48 @@ def design_options(session):
           window().get("design_option") == "balconies_2"
           and wait_until(lambda: "shed_win" not in live(), 60), {"live": "shed_win" in live()})
     wait_until(lambda: session.can_edit() and dialog.current() == ("option", "balconies_2"), 30)
+    dialog.edit_selected()
+    label = lambda: session.document().Label
+    check("Edit Selected shows Option 2 in the live model: the window is back, the tab says so",
+          session.active_option == "balconies_2" and wait_until(lambda: "shed_win" in live(), 60)
+          and label() == "QA live link (live: Balconies : Option 2)",
+          {"active": session.active_option, "label": label(), "live": "shed_win" in live()})
+    check("the dialog says what is being edited",
+          "Option 2" in dialog.now_editing.text() and dialog.buttons["finish_editing"].isEnabled()
+          and not dialog.buttons["edit_selected"].isEnabled(),
+          {"now editing": dialog.now_editing.text()})
+    grab(dialog, "design-options-editing")
+    wait_until(lambda: session.can_edit(), 60)
+    revision = session.project["revision"]
+    wall = {"kind": "wall", "id": "option_wall", "storey": "ground", "start": [6000, 13000],
+            "end": [8000, 13000], "thickness_mm": 100, "height_mm": 1000}  # fmt: skip
+    session.edit([wall], (), "QA: a wall while Option 2 is edited", lambda ok, text: None)
+    saved(session, revision, "a wall placed while Option 2 is edited saves")
+    placed = lambda: next((e for e in project()["elements"] if e["id"] == "option_wall"), {})
+    check("it goes into Option 2, and shows", placed().get("design_option") == "balconies_2"
+          and wait_until(lambda: "option_wall" in live(), 60), {"wall": placed()})
+    dialog.finish_editing()
+    check("Finish Editing shows the main model and each primary: the window and the wall leave",
+          session.active_option is None and label() == "QA live link (live)"
+          and wait_until(lambda: not {"shed_win", "option_wall"} & live(), 60)
+          and dialog.current() == ("option", "balconies_2"),
+          {"active": session.active_option, "label": label(),
+           "live": sorted({"shed_win", "option_wall"} & live())})
+    wait_until(lambda: session.can_edit(), 30)
     revision = session.project["revision"]
     dialog.make_primary()
     saved(session, revision, "Make Primary saves Option 2 primary")
-    check("Option 2 primary: the window is back in the live model",
-          sets()[0][2] == "balconies_2" and wait_until(lambda: "shed_win" in live(), 60),
-          {"sets": sets(), "live": "shed_win" in live()})
+    check("Option 2 primary: the window and the wall are back in the live model",
+          sets()[0][2] == "balconies_2"
+          and wait_until(lambda: {"shed_win", "option_wall"} <= live(), 60),
+          {"sets": sets(), "live": sorted({"shed_win", "option_wall"} & live())})
     dialog.close()
-    for what in ("Ctrl+Z: not primary", "the window back", "the option", "the set"):
+    for what in ("Ctrl+Z: not primary", "the wall", "the window back", "the option", "the set"):
         undo_key(session, what)
-    check("the project is as it was: no option sets, the window in the main model",
-          not project().get("option_sets") and "design_option" not in window()
-          and wait_until(lambda: "shed_win" in live(), 60), {"sets": sets()})
+    check("the project is as it was: no option sets, the window in the main model, no wall",
+          not project().get("option_sets") and "design_option" not in window() and not placed()
+          and wait_until(lambda: "shed_win" in live() and "option_wall" not in live(), 60),
+          {"sets": sets()})
     wait_until(lambda: session.can_edit(), 60)
 
 
@@ -3905,6 +4163,132 @@ def drag_in(record, start, end):
         QtGui.QApplication.sendEvent(viewport, event)
         settle(80)
     settle(300)
+
+
+def section_annotations(session):
+    """Revit's annotation in a section, with real clicks in Section: A-A (along x at 7230):
+    Aligned Dimension (DI) from near the ground's level line to near the 1st floor's, a little
+    off plumb, snaps onto both and stands plumb in the section's plane, drawn there; Text (TX)
+    places a note in the plane; a click on the dimension selects it, MV moves it along the
+    view, and Delete removes it. Spot Elevation won't start in a section. Ctrl+Z four times
+    puts the section back as it was."""
+    import math
+
+    from pivy import coin
+    from PySide6 import QtTest
+    import tetragon_place
+    import tetragon_views
+
+    from tetragon import placing as layout
+    from tetragon.view_tools import level_marks
+
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    section = next(r for r in tetragon_views._views.values() if r["spec"]["title"] == "Section: A-A")
+    mdi.setActiveSubWindow(section["window"])
+    section["view"].fitAll()
+    settle(500)
+    pixel = click_tolerance(section) - layout.GRID_MM
+    drawing = lambda: next(d for d in session.project["drawings"] if d["id"] == "aa")
+    ground, first = [h for h, _ in level_marks(session.project)][:2]
+    held = lambda: section.get("datum") and section["datum"][:2]
+
+    def texts(kind):
+        found = []
+        for node in section["nodes"]:
+            search = coin.SoSearchAction()
+            search.setType(kind.getClassTypeId())
+            search.setInterest(coin.SoSearchAction.ALL)
+            search.apply(node)
+            for i in range(search.getPaths().getLength()):
+                found += list(search.getPaths()[i].getTail().string.getValues())
+        return found
+
+    wait_until(lambda: session.can_edit(), 60)
+    type_keys("E, L")
+    status = Gui.getMainWindow().statusBar().currentMessage()
+    check("Spot Elevation won't start in a section, and says what does",
+          tetragon_place._state["tool"] is None and "works in floor plans" in status,
+          {"status": status})
+    type_keys("D, I")
+    tool = tetragon_place._state["tool"]
+    check("DI starts Aligned Dimension in the section", tool is not None and tool.kind == "dimension"
+          and tool.section() is not None, {"tool": tool and tool.kind})
+    revision = session.project["revision"]
+    click_at(section, (7230, 3000, ground + 3 * pixel))  # near the ground's level line
+    click_at(section, (7230, 3000 + 3 * pixel, first - 3 * pixel))  # near the 1st floor's, off plumb
+    saved(session, revision, "two clicks in the section dimension the 1st floor's height")
+    dimension = drawing()["annotations"][-1]
+    points = dimension["points"]
+    check("it snaps onto both level lines and stands plumb in the section's plane",
+          dimension["kind"] == "dimension" and [p[0] for p in points] == [7230, 7230]
+          and [p[2] for p in points] == [ground, first] and points[0][1] == points[1][1]
+          and abs(points[0][1] - 3000) <= 2 * pixel,
+          {"points": points, "pixel": pixel})
+    length = f"{first - ground:.0f}"
+    check("the section draws it", wait_until(lambda: length in texts(coin.SoText2), 20),
+          {"texts": texts(coin.SoText2)})
+    viewport = section["view"].graphicsView().viewport()
+    viewport.setFocus()
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Escape)  # the string ends
+    settle(200)
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Escape)  # and the tool
+    settle(200)
+
+    def answer():
+        dialog = QtGui.QApplication.activeModalWidget()
+        if dialog is not None:
+            dialog.findChild(QtGui.QPlainTextEdit).setPlainText("Insulated floor")
+            dialog.accept()
+
+    wait_until(lambda: session.can_edit(), 60)
+    type_keys("T, X")
+    revision = session.project["revision"]
+    QtCore.QTimer.singleShot(800, answer)
+    click_at(section, (7230, 6000, first + 1500))
+    saved(session, revision, "TX and a click place a note in the section")
+    note = drawing()["annotations"][-1]
+    check("the note stands in the section's plane, where it was clicked",
+          note["kind"] == "note" and note["points"][0][0] == 7230
+          and math.dist(note["points"][0][1:], (6000, first + 1500)) <= 2 * pixel,
+          {"note": note["points"]})
+    check("the section draws it", wait_until(lambda: "Insulated floor" in texts(coin.SoAsciiText), 20),
+          {"texts": texts(coin.SoAsciiText)})
+    tetragon_place.finish()
+    view_image(section, "section-annotated")
+
+    # Selected by a click on its line, moved 600 along the view by MV, then deleted.
+    click_at(section, (7230, 3000, (ground + first) / 2))
+    check("a click on the dimension selects it in the section",
+          wait_until(lambda: held() == ("annotation", dimension["id"]), 5),
+          {"selected": held(), "status": Gui.getMainWindow().statusBar().currentMessage()})
+    revision = session.project["revision"]
+    type_keys("M, V")
+    click_at(section, (7230, 3000, ground))
+    click_at(section, (7230, 3600, ground))
+    saved(session, revision, "MV moves the selected dimension along the section")
+    moved = next(a for a in drawing()["annotations"] if a["id"] == dimension["id"])
+    check("it moved 600 across the view, still plumb on the level lines",
+          [p[0] for p in moved["points"]] == [7230, 7230]
+          and [p[2] for p in moved["points"]] == [ground, first]
+          and abs(moved["points"][0][1] - (points[0][1] + 600)) <= 2 * pixel,
+          {"points": moved["points"]})
+    tetragon_place.finish()
+    click_at(section, (7230, moved["points"][0][1], (ground + first) / 2))
+    check("a click selects it again", wait_until(lambda: held() == ("annotation", dimension["id"]), 5),
+          {"selected": held()})
+    delete_key(session, "the Delete key deletes the dimension in the section")
+    check("it is gone from the section",
+          dimension["id"] not in [a["id"] for a in drawing()["annotations"]],
+          {"left": [a["id"] for a in drawing()["annotations"]]})
+    mdi.setActiveSubWindow(section["window"])
+    settle(300)
+    undo_key(session, "Ctrl+Z takes the delete back")
+    undo_key(session, "and the move")
+    undo_key(session, "and the note")
+    undo_key(session, "and the dimension")
+    check("the section is as it was", not any(a["id"] in (dimension["id"], note["id"])
+                                              for a in drawing()["annotations"]),
+          {"left": [a["id"] for a in drawing()["annotations"]]})
 
 
 def crop_region(session, doc):

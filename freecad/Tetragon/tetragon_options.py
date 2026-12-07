@@ -2,7 +2,9 @@
 and their options, New Set, New Option, Make Primary, Delete and Accept Primary; and Add to Set
 for the elements selected. Each runs the CLI command an agent would (tetragon.design_options),
 saved at the model's revision as one edit that Undo takes back. The live model is the main
-model and each set's primary option, as a build makes it.
+model and each set's primary option, as a build makes it, until Edit Selected makes an option
+the one being edited: the live model shows it in its set and what is placed goes into it, until
+Finish Editing.
 """
 
 from __future__ import annotations
@@ -80,6 +82,8 @@ class DesignOptionsDialog(QtGui.QDialog):
         side = QtGui.QVBoxLayout()
         self.buttons = {}
         for key, text in (
+            ("edit_selected", "Edit Selected"),
+            ("finish_editing", "Finish Editing"),
             ("new_set", "New Set…"),
             ("new_option", "New Option"),
             ("make_primary", "Make Primary"),
@@ -90,6 +94,10 @@ class DesignOptionsDialog(QtGui.QDialog):
             button.clicked.connect(getattr(self, key))
             side.addWidget(button)
             self.buttons[key] = button
+        # Revit's "Now editing": the option the live model shows and places into.
+        self.now_editing = QtGui.QLabel("")
+        self.now_editing.setWordWrap(True)
+        side.addWidget(self.now_editing)
         side.addStretch(1)
         close = QtGui.QPushButton("Close")
         close.clicked.connect(self.accept)
@@ -118,6 +126,10 @@ class DesignOptionsDialog(QtGui.QDialog):
                 item = QtGui.QTreeWidgetItem(
                     [option["name"] + primary, str(counts.get(option["id"], 0))]
                 )
+                if session is not None and option["id"] == session.active_option:
+                    font = item.font(0)
+                    font.setBold(True)  # the option being edited
+                    item.setFont(0, font)
                 item.setData(0, Qt.UserRole, ("option", option["id"]))
                 top.addChild(item)
                 if option["id"] == select:
@@ -127,6 +139,10 @@ class DesignOptionsDialog(QtGui.QDialog):
                 chosen = top
         if chosen is not None:
             self.tree.setCurrentItem(chosen)
+        active = session.active_option if session is not None else None
+        self.now_editing.setText(
+            "Now editing:\n" + design_options.label(project or {}, active).replace(" : ", " :\n")
+        )
         self.enable()
 
     def current(self):
@@ -145,11 +161,15 @@ class DesignOptionsDialog(QtGui.QDialog):
         return None
 
     def enable(self):
-        what, _ = self.current()
-        for key in ("new_option", "accept_primary"):
-            self.buttons[key].setEnabled(what is not None)
-        for key in ("make_primary", "delete_option"):
-            self.buttons[key].setEnabled(what == "option")
+        what, key = self.current()
+        session, _ = session_and_project()
+        active = session.active_option if session is not None else None
+        for name in ("new_option", "accept_primary"):
+            self.buttons[name].setEnabled(what is not None)
+        for name in ("make_primary", "delete_option"):
+            self.buttons[name].setEnabled(what == "option")
+        self.buttons["edit_selected"].setEnabled(what == "option" and key != active)
+        self.buttons["finish_editing"].setEnabled(active is not None)
 
     def run(self, args, label, select=None):
         session, _ = session_and_project()
@@ -165,6 +185,26 @@ class DesignOptionsDialog(QtGui.QDialog):
         session.command(args, label, done)
 
     # ------------------------------------------------------------------ Revit's buttons
+
+    def edit_selected(self):
+        """Edit Selected: the option chosen becomes the one being edited."""
+        self.edit(self.current()[1] if self.current()[0] == "option" else None)
+
+    def finish_editing(self):
+        """Finish Editing: back to the main model, each set showing its primary option."""
+        self.edit(None)
+
+    def edit(self, option_id):
+        session, _ = session_and_project()
+        if session is None:
+            say("Open a project live to use design options.", error=True)
+            return
+        try:
+            session.edit_option(option_id)
+        except ValueError as exc:
+            say(f"{exc}.", error=True)
+            return
+        self.refresh(self.current()[1])  # the same row stays chosen
 
     def new_set(self, name=None):
         """New Set: named as asked (or `name`), its first option primary."""

@@ -1166,6 +1166,24 @@ def dormer_shape(spec, host, elevation):
     return Part.makeCompound(dormer_geometry(spec, host, elevation)["parts"])
 
 
+def column_shape(spec, elevation):
+    """Revit's architectural column (models.Column): a box turned about its centre, or a
+    cylinder, standing at its position from its base up its height."""
+    import FreeCAD as App
+    import Part
+
+    x, y = spec["position"]
+    z, height = elevation + spec.get("base_mm", 0), spec["height_mm"]
+    if spec.get("profile") == "round":
+        return Part.makeCylinder(spec["width_mm"] / 2, height, App.Vector(x, y, z))
+    w, d = spec["width_mm"] / 2, spec["depth_mm"] / 2
+    turn = math.radians(spec.get("rotation_deg", 0))
+    cos, sin = math.cos(turn), math.sin(turn)
+    corners = [(x + u * cos - v * sin, y + u * sin + v * cos, z)
+               for u, v in ((-w, -d), (w, -d), (w, d), (-w, d))]  # fmt: skip
+    return prism(corners, (0, 0, height))
+
+
 def stair_shape(spec, elevation):
     """A stair's solid: its runs' treads, risers and stringers and its landings, the parts
     tetragon.stair_details.stair_parts gives, each solid of one compound."""
@@ -1792,6 +1810,7 @@ class ElementProxy(ArchComponent.Component):
             "sweep": "Building Element Proxy",
             "balcony": "Building Element Proxy",
             "stair": "Stair",
+            "column": "Column",
             # An assembly of walls, a roof and a window in the IFC (ifc_export.dormer_parts).
             "dormer": "Building Element Proxy",
         }
@@ -1873,6 +1892,8 @@ class ElementProxy(ArchComponent.Component):
             obj.Shape = balcony_shape(spec, elevation)
         elif kind == "stair":
             obj.Shape = stair_shape(spec, elevation)
+        elif kind == "column":
+            obj.Shape = column_shape(spec, elevation)
         else:
             obj.Shape = sweep_shape(spec, elevation)
         # Explicit document links keep junction cuts live when a cutter changes.
@@ -2367,7 +2388,7 @@ def walls_following(seeds, walls):
     return found
 
 
-def sync_document(doc, project):
+def sync_document(doc, project, design=None):
     """Bring a model made by build_document up to `project`, element by element.
 
     Elements added, removed or changed since the project stored in the model are created,
@@ -2377,7 +2398,8 @@ def sync_document(doc, project):
     the build stays the gate. When the storeys themselves change, nothing is touched and the
     report names why the model must be built again. The model is the proposal: elements
     demolished in the new phase leave it (tetragon.phasing), as they leave the build's, and
-    so do the options of each option set but its primary (tetragon.design_options).
+    so do the options of each option set but its primary (tetragon.design_options), or but the
+    one `design` ({set id: option id}) chooses: the design option being edited.
     """
     import time
 
@@ -2387,7 +2409,7 @@ def sync_document(doc, project):
     from tetragon.live import project_changes
     from tetragon.phasing import proposal
 
-    project = proposal(state(project))
+    project = proposal(state(project, design))
     started = time.monotonic()
     building, floors, objects = model_parts(doc)
     old = json.loads(building.TetragonProject)
@@ -2584,6 +2606,7 @@ def style_object(obj):
         "balcony": (0.23, 0.27, 0.28),
         "stair": (0.62, 0.47, 0.32),
         "dormer": (0.48, 0.50, 0.52),
+        "column": (0.74, 0.74, 0.71),
     }
     color = (
         (0.88, 0.87, 0.82)

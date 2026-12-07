@@ -90,6 +90,16 @@ NAMES = {
         "depth_mm": ("Dimensions", "Depth"),
         "railing_height_mm": ("Dimensions", "Railing Height"),
     },
+    # Revit's architectural column: its type's b and h, its own place and height.
+    "column": {
+        "position": ("Constraints", "Location"),
+        "base_mm": ("Constraints", "Base Offset"),
+        "height_mm": ("Constraints", "Unconnected Height"),
+        "rotation_deg": ("Constraints", "Rotation"),
+        "profile": ("Construction", "Profile"),
+        "width_mm": ("Dimensions", "Width"),
+        "depth_mm": ("Dimensions", "Depth"),
+    },
     # A dormer stands on its roof's slope: where along which eave, and how far up.
     "dormer": {
         "edge": ("Constraints", "Eave Edge"),
@@ -168,6 +178,12 @@ def type_name(element):
         return f"Closed timber - {norm(element['width_mm']):g} mm"
     if kind == "dormer":
         return f"{element['roof_type'].title()} - {norm(element['width_mm']):g} mm"
+    if kind == "column":  # as Revit's "Rectangular Column: 457 x 610mm"
+        if element.get("profile") == "round":
+            return f"Round Column - {norm(element['width_mm']):g} mm"
+        return (
+            f"Rectangular Column - {norm(element['width_mm']):g} x {norm(element['depth_mm']):g} mm"
+        )
     return CATEGORIES[kind]
 
 
@@ -514,6 +530,13 @@ def view_palette(drawing, project):
             row("color_scheme", "Color Scheme", drawing.get("color_scheme") or "none", schemes,
                 True)
         )  # fmt: skip
+        if drawing.get("plan_mode", "cut") == "cut":  # Revit's Area Plan (tetragon.areas)
+            area_schemes = {"type": "enum", "values": ["none", "gross"],
+                            "labels": ["<none>", "Gross Building"]}  # fmt: skip
+            groups[0][1].append(
+                row("area_scheme", "Area Scheme", drawing.get("area_scheme") or "none",
+                    area_schemes, drawing.get("detail") == "architectural")
+            )  # fmt: skip
     extents = []
     if drawing["kind"] != "axonometric":
         crop = {"type": "bool", "description": "Clip the view to its crop region"}
@@ -623,6 +646,14 @@ def view_edited(project, drawing_id, key, value, extent=None):
         if value not in PHASE_FILTER_LABELS:
             raise ValueError("A phase filter is one of " + ", ".join(PHASE_FILTER_LABELS.values()))
         return {**drawing, "phase_filter": value}
+    if key == "area_scheme":
+        if drawing["kind"] != "plan" or value not in ("none", "gross"):
+            raise ValueError("A floor plan's area scheme is <none> or Gross Building")
+        if value == "none":
+            return {k: v for k, v in drawing.items() if k != "area_scheme"}
+        if drawing.get("detail") != "architectural":
+            raise ValueError("Set the plan's Detail Level to architectural to show its areas")
+        return {**drawing, "area_scheme": value}
     if key == "color_scheme":
         if drawing["kind"] != "plan" or value not in ("none", "name", "department"):
             raise ValueError("A floor plan's color scheme is <none>, Name or Department")
@@ -673,13 +704,16 @@ def annotation_palette(annotation, drawing):
     """Revit's Properties of an annotation selected in a view: [(group, [row])], rows as
     palette() makes them. A filled region's Fill Pattern and Color, a region's Line Style and
     a note's Text and Size are editable (annotation_edited); a region shows its Area, a
-    dimension its Value (a string its overall value and each segment's)."""
+    dimension its Value (a string its overall value and each segment's), an angular dimension
+    its angle in its view."""
     from tetragon.detailing import (
         FILL_PATTERNS,
         LINE_STYLES,
         REGIONS,
         TEXT_ALIGNS,
+        angular,
         region_area_mm2,
+        view_frame,
     )
     from tetragon.view_tools import TEXT_KINDS
 
@@ -750,6 +784,10 @@ def annotation_palette(annotation, drawing):
         if len(lengths) > 1:  # a string: its overall value, then each segment's
             shown.append(row("segments", "Segments", " · ".join(f"{v:.0f}" for v in lengths)))
         groups.append(("Other", shown))
+    elif kind == "angular_dimension":
+        to2d = view_frame(drawing)[0]
+        degrees = angular([to2d(p) for p in annotation["points"]])["degrees"]
+        groups.append(("Other", [row("value", "Value", round(degrees, 2), {"unit": "°"})]))
     groups.append(("Identity Data", [row("id", "Mark", annotation["id"])]))
     return groups
 

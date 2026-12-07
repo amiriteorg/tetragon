@@ -83,6 +83,17 @@ SCHEDULES = {
             ("width_mm", "Actual Run Width", "mm", None),
         ),
     ),
+    "column": (
+        "Column Schedule",
+        (
+            ("name", "Mark", "", "instance"),
+            ("type", "Type", "", None),
+            ("level", "Base Level", "", None),
+            ("base_mm", "Base Offset", "mm", "instance"),
+            ("height_mm", "Unconnected Height", "mm", "instance"),
+            ("volume", "Volume", "m³", None),
+        ),
+    ),
     "dormer": (
         "Dormer Schedule",
         (
@@ -139,7 +150,7 @@ SCHEDULES = {
     ),
 }
 # The categories a material takeoff counts, as Revit names them.
-TAKEOFF = {"wall": "Walls", "slab": "Floors"}
+TAKEOFF = {"wall": "Walls", "slab": "Floors", "roof": "Roofs", "column": "Columns"}
 # Summed under a schedule, as Revit's Calculate Totals does.
 TOTALS = {"area", "length"}
 
@@ -193,6 +204,8 @@ def _value(project, record, key, levels):
         return f"{window['width_mm']:g} x {window['height_mm']:g}" if window else "None"
     if key == "perimeter":
         return perimeter(record["outline"])
+    if key == "volume" and kind == "column":
+        return column_section(record) * record["height_mm"] / 1e9
     if key == "area":
         if kind == "wall":
             holes = sum(
@@ -302,9 +315,66 @@ def layers_of(record):
     return list(out.items())
 
 
+def column_section(record):
+    """A column's cross-section in mm²: its width by its depth, or a round one's circle."""
+    if record.get("profile") == "round":
+        return math.pi * (record["width_mm"] / 2) ** 2
+    return record["width_mm"] * record["depth_mm"]
+
+
+def column_area(record):
+    """A column's area in m² as Revit's takeoff measures it: its sides, round its section up
+    its height."""
+    if record.get("profile") == "round":
+        around = math.pi * record["width_mm"]
+    else:
+        around = 2 * (record["width_mm"] + record["depth_mm"])
+    return around * record["height_mm"] / 1e6
+
+
+def roof_area(record):
+    """A roof's area in m² as Revit's takeoff measures it, its sloped top: each slope's plan
+    area, out to the eaves' overhang, over the cosine of its pitch, and a mansard's or a
+    cut-off roof's slopes (an outline roof's `profile`) each at their own, cut where the slope
+    changes as the builder cuts them. Dormer and skylight openings aren't taken off."""
+    overhang = float(record.get("overhang_mm") or 0)
+    rise = math.hypot(1, math.tan(math.radians(record["pitch_deg"])))
+    if record["roof_type"] != "outline":
+        plan = (record["length_mm"] + 2 * overhang) * (record["width_mm"] + 2 * overhang)
+        return plan * (1 if record["roof_type"] == "flat" else rise) / 1e6
+    from tetragon.geometry2d import offset_ring
+    from tetragon.roof_skeleton import bands, skeleton
+
+    points = offset_ring([(float(x), float(y)) for x, y in record["outline"]], overhang)
+    knees = [(0.0, 0.0), *((float(r), float(z)) for r, z in record.get("profile", []))]
+    gables = set(record.get("gable_edges", []))
+    facets = skeleton(points, [0.0 if i in gables else 1.0 for i in range(len(points))])
+    if len(knees) == 1 or facets is None:
+        # One pitch: every slope's area is its plan over the same cosine. (A roof whose facets
+        # can't be worked out doesn't build either.)
+        return polygon_area(points) * rise / 1e6
+    cuts = [t for t, _ in knees[1:]]
+    slopes = [(z1 - z0) / (t1 - t0) for (t0, z0), (t1, z1) in zip(knees, knees[1:], strict=False)]
+    slopes.append(math.tan(math.radians(record["pitch_deg"])))
+    total = 0.0
+    for i, facet in facets.items():
+        # Each point's sweep time is its distance from its eave's line, less the overhang, as
+        # the builder takes it (tetragon.freecad_native.outline_roof_shape).
+        (x1, y1), (x2, y2) = points[i], points[(i + 1) % len(points)]
+        length = math.hypot(x2 - x1, y2 - y1)
+        ux, uy = (x2 - x1) / length, (y2 - y1) / length
+        timed = [(x, y, max(0.0, -uy * (x - x1) + ux * (y - y1)) - overhang) for x, y, _ in facet]
+        for band in bands(timed, cuts):
+            middle = sum(t for *_, t in band) / len(band)
+            slope = slopes[sum(1 for cut in cuts if cut < middle)]
+            total += polygon_area([(x, y) for x, y, _ in band]) * math.hypot(1, slope)
+    return total / 1e6
+
+
 def material_table(project, itemize=False):
-    """Revit's Material Takeoff of the project's walls and floors: a row per material and
-    category, its area (the element's, net of openings) and volume summed; itemized, a row per
+    """Revit's Material Takeoff of the project's walls, floors, roofs and columns: a row per
+    material and category, its area (the element's, net of openings; a roof's sloped,
+    `roof_area`; a column's sides, `column_area`) and volume summed; itemized, a row per
     element's layer. Totalled by volume: a layered wall's area is each layer's."""
     title, fields = SCHEDULES["material"]
     columns = [{"key": k, "label": label, "unit": u, "edit": e} for k, label, u, e in fields]
@@ -313,8 +383,19 @@ def material_table(project, itemize=False):
     for record in project["elements"]:
         if record["kind"] not in TAKEOFF or stair_of(record["id"]) is not None:
             continue
-        area = _value(project, record, "area", levels)
         level = levels.get(record["storey"], {}).get("elevation_mm", 0)
+        if record["kind"] == "column":
+            items.append(
+                {"material": record.get("material") or "Unspecified", "category": "Columns",
+                 "record": record, "area": column_area(record),
+                 "volume": column_section(record) * record["height_mm"] / 1e9,
+                 "order": (level, record.get("name") or "", record["id"])}
+            )  # fmt: skip
+            continue
+        if record["kind"] == "roof":
+            area = roof_area(record)
+        else:
+            area = _value(project, record, "area", levels)
         for material, thickness in layers_of(record):
             items.append(
                 {"material": material, "category": TAKEOFF[record["kind"]], "record": record,
@@ -461,7 +542,8 @@ def edited(project, kind, ids, key, typed):
     _, label, unit, scope = column
     if unit:
         value = number(typed, label)
-        if value < 0 or (value == 0 and key != "sill_mm"):
+        # An offset from the level may be 0 or below it (a column's base); a sill 0; a size not.
+        if key != "base_mm" and (value < 0 or (value == 0 and key != "sill_mm")):
             raise ValueError(f"{label}: enter a value above 0")
     else:
         value = typed.strip()

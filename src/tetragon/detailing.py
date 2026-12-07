@@ -356,3 +356,91 @@ def spot_marker(x, y, unit):
     s = unit
     triangle = [(x, y), (x - 2 * s, y + 2 * s), (x + 2 * s, y + 2 * s), (x, y)]
     return [triangle, [(x, y), (x + 12 * s, y)]], (x, y + 3 * s)
+
+
+# ---------------------------------------------------------------- angular dimensions
+
+# Revit's Angular Dimension, drawn as the view's aligned dimensions are: its witness lines run
+# 2 mm past its arc, a diagonal tick 2 mm each way crosses each end, its value in 2.3 mm text
+# 1 mm off the arc. Paper mm.
+DIMENSION_TEXT_MM = 2.3
+WITNESS_PAST_MM = 2.0
+TICK_MM = 1.0 * math.sqrt(2)
+PARALLEL_DEG = 0.5  # lines closer to parallel than this make no angle to dimension
+
+
+def angle_text(degrees):
+    """An angle as Revit's default angle units show it, to a hundredth of a degree: 90°,
+    33.69°."""
+    text = f"{degrees:.2f}".rstrip("0").rstrip(".")
+    return f"{text}°"
+
+
+def angular(points, unit=1.0):
+    """An angular dimension in a y-up frame (view_frame), as Revit draws one between two lines:
+    `points` are its vertex (where the lines meet), a point on the first line and one on the
+    second (their references), and a point the arc passes through. The arc's side of the vertex
+    picks which of the four angles the two lines make it dimensions, as the cursor picks it in
+    Revit; its distance from the vertex is the arc's radius. `unit`: the frame's units per paper
+    mm. {"degrees", "text", "arc": polyline, "witnesses": [polylines] from the references out
+    past the arc where it misses them, "ticks": [segments], "label": (x, y, turn): the text's
+    centre on its baseline and its turn, degrees anticlockwise, upright}. ValueError for
+    parallel lines or a point on the vertex."""
+    (vx, vy), *rest = [tuple(p[:2]) for p in points]
+    if len(rest) != 3:
+        raise ValueError("An angular dimension is a vertex, a point on each line and the arc's")
+    lengths = [math.hypot(x - vx, y - vy) for x, y in rest]
+    if min(lengths) < 1e-6 * unit:
+        raise ValueError("An angular dimension's points lie apart from its vertex")
+    (ax, ay), (bx, by), (cx, cy) = rest
+    la, lb, radius = lengths
+    ua, ub = ((ax - vx) / la, (ay - vy) / la), ((bx - vx) / lb, (by - vy) / lb)
+    if abs(ua[0] * ub[1] - ua[1] * ub[0]) < math.sin(math.radians(PARALLEL_DEG)):
+        raise ValueError("An angular dimension needs two lines that aren't parallel")
+    # The four half-lines from the vertex, by direction: (angle, reference length along it).
+    halves = sorted(
+        (math.atan2(d[1] * s, d[0] * s) % math.tau, length if s > 0 else 0.0)
+        for d, length in ((ua, la), (ub, lb))
+        for s in (1, -1)
+    )
+    at = math.atan2(cy - vy, cx - vx) % math.tau
+    index = max((i for i, (angle, _) in enumerate(halves) if angle <= at), default=3)
+    (start, near), (end, far) = halves[index], halves[(index + 1) % 4]
+    sweep = (end - start) % math.tau
+    steps = max(8, math.ceil(math.degrees(sweep) / 3))
+
+    def on(angle, r=radius):
+        return (vx + r * math.cos(angle), vy + r * math.sin(angle))
+
+    arc = [on(start + sweep * k / steps) for k in range(steps + 1)]
+    witnesses = [
+        [on(angle, reach), on(angle, radius + WITNESS_PAST_MM * unit)]
+        for angle, reach in ((start, near), (end, far))
+        if reach < radius
+    ]
+    ticks = []
+    for angle in (start, end):
+        x, y = on(angle)
+        # Across the end at 45°, between the witness line and the arc, as the sheet's ticks.
+        dx, dy = math.cos(angle) - math.sin(angle), math.sin(angle) + math.cos(angle)
+        size = TICK_MM * unit / math.hypot(dx, dy)
+        ticks.append([(x - dx * size, y - dy * size), (x + dx * size, y + dy * size)])
+    middle = start + sweep / 2
+    turn = math.degrees(middle) + 90
+    turn = (turn + 180) % 360 - 180
+    if turn > 90 or turn <= -90:
+        turn -= 180 if turn > 90 else -180
+    # The text stands outside the arc: its baseline 1 mm out where it reads outward, else a
+    # cap height further, so its glyphs' tops keep 1 mm off the arc.
+    up = math.radians(turn + 90)
+    outward = math.cos(up) * math.cos(middle) + math.sin(up) * math.sin(middle) > 0
+    off = 1.0 + (0.0 if outward else 0.75 * DIMENSION_TEXT_MM)
+    degrees = math.degrees(sweep)
+    return {
+        "degrees": degrees,
+        "text": angle_text(degrees),
+        "arc": arc,
+        "witnesses": witnesses,
+        "ticks": ticks,
+        "label": (*on(middle, radius + off * unit), turn),
+    }

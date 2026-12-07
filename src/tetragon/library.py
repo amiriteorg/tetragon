@@ -24,7 +24,19 @@ from pydantic_core import to_jsonable_python
 from tetragon.element_fields import IDENTITY, INSTANCE_FIELDS
 from tetragon.element_fields import norm as _norm
 from tetragon.families import DEPRECATED, DEPRECATED_ALIASES, PRESETS, builtin, catalog, instantiate
-from tetragon.models import ID, Balcony, Door, Dormer, Model, Roof, Slab, Sweep, Wall, Window
+from tetragon.models import (
+    ID,
+    Balcony,
+    Column,
+    Door,
+    Dormer,
+    Model,
+    Roof,
+    Slab,
+    Sweep,
+    Wall,
+    Window,
+)
 from tetragon.storage import ConflictError, Workspace, atomic_json, contained, safe_id
 
 KINDS = {
@@ -38,6 +50,7 @@ KINDS = {
     "cornice": Sweep,
     "gutter": Sweep,
     "dormer": Dormer,
+    "column": Column,
 }
 Tag = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
 MAX_LINEAGE = 8
@@ -650,6 +663,7 @@ PLACEMENT = {
     "cornice": ("path",),
     "gutter": ("path",),
     "dormer": ("edge", "offset_mm", "setback_mm"),
+    "column": ("position", "rotation_deg", "base_mm"),
 }
 # Stand-ins for required placement, so a family's own parameters validate in isolation.
 PLACEHOLDERS = {
@@ -659,6 +673,7 @@ PLACEHOLDERS = {
     "roof": {"eaves_mm": 0},
     "sweep": {"path": [[0, 0, 0], [10000, 0, 0]]},
     "dormer": {"host": "preview", "offset_mm": 0},
+    "column": {"position": [0, 0]},
 }
 UNITS = {"_mm": "mm", "_percent": "%", "_deg": "deg"}
 # Revit's names for some fields' values, as Properties and Studio show them.
@@ -666,6 +681,7 @@ ENUM_LABELS = {
     "rafter_cut": {"plumb": "Plumb Cut", "two_cut_plumb": "Two Cut - Plumb"},
     "start_join": {"auto": "Auto", "miter": "Miter", "butt": "Butt", "none": "Disallow Join"},
     "end_join": {"auto": "Auto", "miter": "Miter", "butt": "Butt", "none": "Disallow Join"},
+    "profile": {"rectangular": "Rectangular", "round": "Round"},
 }
 DESCRIPTIONS = {
     "material": "Material label carried into schedules and IFC",

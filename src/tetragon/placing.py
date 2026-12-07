@@ -20,7 +20,9 @@ DEFAULT_TYPES = {
     "window": {"width_mm": 1200.0, "height_mm": 1500.0, "sill_mm": 900.0},
     "door": {"width_mm": 1000.0, "height_mm": 2100.0, "sill_mm": 0.0},
     "dormer": {"width_mm": 1800.0, "front_height_mm": 1500.0, "roof_type": "gable"},
-}
+    "column": {"profile": "rectangular", "width_mm": 300.0, "depth_mm": 300.0,
+               "height_mm": 3000.0},
+}  # fmt: skip
 
 
 # Revit's basic wall types, offered by the Wall tool's Type Selector beside the project's own,
@@ -43,7 +45,18 @@ WALL_TYPES = (
 DOOR_TYPES = (
     ("Opening 900 x 2100 mm", {"door_type": "opening", "width_mm": 900.0, "height_mm": 2100.0}),
 )
-BUILT_INS = {"wall": WALL_TYPES, "door": DOOR_TYPES}
+# Revit's architectural columns, offered by the Column tool: rectangular and round, concrete.
+COLUMN_TYPES = (
+    ("Rectangular Column - 300 x 300 mm", {"profile": "rectangular", "width_mm": 300.0,
+                                           "depth_mm": 300.0, "material": "Concrete"}),
+    ("Rectangular Column - 450 x 450 mm", {"profile": "rectangular", "width_mm": 450.0,
+                                           "depth_mm": 450.0, "material": "Concrete"}),
+    ("Round Column - 300 mm", {"profile": "round", "width_mm": 300.0, "depth_mm": 300.0,
+                               "material": "Concrete"}),
+    ("Round Column - 450 mm", {"profile": "round", "width_mm": 450.0, "depth_mm": 450.0,
+                               "material": "Concrete"}),
+)  # fmt: skip
+BUILT_INS = {"wall": WALL_TYPES, "door": DOOR_TYPES, "column": COLUMN_TYPES}
 BUILT_IN = "builtin:"
 
 
@@ -280,6 +293,40 @@ def chain_corner(previous, wall):
         return previous, wall
     point = [corner[0] + 0.0, corner[1] + 0.0]
     return {**previous, "end": point}, {**wall, "start": point}
+
+
+def column(elements, storey, point, template=None, height_mm=None, rotation_deg=0.0):
+    """A new architectural column record standing at `point` on `storey`, of the template's
+    type (or the default, 300 x 300 mm), its height the template's unless given: Revit's Column
+    placed by a click."""
+    values = type_values(template, "column")
+    record = {
+        "kind": "column",
+        "id": new_id(elements, "column"),
+        "storey": storey,
+        **dict(DEFAULT_TYPES["column"], **values),
+        "position": [round(float(point[0]), 3), round(float(point[1]), 3)],
+    }
+    if height_mm is not None:
+        record["height_mm"] = float(height_mm)
+    if rotation_deg:
+        record["rotation_deg"] = float(rotation_deg)
+    return record
+
+
+def column_outline(record, steps=24):
+    """A column's footprint in plan: its turned rectangle's corners, or a round one's circle
+    as `steps` points, anticlockwise."""
+    x, y = record["position"]
+    if record.get("profile") == "round":
+        r = record["width_mm"] / 2
+        return [(x + r * math.cos(math.tau * k / steps), y + r * math.sin(math.tau * k / steps))
+                for k in range(steps)]  # fmt: skip
+    w, d = record["width_mm"] / 2, record["depth_mm"] / 2
+    turn = math.radians(record.get("rotation_deg", 0))
+    cos, sin = math.cos(turn), math.sin(turn)
+    return [(x + u * cos - v * sin, y + u * sin + v * cos)
+            for u, v in ((-w, -d), (w, -d), (w, d), (-w, d))]  # fmt: skip
 
 
 def opening_offset(host, point, width_mm):
@@ -661,6 +708,8 @@ def moved(element, dx, dy, host=None):
         ]
     elif kind in ("roof", "balcony"):
         record["origin"] = [record["origin"][0] + dx, record["origin"][1] + dy]
+    elif kind == "column":
+        record["position"] = [record["position"][0] + dx, record["position"][1] + dy]
     elif kind in ("sweep", "cornice", "gutter"):
         record["path"] = [[x + dx, y + dy, z] for x, y, z in record["path"]]
     elif kind == "stair":
@@ -956,6 +1005,9 @@ def plan_outlines(elements, ids):
             lines.append([left[0], left[1], right[1], right[0], left[0]])
         elif element["kind"] in ("window", "door"):
             lines += [list(line) for line in element_lines(element, by_id.get(element["host"]))]
+        elif element["kind"] == "column":
+            outline = column_outline(element)
+            lines.append([*outline, outline[0]])
         elif element.get("outline"):
             outline = [tuple(p) for p in element["outline"]]
             lines.append([*outline, outline[0]])
@@ -984,16 +1036,25 @@ def annotatable(drawing):
     return None
 
 
+def in_view(drawing, point, depth):
+    """A point in a view's frame (tetragon.detailing.view_frame: a plan point in a plan; across
+    and up in a section or elevation) as the model point it annotates, `depth` along the view:
+    a plan's height, a section's or elevation's position."""
+    from tetragon.detailing import view_frame
+
+    return [float(v) for v in view_frame(drawing)[1]((float(point[0]), float(point[1])), depth)]
+
+
 def dimension(drawing, start, end, z=0.0):
-    """The drawing with an aligned dimension between two model points; the sheet labels it
-    with its length."""
-    if math.dist(start, end) < 1:
+    """The drawing with an aligned dimension between two points in the view (in_view; `z` its
+    depth); the sheet labels it with its length."""
+    if math.dist(start[:2], end[:2]) < 1:
         raise ValueError("A dimension needs two different points")
     annotation = {
         "id": annotation_id(drawing, "dimension"),
         "kind": "dimension",
         "space": "model",
-        "points": [[float(start[0]), float(start[1]), z], [float(end[0]), float(end[1]), z]],
+        "points": [in_view(drawing, start, z), in_view(drawing, end, z)],
     }
     return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
 
@@ -1027,10 +1088,62 @@ def dimension_added(drawing, annotation_id, point):
     }
 
 
+def angular_dimension(drawing, first, second, at, z=0.0):
+    """The drawing with an angular dimension between two lines, as Revit's Angular Dimension
+    places one: `first` and `second` are each a line picked in plan ((x, y), (x, y)) and the
+    point the click picked on it, `at` where the arc goes. Its vertex is where the lines meet;
+    each reference is its click squared onto its line (or the line's far end, a click on the
+    vertex); `at`'s side of the vertex picks which of the four angles it dimensions."""
+    from tetragon.detailing import angular
+
+    (p0, p1), (q0, q1) = first[0], second[0]
+    d1 = (p1[0] - p0[0], p1[1] - p0[1])
+    d2 = (q1[0] - q0[0], q1[1] - q0[1])
+    if math.hypot(*d1) < 1 or math.hypot(*d2) < 1:
+        raise ValueError("An angular dimension needs two lines, not points")
+    if parallel(first[0], second[0]):
+        raise ValueError("Pick two lines that aren't parallel to dimension the angle between")
+    cross = d1[0] * d2[1] - d1[1] * d2[0]
+    t = ((q0[0] - p0[0]) * d2[1] - (q0[1] - p0[1]) * d2[0]) / cross
+    vertex = (p0[0] + t * d1[0], p0[1] + t * d1[1])
+
+    def reference(line, picked):
+        (x0, y0), (x1, y1) = line
+        dx, dy = x1 - x0, y1 - y0
+        u = ((picked[0] - x0) * dx + (picked[1] - y0) * dy) / (dx * dx + dy * dy)
+        point = (x0 + u * dx, y0 + u * dy)
+        if math.dist(point, vertex) < 1:  # a click on the vertex: the line's far end
+            point = max(line, key=lambda end: math.dist(end, vertex))
+        return point
+
+    points = [vertex, reference(*first), reference(*second), tuple(at[:2])]
+    if math.dist(points[3], vertex) < 1:
+        raise ValueError("Place the arc away from where the lines meet")
+    angular(points)
+    annotation = {
+        "id": annotation_id(drawing, "angular_dimension"),
+        "kind": "angular_dimension",
+        "space": "model",
+        "points": [[round(float(x), 3), round(float(y), 3), z] for x, y in points],
+    }
+    return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
+
+
+def parallel(first, second):
+    """Whether two plan lines ((x, y), (x, y)) are too near parallel to make an angle to
+    dimension: within PARALLEL_DEG, as Align takes lines to be parallel."""
+    (p0, p1), (q0, q1) = first, second
+    d1 = (p1[0] - p0[0], p1[1] - p0[1])
+    d2 = (q1[0] - q0[0], q1[1] - q0[1])
+    cross = d1[0] * d2[1] - d1[1] * d2[0]
+    return abs(cross) < math.sin(math.radians(PARALLEL_DEG)) * math.hypot(*d1) * math.hypot(*d2)
+
+
 def note(drawing, point, text, z=0.0, *, text_type=None, leader=(), align="left"):
-    """The drawing with a text note at a model point: Revit's Text, of a text type
-    (detailing.TEXT_TYPES' name: its size, bold and background), with a leader to its plan
-    points (its end, or an elbow then its end), its lines aligned about the point."""
+    """The drawing with a text note at a point in the view (in_view; `z` its depth): Revit's
+    Text, of a text type (detailing.TEXT_TYPES' name: its size, bold and background), with a
+    leader to its points (its end, or an elbow then its end), its lines aligned about the
+    point."""
     from tetragon.detailing import TEXT_ALIGNS, TEXT_TYPES
 
     text = "\n".join(line.rstrip() for line in text.strip().splitlines())
@@ -1043,7 +1156,7 @@ def note(drawing, point, text, z=0.0, *, text_type=None, leader=(), align="left"
         "kind": "note",
         "text": text[:160],
         "space": "model",
-        "points": [[float(point[0]), float(point[1]), z]],
+        "points": [in_view(drawing, point, z)],
     }
     if text_type is not None:
         found = next((t for t in TEXT_TYPES if t[0] == text_type), None)
@@ -1057,7 +1170,7 @@ def note(drawing, point, text, z=0.0, *, text_type=None, leader=(), align="left"
     if len(leader) > 2:
         raise ValueError("A leader has one or two segments")
     if leader:
-        annotation["leader"] = [[float(p[0]), float(p[1]), z] for p in leader]
+        annotation["leader"] = [in_view(drawing, p, z) for p in leader]
     if align != "left":
         annotation["align"] = align
     return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
@@ -1066,8 +1179,9 @@ def note(drawing, point, text, z=0.0, *, text_type=None, leader=(), align="left"
 def region(drawing, points, kind="filled_region", *, fill_pattern=None, fill_color=None,
            line_style="thin", z=0.0):  # fmt: skip
     """The drawing with Revit's Filled Region (or a Masking Region, `kind` "masking_region")
-    sketched by its boundary's plan points, closed back to the first (a last point on the
-    first is dropped). A filled region takes a fill pattern and colour."""
+    sketched by its boundary's points in the view (in_view; `z` their depth), closed back to
+    the first (a last point on the first is dropped). A filled region takes a fill pattern and
+    colour."""
     from tetragon.detailing import DEFAULT_PATTERN, FILL_PATTERNS, LINE_STYLES
     from tetragon.geometry2d import validate_polygon
 
@@ -1085,7 +1199,7 @@ def region(drawing, points, kind="filled_region", *, fill_pattern=None, fill_col
         "id": annotation_id(drawing, kind),
         "kind": kind,
         "space": "model",
-        "points": [[x, y, z] for x, y in ring],
+        "points": [in_view(drawing, p, z) for p in ring],
         "line_style": line_style,
     }
     if kind == "filled_region":
@@ -1099,9 +1213,9 @@ def region(drawing, points, kind="filled_region", *, fill_pattern=None, fill_col
 
 
 def revision_cloud(drawing, points, revision_id, z=0.0):
-    """The drawing with Revit's Revision Cloud round its boundary's plan points (closed back
-    to the first; a last point on the first is dropped), tagged with a revision of the
-    project (tetragon.revisions)."""
+    """The drawing with Revit's Revision Cloud round its boundary's points in the view
+    (in_view; `z` their depth), closed back to the first (a last point on the first is
+    dropped), tagged with a revision of the project (tetragon.revisions)."""
     from tetragon.geometry2d import validate_polygon
 
     ring = [(float(p[0]), float(p[1])) for p in points]
@@ -1118,15 +1232,15 @@ def revision_cloud(drawing, points, revision_id, z=0.0):
         "id": annotation_id(drawing, "revision_cloud"),
         "kind": "revision_cloud",
         "space": "model",
-        "points": [[x, y, z] for x, y in ring],
+        "points": [in_view(drawing, p, z) for p in ring],
         "revision_id": revision_id,
     }
     return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
 
 
 def detail_line(drawing, points, line_style="thin", z=0.0):
-    """The drawing with Revit's Detail Line through plan points: a line, a chain's segment, or
-    a rectangle's five corners round."""
+    """The drawing with Revit's Detail Line through points in the view (in_view; `z` their
+    depth): a line, a chain's segment, or a rectangle's five corners round."""
     from tetragon.detailing import LINE_STYLES
 
     if line_style not in LINE_STYLES or line_style == "invisible":
@@ -1138,7 +1252,7 @@ def detail_line(drawing, points, line_style="thin", z=0.0):
         "id": annotation_id(drawing, "detail_line"),
         "kind": "detail_line",
         "space": "model",
-        "points": [[x, y, z] for x, y in path],
+        "points": [in_view(drawing, p, z) for p in path],
         "line_style": line_style,
     }
     return {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
@@ -1195,6 +1309,9 @@ def rotated_all(elements, ids, centre, degrees):
             record["openings"] = [[turn(x, y) for x, y in h] for h in record.get("openings", [])]
         elif kind in ("roof", "balcony"):
             record["origin"] = turn(*record["origin"])
+            record["rotation_deg"] = round((record.get("rotation_deg", 0) + degrees) % 360, 6)
+        elif kind == "column":
+            record["position"] = turn(*record["position"])
             record["rotation_deg"] = round((record.get("rotation_deg", 0) + degrees) % 360, 6)
         elif kind in ("sweep", "cornice", "gutter"):
             record["path"] = [[*turn(x, y), z] for x, y, z in record["path"]]
@@ -1286,6 +1403,10 @@ def mirrored_all(elements, ids, a, b, copy=True):
             )
             record["origin"] = reflect(*far)
             record["rotation_deg"] = round((2 * axis_deg - math.degrees(r) + 180) % 360, 6)
+        elif kind == "column":  # a rectangle, square to its mirror image
+            record["position"] = reflect(*record["position"])
+            turned = 2 * axis_deg - record.get("rotation_deg", 0)
+            record["rotation_deg"] = round(turned % 180, 6)
         elif kind in ("sweep", "cornice", "gutter"):
             record["path"] = [[*reflect(x, y), z] for x, y, z in reversed(record["path"])]
             if record.get("gutter_eaves"):  # still one per segment, in order along it

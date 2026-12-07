@@ -27,6 +27,7 @@ CATEGORIES = {
     "sweep": "Sweeps",
     "gutter": "Gutters",
     "stair": "Stairs",
+    "column": "Columns",
 }
 # One element of each category, as Revit names it.
 SINGULAR = {
@@ -41,6 +42,7 @@ SINGULAR = {
     "sweep": "Sweep",
     "gutter": "Gutter",
     "stair": "Stair",
+    "column": "Column",
 }
 # Drawing kinds as view types, as in Revit's project browser: site plans are floor plans.
 VIEW_TYPES = {

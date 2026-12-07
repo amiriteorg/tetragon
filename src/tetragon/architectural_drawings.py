@@ -728,7 +728,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                     (
                         id,
                         obj.Shape,
-                        kind in ("slab", "roof", "cornice")
+                        kind in ("slab", "roof", "cornice", "column")
                         or (kind == "sweep" and "masonry" in specs[id].get("material", "").lower()),
                     )
                 )
@@ -1426,7 +1426,29 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         place_balcony_columns()
     # Filled and masking regions lie over the model, under everything else annotated (after
     # the balcony labels, which are placed by their index in this list).
-    annotations[:0] = render_regions(drawing.get("annotations", []), paper, scale)
+    regions = render_regions(drawing.get("annotations", []), paper, scale)
+    annotations[:0] = regions
+    # Revit's Area Plan: the level's areas in the view's scheme, their boundaries over the
+    # regions and a tag in each, under the rest annotated (tetragon.areas).
+    from tetragon.areas import area_plan, plan_svg
+
+    areas_shown = area_plan(project, drawing)
+    if areas_shown is not None:
+        if crop:
+            areas_shown = dict(
+                areas_shown,
+                boundaries=crop_lines([[*ring, ring[0]] for ring in areas_shown["boundaries"]]),
+                tags=[t for t in areas_shown["tags"] if in_crop(t["point"])],
+            )
+        annotations.insert(
+            len(regions),
+            plan_svg(
+                areas_shown,
+                lambda x, y: paper((x, y, pos)),
+                (gl + gw / 2, gt + gh / 2),
+                closed=not crop,
+            ),
+        )
     if presentation:
         from tetragon.presentation import presentation_frame
 

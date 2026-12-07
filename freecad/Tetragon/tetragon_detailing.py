@@ -215,6 +215,32 @@ def line_node(annotation, drawing, plan_z=None):
     return group
 
 
+def angular_node(annotation, drawing, plan_z=None):
+    """An angular dimension as its sheet prints it (tetragon.detailing.angular): its arc,
+    witness lines and ticks at paper size times the view's scale, and its angle along the arc."""
+    from pivy import coin
+
+    to2d, to3d = detailing.view_frame(drawing)
+    scale = drawing.get("scale", 100)
+    depth = detailing.depth_of(drawing, annotation["points"][0])
+    drawn = detailing.angular([to2d(p) for p in annotation["points"]], scale)
+
+    def place(q):
+        x, y, z = to3d(q, depth)
+        return (x, y, plan_z) if plan_z is not None else (x, y, z)
+
+    group = coin.SoSeparator()
+    lines = [drawn["arc"], *drawn["witnesses"], *drawn["ticks"]]
+    # 2 px, as the view's other dimensions: 1.5 rounds to one device pixel on Retina.
+    add_lines(group, [[place(q) for q in line] for line in lines], "#000000", 2)
+    x, y, turn = drawn["label"]
+    note = {**annotation, "kind": "note", "text": drawn["text"], "offset_mm": (0, 0),
+            "leader": [], "align": "center", "rotation_deg": turn,
+            "font_mm": detailing.DIMENSION_TEXT_MM, "points": [[*to3d((x, y), depth)]]}  # fmt: skip
+    group.addChild(note_node(note, drawing, plan_z))
+    return group
+
+
 def spot_node(annotation, drawing, plan_z=None):
     """A spot elevation as its sheet prints it: its marker at paper size times the view's
     scale, and its height in metres over it."""
