@@ -1,5 +1,5 @@
 // tetragon.sh: the bar over the hero and its menu, the render/drawing comparison, the
-// workbench tabs, the feature groups and the copy button. Nothing else runs.
+// workbench tabs, the feature groups, the timelapse and the copy button. Nothing else runs.
 
 const bar = document.querySelector("[data-bar]");
 const hero = document.querySelector("[data-hero]");
@@ -94,4 +94,21 @@ for (const button of document.querySelectorAll("[data-copy]")) {
     }
     setTimeout(() => (button.textContent = "Copy"), 2000);
   });
+}
+
+const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+for (const video of document.querySelectorAll("[data-motion]")) {
+  // The timelapse plays by itself, muted, unless the reader asks for less motion: then it
+  // waits, with its controls, for a click.
+  const fit = () => {
+    if (still.matches) {
+      video.pause();
+      video.controls = true;
+    } else {
+      video.controls = false;
+      video.play().catch(() => (video.controls = true));
+    }
+  };
+  fit();
+  still.addEventListener("change", fit);
 }

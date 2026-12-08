@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from tetragon import schedules
+from tetragon import live, schedules
 from tetragon.models import Project
 
 
@@ -100,6 +100,31 @@ def test_a_window_schedule_lists_each_window_by_level_then_mark_as_revit_itemize
     assert first[column(schedule, "Head Height")] == "2100"
     assert first[column(schedule, "Host")] == "s"
     assert schedule["total"] == "Grand total: 3"
+
+
+def test_an_unnamed_window_takes_the_mark_the_sheets_tag_it_with_in_natural_order():
+    """Revit numbers windows as they're placed; Tetragon's sheets tag them W01, W02 ... in the
+    project's order. A window with no name of its own shows that mark in the schedule, and
+    marks run in natural order: W100 after W99."""
+    project = house()
+    first = next(e for e in project["elements"] if e["id"] == "w1")
+    for element in project["elements"]:
+        if element["kind"] == "window":
+            element.pop("name", None)
+    project["elements"] += [
+        {**first, "id": f"extra_{i}"} for i in range(98)
+    ]  # 101 windows, same level and type as w1
+    schedule = schedules.table(project, "window")
+    marks = [row["cells"][column(schedule, "Mark")] for row in schedule["rows"]]
+    by_id = {row["ids"][0]: row["cells"][column(schedule, "Mark")] for row in schedule["rows"]}
+    # Windows and doors share one numbering, as on the sheets: the house's door comes first.
+    expected = live.opening_marks(project)
+    assert all(by_id[id] == expected[id] for id in by_id)
+    assert by_id["w1"] == "W02" and by_id["extra_97"] == "W102"
+    same_type = [m for m, row in zip(marks, schedule["rows"], strict=True)
+                 if row["ids"][0] == "w1" or row["ids"][0].startswith("extra_")]  # fmt: skip
+    numbers = [int(m[1:]) for m in same_type]
+    assert numbers == sorted(numbers) and numbers[-1] == 102
 
 
 def test_without_itemize_a_row_is_a_type_with_its_count_and_blank_where_they_differ():

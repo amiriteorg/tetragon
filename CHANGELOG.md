@@ -16,6 +16,9 @@ versions.
 
 ### Workbench
 
+- **Schedules fill in the Mark**: a window or door with no name of its own shows the mark the
+  sheets tag it with, as Revit numbers them when they're placed. Marks run in natural order,
+  W100 after W99.
 - **The browser names windows and doors as the sheets do**: an unnamed window or door is
   listed by its mark and size (*W53 · 1200 × 1800*), not its id, which stands beside it. The
   sheets and the browser take their marks from one place (`live.opening_marks`), so W53 in

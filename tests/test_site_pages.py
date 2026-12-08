@@ -10,7 +10,7 @@ CSS = SITE / "style.css"
 
 
 def local_paths(text: str) -> set[str]:
-    paths = set(re.findall(r'(?:src|href)="(/[^"#?]*)"', text))
+    paths = set(re.findall(r'(?:src|href|poster)="(/[^"#?]*)"', text))
     for srcset in re.findall(r'srcset="([^"]+)"', text):
         paths.update(part.strip().split()[0] for part in srcset.split(","))
     paths.update(re.findall(r'url\("?(/[^")]+)"?\)', text))

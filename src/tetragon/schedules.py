@@ -15,7 +15,9 @@ from __future__ import annotations
 import csv
 import io
 import math
+import re
 
+from tetragon.live import opening_marks
 from tetragon.placing import stair_of
 from tetragon.properties import type_name
 from tetragon.view_tools import all_instances
@@ -196,15 +198,17 @@ def available(project):
     return [(kind, title) for kind, (title, _) in SCHEDULES.items() if kind in kinds]
 
 
-def _value(project, record, key, levels):
-    """A row's value of one field: a number in mm or m², or text."""
+def _value(project, record, key, levels, marks=None):
+    """A row's value of one field: a number in mm or m², or text. An unnamed window's or
+    door's Mark is the one the sheets tag it with (`marks`, live.opening_marks), as Revit
+    numbers them when they're placed."""
     kind = record.get("kind", "room")
     if key == "level":
         return levels.get(record["storey"], {}).get("name", record["storey"])
     if key == "type":
         return type_name(record)
     if key == "name":
-        return record.get("name") or ""
+        return record.get("name") or (marks or {}).get(record.get("id"), "")
     if key == "head":
         return record["sill_mm"] + record["height_mm"]
     if key == "length" and kind == "railing":
@@ -270,11 +274,15 @@ def table(project, kind, itemize=True):
     columns = [{"key": k, "label": label, "unit": u, "edit": e} for k, label, u, e in fields]
     levels = {s["id"]: s for s in project["storeys"]}
     members = _members(project, kind)
+    marks = opening_marks(project)
 
     def order(record):
         level = levels.get(record["storey"], {}).get("elevation_mm", 0)
         kind_type = type_name(record) if kind != "room" else ""
-        return (level, kind_type, record.get("name") or "", record["id"])
+        mark = _value(project, record, "name", levels, marks)
+        # Natural order, so W100 follows W99 as a schedule lists marks.
+        natural = [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", mark)]
+        return (level, kind_type, natural, record["id"])
 
     members.sort(key=order)
     groups = []
@@ -292,7 +300,7 @@ def table(project, kind, itemize=True):
     for group in groups:
         values = []
         for column in columns:
-            each = [_value(project, r, column["key"], levels) for r in group]
+            each = [_value(project, r, column["key"], levels, marks) for r in group]
             same = all(_close(v, each[0]) for v in each)
             values.append(each[0] if same else None)
         rows.append(
@@ -306,7 +314,7 @@ def table(project, kind, itemize=True):
     total = f"Grand total: {len(members)}"
     for column in columns:
         if column["key"] in TOTALS:
-            summed = sum(_value(project, r, column["key"], levels) for r in members)
+            summed = sum(_value(project, r, column["key"], levels, marks) for r in members)
             total += f"   {column['label']}: {text(summed, column['unit'])}"
     itemize = itemize or kind == "room"
     return {
