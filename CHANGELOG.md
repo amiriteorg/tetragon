@@ -16,6 +16,12 @@ versions.
 
 ### Rendering
 
+- **Blue hour**: a sun below the horizon (an evening `sun.time` after sunset) gives the
+  physical twilight sky in place of the pack's daylight HDRI, with no sun lamp and no daylight
+  haze. `lights_on` (0-1) lights that share of the rooms behind the windows with a warm ceiling
+  light and lights the street lamps; `floodlights` stands warm uplights on the ground (or a
+  raised terrace) in front of the ground-floor windows, aimed up the facade. The report's
+  `night` gives the rooms lit, the floodlights placed and the windows found.
 - **Photoreal trees have real leaves in real numbers**: a linden's leaves are 6 to 12 cm
   across, where they were 20 cm cards, and a tree carries tens of thousands of them, round its
   twigs and over a lumpy outer shell of its crown, so crowns read as foliage, darker inside,

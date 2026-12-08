@@ -362,6 +362,12 @@ class RenderOptions(Model):
     # The sun lamp's strength as a multiple of the HDRI sun it replaces (or of the sky texture's
     # sun): more for harder summer light against the same sky fill. 1 keeps the measured sun.
     sun_strength: Annotated[float, Field(gt=0, le=5)] = 1
+    # The share of rooms behind the windows with their lights on, and street lamps lit when
+    # any are: 0 by day; about 0.4-0.7 at dusk, with a sun just below the horizon (which turns
+    # the sky into the physical twilight sky).
+    lights_on: Annotated[float, Field(ge=0, le=1)] = 0
+    # Facade floodlighting at night: warm uplights in the ground below the ground-floor windows.
+    floodlights: bool = False
     # Recolour element display colours in this render only (drawings keep the project's):
     # e.g. {"#8c8270": "#a58a55"} warms a facade brick swatch for a summer look.
     display_color_map: Annotated[

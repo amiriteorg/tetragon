@@ -1027,7 +1027,9 @@ def inward_positive(pos_reach, neg_reach):
     return max(pos_reach) < max(neg_reach)
 
 
-def build_window_interiors(cad, context, scene, seed, lib=None):
+def build_window_interiors(
+    cad, context, scene, seed, lib=None, lights_on=0.0, floodlights=False, ground=0.0
+):
     """Automatically build real 3D recessed Scandinavian room interiors & matte-white window
     reveals behind every glass pane in the CAD model, and disable opaque glass shadows so real
     Cycles sunlight pours through the dark mullions onto bright white reveals, proud windowsills,
@@ -1083,6 +1085,18 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
     ceil_bsdf.inputs["Emission Color"].default_value = (0.65, 0.62, 0.58, 1.0)
     ceil_bsdf.inputs["Emission Strength"].default_value = 0.014
 
+    # A room with its lights on: a warm (about 2700 K) ceiling light that fills the room box,
+    # so the window glows at dusk, bright against the sky. RenderOptions.lights_on is the
+    # share of rooms lit; their pick has its own seed, so the rooms themselves don't change.
+    lit_mat = material("Illustrative interior ceiling light", (0.9, 0.86, 0.8), 0.6)
+    lit_bsdf = lit_mat.node_tree.nodes.get("Principled BSDF")
+    lit_bsdf.inputs["Emission Color"].default_value = (1.0, 0.70, 0.42, 1.0)
+    lit_bsdf.inputs["Emission Strength"].default_value = 40.0
+    lit_wall = material("Illustrative interior lit wall", (0.55, 0.50, 0.44), 0.9)
+    lit_wall_bsdf = lit_wall.node_tree.nodes.get("Principled BSDF")
+    lit_wall_bsdf.inputs["Emission Color"].default_value = (1.0, 0.74, 0.48, 1.0)
+    lit_wall_bsdf.inputs["Emission Strength"].default_value = 2.5
+    lit_rng = random.Random(seed * 59 + 3)
     all_mats = [
         reveal_mat,
         sill_mat,
@@ -1092,7 +1106,10 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
         opal_mat,
         *wall_mats,
         *art_mats,
+        lit_wall,
+        lit_mat,
     ]
+    lit_rooms = 0
     verts, faces, mat_ids = [], [], []
     potted_keep = ("potted_plant_04_pot", "potted_plant_04_dirt", "potted_plant_04_plant")
 
@@ -1130,6 +1147,7 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
         return (1 if h_up else 0) + (1 if h_dn else 0)
 
     win_idx = 0
+    facade_spots = []  # (window centre, its inward direction) for the floodlights
     for obj in list(cad.objects):
         if obj.active_material is None or obj.active_material.get("TetragonRole") != "glass":
             continue
@@ -1175,6 +1193,7 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
 
         z0 = c.z - hh
         z1 = c.z + hh
+        facade_spots.append((c.copy(), in_dir.copy(), z0))
         # Bulletproof 5-ray + back-corner interior clamp: ensures interior room boxes NEVER
         # poke through narrow turrets, corner oriels, open-arcade belfries, or sloped roofs!
         rw_chk = max(0.08, hw - 0.04)
@@ -1228,6 +1247,10 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
 
         # Recessed Nordic room box strictly within opening footprint (never pokes out corner piers).
         w_m = 6 + rng.randrange(len(wall_mats))
+        lit = lights_on > 0 and lit_rng.random() < lights_on
+        lit_rooms += lit
+        if lit:
+            w_m = len(all_mats) - 2
         bw = rw
         bz0 = rh_bot - 0.12
         bz1 = rh_top + 0.14
@@ -1236,7 +1259,13 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
         )
         add_quad(pt(-bw, bz0, d1), pt(-bw, bz0, depth), pt(-bw, bz1, depth), pt(-bw, bz1, d1), w_m)
         add_quad(pt(bw, bz0, depth), pt(bw, bz0, d1), pt(bw, bz1, d1), pt(bw, bz1, depth), w_m)
-        add_quad(pt(-bw, bz1, d1), pt(bw, bz1, d1), pt(bw, bz1, depth), pt(-bw, bz1, depth), 2)
+        add_quad(
+            pt(-bw, bz1, d1),
+            pt(bw, bz1, d1),
+            pt(bw, bz1, depth),
+            pt(-bw, bz1, depth),
+            len(all_mats) - 1 if lit else 2,
+        )
         add_quad(pt(-bw, bz0, depth), pt(bw, bz0, depth), pt(bw, bz0, d1), pt(-bw, bz0, d1), 3)
 
         # Subtle lived-in Scandinavian room details (no curtains or blinds!):
@@ -1289,8 +1318,47 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
         )
         for m in all_mats[1:]:
             room_obj.data.materials.append(m)
-        for poly, m_idx in zip(room_obj.data.polygons, mat_ids, strict=True):
-            poly.material_index = m_idx
+        room_obj.data.polygons.foreach_set("material_index", mat_ids)
+        room_obj["TetragonLitRooms"] = lit_rooms
+    scene["TetragonLitRooms"] = lit_rooms
+    scene["TetragonFloodlights"] = (
+        len(floodlight_facades(context, facade_spots, ground, scene, depsgraph))
+        if floodlights and facade_spots
+        else 0
+    )
+    scene["TetragonWindowsFound"] = len(facade_spots)
+
+
+def floodlight_facades(collection, spots, ground, scene, depsgraph, spacing=4.5):
+    """Facade floodlighting, as a city hall or a church is lit at night: warm (3000 K) spot
+    lights in the ground just outside the walls, below ground-floor windows at least `spacing`
+    metres apart, each aimed up the wall it stands at. `spots` holds (window centre, inward
+    direction, sill height) for every window found. Each light stands on whatever lies 1.6 m in
+    front of its window (a raised terrace, a step, the pavement), found by a ray cast down
+    from there, and never below `ground`, the street's level. Returns the lights placed."""
+    placed = []
+    for centre, inward, bottom in sorted(spots, key=lambda s: (s[0].x, s[0].y)):
+        if bottom > ground + 3.5:
+            continue
+        front = centre - inward * 1.6
+        hit, point, *_ = scene.ray_cast(depsgraph, front, Vector((0, 0, -1)), distance=40.0)
+        floor = max(point.z if hit else ground, ground)
+        base = Vector((front.x, front.y, floor + 0.2))
+        if any((base - q).length < spacing for q in placed):
+            continue
+        placed.append(base)
+        beam = bpy.data.lights.new(f"Illustrative facade floodlight {len(placed)}", "SPOT")
+        beam.energy = 7000.0
+        beam.color = (1.0, 0.80, 0.58)
+        beam.spot_size = math.radians(34)
+        beam.spot_blend = 0.65
+        beam.shadow_soft_size = 0.06
+        light = bpy.data.objects.new(beam.name, beam)
+        light.location = base
+        aim = (Vector((0, 0, 1)) + inward * 0.16).normalized()
+        light.rotation_euler = aim.to_track_quat("-Z", "Y").to_euler()
+        collection.objects.link(light)
+    return placed
 
 
 def build_ortho_ground(image_path, extent_m, bounds, ground, collection, street_collar_m=14.0):
@@ -5541,7 +5609,9 @@ def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
             obj.scale = (sx, sx, sz)
 
 
-def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True, lib=None):
+def build_courtyard_props(
+    layout, ground, collection, seed, mats, photoreal=True, lib=None, lights_on=0.0
+):
     """Illustrative Copenhagen courtyard furnishings: granite lawn curbs, photo-scanned picnic
     tables, urban benches, galvanized bicycle racks with parked city bikes, planter boxes with
     botanical shrubs, and cast-iron courtyard lamps."""
@@ -5750,7 +5820,7 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
 
         elif kind == "street_lamp":
             if lib is not None:
-                lib.instance(
+                _, size = lib.instance(
                     "street_lamp_01",
                     f"Illustrative courtyard lamp {idx}",
                     (px, py, ground),
@@ -5758,6 +5828,28 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
                     scale=0.88,
                     collection=collection,
                 )
+                if size and lights_on > 0:
+                    # Lit at dusk: a warm point light in the lantern, under its cap.
+                    glow = bpy.data.lights.new(f"Illustrative lamp light {idx}", "POINT")
+                    glow.energy = 70.0
+                    glow.color = (1.0, 0.74, 0.46)
+                    glow.shadow_soft_size = 0.12
+                    light = bpy.data.objects.new(f"Illustrative lamp light {idx}", glow)
+                    light.location = (px, py, ground + size[2] * 0.88 - 0.38)
+                    collection.objects.link(light)
+                    bulb = material(f"Illustrative lamp bulb {idx}", (1.0, 0.85, 0.65), 0.4)
+                    bulb_bsdf = bulb.node_tree.nodes.get("Principled BSDF")
+                    bulb_bsdf.inputs["Emission Color"].default_value = (1.0, 0.76, 0.48, 1.0)
+                    bulb_bsdf.inputs["Emission Strength"].default_value = 60.0
+                    bpy.ops.mesh.primitive_uv_sphere_add(
+                        radius=0.07, segments=12, ring_count=8, location=light.location
+                    )
+                    globe = bpy.context.active_object
+                    globe.name = f"Illustrative lamp bulb {idx}"
+                    globe.data.materials.append(bulb)
+                    for coll in list(globe.users_collection):
+                        coll.objects.unlink(globe)
+                    collection.objects.link(globe)
 
         elif kind == "trash_can":
             if lib is not None:
@@ -6835,7 +6927,21 @@ def main(directory):
     span, height = max(x1 - x0, y1 - y0), z1 - z0
     if photoreal:
         # Real 3D recessed rooms & sunlit matte-white reveals behind every window + 3D roof details.
-        build_window_interiors(cad, context, scene, options["seed"], lib=lib)
+        build_window_interiors(
+            cad,
+            context,
+            scene,
+            options["seed"],
+            lib=lib,
+            lights_on=options.get("lights_on", 0),
+            floodlights=bool(options.get("floodlights")),
+            # The street's level, as the ground below is laid (see `ground` further on).
+            ground=(
+                options["terrain_elevation_m"]
+                if options.get("terrain_elevation_m") is not None
+                else min(0, z0)
+            ),
+        )
         add_roof_3d_details(cad, context, terracotta_mats, mats)
     balcony_summary = []
     if options["context"] in ("street", "courtyard"):
@@ -6940,6 +7046,7 @@ def main(directory):
             mats,
             photoreal=photoreal,
             lib=lib,
+            lights_on=options.get("lights_on", 0),
         )
     paving = {
         obj.active_material
@@ -6974,7 +7081,10 @@ def main(directory):
     world.use_nodes = True
     scene.world = world
     nodes, links = world.node_tree.nodes, world.node_tree.links
-    if assets.get("environment"):
+    # A sun below the horizon (dusk, blue hour) has no daylight HDRI to stand for its sky: the
+    # physical sky is computed for it instead, its glow low where the sun has set.
+    twilight = bool(sun) and sun["elevation_deg"] < 0
+    if assets.get("environment") and not twilight:
         environment = nodes.new("ShaderNodeTexEnvironment")
         environment.image = bpy.data.images.load(str(directory / "assets" / assets["environment"]))
         environment.image.pack()
@@ -7028,7 +7138,11 @@ def main(directory):
             sky.sun_intensity *= options.get("sun_strength", 1)
         sky.sun_size = math.radians(0.7)
         links.new(sky.outputs["Color"], nodes.get("Background").inputs["Color"])
-        nodes.get("Background").inputs["Strength"].default_value = 0.35
+        nodes.get("Background").inputs["Strength"].default_value = 0.35 * (
+            options.get("environment_strength", 1) if twilight else 1
+        )
+        if twilight:
+            world["TetragonSky"] = "physical twilight"
     if options.get("street_reflections"):
         street_reflections(world, directory, assets, options)
     camera_data = bpy.data.cameras.new("Architectural camera")
@@ -7095,7 +7209,9 @@ def main(directory):
         camera_data.dof.focus_distance = (
             options.get("focus_distance_m") or (target - Vector(camera.location)).length
         )
-    aerial_haze = options.get("aerial_haze", 0)
+    # The haze is daylight's pale horizon colour mixed in with depth: at twilight it would veil
+    # the scene in grey fog, so the clear dusk air takes none.
+    aerial_haze = 0 if twilight else options.get("aerial_haze", 0)
     if aerial_haze:
         scene.view_layers[0].use_pass_mist = True
         world.mist_settings.start = 14.0
@@ -7245,6 +7361,10 @@ def main(directory):
                 ),
                 "framing": framing,
                 "timings_s": {k: round(v, 1) for k, v in timings.items()},
+                "night": {
+                    key: scene.get("Tetragon" + key.title().replace("_", ""), 0)
+                    for key in ("lit_rooms", "floodlights", "windows_found")
+                },
             }
         )
     )

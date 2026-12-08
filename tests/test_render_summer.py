@@ -413,6 +413,110 @@ print("RESULT" + json.dumps(dict(leaves=leaves, size=size, digest=digest)))
     assert first["digest"] == second["digest"]
 
 
+def test_blue_hour_lights_the_rooms_and_floodlights_the_facade_in_blender(tmp_path):
+    """At dusk (a sun below the horizon) the sky is the physical twilight sky, not the pack's
+    daylight HDRI, with no sun lamp and no daylight haze; lights_on lights rooms behind the
+    windows and floodlights stand on the ground in front of the facade, aimed up it. By day
+    and with lights_on 0 nothing changes. Runs the worker on a small closed house with one
+    window: skipped without Blender."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+
+    def boxed(x0, y0, z0, x1, y1, z1):
+        vertices = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]
+        faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4)]
+        faces += [(2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+        return dict(vertices=vertices, triangles=faces)
+
+    # A 6 x 6 m house: the south wall (y 0..0.3) holed for a 1 x 1 m window at x 2.5..3.5,
+    # z 1..2, its pane in the hole; a floor and a ceiling for the room behind it.
+    meshes = [
+        dict(element_id="s1", role="brick", **boxed(0, 0, 0, 2.5, 0.3, 3)),
+        dict(element_id="s2", role="brick", **boxed(3.5, 0, 0, 6, 0.3, 3)),
+        dict(element_id="s3", role="brick", **boxed(2.5, 0, 0, 3.5, 0.3, 1)),
+        dict(element_id="s4", role="brick", **boxed(2.5, 0, 2, 3.5, 0.3, 3)),
+        dict(element_id="n", role="brick", **boxed(0, 5.7, 0, 6, 6, 3)),
+        dict(element_id="w", role="brick", **boxed(0, 0.3, 0, 0.3, 5.7, 3)),
+        dict(element_id="e", role="brick", **boxed(5.7, 0.3, 0, 6, 5.7, 3)),
+        dict(element_id="floor", role="concrete", **boxed(0.3, 0.3, 0, 5.7, 5.7, 0.2)),
+        dict(element_id="ceiling", role="concrete", **boxed(0.3, 0.3, 2.8, 5.7, 5.7, 3.0)),
+        dict(element_id="pane", role="glass", **boxed(2.5, 0.14, 1, 3.5, 0.16, 2)),
+    ]
+    mesh = dict(project_id="probe", project_revision=1, balconies=[], meshes=meshes)
+    hdri = dict(environment="sky.hdr", materials={}, attribution="Test sky", license="CC0")
+    common = dict(width=320, height=240, samples=8, device="cpu", context="courtyard",
+                  photoreal=True, aerial_haze=0.05, terrain_elevation_m=0.0)  # fmt: skip
+    cases = {
+        "dusk": (-4.0, dict(lights_on=1.0, floodlights=True)),
+        "day": (40.0, dict(lights_on=0.0)),
+    }
+    for name, (elevation, more) in cases.items():
+        options = RenderOptions(
+            **common, sun=dict(time="2026-06-24T15:00:00+02:00", **COPENHAGEN), **more
+        )
+        sun = dict(azimuth_deg=180.0, elevation_deg=elevation,
+                   direction=list(sun_direction(180.0, elevation, 0)))  # fmt: skip
+        directory = tmp_path / name
+        (directory / "assets").mkdir(parents=True)
+        (directory / "mesh.json").write_text(json.dumps(mesh))
+        request = {**options.model_dump(mode="json"), "assets": hdri, "balcony_layout": []}
+        request.update(sun_position=sun, north_angle_deg=0.0)
+        (directory / "request.json").write_text(json.dumps(request))
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json
+from pathlib import Path
+import bpy
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+root = Path({str(tmp_path)!r})
+image = bpy.data.images.new("sky", 360, 180, float_buffer=True)
+image.pixels.foreach_set([1.0] * (360 * 180 * 4))
+bpy.context.scene.render.image_settings.file_format = "HDR"
+for case in ("dusk", "day"):
+    image.save_render(str(root / case / "assets" / "sky.hdr"), scene=bpy.context.scene)
+bpy.data.images.remove(image)
+out = {{}}
+for case in ("dusk", "day"):
+    w.main(root / case)
+    scene = bpy.context.scene
+    world = [n.type for n in scene.world.node_tree.nodes]
+    lights = [o for o in bpy.data.objects if o.type == "LIGHT"]
+    spots = [o for o in lights if o.data.type == "SPOT"]
+    out[case] = dict(
+        sky="TEX_SKY" in world, hdri="TEX_ENVIRONMENT" in world,
+        suns=sum(o.data.type == "SUN" for o in lights),
+        mist=scene.view_layers[0].use_pass_mist,
+        night=json.loads((root / case / "result.json").read_text())["night"],
+        spots=[dict(at=list(o.location), up=(o.matrix_world.to_3x3() @ w.Vector((0, 0, -1))).z)
+               for o in spots],
+    )
+    for collection in (bpy.data.objects, bpy.data.materials, bpy.data.lights, bpy.data.worlds,
+                       bpy.data.images):
+        for item in list(collection):
+            collection.remove(item)
+print("RESULT" + json.dumps(out))
+"""
+    )
+    out = _blender_probe(blender, probe)
+    dusk, day = out["dusk"], out["day"]
+    # Dusk: the physical twilight sky, no sun lamp, no daylight haze.
+    assert dusk["sky"] and not dusk["hdri"] and dusk["suns"] == 0 and not dusk["mist"]
+    # The room behind the window lit, and a floodlight on the ground in front of the south
+    # wall (outside it: y < 0), just above the street, aimed up.
+    assert dusk["night"]["windows_found"] == 1 and dusk["night"]["lit_rooms"] == 1
+    assert dusk["night"]["floodlights"] == len(dusk["spots"]) == 1
+    (x, y, z), up = dusk["spots"][0]["at"], dusk["spots"][0]["up"]
+    assert 2.5 < x < 3.5 and -2.0 < y < 0 and 0.15 <= z <= 0.3 and up > 0.9
+    # Day: the HDRI and its sun lamp, haze, nothing lit.
+    assert day["hdri"] and not day["sky"] and day["suns"] == 1 and day["mist"]
+    assert day["night"] == dict(lit_rooms=0, floodlights=0, windows_found=1)
+    assert day["spots"] == []
+
+
 def test_patinated_zinc_is_matte_and_opt_in_in_blender(tmp_path):
     """Old zinc under its carbonate patina is rough and mostly diffuse, so dormer cheeks in shade
     read grey instead of mirroring the sky. The default keeps the earlier weathered zinc. Runs the
