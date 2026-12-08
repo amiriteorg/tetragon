@@ -553,9 +553,10 @@ print("RESULT" + json.dumps(out))
 
 def test_a_tower_is_floodlit_from_the_roof_at_blue_hour_in_blender(tmp_path):
     """A 30 x 30 m block of 12 m brick walls under a roof slab, a 6 x 6 m brick tower rising to
-    50 m from its middle: four tower floodlights, one 5 m out from each face, on the roof, aimed
-    up at the face. The same block without its tower gets none, and so does a block with a
-    row of merlons 0.6 m thick rising as high as a tower. Skipped without Blender."""
+    50 m from its middle: two floodlights 5 m out from each face, on the roof, one aimed up the
+    shaft and a narrower one at the spire 16 m above it. The same block without its tower
+    gets none, and so does a block with a row of merlons 0.6 m thick rising as high as a
+    tower. Skipped without Blender."""
     blender = find_blender()
     if not blender:
         pytest.skip("Blender not installed")
@@ -604,16 +605,24 @@ for case in ("tower", "plain", "merlons"):
     lights = w.tower_floodlights(cad, context, 0.0, seed=4)
     bpy.context.view_layer.update()
     out[case] = [dict(at=list(o.location), aim=list(o.matrix_world.to_3x3() @ w.Vector((0, 0, -1))),
-                      camera=o.visible_camera, energy=o.data.energy) for o in lights]
+                      camera=o.visible_camera, energy=o.data.energy, name=o.name) for o in lights]
 print("RESULT" + json.dumps(out))
 """
     )
     out = _blender_probe(blender, probe)
     assert out["plain"] == [] and out["merlons"] == []
     lights = out["tower"]
-    assert len(lights) == 4
+    shaft = [light for light in lights if "tower floodlight" in light["name"]]
+    spire = [light for light in lights if "spire floodlight" in light["name"]]
+    assert len(shaft) == len(spire) == 4 and len(lights) == 8
+    for light in spire:
+        (x, y, z), (ax, ay, az) = light["at"], light["aim"]
+        # Aimed at the tower's axis 16 m over its 50 m top: steeper than the shaft's lights.
+        reach = (66 - z) / az
+        assert abs(x + ax * reach - 15) < 0.5 and abs(y + ay * reach - 15) < 0.5, light
+        assert not light["camera"]
     sides = set()
-    for light in lights:
+    for light in shaft:
         (x, y, z), (ax, ay, az) = light["at"], light["aim"]
         # 5 m out from a face of the 12..18 tower: on one axis 7 or 23, on the other 15.
         off = (round(x), round(y))

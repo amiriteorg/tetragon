@@ -31,17 +31,9 @@ if (bar && menu) {
 
 const features = document.querySelector("[data-features]");
 if (features) {
-  // Every group open on wide screens; on phones they start closed and open one by one.
-  const phone = window.matchMedia("(max-width: 560px)");
-  const groups = [...features.querySelectorAll("details")];
-  const fit = () => groups.forEach((group) => (group.open = !phone.matches));
-  fit();
-  phone.addEventListener("change", fit);
-  for (const group of groups) {
-    group.querySelector("summary").addEventListener("click", (event) => {
-      if (!phone.matches) event.preventDefault();
-    });
-  }
+  // The groups start folded, eight headed tiles with their counts; each opens to its list.
+  // Without the script they stay open.
+  for (const group of features.querySelectorAll("details")) group.open = false;
 }
 
 for (const compare of document.querySelectorAll("[data-compare]")) {

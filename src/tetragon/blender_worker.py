@@ -1129,12 +1129,13 @@ def build_window_interiors(
     # share of rooms lit; their pick has its own seed, so the rooms themselves don't change.
     lit_mat = material("Illustrative interior ceiling light", (0.9, 0.86, 0.8), 0.6)
     lit_bsdf = lit_mat.node_tree.nodes.get("Principled BSDF")
-    lit_bsdf.inputs["Emission Color"].default_value = (1.0, 0.70, 0.42, 1.0)
-    lit_bsdf.inputs["Emission Strength"].default_value = 40.0
+    # 2700 K: amber through the glass's cool tint, as lit rooms read from the street.
+    lit_bsdf.inputs["Emission Color"].default_value = (1.0, 0.62, 0.32, 1.0)
+    lit_bsdf.inputs["Emission Strength"].default_value = 45.0
     lit_wall = material("Illustrative interior lit wall", (0.55, 0.50, 0.44), 0.9)
     lit_wall_bsdf = lit_wall.node_tree.nodes.get("Principled BSDF")
-    lit_wall_bsdf.inputs["Emission Color"].default_value = (1.0, 0.74, 0.48, 1.0)
-    lit_wall_bsdf.inputs["Emission Strength"].default_value = 2.5
+    lit_wall_bsdf.inputs["Emission Color"].default_value = (1.0, 0.64, 0.36, 1.0)
+    lit_wall_bsdf.inputs["Emission Strength"].default_value = 4.5
     lit_rng = random.Random(seed * 59 + 3)
     all_mats = [
         reveal_mat,
@@ -1383,8 +1384,9 @@ def tower_floodlights(cad, collection, ground, seed=0):
     towers 3 to 25 m across: merlons, chimneys and finials are narrower. The eaves are the
     walls' 80th-percentile top. Each tower gets a narrow warm spot at each face, standing on
     the roof below (found by a ray cast down) 5 m out from the face and aimed at the face two
-    thirds of the way up its rise above the eaves; the lamps show neither to the camera nor in
-    reflections. Returns the lights placed."""
+    thirds of the way up its rise above the eaves, and a narrower one at the spire 16 m over
+    the shaft. The lamps show neither to the camera nor in reflections. Returns the lights
+    placed."""
     walls = []
     for obj in cad.objects:
         if obj.type != "MESH":
@@ -1450,11 +1452,23 @@ def tower_floodlights(cad, collection, ground, seed=0):
             lamp.rotation_euler = (target - base).to_track_quat("-Z", "Y").to_euler()
             collection.objects.link(lamp)
             placed.append(lamp)
+            # And the spire above it: a narrow beam from the same place, 16 m over the shaft.
+            spire = Vector((cx, cy, top + 16.0))
+            beam = bpy.data.lights.new(f"Illustrative spire floodlight {len(placed) + 1}", "SPOT")
+            beam.energy = 20000.0 * ((spire - base).length / 14.0) ** 2 * rng.uniform(0.92, 1.08)
+            beam.color = spot.color
+            beam.spot_size, beam.spot_blend, beam.shadow_soft_size = math.radians(22.0), 0.7, 0.2
+            up = bpy.data.objects.new(beam.name, beam)
+            up.location = base
+            up.visible_camera = up.visible_glossy = False
+            up.rotation_euler = (spire - base).to_track_quat("-Z", "Y").to_euler()
+            collection.objects.link(up)
+            placed.append(up)
     return placed
 
 
 def floodlight_facades(
-    collection, spots, ground, scene, depsgraph, spacing=4.5, seed=0, wash_spacing=12.0
+    collection, spots, ground, scene, depsgraph, spacing=4.5, seed=0, wash_spacing=8.0
 ):
     """Facade floodlighting, as a city hall or a church is lit at night: warm (3000 K) spot
     lights in the ground just outside the walls, below ground-floor windows at least `spacing`
@@ -1487,7 +1501,7 @@ def floodlight_facades(
             continue
         placed.append(base)
         beam = bpy.data.lights.new(f"Illustrative facade floodlight {len(placed)}", "SPOT")
-        beam.energy = 3500.0 * rng.uniform(0.82, 1.18)
+        beam.energy = 2600.0 * rng.uniform(0.82, 1.18)
         beam.color = (1.0, 0.80 + rng.uniform(-0.03, 0.03), 0.58 + rng.uniform(-0.05, 0.04))
         beam.spot_size = math.radians(rng.uniform(70.0, 84.0))
         beam.spot_blend = 1.0
@@ -1512,9 +1526,9 @@ def floodlight_facades(
         if out < 5.0:
             continue
         washer = bpy.data.lights.new(f"Illustrative facade washer {len(washers) + 1}", "SPOT")
-        washer.energy = 14000.0 * rng.uniform(0.9, 1.1)
+        washer.energy = 11000.0 * rng.uniform(0.9, 1.1)
         washer.color = (1.0, 0.72 + rng.uniform(-0.02, 0.02), 0.45 + rng.uniform(-0.03, 0.03))
-        washer.spot_size = math.radians(70.0)
+        washer.spot_size = math.radians(95.0)  # overlapping, so corners and gaps fill
         washer.spot_blend = 0.9
         washer.shadow_soft_size = 0.25
         lamp = bpy.data.objects.new(washer.name, washer)
@@ -3990,11 +4004,11 @@ def massing_materials(ground, windows, photoreal=False):
             links.new(g_b.outputs["Normal"], g_bsdf.inputs["Normal"])
         # Wall UVs run in metres along the wall (u) and up (v = z). Each neighbour, by its
         # object's random number, takes its own rhythm, so a street reads as different houses
-        # rather than one barracks: bays 2.7-3.5 m, storeys 2.85-3.25 m, windows 36-50 % of a
-        # bay wide and 1.45-1.85 m tall with a stone sill, over a ground floor 3.4-4.0 m tall
-        # that is a shopfront (glass under a dark fascia) for two in three of them. A bump
-        # round each pane reads as its reveal. Painted, not modelled: context stays
-        # subordinate to the subject.
+        # rather than one barracks, in storeys marked by stone string courses: bays 2.7-3.5 m,
+        # storeys 2.85-3.25 m, windows 36-50 % of a bay wide and 1.45-1.85 m tall with a stone
+        # sill, over a ground floor 3.4-4.0 m tall that is a shopfront (glass under a dark
+        # fascia) for two in three of them. A bump round each pane reads as its reveal.
+        # Painted, not modelled: context stays subordinate to the subject.
         wall = gable.copy()
         wall.name = "Context massing facade with windows - illustrative"
         nodes, links = wall.node_tree.nodes, wall.node_tree.links
@@ -4065,11 +4079,19 @@ def massing_materials(ground, windows, photoreal=False):
             shop, within(across, 0.07, 0.93), within(z, 0.35, op("SUBTRACT", shop_floor, 0.75))
         )
         glass = op("MAXIMUM", op("MAXIMUM", panes, g_panes), shopfront)
+        # A stone string course under each storey and a deeper one over the ground floor, as
+        # Copenhagen's blocks have, so the facade reads in storeys, not as a grid of holes.
+        courses = op(
+            "MAXIMUM",
+            both(upper, within(rise, op("SUBTRACT", storey, 0.12), storey)),
+            within(z, op("SUBTRACT", shop_floor, 0.16), op("ADD", shop_floor, 0.06)),
+        )
 
         bsdf = nodes.get("Principled BSDF")
         colour, rough = bsdf.inputs["Base Color"].links[0].from_socket, 0.9
         for mask, tone, value in (
             (op("LESS_THAN", z, 0.4), (0.13, 0.13, 0.125, 1), 0.85),  # plinth
+            (courses, (0.5, 0.48, 0.43, 1), 0.7),  # string courses
             (sills, (0.6, 0.58, 0.54, 1), 0.6),  # stone sills
             (op("MAXIMUM", frames, g_frames), (0.55, 0.54, 0.5, 1), 0.5),  # frames
             (fascia, (0.03, 0.032, 0.036, 1), 0.4),  # shop fascia

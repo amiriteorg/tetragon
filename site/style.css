@@ -135,7 +135,8 @@ section { padding: var(--section) 0; }
 .hero h1 { max-width: 12ch; font-size: clamp(2.6rem, 5vw, 5.25rem); font-weight: 800; letter-spacing: -0.045em; line-height: 0.94; text-wrap: balance; }
 .hero .lede { color: rgba(255, 255, 255, 0.9); max-width: 32rem; }
 .hero-meta {
-  position: absolute; z-index: 2; right: max(calc(var(--gutter) + 2.5rem), var(--edge)); bottom: clamp(1.6rem, 3.4vh, 2.6rem);
+  /* Over the sky, under the bar: off the street, where it would sit on the traffic. */
+  position: absolute; z-index: 2; right: max(calc(var(--gutter) + 2.5rem), var(--edge)); top: 6rem;
   display: flex; gap: 1.75rem; margin: 0; font-size: 0.8rem; text-shadow: 0 1px 14px rgba(0, 0, 0, 0.6);
 }
 .hero-meta div { display: grid; gap: 0.15rem; }
@@ -176,8 +177,8 @@ section { padding: var(--section) 0; }
 .one-model .hint::before { content: ""; width: 2.25rem; height: 1.5px; background: currentColor; }
 .compare { position: relative; aspect-ratio: 1740 / 1660; overflow: hidden; background: var(--blue-deep); user-select: none; touch-action: pan-y; }
 .compare > img, .compare-over img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.compare-over { position: absolute; inset: 0; background: var(--blue); }
-.compare-over img { filter: invert(1); mix-blend-mode: screen; }
+/* The drawing as Tetragon draws it, black on white paper, so its tags can be read. */
+.compare-over { position: absolute; inset: 0; background: var(--white); }
 .compare-range { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
 .compare-range:focus-visible + .compare-handle { outline: 3px solid var(--white); outline-offset: 4px; }
 .compare-handle { position: absolute; top: 0; bottom: 0; z-index: 1; width: 2px; margin-left: -1px; background: var(--white); pointer-events: none; }
@@ -272,12 +273,17 @@ kbd {
 /* Features: everything in the release, by what it is for. */
 .features .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 2rem; margin-bottom: clamp(3rem, 6vw, 5rem); }
 .feature-groups { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--hair); border: 1px solid var(--hair); }
-.feature-groups > details { padding: 1.75rem 1.5rem 2rem; background: var(--white); }
-.feature-groups summary { display: block; list-style: none; cursor: default; }
+/* Eight headed tiles with their counts, each opening to its list. */
+.feature-groups > details { padding: 0; background: var(--white); }
+.feature-groups summary { display: flex; align-items: center; gap: 0.9rem; padding: 1.4rem 1.5rem; list-style: none; cursor: pointer; }
 .feature-groups summary::-webkit-details-marker { display: none; }
-.feature-groups summary img { width: 2.25rem; height: 2.25rem; margin-bottom: 1.5rem; }
-.feature-groups .count { display: none; }
-.feature-groups ul { margin: 1rem 0 0; padding: 0; list-style: none; font-size: 0.95rem; line-height: 1.45; }
+.feature-groups summary:hover h3 { color: var(--blue); }
+.feature-groups summary img { width: 2rem; height: 2rem; margin: 0; }
+.feature-groups summary h3 { font-size: 1.2rem; }
+.feature-groups .count { display: block; margin-left: auto; font-size: 0.85rem; color: var(--slate); }
+.feature-groups summary::after { content: "+"; width: 1rem; font-size: 1.5rem; line-height: 1; text-align: center; }
+.feature-groups details[open] summary::after { content: "\2212"; }
+.feature-groups ul { margin: 0; padding: 0 1.5rem 1.5rem; list-style: none; font-size: 0.95rem; line-height: 1.45; }
 .feature-groups li { padding: 0.45rem 0; border-top: 1px solid var(--mist); }
 .feature-groups li:first-child { border-top: 0; }
 
@@ -369,14 +375,10 @@ kbd {
   .hero::before { background: linear-gradient(to bottom, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0) 6.5rem), linear-gradient(to top, rgba(0, 0, 0, 0.82) 0%, rgba(0, 0, 0, 0.6) 45%, rgba(0, 0, 0, 0) 78%); }
   .sheet.narrow a img { max-width: 15rem; }
   .pillars, .feature-groups, .board { grid-template-columns: minmax(0, 1fr); }
-  .feature-groups > details { padding: 0; }
-  .feature-groups summary { display: flex; align-items: center; gap: 0.9rem; padding: 1.1rem 1.25rem; cursor: pointer; }
-  .feature-groups summary img { width: 1.75rem; height: 1.75rem; margin: 0; }
+  .feature-groups summary { padding: 1.1rem 1.25rem; }
+  .feature-groups summary img { width: 1.75rem; height: 1.75rem; }
   .feature-groups summary h3 { font-size: 1.15rem; }
-  .feature-groups .count { display: block; margin-left: auto; font-size: 0.85rem; color: var(--slate); }
-  .feature-groups summary::after { content: "+"; width: 1rem; font-size: 1.5rem; line-height: 1; text-align: center; }
-  .feature-groups details[open] summary::after { content: "\2212"; }
-  .feature-groups ul { margin: 0; padding: 0 1.25rem 1.25rem; }
+  .feature-groups ul { padding: 0 1.25rem 1.25rem; }
   .sheet, .sheet.narrow { grid-column: span 12; }
   .pillars a { min-height: 0; gap: 1.25rem; }
   .shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); }

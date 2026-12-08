@@ -16,6 +16,13 @@ versions.
 
 ### Rendering
 
+- **Blue hour, evened out**:
+  - Facade washers stand every 8 m with 95° beams, so the wash runs over the corners and the
+    gaps instead of leaving black wedges between scallops. The uplights are softer.
+  - Lit rooms glow amber (2700 K), not white.
+  - A tower gets a second, narrower light at each face for its spire.
+- **Neighbours read in storeys**: a stone string course under each storey and a deeper one
+  over the ground floor.
 - **Statues**: a `statue` courtyard prop is a standing figure, a man in a long coat, scaled
   to `height_m`, facing `rotation_deg`, on a base `elevation_m` over the ground (a niche's or a
   pedestal's top), cast whole in `finish`: gilt, bronze (verdigris in the folds) or stone.

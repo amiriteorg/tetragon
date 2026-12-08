@@ -20,16 +20,34 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import qa_block  # noqa: E402
-from qa_block import CORE_X, DEPTH, LENGTH, SHED, balcony, flats, rectangle, stair  # noqa: E402
+from qa_block import CORE_X, DEPTH, LENGTH, SHED, balcony, flats, rectangle  # noqa: E402
 
 from tetragon import placing  # noqa: E402
 
 TITLE = "Tetragon showcase block"
 
 
+# The showcase's stair turned end for end: it leaves and arrives at the north end of the
+# well, where the flats' halls meet the stairwell, so the flat doors open off its floor
+# landing, not beside a flight. (The GUI QA keeps qa_block's stair: its clicks follow it.)
+STAIR_START_N = (7230.0, 8220.0)
+STAIR_PICKS_N = ((7230.0, 5980.0), (8000.0, 5490.0), (8770.0, 7940.0))
+
+
+def north_stair(project, storey):
+    """A storey's stair to the one above, from the north end of the well."""
+    layout = placing.stair_layout(project, storey, STAIR_START_N, list(STAIR_PICKS_N),
+                                  prefix=f"stair_{storey}")  # fmt: skip
+    return placing.stair_record(layout)
+
+
 def project(id="showcase", name=TITLE):
     data = qa_block.project(id, name)
     elements = data["elements"]
+    # The stairs from the north end, and the flats' front doors on the landing there.
+    elements[:] = [e for e in elements if e["kind"] != "stair"]
+    for storey in ("first", "second", "third"):
+        elements.append(north_stair(data, storey))
     known = {e["id"] for e in elements}
 
     def ground(part):
@@ -43,7 +61,11 @@ def project(id="showcase", name=TITLE):
         for side, outline in (("l", rectangle(0, 0, CORE_X[0], DEPTH)),
                               ("r", rectangle(CORE_X[1], 0, LENGTH, DEPTH)))
     ]  # fmt: skip
-    elements.append(stair(data, "ground"))
+    elements.append(north_stair(data, "ground"))
+    for e in elements:
+        flat_door = e["id"] in ("dl", "dr") or e["id"].endswith(("_dl", "_dr"))
+        if e["kind"] == "door" and flat_door and e["host"].endswith(("cl", "cr")):
+            e["offset_mm"] = 8400.0 if e["host"].endswith("cl") else DEPTH - 9400.0
     host = next(e for e in elements if e["id"] == "first_n")
     elements.append(balcony("first_balcony_l", "first", host, 2000.0))
     # The bike shed's roof: a mono-pitch roof over its walls, falling to the courtyard.
@@ -54,6 +76,10 @@ def project(id="showcase", name=TITLE):
         "eaves_mm": 2200.0, "pitch_deg": 8.0, "overhang_mm": 0.0, "thickness_mm": 120.0,
         "material": "Zinc",
     })  # fmt: skip
+    # The stairwell's name on its floor south of the stair, clear of the flights' treads.
+    for room in data["rooms"]:
+        if room["name"] == "Stairwell":
+            room["label_position"] = [(CORE_X[0] + CORE_X[1]) / 2, 2400.0]
     # The first floor's ceilings: plasterboard in the living rooms and bedrooms, acoustic tiles
     # in the kitchens, baths and halls; and its reflected ceiling plan.
     tiles = ("Kitchen", "Bath", "Hall")
@@ -80,7 +106,9 @@ def project(id="showcase", name=TITLE):
     # without the plan's room fill and its legend.
     callout = placing.callout(data, "first", (6400.0, 4800.0), (9600.0, 10200.0))
     callout.pop("color_scheme", None)
-    data["drawings"].append({**callout, "id": "stair_callout", "sheet_number": "A-501"})
+    data["drawings"].append(
+        {**callout, "id": "stair_callout", "sheet_number": "A-501", "title": "Stair"}
+    )
     return data
 
 
