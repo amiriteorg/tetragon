@@ -14,6 +14,12 @@ versions.
 
 ### Rendering
 
+- **Cars read as cars**: body-coloured A, B and C pillars follow the glasshouse, so the
+  windows read as windows in a body. Door mirrors and a grille, and a bevel on every vehicle,
+  so bodies catch a highlight instead of a hard crease.
+- **More room round the lens**: with an explicit camera, no passer-by stands within 20 m of it
+  (was 12 m) and no vehicle within 25 m (was 18 m). Nearer, procedural figures and cars read
+  as models.
 - **Neighbours are houses, not barracks**: with `context_windows`, each neighbour takes its
   own rhythm, bays 2.7 to 3.5 m and storeys 2.85 to 3.25 m, with windows of its own width and
   height on stone sills. Two in three have a shopfront ground floor, dark glass under a fascia;

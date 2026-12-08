@@ -6008,8 +6008,8 @@ def build_crowds(layout, ground, collection, seed, blockers=(), camera=None):
     """Illustrative passers-by (rendering.Crowd): for each crowd, about per_100_m2 figures per
     100 m2 of its polygon (at most 400), at least 0.8 m apart, each on open, level ground (see
     _open_floor), walking or standing, one mesh per crowd. `blockers` names the building's
-    objects. None stands within 12 m of `camera` (x, y, z), where a figure would read as a
-    dummy and block the view. Returns the number placed."""
+    objects. None stands within 20 m of `camera` (x, y, z): nearer, a procedural figure fills
+    enough of the frame to read as a dummy. Returns the number placed."""
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     scene = bpy.context.scene
@@ -6032,7 +6032,7 @@ def build_crowds(layout, ground, collection, seed, blockers=(), camera=None):
                     inside = not inside
             if not inside or any((x - a) ** 2 + (y - b) ** 2 < gap**2 for a, b in taken):
                 return None
-            if camera is not None and (x - camera[0]) ** 2 + (y - camera[1]) ** 2 < 12.0**2:
+            if camera is not None and (x - camera[0]) ** 2 + (y - camera[1]) ** 2 < 20.0**2:
                 return None
             return _open_floor(scene, depsgraph, x, y, ground, blockers)
 
@@ -6194,6 +6194,23 @@ def _loft(part, profile, half):
     )
 
 
+def _skin(part, profile, half, depth=0.03, proud=0.006):
+    """A strip `depth` thick on each side of a shell whose half-width at height z is half(z),
+    standing `proud` of it: a car's pillars, following its glasshouse as it leans in."""
+    verts, faces = part
+    n = len(profile)
+    for sign in (-1, 1):
+        start = len(verts)
+        for offset in (proud, proud - depth):
+            verts.extend(Vector((sign * (half(z) + offset), f, z)) for f, z in profile)
+        faces.append(tuple(start + i for i in range(n)))
+        faces.append(tuple(start + n + i for i in reversed(range(n))))
+        faces.extend(
+            (start + i, start + n + i, start + n + (i + 1) % n, start + (i + 1) % n)
+            for i in range(n)
+        )
+
+
 def _ring(part, c, r, t, seg=18, sides=5):
     """A torus in the plane across x (a wheel's tyre), centred on c."""
     verts, faces = part
@@ -6264,6 +6281,35 @@ def car_body(rng):
     back = 0.12 if kind != "saloon" else 0.45
     cabin = [(rear, belt - 0.01), (rear + back, roof), (front - 0.55, roof), (front, belt - 0.01)]
     part(SLOT_GLASS, _loft, cabin, tumble)
+    # Pillars in the body's colour, on the glass: the A along the windscreen, a B mid-way and
+    # a C at the back, so the glasshouse reads as windows in a body, not one dark block.
+    w_front, w_back = front, rear + back
+    a_pillar = [
+        (w_front - 0.02, belt),
+        (w_front - 0.57, roof),
+        (w_front - 0.67, roof),
+        (w_front - 0.14, belt),
+    ]
+    mid = (w_back + w_front - 0.55) / 2
+    b_pillar = [(mid - 0.06, belt), (mid - 0.06, roof), (mid + 0.06, roof), (mid + 0.06, belt)]
+    c_pillar = [
+        (rear + 0.02, belt),
+        (w_back + 0.02, roof),
+        (w_back + 0.16, roof),
+        (rear + 0.18, belt),
+    ]
+    for pillar in (a_pillar, b_pillar, c_pillar):
+        part(paint, _skin, pillar, tumble)
+    for side in (-1, 1):  # door mirrors, in the body's colour
+        part(
+            paint,
+            _box,
+            Vector((side * (waist + 0.09), front - 0.08, belt + 0.06)),
+            0.08,
+            0.05,
+            0.06,
+        )
+    part(SLOT_TYRE, _box, Vector((0, half - 0.01, belt - 0.33)), waist - 0.38, 0.02, 0.07)  # grille
     top = [
         (rear + back + 0.04, roof - 0.03),
         (rear + back + 0.06, roof + 0.012),
@@ -6380,7 +6426,7 @@ def build_traffic(layout, ground, collection, seed, lights_on=0.0, blockers=(), 
     """Illustrative traffic (rendering.TrafficLane): for each lane, cars or cyclists along its
     centre line, heading from its first point to its last, about per_100_m of them every 100 m
     (at most 200), a car at least 8 m from the next and a bike 3 m, each a little off the line
-    and on open, level road (see _open_floor), none within 18 m of `camera` (x, y, z). One mesh
+    and on open, level road (see _open_floor), none within 25 m of `camera` (x, y, z). One mesh
     per lane. Returns how many cars and bikes were placed."""
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -6415,7 +6461,7 @@ def build_traffic(layout, ground, collection, seed, lights_on=0.0, blockers=(), 
             spot = a + direction * t + across * rng.uniform(-0.25, 0.25)
             if (
                 camera is not None
-                and (spot.x - camera[0]) ** 2 + (spot.y - camera[1]) ** 2 < 18.0**2
+                and (spot.x - camera[0]) ** 2 + (spot.y - camera[1]) ** 2 < 25.0**2
             ):
                 continue
             z = _open_floor(scene, depsgraph, spot.x, spot.y, ground, blockers)
@@ -6446,6 +6492,9 @@ def build_traffic(layout, ground, collection, seed, lights_on=0.0, blockers=(), 
         # Bodies, glass and lamps keep their hard edges; tyres, frames and riders are round.
         flat = set(range(SLOT_PAINT, SLOT_GLASS + 1)) | {SLOT_HEAD, SLOT_TAIL, SLOT_SADDLE}
         obj.data.polygons.foreach_set("use_smooth", [slot not in flat for slot in slots])
+        bevel = obj.modifiers.new("Rounded edges", "BEVEL")
+        bevel.width, bevel.segments, bevel.limit_method = 0.025, 2, "ANGLE"
+        bevel.harden_normals = False
         obj["TetragonVehicles"] = placed
         obj["TetragonVehicleSpots"] = spots  # x, y, z and heading (radians) of each
         counts[kind] += placed

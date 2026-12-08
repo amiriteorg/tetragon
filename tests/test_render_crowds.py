@@ -33,7 +33,7 @@ def test_passers_by_stand_on_open_level_ground_in_blender(tmp_path):
     a 3 x 0.5 m slab 0.45 m high. A crowd over the whole square at 5 per 100 m2: each figure
     stands on the street (z 0), none on the building or the bench, none within 0.55 m of
     another (companions walk 0.68 m apart), each 1.5 to 2 m tall. The same seed places the
-    same figures, and none stands within 12 m of the camera."""
+    same figures, and none stands within 20 m of the camera."""
     blender = find_blender()
     if not blender:
         pytest.skip("Blender not installed")
@@ -108,7 +108,7 @@ print("RESULT" + json.dumps(out))
         for i, (ax, ay, _, _) in enumerate(figures)
         for bx, by, _, _ in figures[i + 1 :]
     )
-    # Nobody within 12 m of a camera standing at (2, 18).
+    # Nobody within 20 m of a camera standing at (2, 18).
     assert framed["figures"] and all(
-        (x - 2) ** 2 + (y - 18) ** 2 >= 12**2 for x, y, _, _ in framed["figures"]
+        (x - 2) ** 2 + (y - 18) ** 2 >= 20**2 for x, y, _, _ in framed["figures"]
     )

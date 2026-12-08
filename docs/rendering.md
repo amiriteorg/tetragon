@@ -114,7 +114,7 @@ More opt-in finishing options, all off by default:
 
 Each figure stands only on open, level ground. Rays down at the figure and 0.45 m round it must land on level surfaces within 4 cm of each other and within 1.2 m of the street's level, so nobody stands on a bench, a table, a kerb's edge or a low roof. Nothing of the building may stand above a figure, so nobody stands inside the building, on its floors or under its eaves. Figures stand at least 0.8 m apart, companions 0.55 m.
 
-The report gives `people`, the number placed. The figures are meant for the middle distance and beyond: from about 20 m they read as people, nearer as scale figures. With an explicit `camera_location_m`, none stands within 12 m of the camera. Illustrative, not surveyed.
+The report gives `people`, the number placed. The figures are meant for the middle distance and beyond: from about 20 m they read as people, nearer as scale figures. With an explicit `camera_location_m`, none stands within 20 m of the camera: nearer, a procedural figure reads as a dummy. Illustrative, not surveyed.
 
 `traffic` (opt-in, up to 40 lanes) puts cars and cyclists on the streets. Each lane gives:
 - `kind`, `"car"` or `"bike"`;
@@ -122,7 +122,7 @@ The report gives `people`, the number placed. The figures are meant for the midd
 - `per_100_m` (default 2, at most 30; at most 200 vehicles a lane);
 - a `seed`.
 
-The cars are hatchbacks, saloons and estates, 3.9 to 4.8 m long, mostly in black, white, silver, graphite or dark blue. Their glasshouses lean in to the roof and their wheels stand proud of the body. At dusk (`lights_on`) their head-lights glow white and their tail-lights red. The cyclists ride upright city bikes, their legs and pedals in step. Cars stand at least 8 m apart and bikes 3 m, each a little off the line, on open, level road (see `crowds`). None stands under the building, nor within 18 m of an explicit camera. The report gives `traffic`, the cars and bikes placed. Like the passers-by they are meant for the middle distance. Illustrative, not surveyed.
+The cars are hatchbacks, saloons and estates, 3.9 to 4.8 m long, mostly in black, white, silver, graphite or dark blue. Their glasshouses lean in to the roof and their wheels stand proud of the body. At dusk (`lights_on`) their head-lights glow white and their tail-lights red. The cyclists ride upright city bikes, their legs and pedals in step. Cars stand at least 8 m apart and bikes 3 m, each a little off the line, on open, level road (see `crowds`). None stands under the building, nor within 25 m of an explicit camera. The report gives `traffic`, the cars and bikes placed. Like the passers-by they are meant for the middle distance. Illustrative, not surveyed.
 
 Framed views (`frame_building` or `frame_element_ids`) take three more opt-in camera options. All three are off by default, so earlier renders reproduce unchanged:
 

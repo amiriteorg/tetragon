@@ -31,7 +31,7 @@ def test_cars_and_cyclists_keep_their_lanes_in_blender(tmp_path):
     and 12 cyclists at least 3 m apart, less any that would stand under the building; each
     within 0.3 m of its lane, on the road, heading along the lane. Cars are 1.3 to 1.65 m tall
     and bikes and riders 1.5 to 2 m, their wheels on the road. The same seed gives the same
-    traffic; at dusk the head-lights glow; none comes within 18 m of the camera."""
+    traffic; at dusk the head-lights glow; none comes within 25 m of the camera."""
     blender = find_blender()
     if not blender:
         pytest.skip("Blender not installed")
@@ -116,11 +116,11 @@ print("RESULT" + json.dumps(out))
     assert abs(car["lowest"]) < 0.01 and 1.3 <= car["highest"] <= 1.65
     assert abs(bike["lowest"]) < 0.01 and 1.5 <= bike["highest"] <= 2.0
     assert first["glow"] == 0 and dusk["glow"] > 0
-    # A camera standing in the car lane at x 20: no car or bike within 18 m of it.
+    # A camera standing in the car lane at x 20: no car or bike within 25 m of it.
     near = [
         (x, y)
         for lane in framed["lanes"].values()
         for x, y, _, _ in lane["spots"]
-        if (x - 20) ** 2 + (y - 2) ** 2 < 18**2
+        if (x - 20) ** 2 + (y - 2) ** 2 < 25**2
     ]
     assert framed["lanes"] and near == []
