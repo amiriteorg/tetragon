@@ -25,6 +25,14 @@ The [presentation study](examples/presentation-study.json) demonstrates an 864-e
 
 ## Setup
 
+On a Mac with [FreeCAD 26.3](https://www.freecad.org/downloads.php) in Applications, one line installs the latest release, a `tetragon` command and the FreeCAD workbench (and uv first, if it is missing):
+
+```sh
+curl -fsSL https://tetragon.sh/install.sh | sh
+```
+
+Rerun it to update. It needs no sudo and changes nothing outside `~/.tetragon`, `~/.local/bin` and FreeCAD's add-on folder; [site/install.sh](site/install.sh) is the script, and its header lists its settings (`TETRAGON_HOME`, `TETRAGON_VERSION`, ...). To work on Tetragon itself, set it up by hand from a checkout:
+
 Use Python 3.11–3.14 for Tetragon and a separate FreeCAD Python with FreeCAD, Part, BIM and TechDraw available. IFC also requires FreeCAD's IfcOpenShell. Verified here: macOS ARM64, FreeCAD 26.3 (OpenCASCADE 8.0.2, Python 3.13, IfcOpenShell 0.9); the suite also passes on FreeCAD 1.1.4 (OpenCASCADE 7.8.1). See [FreeCAD 26.3](#freecad-263) for what changed. Linux is supported by the process/file-lock implementation but untested. Windows is not supported in this version.
 
 ```sh

@@ -4,6 +4,25 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
+## Unreleased
+
+### Install
+
+- **One line installs Tetragon**: `curl -fsSL https://tetragon.sh/install.sh | sh` puts the
+  latest release in `~/.tetragon/app`, a `tetragon` command in `~/.local/bin` and the workbench
+  in FreeCAD, installing uv first if it is missing, then says what is still missing (FreeCAD,
+  Blender, the render packs). Rerun it to update; it needs no sudo. `site/install.sh` is the
+  script.
+
+### Rendering
+
+- **Photoreal trees have real leaves in real numbers**: a linden's leaves are 6 to 12 cm
+  across, where they were 20 cm cards, and a tree carries tens of thousands of them, round its
+  twigs and over a lumpy outer shell of its crown, so crowns read as foliage, darker inside,
+  instead of tufts on a visible skeleton. The leaves are made with numpy, so a denser tree
+  still builds in a fraction of a second. Distant trees that share a prototype now come out the
+  same from run to run (its seed took Python's per-process `hash()` of the species).
+
 ## 0.6.0 (2026-12-08)
 
 ### Modelling

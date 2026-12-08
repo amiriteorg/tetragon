@@ -37,8 +37,9 @@
     <a href="#address">From an address</a>
     <a href="#features">Features</a>
     <a href="#roadmap">Roadmap</a>
+    <a href="#install">Install</a>
   </nav>
-  <a class="button small" href="https://github.com/amiriteorg/tetragon/releases/latest">Download 0.6.0</a>
+  <a class="button small" href="#install">Install 0.6.0</a>
 </header>
 
 <main id="main">
@@ -51,7 +52,7 @@
     <h1 id="hero-title">BIM for FreeCAD that works the way Revit does</h1>
     <p class="lede">Model a building with Revit's tools and keys, draw it as architects draw, and render it in Blender's Cycles. Free and open source.</p>
     <p class="actions">
-      <a class="button" href="https://github.com/amiriteorg/tetragon/releases/latest">Download 0.6.0</a>
+      <a class="button" href="#install">Install in one line</a>
       <a class="button ghost" href="https://github.com/amiriteorg/tetragon">Source on GitHub</a>
     </p>
   </div>
@@ -428,9 +429,14 @@
     </div>
     <ol class="timeline">
       <li class="next">
-        <div><h3>Next</h3><p class="when">In progress</p></div>
-        <div class="body"><p>Renders in seconds: a render server that keeps the scene loaded, and automatic checks of every preview for clipped spires, flat light and impossible settings. Towers, courtyards and roofs measured from the laser scan, and renders compared with aerial photographs taken from the same camera. Curtain walls with grids, mullions and panels. Stair railings that turn at their landings.</p>
+        <div><h3>Next</h3><p class="when">0.7, in progress</p></div>
+        <div class="body"><p>Renders in seconds: a render server that keeps the scene loaded, and automatic checks of every preview for clipped spires, flat light and impossible settings. Towers, courtyards and roof wings measured from the laser scan, each with its error. Renders compared with aerial photographs taken from the same camera. Curtain walls with grids, mullions and panels; stair railings that turn at their landings.</p>
           <ul class="tags"><li>Render server</li><li>Look checks</li><li>Laser-scan parts</li><li>Photo-matched renders</li><li>Curtain walls</li></ul></div>
+      </li>
+      <li class="later">
+        <div><h3>Then</h3><p class="when">0.8, planned</p></div>
+        <div class="body"><p>Look and camera presets, and limits that refuse photographically impossible settings, so every agent and every user renders at the same quality. Facades described as bays, storeys and window types. Blue-hour renders with lit rooms and street lamps; people and traffic as context.</p>
+          <ul class="tags"><li>Presets</li><li>Facade rules</li><li>Blue hour</li></ul></div>
       </li>
       <li class="later">
         <div><h3>Later</h3><p class="when">Planned</p></div>
@@ -461,30 +467,25 @@
   </div>
 </section>
 
-<section class="install dark" aria-labelledby="install-title">
+<section id="install" class="install dark" aria-labelledby="install-title">
   <div class="wrap">
-    <div>
-      <h2 id="install-title">Get started</h2>
-      <ul class="needs">
-        <li>macOS with FreeCAD 26.3</li>
-        <li>Python 3.11 to 3.14, and uv</li>
-        <li>Blender 5.2 for renders, if you want them</li>
-        <li>Linux should work; Windows doesn't yet</li>
-      </ul>
-      <p class="actions">
-        <a class="button" href="https://github.com/amiriteorg/tetragon/releases/latest">Download 0.6.0</a>
-        <a class="button ghost" href="https://github.com/amiriteorg/tetragon#setup">Full setup</a>
-      </p>
+    <div class="install-head">
+      <h2 id="install-title">Get started in one line</h2>
+      <p class="lede">Paste this into Terminal. It installs uv if you don't have it, the latest release, a <code>tetragon</code> command and the FreeCAD workbench, then tells you what's still missing.</p>
     </div>
-    <div class="code">
-<pre><code data-code><span class="p">$ </span>git clone https://github.com/amiriteorg/tetragon
-<span class="p">$ </span>cd tetragon
-<span class="p">$ </span>uv sync --locked
-<span class="p">$ </span>export TETRAGON_FREECAD_PYTHON="/Applications/FreeCAD.app/Contents/Resources/bin/python"
-<span class="p">$ </span>uv run tetragon doctor
-<span class="p">$ </span>uv run tetragon load examples/courtyard-house.json
-<span class="p">$ </span>uv run tetragon build demo --formats fcstd ifc pdf dxf</code></pre>
+    <div class="code one-line">
+<pre><code data-code><span class="p">$ </span>curl -fsSL https://tetragon.sh/install.sh | sh</code></pre>
       <button class="copy" type="button" data-copy>Copy</button>
+    </div>
+    <ol class="steps">
+      <li><h3>Install FreeCAD 26.3</h3><p>From <a href="https://www.freecad.org/downloads.php">freecad.org</a>, into Applications. Add <a href="https://www.blender.org/download/">Blender 5.2</a> if you want renders.</p></li>
+      <li><h3>Run the line above</h3><p>Rerun it to update. Nothing needs sudo; everything goes into <code>~/.tetragon</code>, <code>~/.local/bin</code> and FreeCAD's add-on folder. <a href="/install.sh">Read the script</a>.</p></li>
+      <li><h3>Build the example</h3><p><code>tetragon load ~/.tetragon/app/examples/courtyard-house.json</code>, then <code>tetragon build demo --formats fcstd ifc pdf dxf</code>, or open FreeCAD and choose the Tetragon workbench.</p></li>
+    </ol>
+    <div class="needs-line">
+      <p>macOS with FreeCAD 26.3. Linux should work; Windows doesn't yet.</p>
+      <p><a href="https://github.com/amiriteorg/tetragon#setup">Setting up by hand</a></p>
+      <p><a href="https://github.com/amiriteorg/tetragon/releases/latest">Release notes</a></p>
     </div>
   </div>
 </section>

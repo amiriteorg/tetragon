@@ -5,6 +5,7 @@ import math
 import random
 import sys
 import time
+import zlib
 from pathlib import Path
 
 import bpy
@@ -5097,6 +5098,106 @@ def _append_botanical_leaf(verts, faces, mids, pt, fwd, side, size, width_k, m_i
     mids.extend((m_idx, m_idx, m_idx, m_idx))
 
 
+def botanical_foliage(sprays, n_mats, leaf_scale, width_k, is_birch, is_blossom, per_spray, seed):
+    """A tree's leaves round its twig sprays ((tip, direction, cloud radius, height / tree
+    height) each), as numpy (vertices, triangles, material indices): `per_spray` V-folded
+    leaves per spray, 7-11 cm across times leaf_scale, spread through an ellipsoidal cloud
+    and denser towards its surface, facing out and up with a jitter, and coloured from dark
+    inside low down to light at the sunlit top (material index), as _append_botanical_leaf
+    makes one."""
+    import numpy
+
+    rng = numpy.random.default_rng(seed)
+    tips = numpy.array([tuple(t[0]) for t in sprays], dtype=numpy.float64)
+    dirs = numpy.array([tuple(t[1]) for t in sprays], dtype=numpy.float64)
+    crad = numpy.array([t[2] for t in sprays], dtype=numpy.float64)
+    hnorm = numpy.array([t[3] for t in sprays], dtype=numpy.float64)
+    n = per_spray
+    count = len(sprays) * n
+    tip = numpy.repeat(tips, n, axis=0)
+    tdir = numpy.repeat(dirs, n, axis=0)
+    rad_xy = numpy.repeat(crad * rng.uniform(0.85, 1.15, len(sprays)), n)
+    rad_z = numpy.repeat(crad * rng.uniform(0.60, 0.85, len(sprays)), n)
+    h_n = numpy.repeat(hnorm, n)
+    ang = rng.uniform(0, 2 * math.pi, count)
+    elev = rng.uniform(-0.75, 0.9, count)
+    dist = rng.uniform(0.12, 1.0, count) ** 0.55  # denser towards the cloud's surface
+    off = numpy.stack(
+        [
+            numpy.cos(ang) * numpy.cos(elev) * rad_xy * dist,
+            numpy.sin(ang) * numpy.cos(elev) * rad_xy * dist,
+            numpy.sin(elev) * rad_z * dist,
+        ],
+        axis=1,
+    )
+    pt = tip + off
+
+    def unit(v):
+        return v / numpy.maximum(numpy.linalg.norm(v, axis=1, keepdims=True), 1e-9)
+
+    out = unit(off + tdir * 0.35 + numpy.array([0.0, 0.0, 0.25]))
+    jitter = rng.uniform(-1, 1, (count, 3)) * numpy.array([0.45, 0.45, 0.35])
+    fwd = unit(out + jitter)
+    ref = numpy.where(numpy.abs(fwd[:, 2:3]) > 0.9, [[1.0, 0, 0]], [[0, 0, 1.0]])
+    side = unit(numpy.cross(fwd, ref))
+    up = unit(numpy.cross(fwd, side))
+    size = (rng.uniform(0.052, 0.085, count) * leaf_scale)[:, None]
+    w = size * width_k
+    verts = numpy.stack(
+        [
+            pt - fwd * size * 0.46,
+            pt + up * size * 0.08,
+            pt - side * w + up * size * 0.16 - fwd * size * 0.06,
+            pt + side * w + up * size * 0.16 - fwd * size * 0.06,
+            pt + fwd * size * 0.56 - up * size * 0.06,
+        ],
+        axis=1,
+    ).reshape(-1, 3)
+    base = (numpy.arange(count) * 5)[:, None]
+    tris = base[:, None, :] + numpy.array([[0, 1, 2], [0, 3, 1], [1, 4, 2], [1, 3, 4]])[None]
+    tris = tris.reshape(-1, 3)
+    sun = numpy.clip(h_n * 0.65 + dist * 0.35 + rng.uniform(-0.28, 0.28, count), 0, 1)
+    if is_blossom:
+        mids = rng.integers(0, n_mats, count)
+    elif not is_birch and n_mats >= 6:
+        # Lit leaves light at the top and the outside, dark low inside; a few (5.5 %) bronze.
+        mids = numpy.minimum(4, (sun * 4.99).astype(int))
+        mids[rng.random(count) < 0.055] = 5
+    else:
+        mids = numpy.minimum(n_mats - 1, (sun * (n_mats - 0.01)).astype(int))
+    return verts, tris, numpy.repeat(mids, 4)
+
+
+def crown_shell(sprays, count, seed):
+    """Spray-like (tip, direction, cloud radius, height / tree height) entries spread over the
+    outer shell of the crown the sprays span: an ellipsoid round them, lumpy (a few broad
+    waves push its surface in and out by up to a fifth) so the crown reads as masses of
+    foliage with gaps between them, as a linden's or a plane's does, rather than as separate
+    tufts at the twig tips. botanical_foliage puts leaves round them."""
+    import numpy
+
+    rng = numpy.random.default_rng(seed)
+    tips = numpy.array([tuple(t[0]) for t in sprays], dtype=numpy.float64)
+    h_top = max(t[0].z / max(t[3], 1e-6) for t in sprays)
+    lo, hi = numpy.percentile(tips, 4, axis=0), numpy.percentile(tips, 96, axis=0)
+    centre = (lo + hi) / 2
+    radii = numpy.maximum((hi - lo) / 2 * numpy.array([1.08, 1.08, 1.12]), 0.6)
+    u = rng.normal(size=(count, 3))
+    u /= numpy.linalg.norm(u, axis=1, keepdims=True)
+    waves = (
+        sum(numpy.sin(u @ rng.normal(size=3) * f + rng.uniform(0, 6.3)) for f in (2.0, 3.0, 5.0))
+        / 3
+    )
+    depth = rng.uniform(0.72, 1.0, count) * (1 + 0.2 * waves)
+    points = centre + u * radii * depth[:, None]
+    keep = points[:, 2] > lo[2] - 0.2 * radii[2]  # no foliage hanging below the lowest limbs
+    radius = float(numpy.mean(radii[:2]) * 0.22)
+    return [
+        (Vector(p), Vector(d), radius, float(p[2] / h_top))
+        for p, d in zip(points[keep], u[keep], strict=True)
+    ]
+
+
 def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
     """Bespoke procedural botanical European urban trees (Linden/Elm/Plane, Silver Birch, Blossom):
     4-level recursive branching skeletons with root buttresses, deep procedural furrowed/lenticel
@@ -5349,62 +5450,33 @@ def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
             _append_tube(verts, faces, apex_base, a_end, pts[-1][1] * 0.65, 0.008, segs=5)
             twig_sprays.append((a_end, (a_end - apex_base).normalized(), cr * 0.28, 0.95))
 
-        # Populate sculpted 3D V-folded curved leaves in lush overlapping botanical twig sprays!
-        n_mats = len(leaf_mats)
-        leaves_per_spray = max(44, min(84, int(cr * (22 if is_birch else 17))))
-        for tip_pt, t_dir, c_rad, h_norm in twig_sprays:
-            rad_xy = c_rad * rng_t.uniform(0.70, 0.94)
-            rad_z = c_rad * rng_t.uniform(0.50, 0.74)
-            for _ in range(leaves_per_spray):
-                # Dense organic sprig distribution so crowns form lush botanical leaf clouds.
-                ang_l = rng_t.uniform(0, 2 * math.pi)
-                elev = rng_t.uniform(-0.75, 0.85)
-                dist_f = rng_t.uniform(0.15, 1.0) ** 0.78
-                off_v = Vector(
-                    (
-                        math.cos(ang_l) * math.cos(elev) * rad_xy * dist_f,
-                        math.sin(ang_l) * math.cos(elev) * rad_xy * dist_f,
-                        math.sin(elev) * rad_z * dist_f,
-                    )
-                )
-                l_pt = tip_pt + off_v
-                # Phototropic orientation: leaves angle generally outward & slightly upward toward sky.
-                out_d = (off_v + t_dir * 0.35 + Vector((0, 0, 0.25))).normalized()
-                jitter = Vector(
-                    (
-                        rng_t.uniform(-0.45, 0.45),
-                        rng_t.uniform(-0.45, 0.45),
-                        rng_t.uniform(-0.35, 0.35),
-                    )
-                )
-                fwd_l = (out_d + jitter).normalized()
-                ref = Vector((1, 0, 0)) if abs(fwd_l.z) > 0.9 else Vector((0, 0, 1))
-                side_l = fwd_l.cross(ref).normalized()
-                l_size = rng_t.uniform(0.098, 0.165) * leaf_scale
-                # Height/sunlit bias: deep interior -> dark forest green, upper tips -> warm sunlit green!
-                sun_bias = max(
-                    0.0, min(1.0, h_norm * 0.65 + dist_f * 0.35 + rng_t.uniform(-0.28, 0.28))
-                )
-                if is_blossom:
-                    m_idx = rng_t.randrange(n_mats)
-                else:
-                    # Occasional warm midsummer bronze-olive leaf (~5%) on deciduous crowns.
-                    if not is_birch and n_mats >= 6 and rng_t.random() < 0.055:
-                        m_idx = 5
-                    else:
-                        max_g = 4 if (not is_birch and n_mats >= 6) else (n_mats - 1)
-                        m_idx = min(max_g, int(sun_bias * (max_g + 0.99)))
-                _append_botanical_leaf(
-                    leaf_verts,
-                    leaf_faces,
-                    leaf_mids,
-                    l_pt,
-                    fwd_l,
-                    side_l,
-                    l_size,
-                    0.56 if is_birch else 0.68,
-                    m_idx,
-                )
+        # Leaves at their real size (a linden's 6-12 cm, a birch's smaller) and in their real
+        # number, tens of thousands, filling each spray's cloud out to the crown's shell, so a
+        # crown reads as foliage, dark inside, rather than as tufts of oversized cards.
+        import numpy
+
+        shell = crown_shell(twig_sprays, 90 if is_birch else 140, rng_t.randrange(2**32))
+        parts = [
+            botanical_foliage(
+                sprays,
+                len(leaf_mats),
+                leaf_scale,
+                0.56 if is_birch else 0.68,
+                is_birch,
+                is_blossom,
+                per,
+                rng_t.randrange(2**32),
+            )
+            for sprays, per in (
+                (twig_sprays, max(120, min(240, int(cr * (55 if is_birch else 48))))),
+                (shell, 220),
+            )
+            if sprays
+        ]
+        offset = numpy.cumsum([0] + [len(v) for v, _, _ in parts[:-1]])
+        leaf_verts = numpy.concatenate([v for v, _, _ in parts])
+        leaf_faces = numpy.concatenate([t + o for (_, t, _), o in zip(parts, offset, strict=True)])
+        leaf_mids = numpy.concatenate([m for _, _, m in parts])
 
         bark_mesh = bpy.data.meshes.new(f"{proto_name} trunk")
         bark_mesh.from_pydata(verts, [], faces)
@@ -5414,7 +5486,7 @@ def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
             poly.use_smooth = True
 
         fol_mesh = bpy.data.meshes.new(f"{proto_name} foliage")
-        fol_mesh.from_pydata(leaf_verts, [], leaf_faces)
+        fol_mesh.from_pydata(leaf_verts.tolist(), [], leaf_faces.tolist())
         fol_mesh.update()
         for lm in leaf_mats:
             fol_mesh.materials.append(lm)
@@ -5446,7 +5518,9 @@ def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
             variant = idx % 5
             key = (species_norm, variant)
             if key not in proto_cache:
-                p_rng = random.Random(seed * 257 + variant * 1013 + hash(species_norm) % 997)
+                # zlib.crc32, not hash(): str hashes change from run to run.
+                species_seed = zlib.crc32(species_norm.encode()) % 997
+                p_rng = random.Random(seed * 257 + variant * 1013 + species_seed)
                 proto_cache[key] = build_botanical_prototype(
                     f"Illustrative tree proto {species_norm} {variant}",
                     species_norm,

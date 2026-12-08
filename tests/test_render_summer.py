@@ -373,6 +373,46 @@ print("RESULT" + json.dumps(dict(
     assert out["low"][2] / out["low"][0] < out["model"][2] / out["model"][0] < 1
 
 
+def test_photoreal_trees_have_real_leaves_in_real_numbers_in_blender(tmp_path):
+    """A photoreal tree's leaves are a linden's size (about 6-12 cm across, not the 20 cm cards
+    they were), in their tens of thousands, so its crown reads as foliage; and the trees that
+    share a prototype (all but the first eight) come out the same from run to run, where the
+    prototype's seed took Python's hash() of the species, which changes with each process.
+    Runs build_trees twice, in two Blender processes: skipped without Blender."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+    layout = [
+        dict(position_m=[i * 9.0, 0.0], height_m=11.0, crown_radius_m=4.0, species="linden", seed=i)
+        for i in range(10)
+    ]
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import hashlib, importlib.util, json
+import bpy
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+collection = bpy.data.collections.new("trees")
+bpy.context.scene.collection.children.link(collection)
+w.build_trees({json.dumps(layout)}, 0.0, collection, 7, photoreal=True)
+foliage = {{o.name: o.data for o in collection.objects if "foliage" in o.name}}
+hero, shared = foliage["Illustrative tree foliage 0"], foliage["Illustrative tree foliage 9"]
+leaves = len(hero.polygons) // 4
+# One leaf: its five vertices' extent.
+first = [hero.vertices[i].co for i in range(5)]
+size = max((a - b).length for a in first for b in first)
+digest = hashlib.sha256(b"".join(v.co.to_tuple(4).__repr__().encode() for v in shared.vertices)).hexdigest()
+print("RESULT" + json.dumps(dict(leaves=leaves, size=size, digest=digest)))
+"""
+    )
+    first, second = _blender_probe(blender, probe), _blender_probe(blender, probe)
+    assert 20_000 <= first["leaves"] <= 200_000, first["leaves"]
+    assert 0.04 <= first["size"] <= 0.13, first["size"]
+    assert first["digest"] == second["digest"]
+
+
 def test_patinated_zinc_is_matte_and_opt_in_in_blender(tmp_path):
     """Old zinc under its carbonate patina is rough and mostly diffuse, so dormer cheeks in shade
     read grey instead of mirroring the sky. The default keeps the earlier weathered zinc. Runs the
