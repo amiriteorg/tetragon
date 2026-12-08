@@ -6,6 +6,9 @@ Run in FreeCAD's GUI, with this checkout's workbench (as the GUI QA runs):
   TETRAGON_REPOSITORY    this checkout
   TETRAGON_QA_WORKSPACE  a scratch workspace: the run creates project `showcase` there
   TETRAGON_QA_OUTPUT     where the screenshots go (ui-3d.png, ui-plan.png, ui-sheet.png)
+  TETRAGON_QA_MOTION     set to 1 for the motion instead: the first-floor plan and the 3D view
+                         side by side while two edits arrive as an agent would make them, every
+                         frame in motion/ (fNNNN.png) and its moments in motion.json
 
 A widget's grab() can't read OpenGL, so each 3D view's own frame is drawn into the window's
 grab where the view stands.
@@ -128,6 +131,122 @@ def screenshot(name):
     result["screenshots"].append(f"{name}.png")
 
 
+def frame(path):
+    """The main window with every visible 3D view's own frame drawn in: tiled views all show."""
+    main = Gui.getMainWindow()
+    shot = main.grab()
+    ratio = shot.devicePixelRatio()
+    painter = QtGui.QPainter(shot)
+    params = App.ParamGet("User parameter:BaseApp/Preferences/View")
+    old = params.GetString("SavePicture", "")
+    params.SetString("SavePicture", "GrabFramebuffer")
+    try:
+        for name in App.listDocuments():
+            for view in Gui.getDocument(name).mdiViewsOfType("Gui::View3DInventor"):
+                port = view.graphicsView().viewport()
+                if not port.isVisible():
+                    continue
+                corner = port.mapTo(main, QtCore.QPoint(0, 0))
+                part = path.with_name(f"_{path.stem}-{id(view)}.png")
+                view.saveImage(str(part), int(port.width() * ratio), int(port.height() * ratio),
+                               "Current")  # fmt: skip
+                painter.drawImage(
+                    QtCore.QRectF(corner.x(), corner.y(), port.width(), port.height()),
+                    QtGui.QImage(str(part)),
+                )
+                part.unlink()
+    finally:
+        params.SetString("SavePicture", old)
+        painter.end()
+    shot.save(str(path))
+
+
+def motion(doc, browser, session):
+    """The first-floor plan and the 3D view side by side while two edits arrive through
+    Tetragon's API, as an agent's would over MCP: the street windows widened, then a balcony
+    and its door for each flat. Frames at about three a second; motion.json gives the frame
+    each edit was saved at and the frame its revision reached the model."""
+    from tetragon.config import Settings
+    from tetragon.service import Tetragon
+
+    frames = OUTPUT / "motion"
+    frames.mkdir(parents=True, exist_ok=True)
+    moments, count = [], [0]
+
+    def grab(seconds, until=None):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            started = time.monotonic()
+            frame(frames / f"f{count[0]:04d}.png")
+            count[0] += 1
+            if until is not None and until():
+                return True
+            settle(max(0, 330 - (time.monotonic() - started) * 1000))
+        return until is None
+
+    area = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    open_row(browser, "view/first")
+    # By title: activeSubWindow() is None while FreeCAD isn't the application in front.
+    plan = next(w for w in area.subWindowList() if w.widget().windowTitle().endswith("1st floor plan"))
+    three_d = next(w for w in area.subWindowList() if w.widget().windowTitle() == "{3D}")
+    for window in area.subWindowList():
+        if window not in (plan, three_d):
+            window.close()
+    area.setViewMode(QtGui.QMdiArea.SubWindowView)
+    area.tileSubWindows()
+    settle(800)
+    area.setActiveSubWindow(plan)
+    zoom_in(0.6)
+    settle(600)
+    view = Gui.getDocument(doc.Name).mdiViewsOfType("Gui::View3DInventor")[0]
+    view.viewIsometric()
+    # Framed on the first floor's street front, where both edits land.
+    area.setActiveSubWindow(three_d)
+    front = {f"first_ws{i}" for i in range(1, 8)}
+    Gui.Selection.clearSelection()
+    for obj in doc.Objects:
+        if getattr(obj, "TetragonId", "") in front:
+            Gui.Selection.addSelection(doc.Name, obj.Name)
+    Gui.SendMsgToActiveView("ViewSelection")
+    settle(800)
+    Gui.Selection.clearSelection()
+    view.getCameraNode().scaleHeight(1.5)
+    for window in (plan, three_d):
+        window.showNormal()
+    area.tileSubWindows()
+    settle(1200)
+    service = Tetragon(Settings(workspace=WORKSPACE))
+    grab(2.5)
+
+    def edit(label, **changes):
+        project = service.workspace.load("showcase")
+        saved = service.apply("showcase", project.revision, **changes).revision
+        moments.append({"edit": label, "saved_frame": count[0], "revision": saved})
+        reached = grab(240, lambda: (session.project or {}).get("revision") == saved)
+        moments[-1].update(reached_frame=count[0], reached=reached)
+        grab(3.0)
+
+    data = service.workspace.load("showcase").model_dump(mode="json")
+    elements = {e["id"]: e for e in data["elements"]}
+    wider = [{**elements[f"first_ws{i}"], "width_mm": 1400.0,
+              "offset_mm": elements[f"first_ws{i}"]["offset_mm"] - 100.0} for i in range(1, 8)]  # fmt: skip
+    edit("The first floor's street windows widened to 1400 mm", elements=wider)
+    balconies = []
+    for side, window, corner in (("l", "first_ws2", 4600.0), ("r", "first_ws5", 13800.0)):
+        centre = elements[window]["offset_mm"] + elements[window]["width_mm"] / 2
+        balconies.append({"kind": "door", "id": f"first_d_street_{side}", "storey": "first",
+                          "host": "first_s", "offset_mm": centre - 450.0, "width_mm": 900.0,
+                          "height_mm": 2200.0, "sill_mm": 0.0})  # fmt: skip
+        balconies.append({"kind": "balcony", "id": f"first_balcony_street_{side}",
+                          "storey": "first", "width_mm": 2400.0, "projection_mm": 1300.0,
+                          "railing_style": "norrebro", "origin": [corner, -180.0],
+                          "rotation_deg": 180.0})  # fmt: skip
+    edit("A street balcony and its door for each first-floor flat", elements=balconies,
+         remove_elements=["first_ws2", "first_ws5"])
+    (OUTPUT / "motion.json").write_text(json.dumps({"frames": count[0], "moments": moments}, indent=2))
+    result["motion"] = {"frames": count[0], "moments": moments}
+
+
 def active_view():
     mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
     window = mdi.activeSubWindow()
@@ -181,6 +300,14 @@ def run():
         "proxied": sum(1 for o in tetragon if o.ViewObject and not isinstance(o.ViewObject.Proxy, (int, type(None)))),
         "colors": sorted({str(tuple(round(c, 2) for c in o.ViewObject.ShapeColor[:3])) for o in tetragon if o.ViewObject})[:8],
     }
+
+    if os.environ.get("TETRAGON_QA_MOTION") == "1":
+        for dock in main.findChildren(QtGui.QDockWidget):
+            if dock.windowTitle() in ("Tasks", "Report view", "Python console"):
+                dock.hide()
+        motion(doc, browser, session)
+        result["ok"] = True
+        return
 
     # The model in 3D, a window selected so Properties shows it.
     view = Gui.getDocument(doc.Name).mdiViewsOfType("Gui::View3DInventor")[0]

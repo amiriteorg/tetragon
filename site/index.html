@@ -155,14 +155,14 @@
     </div>
     <div>
       <div class="compare" data-compare>
-        <img src="/images/elevation-render.jpg" srcset="/images/elevation-render-870.jpg 870w, /images/elevation-render.jpg 1740w" sizes="(max-width: 820px) 100vw, 60vw" width="1740" height="1660" loading="lazy" alt="The street facade rendered straight on." draggable="false">
+        <img src="/images/elevation-render.jpg" srcset="/images/elevation-render-870.jpg 870w, /images/elevation-render.jpg 1740w" sizes="(max-width: 820px) 100vw, 60vw" width="1740" height="1660" loading="lazy" alt="The street facade rendered straight on in the morning sun, each window hood, string course and dormer throwing a raking shadow across the brick." draggable="false">
         <div class="compare-over" data-compare-over>
           <img src="/images/elevation-drawing.png" srcset="/images/elevation-drawing-870.png 870w, /images/elevation-drawing.png 1740w" sizes="(max-width: 820px) 100vw, 60vw" width="1740" height="1660" loading="lazy" alt="The street elevation as Tetragon draws it: windows tagged with their sizes, levels marked." draggable="false">
         </div>
         <input class="compare-range" type="range" min="0" max="100" value="50" aria-label="Show more of the drawing or of the render" data-compare-range>
         <span class="compare-handle" aria-hidden="true" data-compare-handle></span>
       </div>
-      <p class="compare-labels"><span>Street elevation, 1:100</span><span>Render, 200 mm lens</span></p>
+      <p class="compare-labels"><span>Street elevation, 1:100</span><span>Render, 200 mm lens, sun at 09:00</span></p>
     </div>
   </div>
 </section>
@@ -207,6 +207,10 @@
         <figcaption>Sheet A-102, drawn from the live model, ready for PDF or DXF.</figcaption>
       </figure>
     </div>
+    <figure class="screen live">
+      <video src="/images/ui-live.mp4" poster="/images/ui-live.jpg" width="1920" height="1200" autoplay muted loop playsinline preload="metadata" aria-label="FreeCAD with the Tetragon workbench, the showcase block's 3D view beside its first-floor plan. An agent widens the first floor's street windows through Tetragon's MCP tool apply_building_changes, and both views follow within a second; then it adds a balcony and a door for each flat, and they appear in the 3D view and on the plan." data-motion></video>
+      <figcaption><b>Edited by an agent, followed live.</b> Two edits arrive over MCP while FreeCAD has the model open: the street windows widened, then a balcony for each flat. The 3D view and the plan follow each within a second, and the browser reports what changed. Recorded from FreeCAD 26.3, three frames a second.</figcaption>
+    </figure>
     <figure class="ribbon">
       <img src="/images/ribbon.png" width="2000" height="851" loading="lazy" alt="Tetragon's ribbon, its five tabs one above the other: Architecture, Annotate, View, Modify and Manage, each with its tools in panels.">
       <figcaption><b>The ribbon, tab by tab.</b> Architecture, Annotate, View, Modify and Manage, each tool in the panel where Revit keeps it.</figcaption>
