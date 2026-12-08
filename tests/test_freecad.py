@@ -1520,6 +1520,9 @@ def test_a_reflected_ceiling_plan_draws_its_levels_ceilings_and_cut_walls(settin
     assert float(tag.get("x")) == pytest.approx(float(name.get("x")), abs=0.01)
     assert float(tag.get("y")) >= float(area.get("y")) + 2.5
     assert tag.get("paint-order") == "stroke" and tag.get("stroke") == "white"
+    # The room's name is haloed too, on a working sheet as on a presentation one, so the
+    # ceiling grid doesn't run through it.
+    assert name.get("paint-order") == "stroke" and name.get("stroke") == "white"
     assert not [t for t in root.iter(ns + "text") if (t.text or "").startswith(("D0", "W0"))]
 
 

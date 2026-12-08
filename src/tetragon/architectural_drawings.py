@@ -1105,10 +1105,11 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 (x, y),
                 fixed=bool(room.get("label_position")),
             )
-            label_style = 'class="room-tag"' + (
-                ' paint-order="stroke" stroke="white" stroke-width=".85" stroke-linejoin="round"'
-                if presentation
-                else ""
+            # A white halo masks the hatch, grid and stair lines under a room's name, as on any
+            # architect's sheet, presentation or not.
+            label_style = (
+                'class="room-tag" paint-order="stroke" stroke="white" stroke-width="1"'
+                ' stroke-linejoin="round"'
             )
             annotations.append(text(x, y, room["name"], size, extra=label_style))
             bottom = y + (size + 1 + min(2.5, size) if drawing.get("show_room_areas", True) else 0)
@@ -1188,7 +1189,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             angle = math.degrees(math.atan2(-uy, ux))
             if angle > 90 or angle < -90:
                 angle += 180
-        label_extra = f'class="opening-tag" transform="rotate({angle} {x} {y})" paint-order="stroke" stroke="white" stroke-width=".7" stroke-linejoin="round"'
+        label_extra = f'class="opening-tag" transform="rotate({angle} {x} {y})" paint-order="stroke" stroke="white" stroke-width="1.2" stroke-linejoin="round"'
         if drawing["kind"] == "section":
             continue
         # Elevations tag only what the viewer sees: openings in the envelope facing the
@@ -1203,12 +1204,12 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             continue
         tag_y, size_y = y - 1, y + 4
         if not plan:
-            # On an elevation the tags stand in the wall, clear of the frame and its bars:
-            # under a window's sill, over a door's head.
+            # On an elevation a window's tags stand in the wall under its sill, clear of its
+            # frame and bars; a door's on its own leaf, half way up, since over its head they
+            # would meet the tags of the window above.
             half = spec["height_mm"] / 2
             if spec["kind"] == "door":
-                _, head = paper((middle[0], middle[1], z + half))
-                tag_y, size_y = head - 4.6, head - 1.4
+                tag_y, size_y = y - 1.2, y + 2.0
             else:
                 _, sill = paper((middle[0], middle[1], z - half))
                 tag_y, size_y = sill + 3.2, sill + 6.0
@@ -1283,7 +1284,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                         f"{spec['height_mm']:g}",
                         2.5,
                         extra='class="ceiling-tag" paint-order="stroke" stroke="white" '
-                        'stroke-width=".85" stroke-linejoin="round"',
+                        'stroke-width="1" stroke-linejoin="round"',
                     )
                 )
     if plan and not top_projection and not ceiling_plan:

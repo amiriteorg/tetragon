@@ -6,6 +6,12 @@ versions.
 
 ## Unreleased
 
+### Drawing
+
+- **Labels mask what runs under them**: room names carry a white halo on every sheet, not only
+  on presentation sheets, so ceiling grids, hatches and stair arrows don't run through them.
+  Window and door tags' halos are wider (1.2 mm), clearing string courses and frame lines.
+
 ### Rendering
 
 - **Neighbours are houses, not barracks**: with `context_windows`, each neighbour takes its
@@ -37,7 +43,7 @@ versions.
 
 - **Tags keep clear of what they tag**: on a ceiling plan the height tag stands under a
   room's name and area, not on them. On elevations a window's mark and size stand in the wall
-  under its sill, and a door's over its head, with a white halo, clear of frames and bars.
+  under its sill, and a door's on its leaf, with a white halo, clear of frames and bars.
 
 ### Rendering
 
