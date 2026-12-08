@@ -528,8 +528,86 @@ print("RESULT" + json.dumps(out))
     assert [s["name"] for s in court["spots"]] == [uplights[0]["name"]]
     # Day: the HDRI and its sun lamp, haze, nothing lit.
     assert day["hdri"] and not day["sky"] and day["suns"] == 1 and day["mist"]
-    assert day["night"] == dict(lit_rooms=0, floodlights=0, washers=0, windows_found=1)
+    assert dusk["night"]["tower_lights"] == court["night"]["tower_lights"] == 0  # no tower
+    assert day["night"] == dict(
+        lit_rooms=0, floodlights=0, washers=0, tower_lights=0, windows_found=1
+    )
     assert day["spots"] == []
+
+
+def test_a_tower_is_floodlit_from_the_roof_at_blue_hour_in_blender(tmp_path):
+    """A 30 x 30 m block of 12 m brick walls under a roof slab, a 6 x 6 m brick tower rising to
+    50 m from its middle: four tower floodlights, one 5 m out from each face, on the roof, aimed
+    up at the face. The same block without its tower gets none, and so does a block with a
+    row of merlons 0.6 m thick rising as high as a tower. Skipped without Blender."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+    worker = Path("src/tetragon/blender_worker.py").resolve()
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json
+import bpy
+spec = importlib.util.spec_from_file_location("w", {str(worker)!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+
+def box(name, x0, y0, z0, x1, y1, z1, collection):
+    v = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]
+    f = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(v, [], f)
+    obj = bpy.data.objects.new(name, mesh)
+    collection.objects.link(obj)
+
+out = {{}}
+for case in ("tower", "plain", "merlons"):
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    scene = bpy.context.scene
+    cad = bpy.data.collections.new("cad " + case)
+    context = bpy.data.collections.new("context " + case)
+    scene.collection.children.link(cad)
+    scene.collection.children.link(context)
+    box("wall_s / brick", 0, 0, 0, 30, 0.5, 12, cad)
+    box("wall_n / brick", 0, 29.5, 0, 30, 30, 12, cad)
+    box("wall_w / brick", 0, 0, 0, 0.5, 30, 12, cad)
+    box("wall_e / brick", 29.5, 0, 0, 30, 30, 12, cad)
+    for i in range(12):  # partitions, so the eaves are the block's 12 m
+        box(f"partition_{{i}} / plaster", 2 + i * 2.2, 2, 0, 2.2 + i * 2.2, 10, 12, cad)
+    box("roof / slate", 0, 0, 12, 30, 30, 12.3, cad)
+    if case == "tower":
+        box("tower_s / brick", 12, 12, 0, 18, 12.5, 50, cad)
+        box("tower_n / brick", 12, 17.5, 0, 18, 18, 50, cad)
+        box("tower_w / brick", 12, 12, 0, 12.5, 18, 50, cad)
+        box("tower_e / brick", 17.5, 12, 0, 18, 18, 50, cad)
+    if case == "merlons":
+        for i in range(3):  # few enough to leave the eaves at 12 m
+            box(f"merlon_{{i}} / brick", 3 + i * 4, 0, 12, 4 + i * 4, 0.6, 30, cad)
+    lights = w.tower_floodlights(cad, context, 0.0, seed=4)
+    bpy.context.view_layer.update()
+    out[case] = [dict(at=list(o.location), aim=list(o.matrix_world.to_3x3() @ w.Vector((0, 0, -1))),
+                      camera=o.visible_camera, energy=o.data.energy) for o in lights]
+print("RESULT" + json.dumps(out))
+"""
+    )
+    out = _blender_probe(blender, probe)
+    assert out["plain"] == [] and out["merlons"] == []
+    lights = out["tower"]
+    assert len(lights) == 4
+    sides = set()
+    for light in lights:
+        (x, y, z), (ax, ay, az) = light["at"], light["aim"]
+        # 5 m out from a face of the 12..18 tower: on one axis 7 or 23, on the other 15.
+        off = (round(x), round(y))
+        assert off in {(23, 15), (7, 15), (15, 23), (15, 7)}, off
+        sides.add(off)
+        # On the roof (its top at 12.3), aimed back at the tower and up it, unseen by the camera.
+        assert 12.6 < z < 13.0, z
+        assert (15 - x) * ax + (15 - y) * ay > 0 and az > 0.9 and not light["camera"]
+        assert light["energy"] > 14000
+    assert len(sides) == 4
 
 
 def test_patinated_zinc_is_matte_and_opt_in_in_blender(tmp_path):

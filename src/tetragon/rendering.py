@@ -265,6 +265,23 @@ class CourtyardProp(Model):
         return self
 
 
+class Crowd(Model):
+    """Illustrative passers-by in model metres, not surveyed: scale figures walking or standing
+    on open ground inside `points_m` (a plaza, a pavement), about `per_100_m2` of them to
+    100 m2, seeded. Each stands on the surface found under it; none lands on a bench, a step,
+    a tree or another figure, or under or inside the building. They read as people from about
+    20 m away; nearer, they read as scale figures."""
+
+    points_m: Annotated[list[tuple[Metres, Metres]], Field(min_length=3, max_length=200)]
+    per_100_m2: Annotated[float, Field(gt=0, le=12)] = 1.0
+    # The share standing still; the rest walk.
+    standing_share: Annotated[float, Field(ge=0, le=1)] = 0.25
+    # The way the walkers head (degrees from +x, counter-clockwise), half each way along it,
+    # as on a pavement; None lets them cross in any direction, as on a plaza.
+    heading_deg: Annotated[float, Field(ge=-360, le=360)] | None = None
+    seed: Annotated[int, Field(ge=0, le=1_000_000)] = 0
+
+
 class RenderOptions(Model):
     view: Literal["garden", "street", "detail", "axonometric"] = "garden"
     # "courtyard" is paved ground only: no road or kerb, for balconies facing a courtyard.
@@ -430,6 +447,8 @@ class RenderOptions(Model):
     courtyard_props: Annotated[list[CourtyardProp], Field(min_length=1, max_length=200)] | None = (
         None
     )
+    # Opt-in passers-by (see Crowd): illustrative scale figures for the middle distance.
+    crowds: Annotated[list[Crowd], Field(min_length=1, max_length=20)] | None = None
     # Physics-based camera & atmospheric finishing (opt-in): subtle full-frame sensor micro-grain,
     # Cycles atmospheric mist haze over distance, and physical aperture iris blade count.
     film_grain: Annotated[float, Field(ge=0, le=0.1)] = 0

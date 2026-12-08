@@ -51,6 +51,7 @@ body {
   text-rendering: optimizeLegibility;
 }
 img { display: block; max-width: 100%; height: auto; }
+picture { display: block; }
 a { color: inherit; text-underline-offset: 0.2em; text-decoration-thickness: 1px; }
 a:hover { color: var(--blue); }
 :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
@@ -61,6 +62,7 @@ h3 { font-size: 1.3rem; font-weight: 680; letter-spacing: -0.015em; line-height:
 
 .skip { position: absolute; left: -999px; top: 0.5rem; z-index: 10; padding: 0.6rem 1rem; background: var(--blue); color: var(--white); }
 .skip:focus { left: 0.5rem; }
+.skip:hover { color: var(--white); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .wrap { width: 100%; max-width: var(--max); margin: 0 auto; padding: 0 var(--gutter); }
@@ -162,13 +164,14 @@ section { padding: var(--section) 0; }
 .pillars a { display: grid; align-content: space-between; gap: 2.5rem; min-height: 15rem; padding: 1.5rem; background: var(--white); text-decoration: none; transition: background-color 0.15s, color 0.15s; }
 .pillars a:hover { background: var(--blue); color: var(--white); }
 .pillars a:hover img { filter: brightness(0) invert(1); }
+.pillars a:hover p { opacity: 1; }
 .pillars img { width: 2.5rem; height: 2.5rem; }
 .pillars h3 { font-size: 1.45rem; }
 .pillars p { margin-top: 0.6rem; font-size: 0.95rem; line-height: 1.45; opacity: 0.8; }
 
 /* One model: the render under the elevation, drawn as a blueprint. */
 .one-model .wrap { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr); gap: clamp(2rem, 5vw, 5rem); align-items: center; }
-.one-model .lede { color: rgba(255, 255, 255, 0.92); }
+.one-model .lede { color: var(--white); }
 .one-model .hint { margin-top: 2rem; display: flex; align-items: center; gap: 0.75rem; font-size: 0.95rem; font-weight: 560; }
 .one-model .hint::before { content: ""; width: 2.25rem; height: 1.5px; background: currentColor; }
 .compare { position: relative; aspect-ratio: 1740 / 1660; overflow: hidden; background: var(--blue-deep); user-select: none; touch-action: pan-y; }
@@ -182,7 +185,7 @@ section { padding: var(--section) 0; }
   content: ""; position: absolute; top: 50%; left: 50%; width: 3rem; height: 3rem; transform: translate(-50%, -50%);
   background: var(--white) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 6 L3 12 L9 18 M15 6 L21 12 L15 18' fill='none' stroke='%230070ff' stroke-width='2'/%3E%3C/svg%3E") center / 1.4rem no-repeat;
 }
-.compare-labels { display: flex; justify-content: space-between; margin-top: 0.8rem; font-size: 0.85rem; font-weight: 560; color: rgba(255, 255, 255, 0.88); }
+.compare-labels { display: flex; justify-content: space-between; margin-top: 0.8rem; font-size: 0.85rem; font-weight: 560; color: var(--white); }
 
 /* Archviz: framed renders on black, each with the settings that made it. */
 .archviz .head { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: clamp(2rem, 5vw, 5rem); align-items: end; margin-bottom: clamp(3rem, 6vw, 5rem); }
@@ -236,7 +239,7 @@ kbd {
 
 /* Drawings: the sheets, white paper on the blue. */
 .drawings .head { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: clamp(2rem, 5vw, 5rem); align-items: end; margin-bottom: clamp(3rem, 6vw, 5rem); }
-.drawings .lede { color: rgba(255, 255, 255, 0.92); }
+.drawings .lede { color: var(--white); }
 .sheets { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: clamp(1rem, 2vw, 1.5rem); }
 .sheet { margin: 0; grid-column: span 4; display: flex; flex-direction: column; }
 .sheet.wide { grid-column: span 9; }
@@ -246,7 +249,7 @@ kbd {
 .sheet a img { width: 100%; max-height: 100%; object-fit: contain; }
 .sheet figcaption { display: flex; justify-content: space-between; gap: 1rem; padding-top: 0.75rem; font-size: 0.9rem; }
 .sheet figcaption b { font-weight: 680; font-stretch: 112%; }
-.sheet figcaption span { opacity: 0.82; }
+.sheet figcaption span { font-weight: 450; }
 .formats { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1.5rem 0 0; padding: 0; list-style: none; }
 .formats li { padding: 0.45rem 0.8rem; border: 1.5px solid rgba(255, 255, 255, 0.75); border-radius: 2px; font-size: 0.85rem; font-weight: 620; font-stretch: 112%; }
 
@@ -286,7 +289,7 @@ kbd {
 .board ul li::before { content: ""; position: absolute; left: 0; top: 0.98rem; width: 0.6rem; height: 0.6rem; box-shadow: inset 0 0 0 1.5px var(--blue); }
 .board ul li.done::before { background: var(--blue); }
 .board .now { background: var(--blue); color: var(--white); }
-.board .now .stage, .board .now .when { color: rgba(255, 255, 255, 0.88); }
+.board .now .stage, .board .now .when { color: var(--white); }
 .board .now ul li { border-top-color: rgba(255, 255, 255, 0.28); }
 .board .now ul li::before { background: var(--white); box-shadow: none; }
 .board-key { display: flex; flex-wrap: wrap; gap: 0.5rem 1.75rem; margin-top: 1rem; font-size: 0.85rem; color: var(--slate); }
@@ -330,7 +333,7 @@ kbd {
 /* Footer: the logo's blue block, the name across it. */
 .foot { background: var(--blue); color: var(--white); padding: clamp(4rem, 8vw, 7rem) 0 2.5rem; overflow: hidden; }
 .foot-mark { font-size: clamp(3rem, 17vw, 16.5rem); font-weight: 820; font-stretch: 125%; letter-spacing: -0.06em; line-height: 0.8; margin-left: -0.04em; }
-.foot-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2rem; margin-top: clamp(3rem, 6vw, 5rem); padding-top: 1.5rem; border-top: 1px solid rgba(255, 255, 255, 0.45); font-size: 0.88rem; line-height: 1.5; color: rgba(255, 255, 255, 0.92); }
+.foot-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2rem; margin-top: clamp(3rem, 6vw, 5rem); padding-top: 1.5rem; border-top: 1px solid rgba(255, 255, 255, 0.45); font-size: 0.88rem; line-height: 1.5; color: var(--white); }
 
 @media (max-width: 1080px) {
   .bar { gap: 0.75rem; }
@@ -387,7 +390,7 @@ kbd {
 .lost .mark rect { fill: var(--white); }
 .lost .mark path { fill: var(--blue); }
 .lost h1 { margin-top: clamp(6rem, 22vh, 14rem); max-width: 12ch; font-size: clamp(3rem, 9vw, 8rem); font-weight: 800; letter-spacing: -0.045em; line-height: 0.92; }
-.lost .lede { color: rgba(255, 255, 255, 0.92); }
+.lost .lede { color: var(--white); }
 
 /* Københavns Rådhus: the address-to-model showcase, on white. */
 .raadhus-dusk { margin-top: clamp(3rem, 6vw, 5rem); }

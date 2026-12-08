@@ -1328,7 +1328,90 @@ def build_window_interiors(
     )
     scene["TetragonFloodlights"] = len(uplights)
     scene["TetragonWashers"] = len(washers)
+    scene["TetragonTowerLights"] = (
+        len(tower_floodlights(cad, context, ground, seed=seed)) if floodlights else 0
+    )
     scene["TetragonWindowsFound"] = len(facade_spots)
+
+
+TOWER_WALL_ROLES = ("brick", "stone", "plaster", "concrete")
+
+
+def tower_floodlights(cad, collection, ground, seed=0):
+    """Towers lit at night, as a city hall's or a church's is. The building's walls (brick,
+    stone, plaster, concrete) that rise well above its eaves, their tops more than 1.8 times
+    the eaves' height over the street and 15 m above the eaves, are gathered by plan into
+    towers 3 to 25 m across: merlons, chimneys and finials are narrower. The eaves are the
+    walls' 80th-percentile top. Each tower gets a narrow warm spot at each face, standing on
+    the roof below (found by a ray cast down) 5 m out from the face and aimed at the face two
+    thirds of the way up its rise above the eaves; the lamps show neither to the camera nor in
+    reflections. Returns the lights placed."""
+    walls = []
+    for obj in cad.objects:
+        if obj.type != "MESH":
+            continue
+        role = obj.name.rsplit(" / ", 1)[-1].split(".")[0]
+        if role not in TOWER_WALL_ROLES:
+            continue
+        corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+        walls.append([f(c[i] for c in corners) for f in (min, max) for i in range(3)])
+    if len(walls) < 4:
+        return []
+    tops = sorted(w[5] for w in walls)
+    eave = tops[int(0.8 * (len(tops) - 1))]
+    rise = eave - ground
+    tall = [w for w in walls if w[5] - ground > max(1.8 * rise, rise + 15.0)]
+    # Gather the tall walls into towers: plans that overlap or lie within 2 m of each other.
+    towers = []
+    for w in tall:
+        box = [w[0], w[1], w[3], w[4], w[5]]
+        merged = True
+        while merged:
+            merged = False
+            for t in towers:
+                if (
+                    box[0] - 2 <= t[2]
+                    and t[0] - 2 <= box[2]
+                    and box[1] - 2 <= t[3]
+                    and t[1] - 2 <= box[3]
+                ):
+                    towers.remove(t)
+                    box = [min(box[0], t[0]), min(box[1], t[1]), max(box[2], t[2]),
+                           max(box[3], t[3]), max(box[4], t[4])]  # fmt: skip
+                    merged = True
+                    break
+        towers.append(box)
+    rng = random.Random(seed * 83 + 13)
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    scene = bpy.context.scene
+    placed = []
+    for x0, y0, x1, y1, top in towers:
+        if max(x1 - x0, y1 - y0) > 25.0 or min(x1 - x0, y1 - y0) < 3.0:
+            continue  # a block, not a tower; or a merlon, a chimney, a finial
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        aim_z = eave + (top - eave) * 2 / 3
+        faces = [((x1, cy), (1, 0)), ((x0, cy), (-1, 0)), ((cx, y1), (0, 1)), ((cx, y0), (0, -1))]
+        for (fx, fy), (nx, ny) in faces:
+            px, py = fx + nx * 5.0, fy + ny * 5.0
+            hit, point, *_ = scene.ray_cast(
+                depsgraph, Vector((px, py, top + 1.0)), Vector((0, 0, -1)), distance=top + 50.0
+            )
+            base = Vector((px, py, (point.z if hit else eave) + 0.5))
+            target = Vector((fx, fy, aim_z))
+            spot = bpy.data.lights.new(f"Illustrative tower floodlight {len(placed) + 1}", "SPOT")
+            spot.energy = 14000.0 * ((target - base).length / 14.0) ** 2 * rng.uniform(0.92, 1.08)
+            spot.color = (1.0, 0.74 + rng.uniform(-0.02, 0.02), 0.48)
+            spot.spot_size = math.radians(30.0)
+            spot.spot_blend = 0.6
+            spot.shadow_soft_size = 0.2
+            lamp = bpy.data.objects.new(spot.name, spot)
+            lamp.location = base
+            lamp.visible_camera = lamp.visible_glossy = False  # no dots on the slates
+            lamp.rotation_euler = (target - base).to_track_quat("-Z", "Y").to_euler()
+            collection.objects.link(lamp)
+            placed.append(lamp)
+    return placed
 
 
 def floodlight_facades(
@@ -5653,6 +5736,324 @@ def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
             obj.scale = (sx, sx, sz)
 
 
+# Passers-by: linear RGB. Muted Copenhagen streetwear with a few accents, five skin tones and
+# five hair colours.
+CROWD_SKIN = [
+    (0.56, 0.36, 0.26),
+    (0.45, 0.28, 0.19),
+    (0.40, 0.23, 0.14),
+    (0.22, 0.12, 0.07),
+    (0.10, 0.055, 0.035),
+]
+CROWD_HAIR = [
+    (0.012, 0.010, 0.009),
+    (0.045, 0.026, 0.014),
+    (0.12, 0.07, 0.035),
+    (0.42, 0.31, 0.16),
+    (0.30, 0.29, 0.28),
+]
+CROWD_CLOTHES = [
+    (0.018, 0.018, 0.020),  # black
+    (0.045, 0.047, 0.052),  # charcoal
+    (0.016, 0.024, 0.060),  # navy
+    (0.30, 0.235, 0.16),  # sand
+    (0.24, 0.13, 0.055),  # camel
+    (0.065, 0.075, 0.035),  # olive
+    (0.55, 0.55, 0.52),  # off-white
+    (0.05, 0.08, 0.15),  # denim
+    (0.16, 0.16, 0.165),  # grey
+    (0.32, 0.035, 0.03),  # red
+    (0.38, 0.24, 0.03),  # mustard
+    (0.025, 0.07, 0.045),  # forest
+]
+# Material slots of a crowd's mesh: skin, hair, clothes, then black and white shoes.
+SLOT_SKIN, SLOT_HAIR, SLOT_CLOTHES, SLOT_SHOES = 0, 5, 10, 22
+
+
+def _tube(part, a, b, r0, r1, depth=1.0, seg=10):
+    """A capped, tapered tube from a to b into `part` (vertices, faces): elliptical, its depth
+    `depth` times its width, the width across the figure (local x)."""
+    verts, faces = part
+    axis = b - a
+    if axis.length < 1e-6:
+        return
+    d = axis.normalized()
+    across = Vector((1, 0, 0)) if abs(d.x) < 0.95 else Vector((0, 1, 0))
+    u = (across - d * across.dot(d)).normalized()
+    v = d.cross(u)
+    start = len(verts)
+    for centre, r in ((a, r0), (b, r1)):
+        for i in range(seg):
+            t = 2 * math.pi * i / seg
+            verts.append(centre + u * (r * math.cos(t)) + v * (r * depth * math.sin(t)))
+    faces.extend(
+        (start + i, start + (i + 1) % seg, start + seg + (i + 1) % seg, start + seg + i)
+        for i in range(seg)
+    )
+    faces.append(tuple(start + i for i in reversed(range(seg))))
+    faces.append(tuple(start + seg + i for i in range(seg)))
+
+
+def _blob(part, c, rx, ry, rz, seg=10, rings=7):
+    """An ellipsoid centred on c into `part`."""
+    verts, faces = part
+    top = len(verts)
+    verts.append(c + Vector((0, 0, rz)))
+    for j in range(1, rings):
+        phi = math.pi * j / rings
+        for i in range(seg):
+            t = 2 * math.pi * i / seg
+            verts.append(
+                c
+                + Vector(
+                    (
+                        rx * math.sin(phi) * math.cos(t),
+                        ry * math.sin(phi) * math.sin(t),
+                        rz * math.cos(phi),
+                    )
+                )
+            )
+    bottom = len(verts)
+    verts.append(c - Vector((0, 0, rz)))
+    ring = lambda j, i: top + 1 + (j - 1) * seg + i % seg  # noqa: E731
+    faces.extend((top, ring(1, i), ring(1, i + 1)) for i in range(seg))
+    for j in range(1, rings - 1):
+        faces.extend(
+            (ring(j, i), ring(j + 1, i), ring(j + 1, i + 1), ring(j, i + 1)) for i in range(seg)
+        )
+    faces.extend((bottom, ring(rings - 1, i + 1), ring(rings - 1, i)) for i in range(seg))
+
+
+def _box(part, c, hx, hy, hz):
+    verts, faces = part
+    s = len(verts)
+    verts.extend(
+        c + Vector((x * hx, y * hy, z * hz)) for z in (-1, 1) for y in (-1, 1) for x in (-1, 1)
+    )
+    faces.extend(
+        tuple(s + i for i in f)
+        for f in (
+            (0, 2, 3, 1),
+            (4, 5, 7, 6),
+            (0, 1, 5, 4),
+            (2, 6, 7, 3),
+            (0, 4, 6, 2),
+            (1, 3, 7, 5),
+        )
+    )
+
+
+def scale_figure(rng, walking):
+    """One passer-by in local metres, feet at the origin, facing +y: 1.56 to 1.92 m tall, in
+    proportion (hips at 0.53 of the height, shoulders at 0.82), walking with legs and arms in
+    stride or standing. Returns vertices, faces and each face's material slot."""
+    k = rng.uniform(1.56, 1.92) / 1.75
+    verts, faces, slots = [], [], []
+
+    def part(slot, build, *args):
+        before = len(faces)
+        build((verts, faces), *args)
+        slots.extend([slot] * (len(faces) - before))
+
+    skin = SLOT_SKIN + rng.randrange(5)
+    hair = SLOT_HAIR + rng.randrange(5)
+    # Mostly black, charcoal, navy, denim and grey, as Copenhagen dresses; now and then a coat
+    # in camel or olive, and rarely white, red or mustard.
+    top = (
+        SLOT_CLOTHES
+        + rng.choices(range(len(CROWD_CLOTHES)), (16, 12, 10, 4, 5, 5, 3, 7, 9, 2, 2, 4))[0]
+    )
+    legs = SLOT_CLOTHES + rng.choices((0, 1, 2, 7, 8, 3, 5), (20, 10, 8, 16, 6, 2, 3))[0]
+    build = rng.uniform(0.9, 1.15)  # slight to broad, across the shoulders and hips
+    shoes = SLOT_SHOES + (1 if rng.random() < 0.15 else 0)
+    stride = math.radians(rng.uniform(15, 24) if walking else rng.uniform(1, 4))
+    lead = 1 if rng.random() < 0.5 else -1
+    leg = 0.84 * k
+    hip = 0.075 * k + leg * math.cos(stride)
+    shoulder = hip + 0.53 * k
+    for side, sign in ((-1, lead), (1, -lead)):
+        a = Vector((side * 0.085 * k * build, 0, hip))
+        ankle = a + leg * Vector((0, math.sin(sign * stride), -math.cos(sign * stride)))
+        part(legs, _tube, a, ankle, 0.075 * k, 0.045 * k)
+        part(
+            shoes,
+            _box,
+            Vector((ankle.x, ankle.y + 0.05 * k, 0.04 * k)),
+            0.045 * k,
+            0.13 * k,
+            0.04 * k,
+        )
+        hand_dir = Vector((side * 0.08, math.sin(-sign * stride * 0.9), -math.cos(sign * stride)))
+        s = Vector((side * 0.215 * k * build, 0, shoulder - 0.04 * k))
+        hand = s + hand_dir.normalized() * 0.6 * k
+        part(top, _tube, s, hand, 0.045 * k, 0.033 * k)
+        part(skin, _blob, hand, 0.035 * k, 0.03 * k, 0.045 * k, 6, 4)
+    part(
+        top,
+        _tube,
+        Vector((0, 0, hip - 0.02 * k)),
+        Vector((0, 0, shoulder)),
+        0.165 * k * build,
+        0.2 * k * build,
+        0.6,
+    )
+    part(top, _blob, Vector((0, 0, shoulder)), 0.2 * k * build, 0.12 * k, 0.05 * k)
+    if rng.random() < 0.4:  # a coat to the knee
+        part(
+            top,
+            _tube,
+            Vector((0, 0, shoulder - 0.08 * k)),
+            Vector((0, 0, 0.5 * k)),
+            0.2 * k * build,
+            0.215 * k * build,
+            0.7,
+        )
+    head = Vector((0, 0.01 * k, shoulder + 0.18 * k))
+    part(
+        skin,
+        _tube,
+        Vector((0, 0, shoulder)),
+        Vector((0, 0, shoulder + 0.09 * k)),
+        0.05 * k,
+        0.05 * k,
+    )
+    part(skin, _blob, head, 0.075 * k, 0.09 * k, 0.11 * k)
+    part(hair, _blob, head + Vector((0, -0.022 * k, 0.025 * k)), 0.08 * k, 0.088 * k, 0.095 * k)
+    if rng.random() < 0.3:  # long hair
+        part(hair, _blob, head + Vector((0, -0.05 * k, -0.08 * k)), 0.08 * k, 0.05 * k, 0.12 * k)
+    if rng.random() < 0.12:  # a backpack
+        part(
+            SLOT_CLOTHES + rng.choice([0, 1, 2, 5]),
+            _box,
+            Vector((0, -0.16 * k, hip + 0.3 * k)),
+            0.14 * k,
+            0.07 * k,
+            0.19 * k,
+        )
+    return verts, faces, slots
+
+
+def _open_floor(scene, depsgraph, x, y, ground, blockers):
+    """The height of open, level ground at (x, y), or None. Rays down from 3 m above the
+    street, at the figure's centre and 0.45 m round it, must all land on level surfaces within
+    4 cm of each other and within 1.2 m of the street's level: not a bench, a table, a step's
+    edge, a kerb, a bollard, a tree or a low roof. And no part of the building may stand above
+    it (an eave, an arcade, a floor inside it)."""
+    heights = []
+    for dx, dy in ((0, 0), (0.45, 0), (-0.45, 0), (0, 0.45), (0, -0.45)):
+        origin = Vector((x + dx, y + dy, ground + 3.0))
+        hit, point, normal, _i, _obj, _m = scene.ray_cast(
+            depsgraph, origin, Vector((0, 0, -1)), distance=6.0
+        )
+        if not hit or normal.z < 0.95:
+            return None
+        heights.append(point.z)
+    if max(heights) - min(heights) > 0.04 or not ground - 1.0 <= heights[0] <= ground + 1.2:
+        return None
+    hit, _p, _n, _i, obj, _m = scene.ray_cast(
+        depsgraph, Vector((x, y, heights[0] + 0.05)), Vector((0, 0, 1)), distance=80.0
+    )
+    if hit and obj is not None and obj.name in blockers:
+        return None
+    return heights[0]
+
+
+def build_crowds(layout, ground, collection, seed, blockers=()):
+    """Illustrative passers-by (rendering.Crowd): for each crowd, about per_100_m2 figures per
+    100 m2 of its polygon (at most 400), at least 0.8 m apart, each on open, level ground (see
+    _open_floor), walking or standing, one mesh per crowd. `blockers` names the building's
+    objects. Returns the number placed."""
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    scene = bpy.context.scene
+    blockers = set(blockers)
+    mats = (
+        [material(f"Illustrative passer-by skin {i}", c, 0.5) for i, c in enumerate(CROWD_SKIN)]
+        + [material(f"Illustrative passer-by hair {i}", c, 0.55) for i, c in enumerate(CROWD_HAIR)]
+        + [
+            material(f"Illustrative passer-by clothes {i}", c, 0.86)
+            for i, c in enumerate(CROWD_CLOTHES)
+        ]
+        + [
+            material("Illustrative passer-by shoes", (0.02, 0.02, 0.022), 0.45),
+            material("Illustrative passer-by trainers", (0.62, 0.62, 0.6), 0.6),
+        ]
+    )
+    taken, total = [], 0
+    for index, crowd in enumerate(layout):
+        rng = random.Random(seed * 97 + crowd.get("seed", 0) * 131 + index * 7 + 11)
+        poly = crowd["points_m"]
+        edges = list(zip(poly, poly[1:] + poly[:1], strict=True))
+        area = abs(sum(ax * by - bx * ay for (ax, ay), (bx, by) in edges)) / 2
+        want = min(400, round(area * crowd.get("per_100_m2", 1.0) / 100))
+        xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+        spots, tries = [], 0
+
+        def free(x, y, gap, edges=edges):
+            inside = False
+            for (ax, ay), (bx, by) in edges:
+                if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+                    inside = not inside
+            if not inside or any((x - a) ** 2 + (y - b) ** 2 < gap**2 for a, b in taken):
+                return None
+            return _open_floor(scene, depsgraph, x, y, ground, blockers)
+
+        while len(spots) < want and tries < want * 40:
+            tries += 1
+            x, y = rng.uniform(min(xs), max(xs)), rng.uniform(min(ys), max(ys))
+            z = free(x, y, 0.8)
+            if z is None:
+                continue
+            walking = rng.random() >= crowd.get("standing_share", 0.25)
+            if crowd.get("heading_deg") is not None:
+                way = math.pi if rng.random() < 0.5 else 0.0
+                heading = math.radians(crowd["heading_deg"]) + way + rng.uniform(-0.12, 0.12)
+            else:
+                heading = rng.uniform(0, 2 * math.pi)
+            spots.append((x, y, z, heading, walking))
+            taken.append((x, y))
+            # People come in twos and threes: walkers side by side, those standing face to face.
+            company = rng.choices((0, 1, 2), (0.55, 0.33, 0.12))[0]
+            for n in range(1, company + 1):
+                if len(spots) >= want:
+                    break
+                if walking:
+                    side = 0.68 * n * (1 if n == 1 else -0.5 * n)
+                    ox, oy = -math.sin(heading) * side, math.cos(heading) * side
+                    their = heading + rng.uniform(-0.05, 0.05)
+                else:
+                    turn_to = heading + math.pi * (n == 1) + (2.1 if n == 2 else 0.0)
+                    ox, oy = math.cos(heading) * 0.9, math.sin(heading) * 0.9
+                    if n == 2:
+                        ox, oy = math.cos(heading + 1.1) * 0.85, math.sin(heading + 1.1) * 0.85
+                    their = turn_to
+                cz = free(x + ox, y + oy, 0.55)
+                if cz is not None:
+                    spots.append((x + ox, y + oy, cz, their, walking))
+                    taken.append((x + ox, y + oy))
+        if not spots:
+            continue
+        verts, faces, slots, figures = [], [], [], []
+        for x, y, z, heading, walking in spots:
+            turn = heading - math.pi / 2  # local +y onto the heading
+            c, s = math.cos(turn), math.sin(turn)
+            fv, ff, fs = scale_figure(rng, walking)
+            start = len(verts)
+            verts.extend((x + v.x * c - v.y * s, y + v.x * s + v.y * c, z + v.z) for v in fv)
+            faces.extend(tuple(start + i for i in f) for f in ff)
+            slots.extend(fs)
+            figures += [x, y, z, max(v.z for v in fv)]
+        obj = mesh_object(f"Illustrative passers-by {index + 1}", verts, faces, mats[0], collection)
+        for mat in mats[1:]:
+            obj.data.materials.append(mat)
+        obj.data.polygons.foreach_set("material_index", slots)
+        obj.data.polygons.foreach_set("use_smooth", [True] * len(faces))
+        obj["TetragonPeople"] = len(spots)
+        obj["TetragonFigures"] = figures  # x, y, z of the feet and the height, per figure
+        total += len(spots)
+    return total
+
+
 def build_courtyard_props(
     layout, ground, collection, seed, mats, photoreal=True, lib=None, lights_on=0.0
 ):
@@ -7092,6 +7493,13 @@ def main(directory):
             lib=lib,
             lights_on=options.get("lights_on", 0),
         )
+    scene["TetragonPeople"] = (
+        build_crowds(
+            options["crowds"], ground, context, options["seed"], {o.name for o in cad.objects}
+        )
+        if options.get("crowds")
+        else 0
+    )
     paving = {
         obj.active_material
         for obj in context.objects
@@ -7405,9 +7813,16 @@ def main(directory):
                 ),
                 "framing": framing,
                 "timings_s": {k: round(v, 1) for k, v in timings.items()},
+                "people": scene.get("TetragonPeople", 0),
                 "night": {
                     key: scene.get("Tetragon" + key.title().replace("_", ""), 0)
-                    for key in ("lit_rooms", "floodlights", "washers", "windows_found")
+                    for key in (
+                        "lit_rooms",
+                        "floodlights",
+                        "washers",
+                        "tower_lights",
+                        "windows_found",
+                    )
                 },
             }
         )

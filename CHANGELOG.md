@@ -22,6 +22,15 @@ versions.
   light and lights the street lamps; `floodlights` stands warm uplights on the ground (or a
   raised terrace) in front of the ground-floor windows, aimed up the facade. The report's
   `night` gives the rooms lit, the floodlights placed and the windows found.
+- **Towers are floodlit at blue hour**: with `floodlights`, a tower is any part of the
+  walls rising 15 m and more above the eaves and 3 to 25 m across. Each gets a narrow warm
+  spot at each face, on the roof 5 m out and aimed up the shaft. Merlons, chimneys and
+  finials are too narrow to count. `night` reports `tower_lights`.
+- **Passers-by**: `crowds` scatters walking and standing figures over a plaza or a pavement
+  at a density per 100 m2: alone or in twos and threes, in mostly dark Copenhagen clothes,
+  1.56 to 1.92 m tall. They stand only on open, level ground, never on a bench, a kerb's edge
+  or a roof, nor inside or under the building. The report gives `people`. They are meant for
+  the middle distance.
 - **Floodlit facades read as a wash, not a row of cones**: the uplights' beams are wide and
   fully blended, and each varies a little in power, spread, tilt and colour, as real fittings
   do. Washers across the street, 8 m up and up to 14 m out, light the wall above the ground
