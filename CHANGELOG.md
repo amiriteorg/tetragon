@@ -4,7 +4,7 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
-## Unreleased
+## 0.6.0 (2026-12-08)
 
 ### Modelling
 
@@ -45,6 +45,15 @@ versions.
 
 ### Workbench
 
+- **Live models open in Tetragon's colours.** A build has no GUI, so its file holds no view
+  providers; the workbench's document observer gave them from a callback that, in FreeCAD
+  26.3, runs before the file has loaded, so live models opened in FreeCAD's plain grey and only
+  the elements edited since took Tetragon's colours. The live session now gives them itself
+  once its model has opened (`workbench.restore_providers`).
+- Live views label in a **sans-serif**: dimension values, room names and areas, markers and
+  temporary dimensions were in Coin's default monospace face.
+- **Properties names a window's or door's level** ("2nd floor"), as Revit does, where it showed
+  the level's id.
 - **The design option being edited**, as Revit's active design option: in Design Options,
   *Edit Selected* makes the option chosen the one the live model shows in its set (each other
   set its primary) and puts what is placed from then on into it; *Finish Editing* returns to
@@ -53,6 +62,19 @@ versions.
 
 ### Drawing
 
+- **Callouts and cropped views tag rooms as Revit does**: a room whose tag point is in the
+  region is tagged there with its whole area, and a room the region only grazes is filled as
+  far as it shows but not tagged. Before, a room cut by the crop was tagged with the area of
+  the part left (a stair callout read "Bedroom ≈ 0.0 m²" at its edge).
+- Elevations **tag only the openings they show**: the doors and windows of the envelope
+  facing the viewer, not a door in an interior wall behind the facade, nor the window of a
+  shed behind the building that the facade hides (its line of sight crosses a nearer wall of
+  the envelope as tall as the opening). Before, every opening facing the viewer was tagged,
+  so interior doors and hidden windows put labels on the facade.
+- Renders **keep a neighbour in front of what the building hides**: one standing between the
+  camera and a balcony the building itself hides (a courtyard balcony, seen from the street)
+  hides nothing, so it stays. Before, it was cut away, and left the party wall it stood against
+  bare.
 - **DXF export**, as Revit's Export › CAD Formats › DXF: a build's `dxf` format (`tetragon
   build --formats dxf`, `build_project`) writes each view as `<view>.dxf` at full size in model
   millimetres: a plan in the project's x and y, so every level's plan lies over the others; a
@@ -108,6 +130,30 @@ versions.
   annotations as a plan's, and Move, Copy, Delete and Properties take them; live sections draw
   revision clouds too. Spot Elevation, Angular Dimension and Tag by Category say they work in
   floor plans. Plans place their annotations as before.
+
+### Rendering
+
+- Renders **build their scene several times faster**. A 960 x 540 preview of a 1,010-element
+  building with 81 neighbours and a furnished courtyard went from 375 s to 81 s: glTF street
+  props import into an empty scene of their own (the importer walked every object of the render
+  scene per asset), metre UVs are computed with numpy (identical to the old per-loop basis), and
+  hedges, lawns and foliage set their materials in one call. Each render's report gives
+  `timings_s` (scene, save, render).
+- **An HDRI whose sun is hidden** (low in haze, behind cloud) gets a clear sky's sun at the
+  asked elevation, scaled to the HDRI's own sky light and reddened by the air mass; it used to
+  get almost none, and the model stood in shade under a sunny sky. The report's `sun_source`
+  says which.
+- Render pack **copenhagen-summer-v1**: a central European summer sky, hand-made red brick,
+  natural slate and large concrete slabs, all CC0 from Poly Haven with sources and hashes.
+- **Neighbours take their roof colour from the orthophoto**: `site_reference` reads each
+  context building's `roof_color` from the brighter half of the photo inside its roof, and
+  `ContextBuilding` takes a `roof_color` and `wall_color` that replace the seeded palette.
+- Photoreal renders gain botanical street trees (`linden`, `elm`, `plane`, with branching,
+  bark and translucent leaves), more street furniture (`cargo_bike`, `bollard`,
+  `traffic_light`, `cafe_set`, `flagpole`, `kiosk`, `zebra_crossing`), procedural paving,
+  asphalt, brick and slate with per-unit variation, dormers, awnings and varied windows on near
+  neighbours, and room boxes clamped inside narrow turrets.
+- Weathered slate keeps a sparse, muted lichen; it painted khaki camouflage over whole roofs.
 
 ### Schedules
 

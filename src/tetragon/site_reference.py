@@ -374,6 +374,50 @@ def extract_context_buildings(
     return [b for b in built if len(b.get("ring", ())) <= 400 and len(b.get("roof", ())) <= 400]
 
 
+def roof_colors(
+    neighbours: list[dict[str, Any]],
+    site: Site,
+    ortho_path: Path,
+    bbox: list[float],
+    step_m: float = 0.75,
+) -> list[dict[str, Any]]:
+    """The neighbours, each with the colour of its roof as the north-up orthophoto (`bbox`,
+    EPSG:25832) shows it, as `roof_color` (#rrggbb): the median of its pixels inside the roof's
+    outline, of the brighter half, so a slope or a part in shadow doesn't darken it. A
+    neighbour with fewer than 12 pixels in the photo keeps the seeded palette."""
+    image = Image.open(ortho_path).convert("RGB")
+    width, height = image.size
+    e0, n0, e1, n1 = bbox
+    pixels = image.load()
+    out = []
+    for building in neighbours:
+        roof = building.get("roof") or building.get("ring") or []
+        xs, ys = [p[0] for p in roof], [p[1] for p in roof]
+        samples = []
+        if roof:
+            nx = max(1, min(160, int((max(xs) - min(xs)) / step_m)))
+            ny = max(1, min(160, int((max(ys) - min(ys)) / step_m)))
+            for iy in range(ny):
+                y = min(ys) + (iy + 0.5) * (max(ys) - min(ys)) / ny
+                for ix in range(nx):
+                    x = min(xs) + (ix + 0.5) * (max(xs) - min(xs)) / nx
+                    if not _point_in_poly(x, y, roof):
+                        continue
+                    east, north, _ = model_to_map(site, (x * 1000.0, y * 1000.0, 0.0))
+                    px = int((east - e0) / (e1 - e0) * width)
+                    py = int((n1 - north) / (n1 - n0) * height)
+                    if 0 <= px < width and 0 <= py < height:
+                        samples.append(pixels[px, py])
+        if len(samples) < 12:
+            out.append(building)
+            continue
+        samples.sort(key=lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
+        lit = samples[len(samples) // 2 :]
+        rgb = [sorted(c[i] for c in lit)[len(lit) // 2] for i in range(3)]
+        out.append({**building, "roof_color": "#{:02x}{:02x}{:02x}".format(*rgb)})
+    return out
+
+
 def build_site_reference(
     project_json_path: Path,
     site_dir: Path,
@@ -450,6 +494,7 @@ def build_site_reference(
         Path(warped["image"]), warped["extent_m"], building_polys, subject_bounds
     )
     neighbours = extract_context_buildings(site, outlines_raw, subject_bounds, building_polys)
+    neighbours = roof_colors(neighbours, site, ortho_path, bbox)
     bundle = {
         "project_id": project.get("id"),
         "subject_bounds_m": [round(v, 3) for v in subject_bounds],

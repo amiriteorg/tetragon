@@ -207,6 +207,7 @@ def drawing(dims, z):
         move = coin.SoTranslation()
         move.translation = (x, y, z)
         font = coin.SoFont()
+        font.name = "Sans"  # Coin's default font is a monospace one
         font.size = 22
         text = coin.SoText2()
         text.string = f"{dim['value']:.0f}"

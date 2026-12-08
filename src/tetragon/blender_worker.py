@@ -4,6 +4,7 @@ import json
 import math
 import random
 import sys
+import time
 from pathlib import Path
 
 import bpy
@@ -564,10 +565,11 @@ class PhotorealAssetLib:
         rough_out = maps["roughness"].outputs["Color"] if "roughness" in maps else None
         disp_out = maps["displacement"].outputs["Color"] if "displacement" in maps else None
 
-        if photoreal and role in ("plaster", "asphalt"):
-            # Dual-scale rotated UV anti-tiling erases grid repetition on broad facades & streets.
+        if photoreal and role in ("plaster", "asphalt", "paving"):
+            # Dual-scale / orthogonal-rotated UV anti-tiling erases grid repetition on broad
+            # facades, streets & granite plazas.
             alt_map = nodes.new("ShaderNodeMapping")
-            scale_k = 0.63 if role == "asphalt" else 0.57
+            scale_k = 1.0 if role == "paving" else (0.63 if role == "asphalt" else 0.57)
             alt_map.inputs["Scale"].default_value = (
                 scale_k / spec["repeat_m"][0],
                 scale_k / spec["repeat_m"][1],
@@ -576,14 +578,16 @@ class PhotorealAssetLib:
             alt_map.inputs["Rotation"].default_value = (
                 0.0,
                 0.0,
-                0.785 if role == "asphalt" else 0.646,
+                math.pi / 2 if role == "paving" else (0.785 if role == "asphalt" else 0.646),
             )
             alt_map.inputs["Location"].default_value = (0.37, 0.71, 0.0)
             links.new(coord.outputs["UV"], alt_map.inputs["Vector"])
             geom = nodes.new("ShaderNodeNewGeometry")
             mask_n = nodes.new("ShaderNodeTexNoise")
-            mask_n.inputs["Scale"].default_value = 0.14 if role == "asphalt" else 0.25
-            mask_n.inputs["Detail"].default_value = 3.0
+            mask_n.inputs["Scale"].default_value = (
+                0.085 if role == "paving" else (0.14 if role == "asphalt" else 0.25)
+            )
+            mask_n.inputs["Detail"].default_value = 3.5
             links.new(geom.outputs["Position"], mask_n.inputs["Vector"])
             mask = nodes.new("ShaderNodeMapRange")
             mask.interpolation_type = "SMOOTHSTEP"
@@ -600,7 +604,7 @@ class PhotorealAssetLib:
             links.new(albedo_out, blend.inputs[6])
             links.new(alt_rgb.outputs["Color"], blend.inputs[7])
             albedo_out = blend.outputs[2]
-            if rough_out is not None:
+            if rough_out is not None and role in ("plaster", "asphalt"):
                 rm = nodes.new("ShaderNodeMapRange")
                 if role == "asphalt":
                     rm.inputs["To Min"].default_value = 0.52
@@ -752,7 +756,20 @@ class PhotorealAssetLib:
             return None, None
         before = set(bpy.data.objects)
         before_imgs = set(bpy.data.images)
-        bpy.ops.import_scene.gltf(filepath=str(gltf_path))
+        # Import into an empty scene of its own: the importer selects, deselects and updates
+        # every object of the scene it imports into, which takes seconds per asset once the
+        # model and its context stand in the render scene.
+        staging = bpy.data.scenes.new("Tetragon asset import")
+        try:
+            with bpy.context.temp_override(scene=staging, view_layer=staging.view_layers[0]):
+                bpy.ops.import_scene.gltf(filepath=str(gltf_path))
+        finally:
+            for o in list(staging.collection.all_objects):
+                for coll in list(o.users_collection):
+                    coll.objects.unlink(o)
+            for coll in list(staging.collection.children):
+                staging.collection.children.unlink(coll)
+            bpy.data.scenes.remove(staging)
         added = [o for o in bpy.data.objects if o not in before]
         for img in set(bpy.data.images) - before_imgs:
             try:
@@ -769,6 +786,7 @@ class PhotorealAssetLib:
         if not kept:
             for o in added:
                 bpy.data.objects.remove(o, do_unlink=True)
+            self._templates[key] = (None, None)
             return None, None
         # Bake world transforms into standalone mesh objects & drop unused empties/sub-meshes.
         bpy.context.view_layer.update()
@@ -1016,23 +1034,25 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     rng = random.Random(seed * 41 + 7)
-    reveal_mat = material("Illustrative interior white reveal", (0.89, 0.88, 0.85), 0.84)
-    sill_mat = material("Illustrative interior white sill", (0.91, 0.90, 0.87), 0.36)
-    ceil_mat = material("Illustrative interior ceiling", (0.92, 0.91, 0.89), 0.88)
-    floor_mat = material("Illustrative interior oak floor", (0.29, 0.19, 0.105), 0.48)
-    frame_mat = material("Illustrative interior art frame", (0.09, 0.075, 0.060), 0.52)
-    opal_mat = material("Illustrative interior opal lamp", (0.98, 0.95, 0.88), 0.25)
+    reveal_mat = material("Illustrative interior white reveal", (0.58, 0.56, 0.53), 0.86)
+    sill_mat = material("Illustrative interior white sill", (0.64, 0.62, 0.58), 0.40)
+    ceil_mat = material("Illustrative interior ceiling", (0.52, 0.50, 0.47), 0.88)
+    floor_mat = material("Illustrative interior oak floor", (0.14, 0.085, 0.045), 0.48)
+    frame_mat = material("Illustrative interior art frame", (0.06, 0.05, 0.04), 0.52)
+    opal_mat = material("Illustrative interior opal lamp", (0.98, 0.90, 0.74), 0.25)
     opal_bsdf = opal_mat.node_tree.nodes.get("Principled BSDF")
-    opal_bsdf.inputs["Emission Color"].default_value = (1.0, 0.90, 0.72, 1.0)
-    opal_bsdf.inputs["Emission Strength"].default_value = 2.6
+    opal_bsdf.inputs["Emission Color"].default_value = (1.0, 0.84, 0.58, 1.0)
+    opal_bsdf.inputs["Emission Strength"].default_value = 3.2
     wall_mats = [
-        material(f"Illustrative interior wall {i}", c, 0.88)
+        material(f"Illustrative interior wall {i}", c, 0.90)
         for i, c in enumerate(
             [
-                (0.87, 0.86, 0.82),  # warm Scandinavian chalk white
-                (0.81, 0.80, 0.75),  # soft Copenhagen limestone
-                (0.74, 0.78, 0.76),  # pale Nordic grey-sage
-                (0.84, 0.80, 0.73),  # warm alabaster sand
+                (0.54, 0.52, 0.48),  # sunlit historic Scandinavian lime plaster
+                (0.14, 0.095, 0.062),  # dark historic oak-paneled council room
+                (0.30, 0.34, 0.32),  # muted Nordic sage-grey parlor
+                (0.46, 0.40, 0.31),  # warm aged ochre-sand plaster
+                (0.16, 0.20, 0.24),  # deep slate-blue archive study
+                (0.12, 0.12, 0.115),  # deeply shadowed interior corridor
             ]
         )
     ]
@@ -1040,21 +1060,27 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
         material(f"Illustrative interior canvas {i}", c, 0.85)
         for i, c in enumerate(
             [
-                (0.76, 0.72, 0.64),  # warm linen minimalist
-                (0.32, 0.40, 0.44),  # muted Nordic slate-blue
-                (0.56, 0.44, 0.34),  # warm terracotta ochre
+                (0.54, 0.50, 0.44),  # warm linen minimalist
+                (0.20, 0.26, 0.30),  # muted Nordic slate-blue
+                (0.38, 0.28, 0.20),  # warm terracotta ochre
             ]
         )
     ]
-    # Subtle cross-daylight fill: kept quiet so shaded windows stay naturally deep & sky-reflective
-    # while sunlit windows pop dramatically with crisp diagonal mullion shadows!
+    # Varied interior luminance so rooms break up uniform window rows (-2.5 to -5.5 EV vs sun).
     for i, wm in enumerate(wall_mats):
         wbsdf = wm.node_tree.nodes.get("Principled BSDF")
         wbsdf.inputs["Emission Color"].default_value = wbsdf.inputs["Base Color"].default_value[:]
-        wbsdf.inputs["Emission Strength"].default_value = (0.045, 0.030, 0.025, 0.060)[i]
+        wbsdf.inputs["Emission Strength"].default_value = (
+            0.028,
+            0.005,
+            0.012,
+            0.022,
+            0.007,
+            0.003,
+        )[i]
     ceil_bsdf = ceil_mat.node_tree.nodes.get("Principled BSDF")
-    ceil_bsdf.inputs["Emission Color"].default_value = (0.94, 0.93, 0.90, 1.0)
-    ceil_bsdf.inputs["Emission Strength"].default_value = 0.055
+    ceil_bsdf.inputs["Emission Color"].default_value = (0.65, 0.62, 0.58, 1.0)
+    ceil_bsdf.inputs["Emission Strength"].default_value = 0.014
 
     all_mats = [
         reveal_mat,
@@ -1106,9 +1132,9 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
     for obj in list(cad.objects):
         if obj.active_material is None or obj.active_material.get("TetragonRole") != "glass":
             continue
-        # CRITICAL CYCLES PHYSICS: thin-wall architectural glass lets direct sunlight stream
-        # cleanly through the dark mullions onto the real 3D white interior reveals & rooms!
-        obj.visible_shadow = False
+        # Keep shadow rays active so architectural glass uses Light-Path attenuated shadow
+        # transmission (preventing blazing white sun-blown room boxes behind sunlit panes!).
+        obj.visible_shadow = True
         mesh = obj.data
         if not mesh.polygons:
             continue
@@ -1148,8 +1174,34 @@ def build_window_interiors(cad, context, scene, seed, lib=None):
 
         z0 = c.z - hh
         z1 = c.z + hh
-        d0, d1 = 0.040, 0.24
-        depth = 2.15
+        # Bulletproof 5-ray + back-corner interior clamp: ensures interior room boxes NEVER
+        # poke through narrow turrets, corner oriels, open-arcade belfries, or sloped roofs!
+        rw_chk = max(0.08, hw - 0.04)
+        sample_pts = (
+            c,
+            c + right * rw_chk + up * (hh * 0.65),
+            c - right * rw_chk + up * (hh * 0.65),
+            c + right * rw_chk - up * (hh * 0.65),
+            c - right * rw_chk - up * (hh * 0.65),
+        )
+        avail_depth = 4.5
+        for sp in sample_pts:
+            bh = scene.ray_cast(depsgraph, sp + in_dir * 0.18, in_dir, distance=avail_depth)
+            if bh[0]:
+                avail_depth = min(avail_depth, (bh[1] - sp).length)
+        depth = min(4.20, avail_depth - 0.18)
+        # Shrink depth if either back corner leaves the enclosing floor/ceiling slab volume.
+        while depth >= 0.45:
+            p_l = c - right * (rw_chk * 0.9) + in_dir * depth
+            p_r = c + right * (rw_chk * 0.9) + in_dir * depth
+            if hits_interior(p_l) > 0 and hits_interior(p_r) > 0:
+                break
+            depth -= 0.45
+        if depth < 0.45:
+            win_idx += 1
+            continue
+        d0 = 0.040
+        d1 = min(0.24, depth * 0.35)
         rw = max(0.08, hw - 0.02)
         rh_bot = z0 + 0.02
         rh_top = z1 - 0.02
@@ -1442,19 +1494,301 @@ def enhance_photoreal_material(mat, role, rgb=None):
             links.new(r_map.outputs["Result"], bsdf.inputs["Roughness"])
             bsdf.inputs["Coat Weight"].default_value = 0.0
         else:
-            # Dark natural slate roof turrets: crisp grazing sky reflection.
-            r_in = bsdf.inputs["Roughness"]
-            if r_in.links:
-                r_map = nodes.new("ShaderNodeMapRange")
-                r_map.inputs["To Min"].default_value = 0.34
-                r_map.inputs["To Max"].default_value = 0.54
-                links.new(r_in.links[0].from_socket, r_map.inputs["Value"])
-                links.new(r_map.outputs["Result"], r_in)
+            # Procedural staggered natural Welsh/Nordic roof slate: per-shingle colour shift,
+            # stepped butt-edge shadow, per-shingle micro-normal tilt shimmer & grazing specular!
+            col_in = bsdf.inputs["Base Color"]
+            if col_in.links:
+                base_sock = col_in.links[0].from_socket
             else:
-                r_in.default_value = 0.42
-            bsdf.inputs["Specular IOR Level"].default_value = 0.58
-            bsdf.inputs["Coat Weight"].default_value = 0.08
-            bsdf.inputs["Coat Roughness"].default_value = 0.35
+                rgb_node = nodes.new("ShaderNodeRGB")
+                rgb_node.outputs[0].default_value = col_in.default_value[:]
+                base_sock = rgb_node.outputs[0]
+            coord = nodes.new("ShaderNodeTexCoord")
+            shingles = nodes.new("ShaderNodeTexBrick")
+            shingles.offset = 0.5
+            shingles.inputs["Scale"].default_value = 1.0
+            shingles.inputs["Brick Width"].default_value = 0.36
+            shingles.inputs["Row Height"].default_value = 0.22
+            shingles.inputs["Mortar Size"].default_value = 0.010
+            shingles.inputs["Mortar Smooth"].default_value = 0.15
+            shingles.inputs["Color1"].default_value = (0.68, 0.72, 0.78, 1.0)
+            shingles.inputs["Color2"].default_value = (1.24, 1.22, 1.18, 1.0)
+            shingles.inputs["Mortar"].default_value = (0.32, 0.34, 0.36, 1.0)
+            links.new(coord.outputs["UV"], shingles.inputs["Vector"])
+            s_macro = nodes.new("ShaderNodeTexNoise")
+            s_macro.inputs["Scale"].default_value = 0.32
+            s_macro.inputs["Detail"].default_value = 5.0
+            links.new(geom.outputs["Position"], s_macro.inputs["Vector"])
+            s_scale = nodes.new("ShaderNodeMapRange")
+            s_scale.inputs["From Min"].default_value = 0.25
+            s_scale.inputs["From Max"].default_value = 0.75
+            s_scale.inputs["To Min"].default_value = 0.70
+            s_scale.inputs["To Max"].default_value = 1.14
+            links.new(s_macro.outputs["Fac"], s_scale.inputs["Value"])
+            s_tint = nodes.new("ShaderNodeMix")
+            s_tint.data_type = "RGBA"
+            s_tint.blend_type = "MULTIPLY"
+            s_tint.inputs[0].default_value = 0.72
+            links.new(base_sock, s_tint.inputs[6])
+            links.new(shingles.outputs["Color"], s_tint.inputs[7])
+            s_mul = nodes.new("ShaderNodeVectorMath")
+            s_mul.operation = "SCALE"
+            links.new(s_tint.outputs[2], s_mul.inputs[0])
+            links.new(s_scale.outputs["Result"], s_mul.inputs["Scale"])
+            links.new(s_mul.outputs["Vector"], col_in)
+            # Per-shingle grazing roughness variance (0.28..0.68) so adjacent slates catch sun differently!
+            s_rmap = nodes.new("ShaderNodeMapRange")
+            s_rmap.inputs["From Min"].default_value = 0.65
+            s_rmap.inputs["From Max"].default_value = 1.25
+            s_rmap.inputs["To Min"].default_value = 0.28
+            s_rmap.inputs["To Max"].default_value = 0.68
+            links.new(shingles.outputs["Color"], s_rmap.inputs["Value"])
+            links.new(s_rmap.outputs["Result"], bsdf.inputs["Roughness"])
+            # Crisp shingle butt-edge step + subtle per-slate normal tilt bump!
+            sh_inv = nodes.new("ShaderNodeMath")
+            sh_inv.operation = "MULTIPLY_ADD"
+            sh_inv.inputs[1].default_value = -0.65
+            links.new(shingles.outputs["Fac"], sh_inv.inputs[0])
+            links.new(shingles.outputs["Color"], sh_inv.inputs[2])
+            sh_bump = nodes.new("ShaderNodeBump")
+            sh_bump.inputs["Distance"].default_value = 0.008
+            sh_bump.inputs["Strength"].default_value = 0.58
+            links.new(sh_inv.outputs[0], sh_bump.inputs["Height"])
+            chain_normal(sh_bump.outputs["Normal"])
+            bsdf.inputs["Specular IOR Level"].default_value = 0.48
+            bsdf.inputs["Coat Weight"].default_value = 0.06
+            bsdf.inputs["Coat Roughness"].default_value = 0.34
+    elif role == "brick":
+        # Hand-molded kiln-fired Petersen Danish clinker brickwork: per-brick kiln-firing variance
+        # (soot-charred dark clinkers to warm ochre-russet bricks), broad kiln-batch drift, subtle
+        # basal mineral salt efflorescence wisps & porous mortar vs semi-vitreous clinker contrast!
+        geom = nodes.new("ShaderNodeNewGeometry")
+        coord = nodes.new("ShaderNodeTexCoord")
+        col_in = bsdf.inputs["Base Color"]
+        if col_in.links:
+            base_sock = col_in.links[0].from_socket
+        else:
+            rgb_node = nodes.new("ShaderNodeRGB")
+            rgb_node.outputs[0].default_value = col_in.default_value[:]
+            base_sock = rgb_node.outputs[0]
+        # Course-aligned per-brick kiln variance (240 x 65 mm Danish format).
+        kiln = nodes.new("ShaderNodeTexBrick")
+        kiln.offset = 0.5
+        kiln.inputs["Scale"].default_value = 1.0
+        kiln.inputs["Brick Width"].default_value = 0.24
+        kiln.inputs["Row Height"].default_value = 0.065
+        kiln.inputs["Mortar Size"].default_value = 0.011
+        kiln.inputs["Mortar Smooth"].default_value = 0.20
+        kiln.inputs["Color1"].default_value = (0.62, 0.55, 0.52, 1.0)  # dark soot-fired clinker
+        kiln.inputs["Color2"].default_value = (
+            1.22,
+            1.12,
+            0.98,
+            1.0,
+        )  # warm ochre-russet kiln brick
+        kiln.inputs["Mortar"].default_value = (0.95, 0.94, 0.92, 1.0)
+        links.new(coord.outputs["UV"], kiln.inputs["Vector"])
+        k_mix = nodes.new("ShaderNodeMix")
+        k_mix.data_type = "RGBA"
+        k_mix.blend_type = "MULTIPLY"
+        k_mix.inputs[0].default_value = 0.55
+        links.new(base_sock, k_mix.inputs[6])
+        links.new(kiln.outputs["Color"], k_mix.inputs[7])
+        macro_a = nodes.new("ShaderNodeTexNoise")
+        macro_a.inputs["Scale"].default_value = 0.14
+        macro_a.inputs["Detail"].default_value = 4.0
+        links.new(geom.outputs["Position"], macro_a.inputs["Vector"])
+        macro_b = nodes.new("ShaderNodeTexNoise")
+        macro_b.inputs["Scale"].default_value = 0.65
+        macro_b.inputs["Detail"].default_value = 5.0
+        links.new(geom.outputs["Position"], macro_b.inputs["Vector"])
+        m_mix = nodes.new("ShaderNodeMix")
+        m_mix.data_type = "FLOAT"
+        m_mix.inputs[0].default_value = 0.45
+        links.new(macro_a.outputs["Fac"], m_mix.inputs[2])
+        links.new(macro_b.outputs["Fac"], m_mix.inputs[3])
+        m_gain = nodes.new("ShaderNodeMapRange")
+        m_gain.inputs["From Min"].default_value = 0.25
+        m_gain.inputs["From Max"].default_value = 0.75
+        m_gain.inputs["To Min"].default_value = 0.74
+        m_gain.inputs["To Max"].default_value = 1.22
+        links.new(m_mix.outputs[0], m_gain.inputs["Value"])
+        b_scale = nodes.new("ShaderNodeVectorMath")
+        b_scale.operation = "SCALE"
+        links.new(k_mix.outputs[2], b_scale.inputs[0])
+        links.new(m_gain.outputs["Result"], b_scale.inputs["Scale"])
+        # Subtle patchy white salt efflorescence wisps in lower damp masonry band (Z = 1.0..3.2 m).
+        sep_z = nodes.new("ShaderNodeSeparateXYZ")
+        links.new(geom.outputs["Position"], sep_z.inputs[0])
+        eff_z = nodes.new("ShaderNodeMapRange")
+        eff_z.clamp = True
+        eff_z.inputs["From Min"].default_value = 1.0
+        eff_z.inputs["From Max"].default_value = 3.2
+        eff_z.inputs["To Min"].default_value = 1.0
+        eff_z.inputs["To Max"].default_value = 0.0
+        links.new(sep_z.outputs["Z"], eff_z.inputs["Value"])
+        eff_n = nodes.new("ShaderNodeTexNoise")
+        eff_n.inputs["Scale"].default_value = 2.4
+        eff_n.inputs["Detail"].default_value = 6.0
+        links.new(geom.outputs["Position"], eff_n.inputs["Vector"])
+        eff_m = nodes.new("ShaderNodeMapRange")
+        eff_m.clamp = True
+        eff_m.inputs["From Min"].default_value = 0.62
+        eff_m.inputs["From Max"].default_value = 0.82
+        eff_m.inputs["To Min"].default_value = 0.0
+        eff_m.inputs["To Max"].default_value = 0.26
+        links.new(eff_n.outputs["Fac"], eff_m.inputs["Value"])
+        eff_fac = nodes.new("ShaderNodeMath")
+        eff_fac.operation = "MULTIPLY"
+        links.new(eff_z.outputs["Result"], eff_fac.inputs[0])
+        links.new(eff_m.outputs["Result"], eff_fac.inputs[1])
+        eff_mix = nodes.new("ShaderNodeMix")
+        eff_mix.data_type = "RGBA"
+        links.new(eff_fac.outputs[0], eff_mix.inputs[0])
+        links.new(b_scale.outputs["Vector"], eff_mix.inputs[6])
+        eff_mix.inputs[7].default_value = (0.52, 0.50, 0.46, 1.0)
+        links.new(eff_mix.outputs[2], col_in)
+        r_in = bsdf.inputs["Roughness"]
+        if r_in.links:
+            r_map = nodes.new("ShaderNodeMapRange")
+            r_map.inputs["From Min"].default_value = 0.22
+            r_map.inputs["From Max"].default_value = 0.85
+            r_map.inputs["To Min"].default_value = 0.46
+            r_map.inputs["To Max"].default_value = 0.95
+            links.new(r_in.links[0].from_socket, r_map.inputs["Value"])
+            links.new(r_map.outputs["Result"], r_in)
+        else:
+            r_in.default_value = 0.78
+        bsdf.inputs["Specular IOR Level"].default_value = 0.44
+    elif role == "zinc":
+        # Two-tone oxidized Nordic patinated copper/zinc: crisp standing seams with dark seam
+        # shadow channels, rain-streaked bronze-umber oxidation in crevices & chalky verdigris!
+        geom = nodes.new("ShaderNodeNewGeometry")
+        coord = nodes.new("ShaderNodeTexCoord")
+        seam = nodes.new("ShaderNodeTexWave")
+        seam.wave_type = "BANDS"
+        seam.bands_direction = "X"
+        seam.wave_profile = "SAW"
+        seam.inputs["Scale"].default_value = 1.75
+        seam.inputs["Distortion"].default_value = 0.08
+        links.new(coord.outputs["UV"], seam.inputs["Vector"])
+        seam_ramp = nodes.new("ShaderNodeMapRange")
+        seam_ramp.inputs["From Min"].default_value = 0.88
+        seam_ramp.inputs["From Max"].default_value = 0.99
+        seam_ramp.inputs["To Min"].default_value = 0.0
+        seam_ramp.inputs["To Max"].default_value = 1.0
+        links.new(seam.outputs["Fac"], seam_ramp.inputs["Value"])
+        seam_bump = nodes.new("ShaderNodeBump")
+        seam_bump.inputs["Distance"].default_value = 0.008
+        seam_bump.inputs["Strength"].default_value = 0.72
+        links.new(seam_ramp.outputs["Result"], seam_bump.inputs["Height"])
+        chain_normal(seam_bump.outputs["Normal"])
+        # Multi-tone bronze-to-verdigris chemical oxidation + dark seam shadow + crevice AO!
+        col_in = bsdf.inputs["Base Color"]
+        if col_in.links:
+            base_sock = col_in.links[0].from_socket
+        else:
+            rgb_node = nodes.new("ShaderNodeRGB")
+            rgb_node.outputs[0].default_value = col_in.default_value[:]
+            base_sock = rgb_node.outputs[0]
+        streak_vec = nodes.new("ShaderNodeVectorMath")
+        streak_vec.operation = "MULTIPLY"
+        streak_vec.inputs[1].default_value = (1.6, 1.6, 0.25)
+        links.new(geom.outputs["Position"], streak_vec.inputs[0])
+        ox_noise = nodes.new("ShaderNodeTexNoise")
+        ox_noise.inputs["Scale"].default_value = 1.0
+        ox_noise.inputs["Detail"].default_value = 6.0
+        ox_noise.inputs["Roughness"].default_value = 0.62
+        links.new(streak_vec.outputs["Vector"], ox_noise.inputs["Vector"])
+        ao_node = nodes.new("ShaderNodeAmbientOcclusion")
+        ao_node.samples = 3
+        ao_node.inputs["Distance"].default_value = 0.8
+        inv_ao = nodes.new("ShaderNodeMath")
+        inv_ao.operation = "SUBTRACT"
+        inv_ao.inputs[0].default_value = 1.0
+        links.new(ao_node.outputs["AO"], inv_ao.inputs[1])
+        ox_mask = nodes.new("ShaderNodeMapRange")
+        ox_mask.inputs["From Min"].default_value = 0.45
+        ox_mask.inputs["From Max"].default_value = 0.78
+        ox_mask.inputs["To Min"].default_value = 0.0
+        ox_mask.inputs["To Max"].default_value = 0.52
+        links.new(ox_noise.outputs["Fac"], ox_mask.inputs["Value"])
+        dark_seam = nodes.new("ShaderNodeMath")
+        dark_seam.operation = "MULTIPLY"
+        dark_seam.inputs[1].default_value = 0.48
+        links.new(seam_ramp.outputs["Result"], dark_seam.inputs[0])
+        ox_a = nodes.new("ShaderNodeMath")
+        ox_a.operation = "MAXIMUM"
+        links.new(ox_mask.outputs["Result"], ox_a.inputs[0])
+        links.new(dark_seam.outputs[0], ox_a.inputs[1])
+        ox_all = nodes.new("ShaderNodeMath")
+        ox_all.operation = "MAXIMUM"
+        links.new(ox_a.outputs[0], ox_all.inputs[0])
+        links.new(inv_ao.outputs[0], ox_all.inputs[1])
+        # Mix toward deep oxidized cuprite bronze-charcoal in crevices, seams & rain streaks!
+        ox_mix = nodes.new("ShaderNodeMix")
+        ox_mix.data_type = "RGBA"
+        ox_mix.clamp_factor = True
+        links.new(ox_all.outputs[0], ox_mix.inputs[0])
+        links.new(base_sock, ox_mix.inputs[6])
+        ox_mix.inputs[7].default_value = (0.085, 0.092, 0.076, 1.0)
+        links.new(ox_mix.outputs[2], col_in)
+        r_map = nodes.new("ShaderNodeMapRange")
+        r_map.inputs["From Min"].default_value = 0.25
+        r_map.inputs["From Max"].default_value = 0.75
+        r_map.inputs["To Min"].default_value = 0.36
+        r_map.inputs["To Max"].default_value = 0.80
+        links.new(ox_noise.outputs["Fac"], r_map.inputs["Value"])
+        links.new(r_map.outputs["Result"], bsdf.inputs["Roughness"])
+        bsdf.inputs["Metallic"].default_value = 0.38
+        bsdf.inputs["Specular IOR Level"].default_value = 0.50
+    elif role == "metal" and rgb is not None and rgb[0] > rgb[2] * 1.8 and rgb[0] > 0.12:
+        # Antiqued 24K gilded copper / chased bronze ornaments: warm specular gold highlights
+        # with deep dark bronze-umber oxidation in recessed crevices!
+        geom = nodes.new("ShaderNodeNewGeometry")
+        col_in = bsdf.inputs["Base Color"]
+        if col_in.links:
+            base_sock = col_in.links[0].from_socket
+        else:
+            rgb_node = nodes.new("ShaderNodeRGB")
+            rgb_node.outputs[0].default_value = col_in.default_value[:]
+            base_sock = rgb_node.outputs[0]
+        g_ao = nodes.new("ShaderNodeAmbientOcclusion")
+        g_ao.samples = 3
+        g_ao.inputs["Distance"].default_value = 0.45
+        g_inv = nodes.new("ShaderNodeMath")
+        g_inv.operation = "SUBTRACT"
+        g_inv.inputs[0].default_value = 1.0
+        links.new(g_ao.outputs["AO"], g_inv.inputs[1])
+        g_mix = nodes.new("ShaderNodeMix")
+        g_mix.data_type = "RGBA"
+        g_mix.clamp_factor = True
+        links.new(g_inv.outputs[0], g_mix.inputs[0])
+        links.new(base_sock, g_mix.inputs[6])
+        g_mix.inputs[7].default_value = (0.14, 0.08, 0.02, 1.0)
+        links.new(g_mix.outputs[2], col_in)
+        g_noise = nodes.new("ShaderNodeTexNoise")
+        g_noise.inputs["Scale"].default_value = 12.0
+        g_noise.inputs["Detail"].default_value = 5.0
+        links.new(geom.outputs["Position"], g_noise.inputs["Vector"])
+        r_map = nodes.new("ShaderNodeMapRange")
+        r_map.inputs["From Min"].default_value = 0.3
+        r_map.inputs["From Max"].default_value = 0.7
+        r_map.inputs["To Min"].default_value = 0.18
+        r_map.inputs["To Max"].default_value = 0.38
+        links.new(g_noise.outputs["Fac"], r_map.inputs["Value"])
+        links.new(r_map.outputs["Result"], bsdf.inputs["Roughness"])
+        h_noise = nodes.new("ShaderNodeTexNoise")
+        h_noise.inputs["Scale"].default_value = 120.0
+        links.new(geom.outputs["Position"], h_noise.inputs["Vector"])
+        h_bump = nodes.new("ShaderNodeBump")
+        h_bump.inputs["Distance"].default_value = 0.0005
+        h_bump.inputs["Strength"].default_value = 0.18
+        links.new(h_noise.outputs["Fac"], h_bump.inputs["Height"])
+        chain_normal(h_bump.outputs["Normal"])
+        bsdf.inputs["Metallic"].default_value = 0.92
+        bsdf.inputs["Coat Weight"].default_value = 0.12
+        bsdf.inputs["Coat Roughness"].default_value = 0.20
     elif role == "metal" and bsdf.inputs["Metallic"].default_value < 0.8:
         # Powder-coated steel (RAL 7016): fine orange-peel micro-texture & satin rim sheen.
         geom = nodes.new("ShaderNodeNewGeometry")
@@ -1498,17 +1832,108 @@ def enhance_photoreal_material(mat, role, rgb=None):
         bsdf.inputs["Coat Weight"].default_value = 0.12
         bsdf.inputs["Coat Roughness"].default_value = 0.28
     elif role in ("stone", "concrete"):
+        # Coarse crystalline Bornholm granite / dressed sandstone: salt-and-pepper feldspar
+        # speckle, broad dressed-block drift, weathered horizontal ledges & mineral bump!
         geom = nodes.new("ShaderNodeNewGeometry")
+        col_in = bsdf.inputs["Base Color"]
+        if col_in.links:
+            base_sock = col_in.links[0].from_socket
+        else:
+            rgb_node = nodes.new("ShaderNodeRGB")
+            rgb_node.outputs[0].default_value = col_in.default_value[:]
+            base_sock = rgb_node.outputs[0]
+        speck = nodes.new("ShaderNodeTexVoronoi")
+        speck.inputs["Scale"].default_value = 90.0
+        links.new(geom.outputs["Position"], speck.inputs["Vector"])
+        drift = nodes.new("ShaderNodeTexNoise")
+        drift.inputs["Scale"].default_value = 0.75
+        drift.inputs["Detail"].default_value = 5.0
+        links.new(geom.outputs["Position"], drift.inputs["Vector"])
+        sp_map = nodes.new("ShaderNodeMapRange")
+        sp_map.inputs["From Min"].default_value = 0.0
+        sp_map.inputs["From Max"].default_value = 1.0
+        sp_map.inputs["To Min"].default_value = 0.82
+        sp_map.inputs["To Max"].default_value = 1.16
+        links.new(speck.outputs["Distance"], sp_map.inputs["Value"])
+        dr_map = nodes.new("ShaderNodeMapRange")
+        dr_map.inputs["From Min"].default_value = 0.25
+        dr_map.inputs["From Max"].default_value = 0.75
+        dr_map.inputs["To Min"].default_value = 0.84
+        dr_map.inputs["To Max"].default_value = 1.14
+        links.new(drift.outputs["Fac"], dr_map.inputs["Value"])
+        comb = nodes.new("ShaderNodeMath")
+        comb.operation = "MULTIPLY"
+        links.new(sp_map.outputs["Result"], comb.inputs[0])
+        links.new(dr_map.outputs["Result"], comb.inputs[1])
+        st_scale = nodes.new("ShaderNodeVectorMath")
+        st_scale.operation = "SCALE"
+        links.new(base_sock, st_scale.inputs[0])
+        links.new(comb.outputs[0], st_scale.inputs["Scale"])
+        stone_col_out = st_scale.outputs["Vector"]
+        if role == "stone":
+            # Dressed granite flagstones (880 x 560 mm) on horizontal paving slabs, terraces,
+            # and steps (Normal.Z > 0.85) with packed-dirt joints & per-slab shade variation.
+            sep_n = nodes.new("ShaderNodeSeparateXYZ")
+            links.new(geom.outputs["Normal"], sep_n.inputs[0])
+            up_m = nodes.new("ShaderNodeMapRange")
+            up_m.clamp = True
+            up_m.inputs["From Min"].default_value = 0.82
+            up_m.inputs["From Max"].default_value = 0.94
+            links.new(sep_n.outputs["Z"], up_m.inputs["Value"])
+            flags = nodes.new("ShaderNodeTexBrick")
+            flags.offset = 0.5
+            flags.inputs["Scale"].default_value = 1.0
+            flags.inputs["Brick Width"].default_value = 0.88
+            flags.inputs["Row Height"].default_value = 0.56
+            flags.inputs["Mortar Size"].default_value = 0.015
+            flags.inputs["Mortar Smooth"].default_value = 0.18
+            flags.inputs["Color1"].default_value = (1.14, 1.13, 1.10, 1.0)
+            flags.inputs["Color2"].default_value = (0.82, 0.80, 0.78, 1.0)
+            flags.inputs["Mortar"].default_value = (0.26, 0.25, 0.23, 1.0)
+            links.new(geom.outputs["Position"], flags.inputs["Vector"])
+            f_mult = nodes.new("ShaderNodeMix")
+            f_mult.data_type = "RGBA"
+            f_mult.blend_type = "MULTIPLY"
+            links.new(up_m.outputs["Result"], f_mult.inputs[0])
+            links.new(stone_col_out, f_mult.inputs[6])
+            links.new(flags.outputs["Color"], f_mult.inputs[7])
+            stone_col_out = f_mult.outputs[2]
+            j_inv = nodes.new("ShaderNodeMath")
+            j_inv.operation = "SUBTRACT"
+            j_inv.inputs[0].default_value = 1.0
+            links.new(flags.outputs["Fac"], j_inv.inputs[1])
+            j_h = nodes.new("ShaderNodeMath")
+            j_h.operation = "MULTIPLY"
+            links.new(up_m.outputs["Result"], j_h.inputs[0])
+            links.new(j_inv.outputs[0], j_h.inputs[1])
+            j_bump = nodes.new("ShaderNodeBump")
+            j_bump.inputs["Distance"].default_value = 0.0045
+            j_bump.inputs["Strength"].default_value = 0.75
+            links.new(j_h.outputs[0], j_bump.inputs["Height"])
+            chain_normal(j_bump.outputs["Normal"])
+        links.new(stone_col_out, col_in)
         r_noise = nodes.new("ShaderNodeTexNoise")
         r_noise.inputs["Scale"].default_value = 3.5
+        r_noise.inputs["Detail"].default_value = 6.0
         links.new(geom.outputs["Position"], r_noise.inputs["Vector"])
         r_map = nodes.new("ShaderNodeMapRange")
         r_map.inputs["From Min"].default_value = 0.3
         r_map.inputs["From Max"].default_value = 0.7
-        r_map.inputs["To Min"].default_value = 0.72
+        r_map.inputs["To Min"].default_value = 0.58
         r_map.inputs["To Max"].default_value = 0.92
         links.new(r_noise.outputs["Fac"], r_map.inputs["Value"])
         links.new(r_map.outputs["Result"], bsdf.inputs["Roughness"])
+        bsdf.inputs["Specular IOR Level"].default_value = 0.44
+        # Fine crystalline granite/sandstone mineral tooth + coarse dressed stone relief
+        tooth = nodes.new("ShaderNodeTexNoise")
+        tooth.inputs["Scale"].default_value = 65.0
+        tooth.inputs["Detail"].default_value = 8.0
+        links.new(geom.outputs["Position"], tooth.inputs["Vector"])
+        tooth_bump = nodes.new("ShaderNodeBump")
+        tooth_bump.inputs["Distance"].default_value = 0.0024
+        tooth_bump.inputs["Strength"].default_value = 0.42
+        links.new(tooth.outputs["Fac"], tooth_bump.inputs["Height"])
+        chain_normal(tooth_bump.outputs["Normal"])
 
 
 def edge_highlights(mat, radius=0.001, samples=4):
@@ -1620,7 +2045,7 @@ class Weathering:
 
 # Weathering acts on the existing fabric; the new balconies (metal, deck, frosted screens,
 # soffits) and the painted joinery stay clean.
-WEATHERED = ("brick", "plaster", "concrete", "stone", "tile", "zinc", "paving", "glass")
+WEATHERED = ("brick", "plaster", "concrete", "stone", "tile", "zinc", "paving", "asphalt", "glass")
 
 
 def weather(mat, amount, ground, north, photoreal=False):
@@ -1636,7 +2061,7 @@ def weather(mat, amount, ground, north, photoreal=False):
     if role == "glass":
         interiors(mat, amount, photoreal=photoreal)
         return
-    w = Weathering(mat, ao_samples=3 if photoreal else 8)
+    w = Weathering(mat, ao_samples=1 if photoreal else 8)
     bsdf = w.nodes.get("Principled BSDF")
     socket = bsdf.inputs["Base Color"]
     if socket.links:
@@ -1674,7 +2099,7 @@ def weather(mat, amount, ground, north, photoreal=False):
     colour = w.vector(
         "SCALE", colour, w.math("ADD", w.math("MULTIPLY", patches, 0.5 * amount), 1.0)
     )
-    # Joints from the height map: darker mortar in brick, dirt in paving joints.
+    # Joints from the height map: darker mortar in brick, deep packed dirt in paving joints.
     bump = next((n for n in w.nodes if n.type == "BUMP" and n.inputs["Height"].links), None)
     if bump is not None and role in ("brick", "paving"):
         height = bump.inputs["Height"].links[0]
@@ -1683,44 +2108,121 @@ def weather(mat, amount, ground, north, photoreal=False):
             joints = w.ramp(height.from_socket, 0.5, 0.9)
         else:
             joints = w.ramp(height.from_socket, 0.2, 0.45, 1.0, 0.0)
-        j_strength = (0.72 if photoreal and role == "paving" else 0.5) * amount
-        colour = w.shade(colour, w.math("MULTIPLY", joints, j_strength), (0.50, 0.49, 0.46))
-    # Grime where surfaces meet: corners, reveals, under cornices; along walls in the paving.
-    reach = 0.8 if role == "paving" else 0.3
-    crevice = w.math("SUBTRACT", 1.0, w.occlusion(reach))
-    colour = w.shade(
-        colour,
-        w.math("MULTIPLY", crevice, (1.1 if role == "paving" else 0.9) * amount),
-        (0.62, 0.6, 0.56),
-    )
+        j_strength = (
+            0.88 if photoreal and role == "paving" else (0.72 if photoreal else 0.5)
+        ) * amount
+        j_tone = (0.28, 0.26, 0.23) if photoreal else (0.50, 0.49, 0.46)
+        colour = w.shade(colour, w.math("MULTIPLY", joints, j_strength), j_tone)
+    # Grime where surfaces meet: deep soot in corners, reveals, under cornices; gutter dirt along walls/kerbs.
+    if photoreal:
+        reach = 2.0 if role in ("paving", "asphalt") else 1.35
+        crevice = w.math("SUBTRACT", 1.0, w.occlusion(reach))
+        crevice_pow = w.ramp(crevice, 0.08, 0.85, 0.0, 1.0)
+        colour = w.shade(
+            colour,
+            w.math(
+                "MULTIPLY", crevice_pow, (1.25 if role in ("paving", "asphalt") else 1.15) * amount
+            ),
+            (0.24, 0.22, 0.19),
+        )
+    else:
+        reach = 0.8 if role == "paving" else 0.3
+        crevice = w.math("SUBTRACT", 1.0, w.occlusion(reach))
+        colour = w.shade(
+            colour,
+            w.math("MULTIPLY", crevice, (1.1 if role == "paving" else 0.9) * amount),
+            (0.62, 0.6, 0.56),
+        )
     if role in ("brick", "plaster", "concrete", "stone", "zinc"):
-        # Rain streaks: long vertical noise on vertical faces, strongest in the shelter of a
-        # ledge above, found by an occlusion looking up and out (shading normal + 1.5 up).
+        # Rain streaks & urban soot: broad + fine vertical runoff trails pouring down below every
+        # cornice, balcony, window sill, corbel, and roof eave (upward shelter occlusion)!
         up = w.vector("NORMALIZE", w.vector("ADD", normal, (0.0, 0.0, 1.5)))
-        shelter = w.ramp(w.occlusion(1.5, up), 0.9, 0.55)
+        shelter = w.ramp(
+            w.occlusion(3.2 if photoreal else 1.5, up),
+            0.92 if photoreal else 0.9,
+            0.42 if photoreal else 0.55,
+        )
         stretched = w.vector("MULTIPLY", position, (7.0, 7.0, 0.35))
         streaks = w.ramp(w.noise(stretched, 1.0, 3.0, 0.55), 0.48, 0.75)
+        if photoreal:
+            broad_v = w.vector("MULTIPLY", position, (2.1, 2.1, 0.18))
+            broad_s = w.ramp(w.noise(broad_v, 1.0, 4.0, 0.60), 0.42, 0.72)
+            streaks = w.math(
+                "ADD", w.math("MULTIPLY", streaks, 0.55), w.math("MULTIPLY", broad_s, 0.65)
+            )
         dirt = w.math(
             "ADD",
-            w.math("MULTIPLY", streaks, 0.28 if photoreal else 0.25),
+            w.math("MULTIPLY", streaks, 0.42 if photoreal else 0.25),
             w.math(
                 "MULTIPLY",
                 shelter,
-                w.math("ADD", w.math("MULTIPLY", streaks, 0.55 if photoreal else 0.5), 0.35),
+                w.math(
+                    "ADD",
+                    w.math("MULTIPLY", streaks, 0.72 if photoreal else 0.5),
+                    0.48 if photoreal else 0.35,
+                ),
             ),
         )
         dirt = w.math(
-            "MULTIPLY", w.math("MULTIPLY", dirt, vertical), (1.08 if photoreal else 0.9) * amount
+            "MULTIPLY", w.math("MULTIPLY", dirt, vertical), (1.28 if photoreal else 0.9) * amount
         )
-        colour = w.shade(colour, dirt, (0.56, 0.53, 0.48) if role != "zinc" else (0.75, 0.78, 0.8))
-        # Splash zone: the first half metre above the ground, darker and mottled.
-        splash = w.ramp(xyz["Z"], ground + 0.05, ground + 0.6, 1.0, 0.0)
-        splash = w.math("MULTIPLY", splash, w.ramp(w.noise(position, 6.0, 3.0), 0.3, 0.7, 0.6, 1.0))
+        soot_tone = (
+            ((0.24, 0.21, 0.18) if role != "zinc" else (0.34, 0.36, 0.32))
+            if photoreal
+            else ((0.56, 0.53, 0.48) if role != "zinc" else (0.75, 0.78, 0.8))
+        )
+        colour = w.shade(colour, dirt, soot_tone)
+        # Splash zone & rising damp: heavy mottled ground dirt + damp darkening up to 1.45 m in photoreal.
+        splash_top = ground + (1.45 if photoreal else 0.6)
+        splash = w.ramp(xyz["Z"], ground + 0.05, splash_top, 1.0, 0.0)
+        splash = w.math(
+            "MULTIPLY",
+            splash,
+            w.ramp(
+                w.noise(position, 4.2 if photoreal else 6.0, 4.0 if photoreal else 3.0),
+                0.28,
+                0.72,
+                0.45 if photoreal else 0.6,
+                1.0,
+            ),
+        )
         colour = w.shade(
             colour,
-            w.math("MULTIPLY", w.math("MULTIPLY", splash, vertical), 1.1 * amount),
-            (0.6, 0.58, 0.55),
+            w.math(
+                "MULTIPLY",
+                w.math("MULTIPLY", splash, vertical),
+                (1.35 if photoreal else 1.1) * amount,
+            ),
+            (0.28, 0.26, 0.22) if photoreal else (0.6, 0.58, 0.55),
         )
+    if photoreal and role in ("paving", "asphalt", "stone", "concrete"):
+        # Horizontal urban street grime, dried puddle stains, tire/foot traffic polish & moss!
+        flat_top = w.ramp(nz, 0.55, 0.85, 0.0, 1.0)
+        grime_macro = w.ramp(w.noise(position, 0.22, 5.0, 0.62), 0.36, 0.72, 0.0, 1.0)
+        grime_fine = w.ramp(w.noise(position, 1.8, 5.0, 0.65), 0.40, 0.76, 0.0, 1.0)
+        stain = w.math(
+            "MULTIPLY",
+            flat_top,
+            w.math(
+                "ADD", w.math("MULTIPLY", grime_macro, 0.65), w.math("MULTIPLY", grime_fine, 0.45)
+            ),
+        )
+        stain_amt = w.math(
+            "MULTIPLY", stain, (0.95 if role in ("paving", "asphalt") else 0.78) * amount
+        )
+        colour = w.shade(colour, stain_amt, (0.36, 0.34, 0.30))
+        # Modulate surface roughness on stained/worn patches so grazing sunlight catches real sheen variation!
+        r_in = bsdf.inputs["Roughness"]
+        r_base = r_in.links[0].from_socket if r_in.links else None
+        if r_base is not None:
+            r_worn = w.ramp(grime_macro, 0.0, 1.0, 0.32, 0.92)
+            r_mix = w.add("ShaderNodeMix")
+            r_mix.data_type = "FLOAT"
+            r_mix.clamp_factor = True
+            w.feed(r_mix.inputs[0], w.math("MULTIPLY", flat_top, 0.48 * amount))
+            w.feed(r_mix.inputs[2], r_base)
+            w.feed(r_mix.inputs[3], r_worn)
+            w.links.new(r_mix.outputs[0], r_in)
     if role == "tile":
         # Lichen: pale grey-green specks on slopes, mostly those facing north (or the shade).
         nxy = w.add("ShaderNodeSeparateXYZ", (normal,)).outputs
@@ -1732,8 +2234,10 @@ def weather(mat, amount, ground, north, photoreal=False):
             w.ramp(w.noise(position, 4.0, 6.0, 0.6), 0.52, 0.66),
             w.ramp(w.noise(position, 70.0, 2.0), 0.42, 0.62),
         )
-        lichen = w.math("MULTIPLY", w.math("MULTIPLY", where, specks), 0.9 * amount)
-        colour = w.mix(lichen, colour, (0.3, 0.31, 0.2, 1.0))
+        # Sparse and muted: a lichen as bright as 0.3 at 0.9 of the amount painted slate in a
+        # khaki camouflage, which real slate roofs never show from the street.
+        lichen = w.math("MULTIPLY", w.math("MULTIPLY", where, specks), 0.35 * amount)
+        colour = w.mix(lichen, colour, (0.12, 0.125, 0.085, 1.0))
     if role == "zinc":
         # Patina: blue-grey zinc carbonate, bright and dull in long patches, rougher where dull,
         # about the zinc's own roughness (weathered zinc's 0.4: 0.3 .. 0.3 + 0.3 * amount).
@@ -1741,8 +2245,11 @@ def weather(mat, amount, ground, north, photoreal=False):
         colour = w.vector(
             "SCALE", colour, w.ramp(patina, 0.3, 0.7, 1 - 0.3 * amount, 1 + 0.3 * amount)
         )
-        rough = round(bsdf.inputs["Roughness"].default_value - 0.1, 4)
-        w.links.new(w.ramp(patina, 0.3, 0.7, rough + 0.3 * amount, rough), bsdf.inputs["Roughness"])
+        if not photoreal:
+            rough = round(bsdf.inputs["Roughness"].default_value - 0.1, 4)
+            w.links.new(
+                w.ramp(patina, 0.3, 0.7, rough + 0.3 * amount, rough), bsdf.inputs["Roughness"]
+            )
     w.links.new(colour, socket)
 
 
@@ -1750,48 +2257,67 @@ def interiors(mat, amount, photoreal=False):
     """Varied rooms behind the glass, one per window object (its Object Info random value): the
     glass a little lighter or darker and a touch warmer or cooler, so the rooms seen through it
     differ, under the glass's own reflection. No curtains or blinds (client request, 2026-11-21).
-    When photoreal is enabled, uses clear thin-wall double-glazed float glass (with subtle wave
-    distortion and crisp outer Fresnel clearcoat) over real 3D sunlit Scandinavian rooms."""
+    When photoreal is enabled, uses physically accurate thin-wall double-glazing with Light-Path
+    shadow attenuation, crisp sky-reflecting float-glass clearcoat, and subtle historic glass wave."""
     w = Weathering(mat)
     bsdf = w.nodes.get("Principled BSDF")
     random = w.add("ShaderNodeObjectInfo").outputs["Random"]
     if photoreal:
-        # Clear low-iron architectural double-glazing: transmits sunlit 3D interiors cleanly
-        # while high-IOR float-glass outer coat reflects crisp slightly wavy sky & facades!
-        spread = 0.12 * min(1.0, 2 * amount)
+        # Physically accurate historic double-glazing: deep low-E tint + crisp Fresnel sky/cloud
+        # reflections + Light-Path attenuated shadow transmission (~28%) so direct summer sun
+        # never blows interior room boxes out into flat bright white stickers!
+        spread = 0.22 * min(1.0, 2 * amount)
         room = w.math(
             "ADD",
             w.math("MULTIPLY", w.math("FRACT", w.math("MULTIPLY", random, 13.0)), spread),
-            0.88,
+            0.76,
         )
         warmth = w.mix(
             w.math("FRACT", w.math("MULTIPLY", random, 7.0)),
-            (1.02, 1.0, 0.97, 1),
-            (0.97, 1.0, 1.02, 1),
+            (1.04, 1.0, 0.96, 1),
+            (0.95, 1.0, 1.04, 1),
         )
-        tone = w.vector("MULTIPLY", (0.86, 0.90, 0.90), warmth)
+        tone = w.vector("MULTIPLY", (0.32, 0.37, 0.39), warmth)
         w.links.new(w.vector("SCALE", tone, room), bsdf.inputs["Base Color"])
         if "Thin Wall" in bsdf.inputs:
             bsdf.inputs["Thin Wall"].default_value = True
-        bsdf.inputs["Transmission Weight"].default_value = 0.92
-        bsdf.inputs["Roughness"].default_value = 0.005
-        bsdf.inputs["IOR"].default_value = 1.52
+        bsdf.inputs["Transmission Weight"].default_value = 0.84
+        bsdf.inputs["Roughness"].default_value = 0.006
+        bsdf.inputs["IOR"].default_value = 1.54
         bsdf.inputs["Specular IOR Level"].default_value = 1.0
         bsdf.inputs["Coat Weight"].default_value = 1.0
-        bsdf.inputs["Coat IOR"].default_value = 1.56
-        bsdf.inputs["Coat Roughness"].default_value = 0.006
+        bsdf.inputs["Coat IOR"].default_value = 1.60
+        bsdf.inputs["Coat Roughness"].default_value = 0.008
         geom = w.add("ShaderNodeNewGeometry")
         pos = geom.outputs["Position"]
+        # Combine subtle hand-blown float-glass waviness with gentle per-window angular variation
+        # so adjacent panes reflect subtly different slices of clouds, sky, and surroundings!
+        wave_a = w.noise(pos, 0.72, detail=1.5, roughness=0.4)
+        pane_tilt = w.add("ShaderNodeTexVoronoi", {"Vector": pos, "Scale": 1.35}).outputs["Color"]
+        pane_h = w.add("ShaderNodeRGBToBW", (pane_tilt,)).outputs[0]
+        comb_h = w.math("ADD", w.math("MULTIPLY", wave_a, 0.75), w.math("MULTIPLY", pane_h, 0.25))
         wave_bump = w.add(
             "ShaderNodeBump",
             {
-                "Height": w.noise(pos, 0.65, detail=1.5, roughness=0.4),
-                "Distance": 0.0020,
-                "Strength": 0.28,
+                "Height": comb_h,
+                "Distance": 0.0022,
+                "Strength": 0.24,
             },
         )
         w.links.new(wave_bump.outputs["Normal"], bsdf.inputs["Normal"])
         w.links.new(wave_bump.outputs["Normal"], bsdf.inputs["Coat Normal"])
+        # Light-Path architectural glass trick: shadow rays pass with ~28% transmission so rooms
+        # stay naturally 3-5 EV darker than sunlit exterior masonry while still catching sunbeams!
+        out_node = next((n for n in w.nodes if n.type == "OUTPUT_MATERIAL"), None)
+        if out_node is not None:
+            lp = w.add("ShaderNodeLightPath")
+            transp = w.add("ShaderNodeBsdfTransparent")
+            transp.inputs["Color"].default_value = (0.28, 0.30, 0.31, 1.0)
+            sh_mix = w.add("ShaderNodeMixShader")
+            w.links.new(lp.outputs["Is Shadow Ray"], sh_mix.inputs["Fac"])
+            w.links.new(bsdf.outputs["BSDF"], sh_mix.inputs[1])
+            w.links.new(transp.outputs["BSDF"], sh_mix.inputs[2])
+            w.links.new(sh_mix.outputs["Shader"], out_node.inputs["Surface"])
         return
 
     spread = 0.45 * min(1.0, 2 * amount)
@@ -1833,6 +2359,9 @@ def hdri_sun(image):
     keep = numpy.minimum(1, threshold / numpy.maximum(luminance, 1e-12))
     solid_angle = (2 * math.pi / width) * (math.pi / height) * numpy.cos(latitude)
     irradiance = (rgb * ((1 - keep) * solid_angle)[..., None]).sum(axis=(0, 1))
+    # What the clamped sky alone casts on level ground: the measure clear_sky_sun scales to.
+    above = numpy.maximum(numpy.sin(latitude), 0)
+    sky_horizontal = (rgb * (keep * solid_angle * above)[..., None]).sum(axis=(0, 1))
     return dict(
         direction=Vector(
             (
@@ -1843,7 +2372,30 @@ def hdri_sun(image):
         ),
         threshold=float(threshold),
         irradiance=[float(v) for v in irradiance],
+        sky_horizontal=[float(v) for v in sky_horizontal],
     )
+
+
+def luminance_of(rgb):
+    """The luminance of a scene-linear (Rec. 709) RGB triple."""
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+
+
+def clear_sky_sun(elevation_deg, sky_horizontal):
+    """The direct sun a clear sky gives at this elevation, in the units of an HDRI whose sky
+    alone casts `sky_horizontal` (scene-linear RGB) on level ground: the beam over the diffuse
+    sky light of a clear day (Meinel's beam transmittance through Kasten and Young's air mass,
+    Liu and Jordan's diffuse share) times that sky light, reddened as the air mass grows. For an
+    HDRI whose own sun is hidden, in haze or cloud near the horizon, which hdri_sun can't find."""
+    elevation = max(elevation_deg, 0.5)
+    air_mass = 1 / (math.sin(math.radians(elevation)) + 0.50572 * (elevation + 6.07995) ** -1.6364)
+    beam = 0.7 ** (air_mass**0.678)  # of the 1361 W/m2 at the top of the atmosphere
+    # Liu and Jordan's clear-sky diffuse light, 1.6 times over for a city's haze.
+    diffuse = max(1.6 * (0.271 - 0.294 * beam) * math.sin(math.radians(elevation)), 0.01)
+    ratio = beam / diffuse
+    # Red, green and blue thin out at about 0.09, 0.13 and 0.24 of their light per air mass.
+    tint = [math.exp(-k * air_mass) for k in (0.09, 0.13, 0.24)]
+    return [ratio * luminance_of(sky_horizontal) * t / luminance_of(tint) for t in tint]
 
 
 def clamp_sky(nodes, links, colour, threshold):
@@ -2077,29 +2629,52 @@ def mesh_object(name, vertices, faces, mat, collection, uvs=None):
     collection.objects.link(obj)
     obj.data.materials.append(mat)
     uv = mesh.uv_layers.new(name="Metre coordinates")
-    for poly in mesh.polygons:
-        if uvs:
-            # The CAD side's own per-vertex coordinates, e.g. a head arch's (see stik).
-            for loop_index in poly.loop_indices:
-                uv.data[loop_index].uv = uvs[mesh.loops[loop_index].vertex_index]
-            continue
-        n = poly.normal
-        # An orthonormal plane basis preserves metres on diagonal walls and
-        # either roof slope. Dropping X/Y compresses angled masonry; scaling Y
-        # alone cannot correct a hip slope with a nonzero X component.
-        if abs(n.z) > 1 - 1e-7:
-            u, v = Vector((1, 0, 0)), Vector((0, 1, 0))
-        else:
-            u = Vector((-n.y, n.x, 0)).normalized()
-            if u.x < -1e-7 or (abs(u.x) <= 1e-7 and u.y < 0):
-                u = -u
-            v = n.cross(u).normalized()
-            if v.z < 0:
-                v = -v
-        for loop_index in poly.loop_indices:
-            p = mesh.vertices[mesh.loops[loop_index].vertex_index].co
-            uv.data[loop_index].uv = (p.dot(u), p.dot(v))
+    uv.data.foreach_set("uv", metre_uvs(mesh, uvs).ravel())
     return obj
+
+
+def metre_uvs(mesh, uvs=None):
+    """Each loop's UV in metres, as a (loops, 2) float32 array: the CAD side's own per-vertex
+    coordinates where it gives them (e.g. a head arch's, see stik), else the loop's vertex in
+    an orthonormal basis of its polygon's plane. That basis preserves metres on diagonal walls
+    and either roof slope: dropping X/Y compresses angled masonry, and scaling Y alone cannot
+    correct a hip slope with a nonzero X component. Vectorised: a mesh of many polygons (a
+    hedge's leaves, a lawn's blades) would take seconds polygon by polygon."""
+    import numpy
+
+    loops = len(mesh.loops)
+    vertex_of = numpy.empty(loops, dtype=numpy.int32)
+    mesh.loops.foreach_get("vertex_index", vertex_of)
+    if uvs:
+        return numpy.asarray(uvs, dtype=numpy.float32).reshape(-1, 2)[vertex_of]
+    co = numpy.empty(len(mesh.vertices) * 3, dtype=numpy.float32)
+    mesh.vertices.foreach_get("co", co)
+    polygons = len(mesh.polygons)
+    n = numpy.empty(polygons * 3, dtype=numpy.float32)
+    mesh.polygons.foreach_get("normal", n)
+    n = n.reshape(-1, 3).astype(numpy.float64)
+    start = numpy.empty(polygons, dtype=numpy.int32)
+    total = numpy.empty(polygons, dtype=numpy.int32)
+    mesh.polygons.foreach_get("loop_start", start)
+    mesh.polygons.foreach_get("loop_total", total)
+
+    def unit(vectors):
+        length = numpy.linalg.norm(vectors, axis=1, keepdims=True)
+        return numpy.divide(vectors, length, out=numpy.zeros_like(vectors), where=length > 0)
+
+    u = unit(numpy.stack([-n[:, 1], n[:, 0], numpy.zeros(polygons)], axis=1))
+    u[(u[:, 0] < -1e-7) | ((numpy.abs(u[:, 0]) <= 1e-7) & (u[:, 1] < 0))] *= -1
+    v = unit(numpy.cross(n, u))
+    v[v[:, 2] < 0] *= -1
+    level = numpy.abs(n[:, 2]) > 1 - 1e-7
+    u[level], v[level] = (1, 0, 0), (0, 1, 0)
+    # A mesh's loops are its polygons' runs, end to end in the order of their starts.
+    order = numpy.argsort(start, kind="stable")
+    polygon_of = numpy.repeat(order, total[order])
+    p = co.reshape(-1, 3).astype(numpy.float64)[vertex_of]
+    return numpy.stack(
+        [(p * u[polygon_of]).sum(axis=1), (p * v[polygon_of]).sum(axis=1)], axis=1
+    ).astype(numpy.float32)
 
 
 def box(name, center, size, mat, collection):
@@ -2151,27 +2726,55 @@ def foliage(center, radius, count, rng, mats, collection):
     obj = mesh_object("Illustrative foliage", vertices, faces, mats[0], collection)
     for mat in mats[1:]:
         obj.data.materials.append(mat)
-    for poly, index in zip(obj.data.polygons, material_ids, strict=True):
-        poly.material_index = index
-        poly.use_smooth = True
+    obj.data.polygons.foreach_set("material_index", material_ids)
+    obj.data.polygons.foreach_set("use_smooth", [True] * len(material_ids))
 
 
 def leaf_material(name, color, roughness=0.40, translucency=0.28, photoreal=False):
-    """Summer leaf material: waxy specular sheen on top plus backlit chlorophyll translucency
-    when photoreal is enabled, so sunlit foliage glows organically instead of looking flat."""
+    """Summer leaf material: waxy specular sheen on top, procedural world-space chlorophyll
+    variation + subtle leaf-vein micro-bump, and backlit translucent sun glow when photoreal."""
     mat = material(name, color, roughness if photoreal else 0.75)
     if not photoreal:
         return mat
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
     bsdf = nodes.get("Principled BSDF")
-    bsdf.inputs["Specular IOR Level"].default_value = 0.55
-    bsdf.inputs["Coat Weight"].default_value = 0.14
-    bsdf.inputs["Coat Roughness"].default_value = 0.35
+    geom = nodes.new("ShaderNodeNewGeometry")
+    # Organic crown-scale + leaf-scale chlorophyll hue/value variance so foliage never looks flat.
+    v_noise = nodes.new("ShaderNodeTexNoise")
+    v_noise.inputs["Scale"].default_value = 1.65
+    v_noise.inputs["Detail"].default_value = 2.0
+    links.new(geom.outputs["Position"], v_noise.inputs["Vector"])
+    v_gain = nodes.new("ShaderNodeMapRange")
+    v_gain.inputs["From Min"].default_value = 0.25
+    v_gain.inputs["From Max"].default_value = 0.75
+    v_gain.inputs["To Min"].default_value = 0.72
+    v_gain.inputs["To Max"].default_value = 1.32
+    links.new(v_noise.outputs["Fac"], v_gain.inputs["Value"])
+    c_scale = nodes.new("ShaderNodeVectorMath")
+    c_scale.operation = "SCALE"
+    c_scale.inputs[0].default_value = color
+    links.new(v_gain.outputs["Result"], c_scale.inputs["Scale"])
+    links.new(c_scale.outputs["Vector"], bsdf.inputs["Base Color"])
+    # Subtle waxy cuticle roughness variation (fast Metal GPU evaluation).
+    vein = nodes.new("ShaderNodeTexNoise")
+    vein.inputs["Scale"].default_value = 38.0
+    vein.inputs["Detail"].default_value = 2.0
+    links.new(geom.outputs["Position"], vein.inputs["Vector"])
+    r_map = nodes.new("ShaderNodeMapRange")
+    r_map.inputs["From Min"].default_value = 0.25
+    r_map.inputs["From Max"].default_value = 0.75
+    r_map.inputs["To Min"].default_value = max(0.24, roughness - 0.12)
+    r_map.inputs["To Max"].default_value = min(0.68, roughness + 0.14)
+    links.new(vein.outputs["Fac"], r_map.inputs["Value"])
+    links.new(r_map.outputs["Result"], bsdf.inputs["Roughness"])
+    bsdf.inputs["Specular IOR Level"].default_value = 0.56
+    bsdf.inputs["Coat Weight"].default_value = 0.18
+    bsdf.inputs["Coat Roughness"].default_value = 0.30
     trans = nodes.new("ShaderNodeBsdfTranslucent")
     trans.inputs["Color"].default_value = (
-        min(1.0, color[0] * 1.35),
-        min(1.0, color[1] * 1.45),
-        min(1.0, color[2] * 0.85),
+        min(1.0, color[0] * 1.45),
+        min(1.0, color[1] * 1.55),
+        min(1.0, color[2] * 0.80),
         1.0,
     )
     mix = nodes.new("ShaderNodeMixShader")
@@ -2493,19 +3096,104 @@ def street_surfaces(pieces, bounds, ground, mats, collection, photoreal=False, l
         s_links.new(s_rm.outputs["Result"], s_bsdf.inputs["Roughness"])
 
     setts = None
-    if photoreal and lib is not None:
-        setts = lib.load_pbr_material(
-            "Scanned granite setts / illustrative", "cobblestone", photoreal=True, role="paving"
-        )
-        if setts is not None:
-            # Desaturate mossy cobble slightly into crisp warm-grey Danish granite setts.
-            sn, sl = setts.node_tree.nodes, setts.node_tree.links
-            sbsdf = sn.get("Principled BSDF")
-            hsv = sn.new("ShaderNodeHueSaturation")
-            hsv.inputs["Saturation"].default_value = 0.35
-            hsv.inputs["Value"].default_value = 0.72
-            sl.new(sbsdf.inputs["Base Color"].links[0].from_socket, hsv.inputs["Color"])
-            sl.new(hsv.outputs["Color"], sbsdf.inputs["Base Color"])
+    if photoreal:
+        # 100% procedural zero-tiling hand-laid Danish granite Brosten cobblestones: organically
+        # warped stone courses, Bornholm granite mineral colour variance, crystalline speckle,
+        # pedestrian-polished crowns (Roughness 0.28..0.52) vs matte dusty sand joints (0.94)
+        # and broad urban wear/dampness patches — infinite resolution at any zoom!
+        setts = material("Procedural Danish granite setts / illustrative", (0.14, 0.14, 0.14), 0.55)
+        setts["TetragonRole"] = "paving"
+        sn, sl = setts.node_tree.nodes, setts.node_tree.links
+        sbsdf = sn.get("Principled BSDF")
+        s_geom = sn.new("ShaderNodeNewGeometry")
+        # Subtle organic hand-laid course warp so stone rows aren't laser-straight CG grids.
+        w_noise = sn.new("ShaderNodeTexNoise")
+        w_noise.inputs["Scale"].default_value = 2.8
+        w_noise.inputs["Detail"].default_value = 4.0
+        sl.new(s_geom.outputs["Position"], w_noise.inputs["Vector"])
+        w_mix = sn.new("ShaderNodeMix")
+        w_mix.data_type = "VECTOR"
+        w_mix.inputs[0].default_value = 0.016
+        sl.new(s_geom.outputs["Position"], w_mix.inputs[4])
+        sl.new(w_noise.outputs["Color"], w_mix.inputs[5])
+        cob = sn.new("ShaderNodeTexBrick")
+        cob.offset = 0.5
+        cob.inputs["Scale"].default_value = 1.0
+        cob.inputs["Brick Width"].default_value = 0.19
+        cob.inputs["Row Height"].default_value = 0.125
+        cob.inputs["Mortar Size"].default_value = 0.018
+        cob.inputs["Mortar Smooth"].default_value = 0.22
+        cob.inputs["Color1"].default_value = (0.175, 0.172, 0.166, 1.0)  # warm Bornholm grey-rose
+        cob.inputs["Color2"].default_value = (
+            0.078,
+            0.086,
+            0.096,
+            1.0,
+        )  # cool blue-charcoal granite
+        cob.inputs["Mortar"].default_value = (0.024, 0.022, 0.020, 1.0)  # dark packed sand joint
+        sl.new(w_mix.outputs[1], cob.inputs["Vector"])
+        # Crystalline feldspar mineral sparkle + broad multi-scale plaza wear & damp patches.
+        speck = sn.new("ShaderNodeTexVoronoi")
+        speck.inputs["Scale"].default_value = 72.0
+        sl.new(s_geom.outputs["Position"], speck.inputs["Vector"])
+        sp_g = sn.new("ShaderNodeMapRange")
+        sp_g.inputs["To Min"].default_value = 0.84
+        sp_g.inputs["To Max"].default_value = 1.18
+        sl.new(speck.outputs["Distance"], sp_g.inputs["Value"])
+        patch_lg = sn.new("ShaderNodeTexNoise")
+        patch_lg.inputs["Scale"].default_value = 0.055
+        patch_lg.inputs["Detail"].default_value = 4.0
+        sl.new(s_geom.outputs["Position"], patch_lg.inputs["Vector"])
+        patch_md = sn.new("ShaderNodeTexNoise")
+        patch_md.inputs["Scale"].default_value = 0.24
+        patch_md.inputs["Detail"].default_value = 4.0
+        sl.new(s_geom.outputs["Position"], patch_md.inputs["Vector"])
+        pm = sn.new("ShaderNodeMix")
+        pm.data_type = "FLOAT"
+        pm.inputs[0].default_value = 0.45
+        sl.new(patch_lg.outputs["Fac"], pm.inputs[2])
+        sl.new(patch_md.outputs["Fac"], pm.inputs[3])
+        p_gain = sn.new("ShaderNodeMapRange")
+        p_gain.inputs["From Min"].default_value = 0.25
+        p_gain.inputs["From Max"].default_value = 0.75
+        p_gain.inputs["To Min"].default_value = 0.68
+        p_gain.inputs["To Max"].default_value = 1.24
+        sl.new(pm.outputs[0], p_gain.inputs["Value"])
+        tot_g = sn.new("ShaderNodeMath")
+        tot_g.operation = "MULTIPLY"
+        sl.new(sp_g.outputs["Result"], tot_g.inputs[0])
+        sl.new(p_gain.outputs["Result"], tot_g.inputs[1])
+        s_mul = sn.new("ShaderNodeVectorMath")
+        s_mul.operation = "SCALE"
+        sl.new(cob.outputs["Color"], s_mul.inputs[0])
+        sl.new(tot_g.outputs[0], s_mul.inputs["Scale"])
+        sl.new(s_mul.outputs["Vector"], sbsdf.inputs["Base Color"])
+        # Dramatic roughness contrast: pedestrian-polished granite tops vs matte dusty sand joints!
+        crown_r = sn.new("ShaderNodeMapRange")
+        crown_r.inputs["From Min"].default_value = 0.25
+        crown_r.inputs["From Max"].default_value = 0.75
+        crown_r.inputs["To Min"].default_value = 0.24
+        crown_r.inputs["To Max"].default_value = 0.52
+        sl.new(pm.outputs[0], crown_r.inputs["Value"])
+        r_mix = sn.new("ShaderNodeMix")
+        r_mix.data_type = "FLOAT"
+        sl.new(cob.outputs["Fac"], r_mix.inputs[0])
+        sl.new(crown_r.outputs["Result"], r_mix.inputs[2])
+        r_mix.inputs[3].default_value = 0.95
+        sl.new(r_mix.outputs[0], sbsdf.inputs["Roughness"])
+        sbsdf.inputs["Specular IOR Level"].default_value = 0.56
+        # Crisp recessed cobble joints (lean bump without Voronoi 4x overhead).
+        c_inv = sn.new("ShaderNodeMath")
+        c_inv.operation = "SUBTRACT"
+        c_inv.inputs[0].default_value = 1.0
+        sl.new(cob.outputs["Fac"], c_inv.inputs[1])
+        cb = sn.new("ShaderNodeBump")
+        cb.inputs["Distance"].default_value = 0.016
+        cb.inputs["Strength"].default_value = 1.0
+        sl.new(c_inv.outputs[0], cb.inputs["Height"])
+        sl.new(cb.outputs["Normal"], sbsdf.inputs["Normal"])
+        if mats.get("paving") is None or mats["paving"].get("TetragonRole") == "paving":
+            paving = setts
     if setts is None:
         setts = textured(
             "Illustrative granite setts",
@@ -2536,14 +3224,73 @@ def street_surfaces(pieces, bounds, ground, mats, collection, photoreal=False, l
     )
     if scanned_asphalt is not None:
         asphalt_mat = scanned_asphalt
-        track_mat = scanned_asphalt.copy()
+        # Layer broad weathered tarmac patches, glossy black bitumen tar-sealed road cracks &
+        # worn wheel-track sheen so asphalt reads as real Copenhagen street surface!
+        an, al = asphalt_mat.node_tree.nodes, asphalt_mat.node_tree.links
+        absdf = an.get("Principled BSDF")
+        a_geom = an.new("ShaderNodeNewGeometry")
+        a_patch = an.new("ShaderNodeTexNoise")
+        a_patch.inputs["Scale"].default_value = 0.10
+        a_patch.inputs["Detail"].default_value = 5.0
+        al.new(a_geom.outputs["Position"], a_patch.inputs["Vector"])
+        a_gain = an.new("ShaderNodeMapRange")
+        a_gain.inputs["From Min"].default_value = 0.25
+        a_gain.inputs["From Max"].default_value = 0.75
+        a_gain.inputs["To Min"].default_value = 0.68
+        a_gain.inputs["To Max"].default_value = 1.24
+        al.new(a_patch.outputs["Fac"], a_gain.inputs["Value"])
+        a_mul = an.new("ShaderNodeVectorMath")
+        a_mul.operation = "SCALE"
+        al.new(absdf.inputs["Base Color"].links[0].from_socket, a_mul.inputs[0])
+        al.new(a_gain.outputs["Result"], a_mul.inputs["Scale"])
+        # Organic bitumen tar-sealed cracks (warped Voronoi DISTANCE_TO_EDGE ribbons!).
+        tw_n = an.new("ShaderNodeTexNoise")
+        tw_n.inputs["Scale"].default_value = 0.85
+        tw_n.inputs["Detail"].default_value = 5.0
+        al.new(a_geom.outputs["Position"], tw_n.inputs["Vector"])
+        tw_mix = an.new("ShaderNodeMix")
+        tw_mix.data_type = "VECTOR"
+        tw_mix.inputs[0].default_value = 0.24
+        al.new(a_geom.outputs["Position"], tw_mix.inputs[4])
+        al.new(tw_n.outputs["Color"], tw_mix.inputs[5])
+        tar_v = an.new("ShaderNodeTexVoronoi")
+        tar_v.feature = "DISTANCE_TO_EDGE"
+        tar_v.inputs["Scale"].default_value = 0.18
+        al.new(tw_mix.outputs[1], tar_v.inputs["Vector"])
+        tar_m = an.new("ShaderNodeMapRange")
+        tar_m.clamp = True
+        tar_m.inputs["From Min"].default_value = 0.0
+        tar_m.inputs["From Max"].default_value = 0.011
+        tar_m.inputs["To Min"].default_value = 1.0
+        tar_m.inputs["To Max"].default_value = 0.0
+        al.new(tar_v.outputs["Distance"], tar_m.inputs["Value"])
+        tar_col = an.new("ShaderNodeMix")
+        tar_col.data_type = "RGBA"
+        al.new(tar_m.outputs["Result"], tar_col.inputs[0])
+        al.new(a_mul.outputs["Vector"], tar_col.inputs[6])
+        tar_col.inputs[7].default_value = (0.015, 0.016, 0.018, 1.0)
+        al.new(tar_col.outputs[2], absdf.inputs["Base Color"])
+        a_rmap = an.new("ShaderNodeMapRange")
+        a_rmap.inputs["From Min"].default_value = 0.25
+        a_rmap.inputs["From Max"].default_value = 0.75
+        a_rmap.inputs["To Min"].default_value = 0.50
+        a_rmap.inputs["To Max"].default_value = 0.90
+        al.new(a_patch.outputs["Fac"], a_rmap.inputs["Value"])
+        tar_r = an.new("ShaderNodeMix")
+        tar_r.data_type = "FLOAT"
+        al.new(tar_m.outputs["Result"], tar_r.inputs[0])
+        al.new(a_rmap.outputs["Result"], tar_r.inputs[2])
+        tar_r.inputs[3].default_value = 0.16
+        al.new(tar_r.outputs[0], absdf.inputs["Roughness"])
+        absdf.inputs["Specular IOR Level"].default_value = 0.48
+        track_mat = asphalt_mat.copy()
         track_mat.name = "Scanned cycle track asphalt / illustrative"
         # Slightly lighter fine bitumen on cycle tracks.
         tn, tl = track_mat.node_tree.nodes, track_mat.node_tree.links
         tbsdf = tn.get("Principled BSDF")
         lift = tn.new("ShaderNodeVectorMath")
         lift.operation = "SCALE"
-        lift.inputs["Scale"].default_value = 1.24
+        lift.inputs["Scale"].default_value = 1.22
         tl.new(tbsdf.inputs["Base Color"].links[0].from_socket, lift.inputs[0])
         tl.new(lift.outputs["Vector"], tbsdf.inputs["Base Color"])
     else:
@@ -2593,10 +3340,11 @@ def street_surfaces(pieces, bounds, ground, mats, collection, photoreal=False, l
         "marking": ("Illustrative road markings", marking_mat),
     }
     low = min(piece["top_m"] for piece in pieces) - 0.02
+    ground_span = max(200.0, max(x1 - x0, y1 - y0) + 900.0)
     box(
         "Illustrative urban ground",
         ((x0 + x1) / 2, (y0 + y1) / 2, ground + low - 0.15),
-        (200, 200, 0.30),
+        (ground_span, ground_span, 0.30),
         paving,
         collection,
     )
@@ -2630,8 +3378,7 @@ def street_surfaces(pieces, bounds, ground, mats, collection, photoreal=False, l
         obj = mesh_object(name, vertices, faces, mat, collection, uvs)
         for extra in slots[1:]:
             obj.data.materials.append(extra)
-        for poly, index in zip(obj.data.polygons, indices, strict=True):
-            poly.material_index = index
+        obj.data.polygons.foreach_set("material_index", indices)
 
     # Subtle cast-iron Danish kerb stormwater gully grates along road edges.
     if photoreal:
@@ -2741,10 +3488,11 @@ def street_context(
         )
         paving = scanned or asphalt
     kerb = material("Illustrative granite kerb", (0.33, 0.34, 0.32), 0.8)
+    ground_span = max(200.0, max(x1 - x0, y1 - y0) + 900.0)
     box(
         "Illustrative urban ground",
         ((x0 + x1) / 2, (y0 + y1) / 2, ground - 0.16),
-        (200, 200, 0.30),
+        (ground_span, ground_span, 0.30),
         paving,
         collection,
     )
@@ -2777,6 +3525,29 @@ def street_context(
         )
 
 
+def recoloured(mat, color, cache):
+    """A copy of a context finish in a neighbour's own colour (#rrggbb, sRGB): every stop of its
+    seeded palette and every unlinked base tint set to it, so its weathering, tone and grain still
+    vary it. One copy per finish and colour."""
+    key = (mat.name, color)
+    if key not in cache:
+        rgb = hex_linear(color)
+        copy = mat.copy()
+        copy.name = f"{mat.name} {color}"
+        for node in copy.node_tree.nodes:
+            if node.type == "VALTORGB" and node.label == "Tetragon palette":
+                for stop in node.color_ramp.elements:
+                    stop.color = (*rgb, 1)
+            elif (
+                node.type == "VECT_MATH"
+                and node.operation == "SCALE"
+                and not node.inputs[0].is_linked
+            ):
+                node.inputs[0].default_value = rgb
+        cache[key] = copy
+    return cache[key]
+
+
 def massing_materials(ground, windows, photoreal=False):
     """Muted context finishes, subordinate to the subject: a light warm-grey render, each
     building a shade lighter or darker, and darker grey roofs. With windows, each building
@@ -2801,18 +3572,22 @@ def massing_materials(ground, windows, photoreal=False):
     wall = toned("Context massing render - illustrative", (0.3, 0.285, 0.26), 0.9, 0.08)
     roof = toned("Context massing roof - illustrative", (0.09, 0.095, 0.1), 0.7, 0.12)
     if photoreal:
-        # Realistic varied Copenhagen context roofs: weathered clay terracotta & dark natural slate.
+        # Authentic deep weathered Copenhagen historic roofs: dark natural slate, aged russet
+        # Danish clay tiles, oxidized copper/zinc, and muted charcoal — never bright neon orange!
+        roof["TetragonRole"] = "tile"
         r_nodes, r_links = roof.node_tree.nodes, roof.node_tree.links
         r_bsdf = r_nodes.get("Principled BSDF")
         r_info = next(n for n in r_nodes if n.type == "OBJECT_INFO")
         r_pal = r_nodes.new("ShaderNodeValToRGB")
+        r_pal.label = "Tetragon palette"
         r_pal.color_ramp.interpolation = "CONSTANT"
         r_cols = [
-            (0.18, 0.062, 0.032),  # weathered Danish russet terracotta clay
-            (0.075, 0.080, 0.088),  # dark natural slate
-            (0.21, 0.076, 0.038),  # aged warm clay tile
-            (0.10, 0.105, 0.112),  # medium weathered slate
-            (0.16, 0.058, 0.030),  # deep aged red clay
+            (0.055, 0.022, 0.014),  # deep weathered Danish russet clay tile
+            (0.026, 0.030, 0.035),  # dark natural charcoal slate
+            (0.044, 0.048, 0.054),  # medium weathered slate
+            (0.034, 0.056, 0.048),  # deep patinated historic copper/zinc roof
+            (0.048, 0.020, 0.013),  # aged dark red-brown clay
+            (0.034, 0.036, 0.040),  # dark weathered bitumen/slate
         ]
         r_el = r_pal.color_ramp.elements
         r_el[0].color, r_el[1].position = (*r_cols[0], 1), 1 / len(r_cols)
@@ -2827,6 +3602,22 @@ def massing_materials(ground, windows, photoreal=False):
         r_n.inputs["Scale"].default_value = 3.5
         r_n.inputs["Detail"].default_value = 4.0
         r_links.new(r_geom.outputs["Position"], r_n.inputs["Vector"])
+        # Macro roof weathering patches so large neighbour roofs never read as flat plastic planes.
+        r_mac = r_nodes.new("ShaderNodeTexNoise")
+        r_mac.inputs["Scale"].default_value = 0.22
+        r_mac.inputs["Detail"].default_value = 4.0
+        r_links.new(r_geom.outputs["Position"], r_mac.inputs["Vector"])
+        r_mg = r_nodes.new("ShaderNodeMapRange")
+        r_mg.inputs["From Min"].default_value = 0.25
+        r_mg.inputs["From Max"].default_value = 0.75
+        r_mg.inputs["To Min"].default_value = 0.76
+        r_mg.inputs["To Max"].default_value = 1.18
+        r_links.new(r_mac.outputs["Fac"], r_mg.inputs["Value"])
+        r_ms = r_nodes.new("ShaderNodeVectorMath")
+        r_ms.operation = "SCALE"
+        r_links.new(r_scale.outputs["Vector"], r_ms.inputs[0])
+        r_links.new(r_mg.outputs["Result"], r_ms.inputs["Scale"])
+        r_links.new(r_ms.outputs["Vector"], r_bsdf.inputs["Base Color"])
         # Tile and slate courses: level saw-tooth bands about 0.31 m apart on every slope (a
         # Z-banded wave at scale 1 repeats every 2 pi / 20 m), over the weathered grain.
         r_w = r_nodes.new("ShaderNodeTexWave")
@@ -2844,10 +3635,10 @@ def massing_materials(ground, windows, photoreal=False):
         # Matte fired clay and slate: a lower specular keeps slopes from washing out pale
         # against the sky at grazing angles.
         r_bsdf.inputs["Specular IOR Level"].default_value = 0.3
-        r_bsdf.inputs["Roughness"].default_value = 0.82
+        r_bsdf.inputs["Roughness"].default_value = 0.80
         r_b = r_nodes.new("ShaderNodeBump")
         r_b.inputs["Distance"].default_value = 0.02
-        r_b.inputs["Strength"].default_value = 0.6
+        r_b.inputs["Strength"].default_value = 0.65
         r_links.new(r_h.outputs[0], r_b.inputs["Height"])
         r_links.new(r_b.outputs["Normal"], r_bsdf.inputs["Normal"])
 
@@ -2857,15 +3648,16 @@ def massing_materials(ground, windows, photoreal=False):
         gable.name = "Context massing facade - illustrative"
         nodes, links = gable.node_tree.nodes, gable.node_tree.links
         palette = nodes.new("ShaderNodeValToRGB")
+        palette.label = "Tetragon palette"
         palette.color_ramp.interpolation = "CONSTANT"
         colours = (
             [
-                (0.24, 0.11, 0.075),  # classic Copenhagen weathered red-brown brick
-                (0.31, 0.25, 0.17),  # warm Østerbro yellow/ochre brick
-                (0.26, 0.25, 0.23),  # weathered medium-grey lime render
-                (0.34, 0.31, 0.27),  # warm limestone-beige render
-                (0.21, 0.12, 0.088),  # deep aged burgundy-brown brick
-                (0.28, 0.24, 0.19),  # muted buff sandstone masonry
+                (0.115, 0.048, 0.032),  # classic Copenhagen weathered red-brown brick
+                (0.165, 0.125, 0.078),  # warm historic yellow/ochre Copenhagen brick
+                (0.135, 0.128, 0.116),  # weathered medium-grey lime render
+                (0.175, 0.148, 0.115),  # aged warm Copenhagen sandstone plaster
+                (0.095, 0.052, 0.038),  # deep aged burgundy-brown brick
+                (0.145, 0.118, 0.088),  # muted weathered ochre-buff masonry
             ]
             if photoreal
             else [
@@ -3036,12 +3828,12 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
     multi-pane frames, and reflective glass) integrated into each neighbour's mesh so cut-aways
     keep working cleanly. Illustrative context, not surveyed."""
     wall, gable, roof = massing_materials(ground, windows, photoreal=photoreal)
-    trim_mat = frame_mat = ctx_glass = dark_frame_mat = plinth_mat = None
+    trim_mat = frame_mat = ctx_glass = dark_frame_mat = plinth_mat = awning_mat = None
     if photoreal and windows:
-        trim_mat = material("Context massing 3D trim - illustrative", (0.50, 0.48, 0.44), 0.82)
+        trim_mat = material("Context massing 3D trim - illustrative", (0.30, 0.28, 0.25), 0.85)
         trim_mat["TetragonRole"] = "stone"
         frame_mat = material(
-            "Context massing 3D window frame - illustrative", (0.58, 0.57, 0.53), 0.36
+            "Context massing 3D window frame - illustrative", (0.34, 0.33, 0.30), 0.42
         )
         dark_frame_mat = material(
             "Context massing 3D dark window frame - illustrative", (0.045, 0.05, 0.052), 0.4
@@ -3057,27 +3849,49 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
         g_bsdf.inputs["Coat Weight"].default_value = 1.0
         g_bsdf.inputs["Coat IOR"].default_value = 1.56
         g_bsdf.inputs["Coat Roughness"].default_value = 0.012
-        # Subtle pane-to-pane interior tone variation & slight float-glass wave on neighbour glass.
+        # Per-window Voronoi interior shade variance (dark rooms vs soft backlit curtains) + float-glass wave!
         g_geom = g_nodes.new("ShaderNodeNewGeometry")
+        g_cell = g_nodes.new("ShaderNodeTexVoronoi")
+        g_cell.inputs["Scale"].default_value = 0.52
+        g_cell.inputs["Randomness"].default_value = 0.08
+        g_links.new(g_geom.outputs["Position"], g_cell.inputs["Vector"])
         g_var = g_nodes.new("ShaderNodeTexNoise")
-        g_var.inputs["Scale"].default_value = 0.55
+        g_var.inputs["Scale"].default_value = 0.65
         g_var.inputs["Detail"].default_value = 2.0
         g_links.new(g_geom.outputs["Position"], g_var.inputs["Vector"])
         g_ramp = g_nodes.new("ShaderNodeValToRGB")
-        g_ramp.color_ramp.elements[0].position = 0.30
-        g_ramp.color_ramp.elements[0].color = (0.015, 0.020, 0.024, 1.0)
-        g_ramp.color_ramp.elements[1].position = 0.72
-        g_ramp.color_ramp.elements[1].color = (0.065, 0.072, 0.076, 1.0)
-        g_links.new(g_var.outputs["Fac"], g_ramp.inputs[0])
+        g_ramp.color_ramp.elements[0].position = 0.25
+        g_ramp.color_ramp.elements[0].color = (0.012, 0.016, 0.020, 1.0)
+        e_mid = g_ramp.color_ramp.elements.new(0.72)
+        e_mid.color = (0.048, 0.056, 0.062, 1.0)
+        g_ramp.color_ramp.elements[2].position = 0.90
+        g_ramp.color_ramp.elements[2].color = (0.14, 0.135, 0.125, 1.0)  # occasional sheer curtain
+        g_links.new(g_cell.outputs["Color"], g_ramp.inputs[0])
         g_links.new(g_ramp.outputs["Color"], g_bsdf.inputs["Base Color"])
         g_wb = g_nodes.new("ShaderNodeBump")
-        g_wb.inputs["Distance"].default_value = 0.002
-        g_wb.inputs["Strength"].default_value = 0.22
+        g_wb.inputs["Distance"].default_value = 0.0025
+        g_wb.inputs["Strength"].default_value = 0.26
         g_links.new(g_var.outputs["Fac"], g_wb.inputs["Height"])
         g_links.new(g_wb.outputs["Normal"], g_bsdf.inputs["Coat Normal"])
-
-    sx = (subject_bounds[0] + subject_bounds[3]) * 0.5 if subject_bounds else 0.0
-    sy = (subject_bounds[1] + subject_bounds[4]) * 0.5 if subject_bounds else 0.0
+        # Historic Copenhagen ground-floor canvas shopfront awning palette (seeded per building).
+        awning_mat = material("Context massing 3D awning - illustrative", (0.06, 0.12, 0.08), 0.86)
+        an_n, an_l = awning_mat.node_tree.nodes, awning_mat.node_tree.links
+        an_pal = an_n.new("ShaderNodeValToRGB")
+        an_pal.color_ramp.interpolation = "CONSTANT"
+        aw_cols = [
+            (0.032, 0.082, 0.052),  # classic Copenhagen forest green
+            (0.145, 0.028, 0.034),  # deep historic burgundy
+            (0.030, 0.048, 0.088),  # midnight navy
+            (0.052, 0.054, 0.056),  # weathered charcoal canvas
+            (0.28, 0.24, 0.18),  # warm weathered cream canvas
+        ]
+        ae = an_pal.color_ramp.elements
+        ae[0].color, ae[1].position = (*aw_cols[0], 1), 1 / len(aw_cols)
+        ae[1].color = (*aw_cols[1], 1)
+        for ia, ac in enumerate(aw_cols[2:], start=2):
+            ae.new(ia / len(aw_cols)).color = (*ac, 1)
+        an_l.new(an_n.new("ShaderNodeObjectInfo").outputs["Random"], an_pal.inputs["Fac"])
+        an_l.new(an_pal.outputs["Color"], an_n.get("Principled BSDF").inputs["Base Color"])
 
     def add_3d_box(verts, faces, idxs, origin, tang, out_n, u0, u1, z0, z1, d0, d1, m_idx):
         off = len(verts)
@@ -3345,6 +4159,42 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
                         3,
                     )
             wall_rect(0.0, elen, z, top)
+            # Subtle understated ground-floor shopfront awnings on ~22% of street-facing neighbours.
+            if rows and rng_b.random() < 0.22 and elen >= 8.0:
+                aw_z_top = rows[0][1] + 0.14
+                aw_z_bot = aw_z_top - 0.36
+                aw_proj = 1.08
+                for u0, u1 in cols:
+                    ua, ub = u0 - 0.22, u1 + 0.22
+                    # Sloped canvas canopy + short vertical front valance (slot 8 = awning_mat).
+                    add_quad(
+                        verts,
+                        faces,
+                        idxs,
+                        [
+                            at(ua, aw_z_top, 0.0),
+                            at(ub, aw_z_top, 0.0),
+                            at(ub, aw_z_bot, aw_proj),
+                            at(ua, aw_z_bot, aw_proj),
+                        ],
+                        (out_n * 0.35 + up).normalized(),
+                        8,
+                    )
+                    add_3d_box(
+                        verts,
+                        faces,
+                        idxs,
+                        orig,
+                        tang,
+                        out_n,
+                        ua,
+                        ub,
+                        aw_z_bot - 0.18,
+                        aw_z_bot,
+                        aw_proj - 0.03,
+                        aw_proj,
+                        8,
+                    )
         # Stepped eave cornice and plinth, run past both ends by their projection so corners close.
         for z0, z1, proj in (
             (top - 0.44, top - 0.3, 0.05),
@@ -3436,7 +4286,84 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
                 3,
             )
 
+    def roof_dormers(verts, faces, idxs, building, orig, tang, out_n, elen, top, ridge):
+        """Rhythmic Copenhagen pitched roof dormers along sloped neighbour eaves."""
+        if ridge - top < 2.0 or elen < 7.5:
+            return
+        rng_d = random.Random(f"{building['id']}:dormers")
+        spacing = rng_d.uniform(5.2, 7.0)
+        n_d = max(1, int((elen - 3.6) / spacing))
+        step = (elen - 3.6) / max(1, n_d)
+        dw, dh = 1.38, min(1.65, (ridge - top) * 0.62)
+        inset = -0.85
+        for di in range(n_d):
+            uc = 1.8 + (di + 0.5) * step
+            # Dormer cheeks & rear housing set into the roof slope (slot 2 = roof material).
+            add_3d_box(
+                verts,
+                faces,
+                idxs,
+                orig,
+                tang,
+                out_n,
+                uc - dw / 2,
+                uc + dw / 2,
+                top + 0.10,
+                top + 0.10 + dh,
+                inset - 1.4,
+                inset,
+                2,
+            )
+            # Overhanging stone/zinc dormer cap pediment (slot 3 = trim_mat).
+            add_3d_box(
+                verts,
+                faces,
+                idxs,
+                orig,
+                tang,
+                out_n,
+                uc - dw / 2 - 0.12,
+                uc + dw / 2 + 0.12,
+                top + 0.10 + dh,
+                top + 0.24 + dh,
+                inset - 1.45,
+                inset + 0.16,
+                3,
+            )
+            # Recessed dormer window glass (slot 5) & slim vertical mullion (slot 4).
+            add_3d_box(
+                verts,
+                faces,
+                idxs,
+                orig,
+                tang,
+                out_n,
+                uc - dw * 0.38,
+                uc + dw * 0.38,
+                top + 0.26,
+                top + dh - 0.12,
+                inset - 0.02,
+                inset + 0.03,
+                5,
+            )
+            add_3d_box(
+                verts,
+                faces,
+                idxs,
+                orig,
+                tang,
+                out_n,
+                uc - 0.035,
+                uc + 0.035,
+                top + 0.24,
+                top + dh - 0.10,
+                inset + 0.01,
+                inset + 0.06,
+                4,
+            )
+
     objects = []
+    recolour_cache = {}
     for building in buildings:
         ring, top = building["ring"], building["eave_m"]
         roof_ring, cap, ridge = building["roof"], building["cap"], building["ridge_m"]
@@ -3444,14 +4371,17 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
         base = ground - 0.3
         vertices = [(x, y, base) for x, y in ring] + [(x, y, top) for x, y in ring]
         vertices += [(x, y, top) for x, y in roof_ring] + [(x, y, ridge) for x, y in cap]
-        # Nearby photoreal neighbours use the clean facade material + real 3D windows/cornices!
+        # Nearby photoreal neighbours (measured from the subject's perimeter AABB so large civic
+        # buildings still dress across-the-street neighbours) use real 3D windows/cornices!
         bx_c = sum(p[0] for p in ring) / n
         by_c = sum(p[1] for p in ring) / n
-        near_3d = bool(
-            photoreal
-            and windows
-            and (subject_bounds is None or math.hypot(bx_c - sx, by_c - sy) < 95.0)
-        )
+        if subject_bounds is None:
+            near_dist = 0.0
+        else:
+            dx_s = max(subject_bounds[0] - bx_c, 0.0, bx_c - subject_bounds[3])
+            dy_s = max(subject_bounds[1] - by_c, 0.0, by_c - subject_bounds[4])
+            near_dist = math.hypot(dx_s, dy_s)
+        near_3d = bool(photoreal and windows and near_dist < 125.0)
         area2 = sum(
             ring[i][0] * ring[(i + 1) % n][1] - ring[(i + 1) % n][0] * ring[i][1] for i in range(n)
         )
@@ -3493,19 +4423,32 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
             for i in sorted(dressed):
                 orig, tang, out_n, elen = edge_frame(i)
                 facade(vertices, faces, indices, building, orig, tang, out_n, elen, base, top)
+                roof_dormers(
+                    vertices, faces, indices, building, orig, tang, out_n, elen, top, ridge
+                )
             chimneys(vertices, faces, indices, building, top, ridge, cap)
 
-        obj = mesh_object("Context massing " + building["id"], vertices, faces, wall, collection)
-        obj.data.materials.append(gable)
-        obj.data.materials.append(roof)
+        # A neighbour's own colours (its roof read from the orthophoto, say) replace the
+        # seeded palette in copies of its wall, gable and roof finishes.
+        own_wall, own_gable, own_roof = wall, gable, roof
+        if building.get("wall_color"):
+            own_wall = recoloured(wall, building["wall_color"], recolour_cache)
+            own_gable = recoloured(gable, building["wall_color"], recolour_cache)
+        if building.get("roof_color"):
+            own_roof = recoloured(roof, building["roof_color"], recolour_cache)
+        obj = mesh_object(
+            "Context massing " + building["id"], vertices, faces, own_wall, collection
+        )
+        obj.data.materials.append(own_gable)
+        obj.data.materials.append(own_roof)
         if near_3d:
             obj.data.materials.append(trim_mat)
             obj.data.materials.append(frame_mat)
             obj.data.materials.append(ctx_glass)
             obj.data.materials.append(dark_frame_mat)
             obj.data.materials.append(plinth_mat)
-        for polygon, index in zip(obj.data.polygons, indices, strict=True):
-            polygon.material_index = index
+            obj.data.materials.append(awning_mat)
+        obj.data.polygons.foreach_set("material_index", indices)
         obj["GeoDanmarkId"] = building["id"]
         obj["ContextStatus"] = "Illustrative massing from GeoDanmark roof-edge outlines"
         objects.append((obj, building))
@@ -3566,11 +4509,22 @@ def cut_away(scene, camera, massing, samples):
         for obj, building in massing
         if origin.z < building["ridge_m"] and inside_ring(origin.x, origin.y, building["ring"])
     }
-    framed = [p for p in (in_frame(scene, camera, ps) for ps in samples.values()) if p]
+    framed = {
+        name: p for name, p in ((n, in_frame(scene, camera, ps)) for n, ps in samples.items()) if p
+    }
+    everything = set(objects)
+    # The points the camera would see were no massing there: a neighbour in front of a balcony
+    # the building itself hides (one on the courtyard, seen from the street) hides nothing.
+    seen = {
+        name: [p for p in points
+               if (hit := first_hit(scene, depsgraph, origin, p, everything)) is None
+               or hit.get("TetragonElementId") == name or name == "targets"]
+        for name, points in framed.items()
+    }  # fmt: skip
     for _ in range(8):
         blocking = set()
-        for points in framed:
-            hits = [first_hit(scene, depsgraph, origin, p, cut) for p in points]
+        for name, points in framed.items():
+            hits = [first_hit(scene, depsgraph, origin, p, cut) for p in seen[name]]
             for obj in {h for h in hits if h in objects}:
                 if hits.count(obj) * 2 > len(points):
                     blocking.add(obj)
@@ -3617,18 +4571,18 @@ def lawn_material(materials, photoreal=False, lib=None):
             green_grade = nodes.new("ShaderNodeVectorMath")
             green_grade.operation = "MULTIPLY"
             links.new(base_s, green_grade.inputs[0])
-            green_grade.inputs[1].default_value = (0.21, 0.48, 0.13)
+            green_grade.inputs[1].default_value = (0.14, 0.28, 0.075)
             geom = nodes.new("ShaderNodeNewGeometry")
             patch_n = nodes.new("ShaderNodeTexNoise")
-            patch_n.inputs["Scale"].default_value = 0.36
+            patch_n.inputs["Scale"].default_value = 0.22
             patch_n.inputs["Detail"].default_value = 4.0
             patch_n.inputs["Roughness"].default_value = 0.65
             links.new(geom.outputs["Position"], patch_n.inputs["Vector"])
             patch_m = nodes.new("ShaderNodeMapRange")
             patch_m.inputs["From Min"].default_value = 0.25
             patch_m.inputs["From Max"].default_value = 0.75
-            patch_m.inputs["To Min"].default_value = 0.78
-            patch_m.inputs["To Max"].default_value = 1.18
+            patch_m.inputs["To Min"].default_value = 0.70
+            patch_m.inputs["To Max"].default_value = 1.22
             links.new(patch_n.outputs["Fac"], patch_m.inputs["Value"])
             sep_y = nodes.new("ShaderNodeSeparateXYZ")
             links.new(geom.outputs["Position"], sep_y.inputs[0])
@@ -3765,8 +4719,7 @@ def grass_blades(name, count, sample, ground, rng, collection, photoreal=False):
     blades = mesh_object(name, vertices, faces, grass_mats[0], collection)
     for mat in grass_mats[1:]:
         blades.data.materials.append(mat)
-    for poly, index in zip(blades.data.polygons, material_ids, strict=True):
-        poly.material_index = index
+    blades.data.polygons.foreach_set("material_index", material_ids)
     return blades
 
 
@@ -3810,10 +4763,13 @@ def plantings(layout, ground, collection, rng, materials, photoreal=False, lib=N
                 return ax + u * (bx - ax) + v * (cx - ax), ay + u * (by - ay) + v * (cy - ay)
 
             if photoreal and lib is not None:
-                # Continuous velvety mowed 3D grass blades across the entire lawn (eliminates
-                # isolated dark polka-dot tufts on flat turf) + subtle edge wildflowers/clumps
-                # tucked organically near the perimeter!
-                blade_count = max(18000, min(140000, int(item["area_m2"] * 1350)))
+                # Continuous velvety mowed 3D grass blades across courtyard/boulevard lawns;
+                # keep huge distant park expanses (> 1,500 m²) lean so Metal GPU stays fast!
+                blade_count = (
+                    24000
+                    if item["area_m2"] > 1500.0
+                    else max(18000, min(90000, int(item["area_m2"] * 1200)))
+                )
                 grass_blades(
                     f"Illustrative lawn blades {k}",
                     blade_count,
@@ -4001,9 +4957,8 @@ def hedge(item, k, ground, collection, rng, leaf_mats, core):
             )
             for mat in mats[1:]:
                 obj.data.materials.append(mat)
-            for poly, index in zip(obj.data.polygons, material_ids, strict=True):
-                poly.material_index = index
-                poly.use_smooth = True
+            obj.data.polygons.foreach_set("material_index", material_ids)
+            obj.data.polygons.foreach_set("use_smooth", [True] * len(material_ids))
 
 
 def _append_tube(verts, faces, a, b, r0, r1, segs=8):
@@ -4052,89 +5007,151 @@ def _append_torus(verts, faces, center, major_r, minor_r, normal_vec, major_segs
             faces.append((a0, b0, b1, a1))
 
 
-def _bark_material(name, birch=False):
-    mat = material(name, (0.58, 0.56, 0.52) if birch else (0.11, 0.085, 0.062), 0.88)
+def _bark_material(name, birch=False, ground=0.0):
+    """Procedural multi-scale European tree bark: deep vertical fissures with subtle mossy basal
+    dampness for linden/elm/plane, or peeling papery lenticel bark with rugged dark base for birch."""
+    mat = material(name, (0.58, 0.56, 0.52) if birch else (0.095, 0.076, 0.058), 0.88)
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
     bsdf = nodes.get("Principled BSDF")
     geom = nodes.new("ShaderNodeNewGeometry")
+    sep_z = nodes.new("ShaderNodeSeparateXYZ")
+    links.new(geom.outputs["Position"], sep_z.inputs[0])
     scale = nodes.new("ShaderNodeVectorMath")
     scale.operation = "MULTIPLY"
-    scale.inputs[1].default_value = (4.0, 4.0, 24.0) if birch else (14.0, 14.0, 2.8)
+    scale.inputs[1].default_value = (3.6, 3.6, 26.0) if birch else (18.0, 18.0, 2.2)
     links.new(geom.outputs["Position"], scale.inputs[0])
     noise = nodes.new("ShaderNodeTexNoise")
     noise.inputs["Scale"].default_value = 1.0
-    noise.inputs["Detail"].default_value = 6.0
-    noise.inputs["Roughness"].default_value = 0.65
+    noise.inputs["Detail"].default_value = 4.0
+    noise.inputs["Roughness"].default_value = 0.68
     links.new(scale.outputs["Vector"], noise.inputs["Vector"])
+    vor = nodes.new("ShaderNodeTexVoronoi")
+    vor.feature = "DISTANCE_TO_EDGE"
+    vor.inputs["Scale"].default_value = 1.4 if birch else 1.8
+    links.new(scale.outputs["Vector"], vor.inputs["Vector"])
+    comb = nodes.new("ShaderNodeMath")
+    comb.operation = "MULTIPLY_ADD"
+    comb.inputs[1].default_value = 0.35 if birch else 0.58
+    links.new(vor.outputs["Distance"], comb.inputs[0])
+    links.new(noise.outputs["Fac"], comb.inputs[2])
     ramp = nodes.new("ShaderNodeValToRGB")
     if birch:
-        ramp.color_ramp.elements[0].position = 0.25
-        ramp.color_ramp.elements[0].color = (0.07, 0.065, 0.06, 1)
-        e1 = ramp.color_ramp.elements.new(0.42)
-        e1.color = (0.55, 0.53, 0.49, 1)
-        ramp.color_ramp.elements[2].position = 0.72
-        ramp.color_ramp.elements[2].color = (0.76, 0.74, 0.70, 1)
+        ramp.color_ramp.elements[0].position = 0.28
+        ramp.color_ramp.elements[0].color = (0.055, 0.050, 0.045, 1)
+        e1 = ramp.color_ramp.elements.new(0.44)
+        e1.color = (0.50, 0.48, 0.44, 1)
+        ramp.color_ramp.elements[2].position = 0.78
+        ramp.color_ramp.elements[2].color = (0.72, 0.70, 0.65, 1)
     else:
-        ramp.color_ramp.elements[0].position = 0.30
-        ramp.color_ramp.elements[0].color = (0.045, 0.036, 0.028, 1)
-        ramp.color_ramp.elements[1].position = 0.75
-        ramp.color_ramp.elements[1].color = (0.15, 0.125, 0.095, 1)
-    links.new(noise.outputs["Fac"], ramp.inputs[0])
-    links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+        ramp.color_ramp.elements[0].position = 0.25
+        ramp.color_ramp.elements[0].color = (0.020, 0.016, 0.013, 1)
+        e1 = ramp.color_ramp.elements.new(0.56)
+        e1.color = (0.062, 0.050, 0.038, 1)
+        ramp.color_ramp.elements[2].position = 0.86
+        ramp.color_ramp.elements[2].color = (0.105, 0.088, 0.070, 1)
+    links.new(comb.outputs[0], ramp.inputs[0])
+    # Subtle dark mossy / rugged bark band near the base of the trunk (Z < ground + 1.35 m).
+    base_m = nodes.new("ShaderNodeMapRange")
+    base_m.clamp = True
+    base_m.inputs["From Min"].default_value = ground + 0.05
+    base_m.inputs["From Max"].default_value = ground + (0.95 if birch else 1.45)
+    base_m.inputs["To Min"].default_value = 0.72 if birch else 0.38
+    base_m.inputs["To Max"].default_value = 0.0
+    links.new(sep_z.outputs["Z"], base_m.inputs["Value"])
+    base_mix = nodes.new("ShaderNodeMix")
+    base_mix.data_type = "RGBA"
+    links.new(base_m.outputs["Result"], base_mix.inputs[0])
+    links.new(ramp.outputs["Color"], base_mix.inputs[6])
+    base_mix.inputs[7].default_value = (
+        (0.042, 0.038, 0.033, 1.0) if birch else (0.024, 0.038, 0.014, 1.0)
+    )
+    links.new(base_mix.outputs[2], bsdf.inputs["Base Color"])
     bump = nodes.new("ShaderNodeBump")
-    bump.inputs["Distance"].default_value = 0.008 if birch else 0.015
-    bump.inputs["Strength"].default_value = 0.35 if birch else 0.65
+    bump.inputs["Distance"].default_value = 0.010 if birch else 0.020
+    bump.inputs["Strength"].default_value = 0.45 if birch else 0.80
     links.new(noise.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
 
 
+def _append_botanical_leaf(verts, faces, mids, pt, fwd, side, size, width_k, m_idx):
+    """Append a sculpted 3D V-folded ovate/heart botanical leaf (6 verts, 4 tris) with midrib
+    crease and pointed tip so sunlit crowns catch natural micro-specular highlights."""
+    up = fwd.cross(side).normalized()
+    w = size * width_k
+    p_base = pt - fwd * (size * 0.46)
+    p_mid_c = pt + up * (size * 0.08)
+    p_mid_l = pt - side * w + up * (size * 0.16) - fwd * (size * 0.06)
+    p_mid_r = pt + side * w + up * (size * 0.16) - fwd * (size * 0.06)
+    p_tip = pt + fwd * (size * 0.56) - up * (size * 0.06)
+    off = len(verts)
+    verts.extend((tuple(p_base), tuple(p_mid_c), tuple(p_mid_l), tuple(p_mid_r), tuple(p_tip)))
+    faces.extend(
+        (
+            (off, off + 1, off + 2),
+            (off, off + 3, off + 1),
+            (off + 1, off + 4, off + 2),
+            (off + 1, off + 3, off + 4),
+        )
+    )
+    mids.extend((m_idx, m_idx, m_idx, m_idx))
+
+
 def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
-    """Courtyard & street trees: uses GPU-instanced photo-scanned CC0 botanical trees when `lib`
-    is available for deciduous trees, plus bespoke silver birch & cherry blossom trees, every
-    tree grounded in a bevelled granite tree pit with dark mulch soil."""
-    bark_dark = _bark_material("Illustrative tree bark", birch=False)
-    bark_birch = _bark_material("Illustrative birch bark", birch=True)
+    """Bespoke procedural botanical European urban trees (Linden/Elm/Plane, Silver Birch, Blossom):
+    4-level recursive branching skeletons with root buttresses, deep procedural furrowed/lenticel
+    bark, thousands of sculpted 3D V-folded translucent backlit leaves with crown-height colour
+    variance, cast-iron Copenhagen tree grates inside bevelled granite pits, and kerbside fallen
+    leaves. Distant park/avenue trees share lean GPU-instanced prototypes for fast Metal tracing."""
+    bark_dark = _bark_material("Illustrative tree bark", birch=False, ground=ground)
+    bark_birch = _bark_material("Illustrative birch bark", birch=True, ground=ground)
     palettes = {
         "deciduous": [
-            leaf_material(f"Tree leaf {i}", c, 0.38, 0.30, photoreal)
+            leaf_material(f"Tree leaf {i}", c, 0.34, 0.28, photoreal)
             for i, c in enumerate(
                 [
-                    (0.028, 0.078, 0.014),
-                    (0.055, 0.135, 0.024),
-                    (0.105, 0.205, 0.038),
-                    (0.155, 0.255, 0.052),
+                    (0.016, 0.048, 0.009),  # deep shaded interior forest emerald
+                    (0.028, 0.076, 0.014),  # dark linden canopy green
+                    (0.048, 0.112, 0.020),  # rich midsummer European linden green
+                    (0.075, 0.148, 0.026),  # warm sunlit mid-crown green
+                    (0.115, 0.188, 0.032),  # bright chartreuse crown tips
+                    (0.128, 0.120, 0.024),  # occasional late-summer warm olive-gold leaf
                 ]
             )
         ],
         "birch": [
-            leaf_material(f"Birch leaf {i}", c, 0.36, 0.34, photoreal)
+            leaf_material(f"Birch leaf {i}", c, 0.32, 0.34, photoreal)
             for i, c in enumerate(
                 [
-                    (0.058, 0.135, 0.022),
-                    (0.115, 0.220, 0.040),
-                    (0.175, 0.280, 0.060),
+                    (0.030, 0.078, 0.014),
+                    (0.056, 0.128, 0.022),
+                    (0.095, 0.182, 0.032),
+                    (0.145, 0.228, 0.042),
                 ]
             )
         ],
         "blossom": [
-            leaf_material(f"Blossom petal {i}", c, 0.44, 0.32, photoreal)
+            leaf_material(f"Blossom petal {i}", c, 0.42, 0.34, photoreal)
             for i, c in enumerate(
                 [
-                    (0.86, 0.76, 0.77),  # soft cream-blush apple blossom
-                    (0.90, 0.84, 0.83),  # warm white petals
-                    (0.76, 0.56, 0.60),  # muted rose petal
-                    (0.068, 0.145, 0.025),  # fresh spring leaf
-                    (0.105, 0.195, 0.036),  # sunlit spring leaf
+                    (0.84, 0.72, 0.74),
+                    (0.88, 0.82, 0.80),
+                    (0.74, 0.54, 0.58),
+                    (0.052, 0.120, 0.020),
+                    (0.095, 0.175, 0.032),
                 ]
             )
         ],
     }
-    scanned_trees = ("tree_small_02", "island_tree_01", "island_tree_02")
-    pit_soil_shared = material("Illustrative tree soil", (0.030, 0.023, 0.015), 0.96)
+    pit_soil_shared = material("Illustrative tree soil", (0.026, 0.020, 0.013), 0.96)
     pit_kerb_shared = material("Illustrative tree kerb", (0.14, 0.14, 0.136), 0.78)
+    pit_grate_shared = material("Illustrative tree grate iron", (0.045, 0.048, 0.050), 0.48, 0.72)
+    fallen_mats = [
+        material(f"Illustrative fallen leaf {i}", c, 0.62)
+        for i, c in enumerate(((0.14, 0.09, 0.025), (0.08, 0.11, 0.02), (0.18, 0.13, 0.035)))
+    ]
 
-    def add_tree_pit(idx, tx, ty, pit_w):
+    def add_tree_pit(idx, tx, ty, pit_w, rng_p):
         box(
             f"Illustrative tree soil bed {idx}",
             (tx, ty, ground + 0.014),
@@ -4157,132 +5174,297 @@ def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
             )
             bev = kb.modifiers.new("Bevel", "BEVEL")
             bev.width, bev.segments = 0.006, 2
+        if photoreal:
+            # Cast-iron Copenhagen slotted tree grate flush around the trunk base.
+            gw = pit_w - 0.18
+            g_verts, g_faces = [], []
+            n_bars = 7
+            for bi in range(n_bars):
+                off = -gw * 0.44 + (gw * 0.88) * (bi / max(1, n_bars - 1))
+                if abs(off) < 0.24:
+                    continue
+                _append_tube(
+                    g_verts,
+                    g_faces,
+                    (tx + off, ty - gw * 0.46, ground + 0.044),
+                    (tx + off, ty + gw * 0.46, ground + 0.044),
+                    0.011,
+                    0.011,
+                    4,
+                )
+                _append_tube(
+                    g_verts,
+                    g_faces,
+                    (tx - gw * 0.46, ty + off, ground + 0.044),
+                    (tx + gw * 0.46, ty + off, ground + 0.044),
+                    0.011,
+                    0.011,
+                    4,
+                )
+            if g_verts:
+                mesh_object(
+                    f"Illustrative tree grate {idx}",
+                    g_verts,
+                    g_faces,
+                    pit_grate_shared,
+                    collection,
+                )
+            # Subtle scattered 3D fallen summer leaves around the granite pit edge.
+            fl_v, fl_f, fl_m = [], [], []
+            for _ in range(18):
+                ang = rng_p.uniform(0, 2 * math.pi)
+                dist = rng_p.uniform(pit_w * 0.35, pit_w * 0.95)
+                lx, ly = tx + math.cos(ang) * dist, ty + math.sin(ang) * dist
+                la = rng_p.uniform(0, 2 * math.pi)
+                fwd_l = Vector(
+                    (math.cos(la), math.sin(la), rng_p.uniform(-0.08, 0.12))
+                ).normalized()
+                side_l = Vector((-math.sin(la), math.cos(la), 0.0))
+                _append_botanical_leaf(
+                    fl_v,
+                    fl_f,
+                    fl_m,
+                    Vector((lx, ly, ground + 0.018)),
+                    fwd_l,
+                    side_l,
+                    rng_p.uniform(0.045, 0.085),
+                    0.52,
+                    rng_p.randrange(len(fallen_mats)),
+                )
+            fl_obj = mesh_object(
+                f"Illustrative pit fallen leaves {idx}", fl_v, fl_f, fallen_mats[0], collection
+            )
+            for fm in fallen_mats[1:]:
+                fl_obj.data.materials.append(fm)
+            for poly, mi in zip(fl_obj.data.polygons, fl_m, strict=True):
+                poly.material_index = mi
 
+    def build_botanical_prototype(proto_name, species_key, h, cr, rng_t):
+        """Construct a local-origin (0, 0, 0) 4-level branching botanical European tree mesh pair."""
+        is_birch = species_key == "birch"
+        is_blossom = species_key == "blossom"
+        bark = bark_birch if is_birch else bark_dark
+        leaf_mats = palettes["birch" if is_birch else ("blossom" if is_blossom else "deciduous")]
+        r_base = max(0.10, min(0.32, h * (0.022 if is_birch else 0.032)))
+
+        verts, faces = [], []
+        lean_x, lean_y = rng_t.uniform(-0.22, 0.22), rng_t.uniform(-0.22, 0.22)
+        crown_break = h * (0.42 if is_birch else 0.33)
+        leader_top = h * 0.84
+        # Smooth organic stem from flared root buttress through central crown leader.
+        pts = []
+        n_stem = 10
+        for s in range(n_stem):
+            frac = s / (n_stem - 1)
+            sway = math.sin(frac * math.pi * 1.3) * 0.14
+            px = lean_x * frac + sway * math.cos(rng_t.uniform(0, 0.4) + frac * 1.6)
+            py = lean_y * frac + sway * math.sin(rng_t.uniform(0, 0.4) + frac * 1.6)
+            pz = leader_top * frac
+            flare = 1.52 if s == 0 else (1.16 if s == 1 else 1.0)
+            taper = max(0.10, (1.0 - frac) ** 0.82)
+            pts.append((Vector((px, py, pz)), r_base * flare * taper))
+        for (p0, r0), (p1, r1) in zip(pts, pts[1:], strict=False):
+            _append_tube(verts, faces, p0, p1, r0, r1, segs=10)
+        # Subtle root buttress ribs at ground contact.
+        for ri in range(5):
+            ra = ri * (2 * math.pi / 5) + rng_t.uniform(-0.25, 0.25)
+            p_root_top = Vector((math.cos(ra) * r_base * 0.55, math.sin(ra) * r_base * 0.55, 0.42))
+            p_root_bot = Vector((math.cos(ra) * r_base * 1.85, math.sin(ra) * r_base * 1.85, -0.02))
+            _append_tube(verts, faces, p_root_top, p_root_bot, r_base * 0.42, r_base * 0.22, segs=6)
+
+        leaf_verts, leaf_faces, leaf_mids = [], [], []
+        n_boughs = 8 if is_birch else 9
+        base_az = rng_t.uniform(0, 2 * math.pi)
+        leaf_scale = 0.66 if is_birch else (0.85 if is_blossom else 1.0)
+        twig_sprays = []  # (tip_pos, twig_dir, cluster_radius, height_norm)
+
+        for bi in range(n_boughs):
+            t_b = bi / max(1, n_boughs - 1)
+            z_start = crown_break + (leader_top * 0.95 - crown_break) * t_b
+            # Interpolate exact stem point at z_start
+            s_idx = min(n_stem - 2, max(1, int((z_start / leader_top) * (n_stem - 1))))
+            start_pt, start_r = pts[s_idx]
+            az = base_az + bi * 2.39996 + rng_t.uniform(-0.22, 0.22)
+            # Rounded European linden oval silhouette: widest at lower-mid crown, tapering near apex.
+            env = math.sin(0.28 + t_b * 2.35)
+            reach = cr * max(0.38, env) * rng_t.uniform(0.84, 1.06)
+            rise = h * rng_t.uniform(0.18, 0.34) * (1.0 - 0.35 * t_b)
+            dir_xy = Vector((math.cos(az), math.sin(az), 0.0))
+            p1 = start_pt + dir_xy * (reach * 0.36) + Vector((0, 0, rise * 0.48))
+            p2 = start_pt + dir_xy * (reach * 0.72) + Vector((0, 0, rise * 0.85))
+            p3 = start_pt + dir_xy * reach + Vector((0, 0, rise * (0.72 if is_birch else 1.0)))
+            r_b = max(0.025, start_r * rng_t.uniform(0.50, 0.64))
+            _append_tube(verts, faces, start_pt, p1, r_b, r_b * 0.72, segs=7)
+            _append_tube(verts, faces, p1, p2, r_b * 0.72, r_b * 0.45, segs=6)
+            _append_tube(verts, faces, p2, p3, r_b * 0.45, r_b * 0.18, segs=5)
+            twig_sprays.append((p3, (p3 - p2).normalized(), cr * 0.28, p3.z / h))
+
+            # Level 3: Secondary forked limbs + Level 4: Fine outer twigs.
+            n_sec = 4 if env > 0.75 else 3
+            for si in range(n_sec):
+                side_sgn = -1 if si % 2 == 0 else 1
+                s_az = az + side_sgn * rng_t.uniform(0.45, 0.92)
+                s_frac = 0.25 + 0.65 * (si / max(1, n_sec - 1))
+                s_orig = p1.lerp(p3, s_frac)
+                s_reach = reach * rng_t.uniform(0.32, 0.52)
+                s_rise = h * rng_t.uniform(0.06, 0.18) * (0.45 if is_birch else 1.0)
+                s_mid = s_orig + Vector(
+                    (math.cos(s_az) * s_reach * 0.55, math.sin(s_az) * s_reach * 0.55, s_rise * 0.7)
+                )
+                s_end = s_orig + Vector(
+                    (
+                        math.cos(s_az) * s_reach,
+                        math.sin(s_az) * s_reach,
+                        s_rise * (0.35 if is_birch else 1.0),
+                    )
+                )
+                r_s = max(0.014, r_b * 0.42 * (1.0 - 0.35 * s_frac))
+                _append_tube(verts, faces, s_orig, s_mid, r_s, r_s * 0.55, segs=5)
+                _append_tube(verts, faces, s_mid, s_end, r_s * 0.55, r_s * 0.20, segs=4)
+                twig_sprays.append((s_end, (s_end - s_mid).normalized(), cr * 0.24, s_end.z / h))
+
+                # Level 4: Tertiary drooping/fanning fine twigs at outer shell!
+                for ti in range(3):
+                    t_az = s_az + (ti - 1) * rng_t.uniform(0.50, 0.85)
+                    t_orig = s_mid.lerp(s_end, rng_t.uniform(0.35, 0.95))
+                    t_len = cr * rng_t.uniform(0.16, 0.28)
+                    t_dz = (
+                        -t_len * rng_t.uniform(0.25, 0.55)
+                        if is_birch
+                        else t_len * rng_t.uniform(-0.08, 0.38)
+                    )
+                    t_end = t_orig + Vector((math.cos(t_az) * t_len, math.sin(t_az) * t_len, t_dz))
+                    _append_tube(verts, faces, t_orig, t_end, r_s * 0.26, 0.006, segs=4)
+                    twig_sprays.append(
+                        (t_end, (t_end - t_orig).normalized(), cr * 0.20, t_end.z / h)
+                    )
+
+        # Crown apex branching tuft for natural dome top.
+        apex_base = pts[-1][0]
+        for ai in range(4):
+            a_az = base_az + ai * 1.57 + rng_t.uniform(-0.3, 0.3)
+            a_end = apex_base + Vector(
+                (math.cos(a_az) * cr * 0.32, math.sin(a_az) * cr * 0.32, h - leader_top)
+            )
+            _append_tube(verts, faces, apex_base, a_end, pts[-1][1] * 0.65, 0.008, segs=5)
+            twig_sprays.append((a_end, (a_end - apex_base).normalized(), cr * 0.28, 0.95))
+
+        # Populate sculpted 3D V-folded curved leaves in lush overlapping botanical twig sprays!
+        n_mats = len(leaf_mats)
+        leaves_per_spray = max(44, min(84, int(cr * (22 if is_birch else 17))))
+        for tip_pt, t_dir, c_rad, h_norm in twig_sprays:
+            rad_xy = c_rad * rng_t.uniform(0.70, 0.94)
+            rad_z = c_rad * rng_t.uniform(0.50, 0.74)
+            for _ in range(leaves_per_spray):
+                # Dense organic sprig distribution so crowns form lush botanical leaf clouds.
+                ang_l = rng_t.uniform(0, 2 * math.pi)
+                elev = rng_t.uniform(-0.75, 0.85)
+                dist_f = rng_t.uniform(0.15, 1.0) ** 0.78
+                off_v = Vector(
+                    (
+                        math.cos(ang_l) * math.cos(elev) * rad_xy * dist_f,
+                        math.sin(ang_l) * math.cos(elev) * rad_xy * dist_f,
+                        math.sin(elev) * rad_z * dist_f,
+                    )
+                )
+                l_pt = tip_pt + off_v
+                # Phototropic orientation: leaves angle generally outward & slightly upward toward sky.
+                out_d = (off_v + t_dir * 0.35 + Vector((0, 0, 0.25))).normalized()
+                jitter = Vector(
+                    (
+                        rng_t.uniform(-0.45, 0.45),
+                        rng_t.uniform(-0.45, 0.45),
+                        rng_t.uniform(-0.35, 0.35),
+                    )
+                )
+                fwd_l = (out_d + jitter).normalized()
+                ref = Vector((1, 0, 0)) if abs(fwd_l.z) > 0.9 else Vector((0, 0, 1))
+                side_l = fwd_l.cross(ref).normalized()
+                l_size = rng_t.uniform(0.098, 0.165) * leaf_scale
+                # Height/sunlit bias: deep interior -> dark forest green, upper tips -> warm sunlit green!
+                sun_bias = max(
+                    0.0, min(1.0, h_norm * 0.65 + dist_f * 0.35 + rng_t.uniform(-0.28, 0.28))
+                )
+                if is_blossom:
+                    m_idx = rng_t.randrange(n_mats)
+                else:
+                    # Occasional warm midsummer bronze-olive leaf (~5%) on deciduous crowns.
+                    if not is_birch and n_mats >= 6 and rng_t.random() < 0.055:
+                        m_idx = 5
+                    else:
+                        max_g = 4 if (not is_birch and n_mats >= 6) else (n_mats - 1)
+                        m_idx = min(max_g, int(sun_bias * (max_g + 0.99)))
+                _append_botanical_leaf(
+                    leaf_verts,
+                    leaf_faces,
+                    leaf_mids,
+                    l_pt,
+                    fwd_l,
+                    side_l,
+                    l_size,
+                    0.56 if is_birch else 0.68,
+                    m_idx,
+                )
+
+        bark_mesh = bpy.data.meshes.new(f"{proto_name} trunk")
+        bark_mesh.from_pydata(verts, [], faces)
+        bark_mesh.update()
+        bark_mesh.materials.append(bark)
+        for poly in bark_mesh.polygons:
+            poly.use_smooth = True
+
+        fol_mesh = bpy.data.meshes.new(f"{proto_name} foliage")
+        fol_mesh.from_pydata(leaf_verts, [], leaf_faces)
+        fol_mesh.update()
+        for lm in leaf_mats:
+            fol_mesh.materials.append(lm)
+        fol_mesh.polygons.foreach_set("material_index", leaf_mids)
+        fol_mesh.polygons.foreach_set("use_smooth", [True] * len(fol_mesh.polygons))
+        return bark_mesh, fol_mesh, h, cr
+
+    # Prototype cache: foreground/hero trees get unique meshes; distant park/avenue trees share
+    # 5 distinct rich botanical variants per species with varied scale/rotation for lean Metal GPU!
+    proto_cache = {}
     for idx, spec in enumerate(layout):
         rng = random.Random(seed * 131 + spec.get("seed", 0) * 17 + idx * 97 + 13)
         tx, ty = spec["position_m"]
         h = spec["height_m"]
         cr = spec["crown_radius_m"]
         species = spec.get("species", "deciduous")
-        r_base = max(0.09, min(0.28, h * (0.022 if species == "birch" else 0.030)))
-        add_tree_pit(idx, tx, ty, max(0.88, r_base * 5.2))
+        species_norm = "deciduous" if species in ("linden", "elm", "plane") else species
+        r_base = max(0.09, min(0.28, h * (0.022 if species_norm == "birch" else 0.030)))
+        add_tree_pit(idx, tx, ty, max(0.95, r_base * 5.2), rng)
 
-        if lib is not None and species in ("deciduous", "birch"):
-            aid = (
-                "island_tree_01" if species == "birch" else scanned_trees[idx % len(scanned_trees)]
+        if idx < 8 or not photoreal:
+            # Bespoke one-of-a-kind hero tree!
+            bark_mesh, fol_mesh, bh, bcr = build_botanical_prototype(
+                f"Illustrative tree {idx}", species_norm, h, cr, rng
             )
-            _, size = lib.load_collection(aid)
-            if size is not None and size[2] > 0.5:
-                s_z = h / size[2]
-                s_xy = min(s_z * 1.08, (cr * 2.15) / max(size[0], size[1], 0.5))
-                lib.instance(
-                    aid,
-                    f"Illustrative scanned tree {idx}",
-                    (tx, ty, ground - 0.01),
-                    rotation_z=rng.uniform(0, 2 * math.pi),
-                    scale=(s_xy, s_xy, s_z),
-                    collection=collection,
+            sx, sz, rz = 1.0, 1.0, 0.0
+        else:
+            # Share 5 diverse rich botanical prototypes per species for distant park/avenue canopy.
+            variant = idx % 5
+            key = (species_norm, variant)
+            if key not in proto_cache:
+                p_rng = random.Random(seed * 257 + variant * 1013 + hash(species_norm) % 997)
+                proto_cache[key] = build_botanical_prototype(
+                    f"Illustrative tree proto {species_norm} {variant}",
+                    species_norm,
+                    12.0 if species_norm == "deciduous" else 8.5,
+                    4.2 if species_norm == "deciduous" else 3.0,
+                    p_rng,
                 )
-                continue
+            bark_mesh, fol_mesh, bh, bcr = proto_cache[key]
+            sz = h / bh
+            sx = cr / bcr
+            rz = rng.uniform(0, 2 * math.pi)
 
-        bark = bark_birch if species == "birch" else bark_dark
-        leaf_mats = palettes[species]
-
-        verts, faces = [], []
-        lean_x, lean_y = rng.uniform(-0.18, 0.18), rng.uniform(-0.18, 0.18)
-        trunk_top_z = h * (0.56 if species == "birch" else 0.48)
-        pts = []
-        for s in range(7):
-            frac = s / 6
-            curve = math.sin(frac * math.pi) * 0.12
-            px = tx + lean_x * frac + curve * rng.uniform(-0.5, 0.5)
-            py = ty + lean_y * frac + curve * rng.uniform(-0.5, 0.5)
-            pz = ground + trunk_top_z * frac
-            r = r_base * (1.35 if s == 0 else max(0.28, 1.0 - 0.68 * frac))
-            pts.append((Vector((px, py, pz)), r))
-        for (p0, r0), (p1, r1) in zip(pts, pts[1:], strict=False):
-            _append_tube(verts, faces, p0, p1, r0, r1, segs=10)
-
-        # Primary boughs & secondary twigs fanning outward into an airy natural crown.
-        leaf_verts, leaf_faces, leaf_mids = [], [], []
-        n_boughs = 7 if species == "birch" else 6
-        base_az = rng.uniform(0, 2 * math.pi)
-        leaf_scale = 0.72 if species == "birch" else 0.85 if species == "blossom" else 1.0
-        clusters = []
-        for bi in range(n_boughs):
-            t_start = 0.45 + 0.52 * (bi / max(1, n_boughs - 1))
-            seg_idx = min(len(pts) - 2, int(t_start * (len(pts) - 1)))
-            start_pt, start_r = pts[seg_idx + 1]
-            az = base_az + bi * 2.39996 + rng.uniform(-0.28, 0.28)
-            reach = cr * rng.uniform(0.55, 0.92) * (1.0 - 0.25 * (bi / n_boughs))
-            rise = h * rng.uniform(0.24, 0.44)
-            dir_xy = Vector((math.cos(az), math.sin(az), 0.0))
-            p_mid = start_pt + dir_xy * (reach * 0.52) + Vector((0, 0, rise * 0.58))
-            p_end = start_pt + dir_xy * reach + Vector((0, 0, rise))
-            r_bough = start_r * rng.uniform(0.45, 0.62)
-            _append_tube(verts, faces, start_pt, p_mid, r_bough, r_bough * 0.62, segs=7)
-            _append_tube(verts, faces, p_mid, p_end, r_bough * 0.62, r_bough * 0.28, segs=6)
-            clusters.append((p_end, cr * rng.uniform(0.32, 0.46)))
-
-            for si in range(3):
-                s_az = az + (si - 1) * rng.uniform(0.55, 0.85)
-                s_reach = cr * rng.uniform(0.28, 0.50)
-                s_rise = h * rng.uniform(0.06, 0.22) * (0.5 if species == "birch" else 1.0)
-                s_origin = p_mid.lerp(p_end, rng.uniform(0.25, 0.85))
-                s_end = s_origin + Vector(
-                    (math.cos(s_az) * s_reach, math.sin(s_az) * s_reach, s_rise)
-                )
-                _append_tube(verts, faces, s_origin, s_end, r_bough * 0.34, r_bough * 0.12, segs=5)
-                clusters.append((s_end, cr * rng.uniform(0.26, 0.40)))
-
-        # Crown apex cluster for natural rounded/oval top silhouette.
-        apex = pts[-1][0] + Vector((lean_x * 0.3, lean_y * 0.3, h - trunk_top_z - cr * 0.25))
-        _append_tube(verts, faces, pts[-1][0], apex, pts[-1][1] * 0.6, 0.015, segs=6)
-        clusters.append((apex, cr * 0.44))
-
-        bark_obj = mesh_object(f"Illustrative tree trunk {idx}", verts, faces, bark, collection)
-        for poly in bark_obj.data.polygons:
-            poly.use_smooth = True
-
-        leaves_per_cluster = max(260, min(680, int(cr * (215 if species == "blossom" else 155))))
-        for c_center, c_rad in clusters:
-            rad = (c_rad, c_rad * rng.uniform(0.85, 1.1), c_rad * rng.uniform(0.68, 0.92))
-            for _ in range(leaves_per_cluster):
-                while True:
-                    p = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1)))
-                    if 0.08 < p.length_squared < 1.0:
-                        break
-                pt = c_center + Vector((p.x * rad[0], p.y * rad[1], p.z * rad[2]))
-                size = rng.uniform(0.036, 0.078) * leaf_scale
-                u = (
-                    Vector(
-                        (rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1))
-                    ).normalized()
-                    * size
-                )
-                v = (
-                    u.cross(Vector((0.2, 0.4, 1))).normalized()
-                    * size
-                    * (0.65 if species == "blossom" else 0.48)
-                )
-                offset = len(leaf_verts)
-                normal = u.cross(v).normalized() * size * 0.09
-                leaf_verts.append(tuple(pt + normal))
-                for i in range(6):
-                    a = i * math.pi / 3
-                    leaf_verts.append(tuple(pt + u * math.cos(a) + v * math.sin(a)))
-                m_idx = rng.randrange(len(leaf_mats))
-                for i in range(6):
-                    leaf_faces.append((offset, offset + 1 + i, offset + 1 + (i + 1) % 6))
-                    leaf_mids.append(m_idx)
-        crown = mesh_object(
-            f"Illustrative tree foliage {idx}", leaf_verts, leaf_faces, leaf_mats[0], collection
-        )
-        for mat in leaf_mats[1:]:
-            crown.data.materials.append(mat)
-        for poly, m_idx in zip(crown.data.polygons, leaf_mids, strict=True):
-            poly.material_index = m_idx
-            poly.use_smooth = True
+        for suffix, mesh_data in (("trunk", bark_mesh), ("foliage", fol_mesh)):
+            obj = bpy.data.objects.new(f"Illustrative tree {suffix} {idx}", mesh_data)
+            collection.objects.link(obj)
+            obj.location = (tx, ty, ground)
+            obj.rotation_euler = (0.0, 0.0, rz)
+            obj.scale = (sx, sx, sz)
 
 
 def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True, lib=None):
@@ -4677,6 +5859,449 @@ def build_courtyard_props(layout, ground, collection, seed, mats, photoreal=True
                     for poly in o_b.data.polygons:
                         poly.use_smooth = True
 
+        elif kind == "cargo_bike":
+            # Iconic Danish Christiania 3-wheel cargo bike (ladcykel) with beveled plywood cargo
+            # box, alloy corner trim, 3 spoked wheels, step-through frame & Brooks leather saddle.
+            box_col = (0.17, 0.105, 0.052) if rng.random() < 0.65 else (0.025, 0.028, 0.030)
+            box_mat = material(f"Illustrative cargo box {idx}", box_col, 0.56)
+            box_mat.node_tree.nodes.get("Principled BSDF").inputs[
+                "Coat Weight"
+            ].default_value = 0.12
+            f_mat = frame_mats[rng.randrange(len(frame_mats))]
+            t_v, t_f, m_v, m_f, fr_v, fr_f = [], [], [], [], [], []
+            w_norm = Vector((-sa, ca, 0.0))
+            # Two front cargo wheels (r=0.23 m) & one larger rear drive wheel (r=0.30 m).
+            for wx, wy, wr in ((0.46, -0.37, 0.23), (0.46, 0.37, 0.23), (-0.64, 0.0, 0.30)):
+                wc = to_world(wx, wy, wr + 0.02)
+                _append_torus(t_v, t_f, wc, wr, 0.022, w_norm, 20, 6)
+                _append_torus(m_v, m_f, wc, wr - 0.024, 0.010, w_norm, 20, 6)
+                for sp in range(8):
+                    ang_s = sp * math.pi / 4
+                    pr = to_world(
+                        wx + (wr - 0.026) * math.cos(ang_s),
+                        wy,
+                        wr + 0.02 + (wr - 0.026) * math.sin(ang_s),
+                    )
+                    _append_tube(m_v, m_f, wc, pr, 0.0025, 0.0025, 4)
+            # Front axle & bumper rail + classic step-through rear triangle & handlebars.
+            _append_tube(
+                fr_v, fr_f, to_world(0.46, -0.37, 0.25), to_world(0.46, 0.37, 0.25), 0.015, 0.015, 6
+            )
+            _append_tube(
+                fr_v, fr_f, to_world(0.94, -0.33, 0.38), to_world(0.94, 0.33, 0.38), 0.013, 0.013, 6
+            )
+            _append_tube(
+                fr_v, fr_f, to_world(0.06, 0.0, 0.30), to_world(-0.16, 0.0, 0.28), 0.020, 0.020, 6
+            )
+            _append_tube(
+                fr_v, fr_f, to_world(-0.16, 0.0, 0.28), to_world(-0.32, 0.0, 0.80), 0.017, 0.017, 6
+            )
+            _append_tube(
+                fr_v, fr_f, to_world(-0.16, 0.0, 0.28), to_world(-0.64, 0.0, 0.32), 0.013, 0.012, 6
+            )
+            _append_tube(
+                fr_v, fr_f, to_world(-0.32, 0.0, 0.80), to_world(-0.64, 0.0, 0.32), 0.011, 0.011, 6
+            )
+            # Swept cargo handlebar bolted across rear of wooden box.
+            for side in (-1, 1):
+                _append_tube(
+                    m_v,
+                    m_f,
+                    to_world(0.06, side * 0.28, 0.82),
+                    to_world(-0.08, side * 0.28, 0.94),
+                    0.011,
+                    0.011,
+                    6,
+                )
+            _append_tube(
+                m_v, m_f, to_world(-0.08, -0.28, 0.94), to_world(-0.08, 0.28, 0.94), 0.012, 0.012, 6
+            )
+            _append_tube(
+                m_v, m_f, to_world(-0.32, 0.0, 0.80), to_world(-0.34, 0.0, 0.92), 0.013, 0.013, 6
+            )
+            # Beveled wooden front cargo box (floor + 4 walls + aluminum corner trims).
+            part(f"cargo floor {idx}", 0.48, 0.0, 0.30, (0.86, 0.62, 0.03), timber)
+            part(f"cargo front {idx}", 0.90, 0.0, 0.56, (0.028, 0.62, 0.50), box_mat)
+            part(f"cargo back {idx}", 0.06, 0.0, 0.58, (0.028, 0.62, 0.54), box_mat)
+            for side in (-1, 1):
+                part(
+                    f"cargo side {idx}.{side}",
+                    0.48,
+                    side * 0.305,
+                    0.57,
+                    (0.86, 0.028, 0.52),
+                    box_mat,
+                )
+                part(
+                    f"cargo trim {idx}.{side}",
+                    0.48,
+                    side * 0.31,
+                    0.83,
+                    (0.88, 0.036, 0.026),
+                    rim_mat,
+                )
+            part(f"cargo saddle {idx}", -0.35, 0.0, 0.94, (0.25, 0.16, 0.05), saddle_mat)
+            for name_s, vs, fs, m_s in (
+                (f"cargo tires {idx}", t_v, t_f, tire_mat),
+                (f"cargo alloy {idx}", m_v, m_f, rim_mat),
+                (f"cargo frame {idx}", fr_v, fr_f, f_mat),
+            ):
+                oc = mesh_object("Illustrative " + name_s, vs, fs, m_s, collection)
+                for poly in oc.data.polygons:
+                    poly.use_smooth = True
+
+        elif kind == "bollard":
+            # Classic Copenhagen cast-iron plaza bollard (Københavner-pullert); count > 1 lays an
+            # aligned street-edge row spaced by width_m along local +X.
+            n_bol = prop.get("count", 1)
+            step = prop.get("width_m", 2.4) if n_bol > 1 else 0.0
+            bol_mat = material(
+                f"Illustrative bollard iron {idx}", (0.042, 0.046, 0.050), 0.40, 0.68
+            )
+            bol_mat["TetragonRole"] = "metal"
+            b_verts, b_faces = [], []
+            for bi in range(n_bol):
+                ox = (bi - (n_bol - 1) / 2) * step
+                # Profile rings: stepped plinth base -> tapered fluted shaft -> double collar -> dome.
+                profile = (
+                    (0.00, 0.095),
+                    (0.08, 0.092),
+                    (0.11, 0.078),
+                    (0.70, 0.064),
+                    (0.73, 0.074),
+                    (0.76, 0.060),
+                    (0.80, 0.070),
+                    (0.84, 0.064),
+                    (0.88, 0.048),
+                    (0.91, 0.022),
+                    (0.92, 0.004),
+                )
+                for (z0, r0), (z1, r1) in zip(profile, profile[1:], strict=False):
+                    _append_tube(
+                        b_verts, b_faces, to_world(ox, 0.0, z0), to_world(ox, 0.0, z1), r0, r1, 14
+                    )
+            ob = mesh_object(f"Illustrative bollards {idx}", b_verts, b_faces, bol_mat, collection)
+            for poly in ob.data.polygons:
+                poly.use_smooth = True
+
+        elif kind == "traffic_light":
+            # Authentic Copenhagen dark-charcoal cantilevered traffic signal gantry with hooded
+            # red/amber/green Fresnel lenses & pedestrian signal box.
+            pole_mat = material(
+                f"Illustrative signal steel {idx}", (0.075, 0.082, 0.086), 0.38, 0.62
+            )
+            hood_mat = material(
+                f"Illustrative signal housing {idx}", (0.025, 0.028, 0.030), 0.42, 0.25
+            )
+            p_v, p_f = [], []
+            _append_tube(p_v, p_f, to_world(0, 0, 0.0), to_world(0, 0, 0.22), 0.14, 0.11, 12)
+            _append_tube(p_v, p_f, to_world(0, 0, 0.22), to_world(0, 0, 5.45), 0.088, 0.062, 12)
+            _append_tube(p_v, p_f, to_world(0, 0, 5.20), to_world(2.65, 0, 5.20), 0.058, 0.045, 10)
+            op = mesh_object(f"Illustrative signal mast {idx}", p_v, p_f, pole_mat, collection)
+            for poly in op.data.polygons:
+                poly.use_smooth = True
+            # Signal head boxes (main cantilevered + pole-side repeater) + hooded Fresnel lenses.
+            lens_specs = (
+                ((0.72, 0.04, 0.02), 1.8 if idx % 2 == 0 else 0.0),  # red
+                ((0.78, 0.42, 0.02), 0.0),  # amber
+                ((0.03, 0.62, 0.18), 0.0 if idx % 2 == 0 else 2.2),  # green
+            )
+            lens_mats = []
+            for li, (col_l, em_l) in enumerate(lens_specs):
+                lm = material(f"Illustrative signal lens {idx}.{li}", col_l, 0.12)
+                bs = lm.node_tree.nodes.get("Principled BSDF")
+                if em_l > 0:
+                    bs.inputs["Emission Color"].default_value = (*col_l, 1.0)
+                    bs.inputs["Emission Strength"].default_value = em_l
+                lens_mats.append(lm)
+            for hx, hz in ((2.15, 4.75), (0.0, 2.75)):
+                part(f"signal box {idx}.{hx}", hx, 0.0, hz, (0.30, 0.26, 0.92), hood_mat)
+                for li, dz in enumerate((0.28, 0.0, -0.28)):
+                    part(
+                        f"signal visor {idx}.{hx}.{li}",
+                        hx,
+                        0.18,
+                        hz + dz + 0.07,
+                        (0.20, 0.20, 0.02),
+                        hood_mat,
+                    )
+                    lv, lf = [], []
+                    _append_tube(
+                        lv,
+                        lf,
+                        to_world(hx, 0.12, hz + dz),
+                        to_world(hx, 0.15, hz + dz),
+                        0.095,
+                        0.095,
+                        12,
+                    )
+                    mesh_object(
+                        f"Illustrative signal lens {idx}.{hx}.{li}",
+                        lv,
+                        lf,
+                        lens_mats[li],
+                        collection,
+                    )
+
+        elif kind == "cafe_set":
+            # Copenhagen summer outdoor bistro table, 3 organically rotated chairs & backlit canvas parasol.
+            canv_col = (0.74, 0.69, 0.59) if idx % 2 == 0 else (0.075, 0.145, 0.105)
+            canv_mat = material(f"Illustrative parasol canvas {idx}", canv_col, 0.84)
+            if photoreal:
+                cn, cl = canv_mat.node_tree.nodes, canv_mat.node_tree.links
+                c_bsdf = cn.get("Principled BSDF")
+                c_trans = cn.new("ShaderNodeBsdfTranslucent")
+                c_trans.inputs["Color"].default_value = (*canv_col, 1.0)
+                c_mix = cn.new("ShaderNodeMixShader")
+                c_mix.inputs["Fac"].default_value = 0.26
+                cl.new(c_bsdf.outputs["BSDF"], c_mix.inputs[1])
+                cl.new(c_trans.outputs["BSDF"], c_mix.inputs[2])
+                cl.new(c_mix.outputs["Shader"], cn.get("Material Output").inputs["Surface"])
+            marble = material(f"Illustrative cafe marble {idx}", (0.64, 0.61, 0.56), 0.26)
+            tv, tf = [], []
+            _append_tube(tv, tf, to_world(0, 0, 0.0), to_world(0, 0, 0.04), 0.26, 0.18, 14)
+            _append_tube(tv, tf, to_world(0, 0, 0.04), to_world(0, 0, 0.72), 0.035, 0.032, 10)
+            _append_tube(tv, tf, to_world(0, 0, 0.72), to_world(0, 0, 2.46), 0.022, 0.018, 10)
+            ot = mesh_object(f"Illustrative cafe stand {idx}", tv, tf, dark_steel, collection)
+            for poly in ot.data.polygons:
+                poly.use_smooth = True
+            # Round bistro tabletop.
+            top_v, top_f = [], []
+            _append_tube(top_v, top_f, to_world(0, 0, 0.71), to_world(0, 0, 0.745), 0.42, 0.42, 20)
+            # Cap top disc
+            c_idx = len(top_v)
+            top_v.append(to_world(0, 0, 0.746))
+            for k in range(20):
+                a0 = 2 * math.pi * k / 20
+                top_v.append(to_world(0.42 * math.cos(a0), 0.42 * math.sin(a0), 0.746))
+            for k in range(20):
+                top_f.append((c_idx, c_idx + 1 + k, c_idx + 1 + (k + 1) % 20))
+            mesh_object(f"Illustrative cafe top {idx}", top_v, top_f, marble, collection)
+            # 3 bistro chairs rotated naturally around table (subtle human asymmetry!).
+            for ci in range(3):
+                ca_i = ci * (2 * math.pi / 3) + rng.uniform(-0.26, 0.26)
+                cd = rng.uniform(0.62, 0.76)
+                cx_l, cy_l = math.cos(ca_i) * cd, math.sin(ca_i) * cd
+                c_rot = rot + ca_i + math.pi / 2 + rng.uniform(-0.22, 0.22)
+                part(
+                    f"cafe seat {idx}.{ci}",
+                    cx_l,
+                    cy_l,
+                    0.45,
+                    (0.40, 0.38, 0.032),
+                    timber,
+                    rot=c_rot,
+                )
+                part(
+                    f"cafe back {idx}.{ci}",
+                    cx_l + math.cos(ca_i) * 0.17,
+                    cy_l + math.sin(ca_i) * 0.17,
+                    0.72,
+                    (0.40, 0.028, 0.24),
+                    timber,
+                    rot=c_rot,
+                )
+                for ldx in (-0.16, 0.16):
+                    for ldy in (-0.15, 0.15):
+                        lx_c = (
+                            cx_l
+                            + ldx * math.cos(ca_i + math.pi / 2)
+                            - ldy * math.sin(ca_i + math.pi / 2)
+                        )
+                        ly_c = (
+                            cy_l
+                            + ldx * math.sin(ca_i + math.pi / 2)
+                            + ldy * math.cos(ca_i + math.pi / 2)
+                        )
+                        part(
+                            f"cafe leg {idx}.{ci}.{ldx}.{ldy}",
+                            lx_c,
+                            ly_c,
+                            0.22,
+                            (0.022, 0.022, 0.44),
+                            dark_steel,
+                            rot=c_rot,
+                        )
+            # Octagonal summer parasol canopy with subtle scalloped fabric sag.
+            pv, pf = [to_world(0, 0, 2.52)], []
+            r_par = 1.28
+            for k in range(16):
+                a_p = 2 * math.pi * k / 16
+                is_rib = k % 2 == 0
+                r_k = r_par if is_rib else r_par * 0.94
+                z_k = 2.08 if is_rib else 2.13
+                pv.append(to_world(r_k * math.cos(a_p), r_k * math.sin(a_p), z_k))
+            for k in range(16):
+                pf.append((0, 1 + k, 1 + (k + 1) % 16))
+            # Short valance skirt around perimeter
+            sk_off = len(pv)
+            for k in range(16):
+                a_p = 2 * math.pi * k / 16
+                r_k = r_par if k % 2 == 0 else r_par * 0.94
+                z_k = 1.94 if k % 2 == 0 else 1.98
+                pv.append(to_world(r_k * math.cos(a_p), r_k * math.sin(a_p), z_k))
+            for k in range(16):
+                nk = (k + 1) % 16
+                pf.append((1 + k, 1 + nk, sk_off + nk, sk_off + k))
+            op_c = mesh_object(f"Illustrative cafe parasol {idx}", pv, pf, canv_mat, collection)
+            for poly in op_c.data.polygons:
+                poly.use_smooth = True
+
+        elif kind == "flagpole":
+            # Monumental Nordic flagpole with tapered white mast, gilded orb & wind-rippled 3D Dannebrog.
+            mast_h = prop.get("height_m", 9.5)
+            if mast_h < 2.5:
+                mast_h = 9.5
+            mast_mat = material(f"Illustrative flagpole mast {idx}", (0.76, 0.75, 0.72), 0.34)
+            orb_mat = material(f"Illustrative flagpole gold {idx}", (0.68, 0.48, 0.14), 0.22, 0.92)
+            red_mat = material(f"Illustrative flag red {idx}", (0.44, 0.032, 0.038), 0.76)
+            wht_mat = material(f"Illustrative flag white {idx}", (0.78, 0.76, 0.72), 0.78)
+            if photoreal:
+                for fm, col_f in (
+                    (red_mat, (0.58, 0.05, 0.06, 1.0)),
+                    (wht_mat, (0.85, 0.83, 0.80, 1.0)),
+                ):
+                    fn, fl = fm.node_tree.nodes, fm.node_tree.links
+                    fb = fn.get("Principled BSDF")
+                    ft = fn.new("ShaderNodeBsdfTranslucent")
+                    ft.inputs["Color"].default_value = col_f
+                    fmx = fn.new("ShaderNodeMixShader")
+                    fmx.inputs["Fac"].default_value = 0.28
+                    fl.new(fb.outputs["BSDF"], fmx.inputs[1])
+                    fl.new(ft.outputs["BSDF"], fmx.inputs[2])
+                    fl.new(fmx.outputs["Shader"], fn.get("Material Output").inputs["Surface"])
+            mv, mf = [], []
+            _append_tube(mv, mf, to_world(0, 0, 0.0), to_world(0, 0, 0.45), 0.12, 0.095, 10)
+            _append_tube(mv, mf, to_world(0, 0, 0.45), to_world(0, 0, mast_h), 0.075, 0.034, 12)
+            om = mesh_object(f"Illustrative flagpole {idx}", mv, mf, mast_mat, collection)
+            for poly in om.data.polygons:
+                poly.use_smooth = True
+            ov, of = [], []
+            _append_tube(
+                ov, of, to_world(0, 0, mast_h), to_world(0, 0, mast_h + 0.14), 0.055, 0.055, 10
+            )
+            mesh_object(f"Illustrative flagpole orb {idx}", ov, of, orb_mat, collection)
+            # Sculpted wind-billowing 3D Dannebrog cloth mesh (2.2 m x 1.45 m).
+            fl_len, fl_h = 2.25, 1.45
+            nx_f, nz_f = 18, 10
+            fv, ff, fmids = [], [], []
+            phase = rng.uniform(0, 2 * math.pi)
+            for iz in range(nz_f + 1):
+                vz = iz / nz_f
+                for ix in range(nx_f + 1):
+                    ux = ix / nx_f
+                    amp = 0.16 * (ux**1.15)
+                    wy = math.sin(ux * 6.5 + vz * 1.4 + phase) * amp
+                    droop = -0.22 * (ux**1.4)
+                    fv.append(
+                        to_world(0.05 + ux * fl_len, wy, mast_h - 0.18 - fl_h * (1.0 - vz) + droop)
+                    )
+            for iz in range(nz_f):
+                for ix in range(nx_f):
+                    a = iz * (nx_f + 1) + ix
+                    ff.append((a, a + 1, a + nx_f + 2, a + nx_f + 1))
+                    uc, vc = (ix + 0.5) / nx_f, (iz + 0.5) / nz_f
+                    is_cross = (0.28 <= uc <= 0.40) or (0.42 <= vc <= 0.58)
+                    fmids.append(1 if is_cross else 0)
+            ofl = mesh_object(f"Illustrative flagpole cloth {idx}", fv, ff, red_mat, collection)
+            ofl.data.materials.append(wht_mat)
+            for poly, mi in zip(ofl.data.polygons, fmids, strict=True):
+                poly.material_index = mi
+                poly.use_smooth = True
+
+        elif kind == "kiosk":
+            # Historic 1900s Copenhagen hexagonal/octagonal copper-cupola plaza kiosk (Københavnerkiosk).
+            k_green = material(f"Illustrative kiosk green {idx}", (0.048, 0.098, 0.068), 0.44)
+            k_cop = material(f"Illustrative kiosk copper {idx}", (0.14, 0.28, 0.21), 0.52, 0.36)
+            k_cop["TetragonRole"] = "zinc"
+            k_glass = material(f"Illustrative kiosk glass {idx}", (0.025, 0.032, 0.038), 0.03)
+            k_glass.node_tree.nodes.get("Principled BSDF").inputs["Coat Weight"].default_value = 1.0
+            k_gold = material(f"Illustrative kiosk gold {idx}", (0.68, 0.48, 0.14), 0.22, 0.92)
+            r_k = 1.18
+            # Granite octagonal plinth -> panelled green base -> dark glazed drum -> cornice -> ogee cupola!
+            for label, z0, z1, r0, r1, mat_k in (
+                ("plinth", 0.0, 0.22, r_k + 0.08, r_k + 0.06, granite),
+                ("wainscot", 0.22, 1.18, r_k, r_k, k_green),
+                ("glass", 1.18, 2.55, r_k - 0.04, r_k - 0.04, k_glass),
+                ("frieze", 2.55, 2.88, r_k + 0.02, r_k + 0.05, k_green),
+                ("eave", 2.88, 3.04, r_k + 0.24, r_k + 0.20, k_cop),
+                ("cupola_a", 3.04, 3.65, r_k + 0.18, r_k * 0.62, k_cop),
+                ("cupola_b", 3.65, 4.18, r_k * 0.62, r_k * 0.22, k_cop),
+                ("cupola_c", 4.18, 4.55, r_k * 0.22, 0.04, k_cop),
+                ("finial", 4.55, 5.05, 0.05, 0.015, k_gold),
+            ):
+                kv, kf = [], []
+                _append_tube(kv, kf, to_world(0, 0, z0), to_world(0, 0, z1), r0, r1, 8)
+                mesh_object(f"Illustrative kiosk {label} {idx}", kv, kf, mat_k, collection)
+            # 8 corner pilasters framing the kiosk windows.
+            pv_k, pf_k = [], []
+            for ki in range(8):
+                ang_k = ki * math.pi / 4
+                cx_k, cy_k = r_k * math.cos(ang_k), r_k * math.sin(ang_k)
+                _append_tube(
+                    pv_k,
+                    pf_k,
+                    to_world(cx_k, cy_k, 0.22),
+                    to_world(cx_k, cy_k, 2.88),
+                    0.065,
+                    0.058,
+                    6,
+                )
+            mesh_object(f"Illustrative kiosk pilasters {idx}", pv_k, pf_k, k_green, collection)
+
+        elif kind == "zebra_crossing":
+            # Weathered thermoplastic Copenhagen pedestrian crosswalk stripes + blue cycle lane strip.
+            n_str = prop.get("count", 10)
+            bar_len = prop.get("width_m", 3.4)
+            bar_w = 0.50
+            pitch = 1.00
+            z_mat = material(f"Illustrative zebra paint {idx}", (0.70, 0.69, 0.65), 0.76)
+            if photoreal:
+                zn, zl = z_mat.node_tree.nodes, z_mat.node_tree.links
+                zbsdf = zn.get("Principled BSDF")
+                zgeom = zn.new("ShaderNodeNewGeometry")
+                zn_wear = zn.new("ShaderNodeTexNoise")
+                zn_wear.inputs["Scale"].default_value = 3.2
+                zn_wear.inputs["Detail"].default_value = 6.0
+                zl.new(zgeom.outputs["Position"], zn_wear.inputs["Vector"])
+                zm = zn.new("ShaderNodeMapRange")
+                zm.clamp = True
+                zm.inputs["From Min"].default_value = 0.42
+                zm.inputs["From Max"].default_value = 0.78
+                zm.inputs["To Min"].default_value = 0.0
+                zm.inputs["To Max"].default_value = 0.52
+                zl.new(zn_wear.outputs["Fac"], zm.inputs["Value"])
+                zmix = zn.new("ShaderNodeMix")
+                zmix.data_type = "RGBA"
+                zl.new(zm.outputs["Result"], zmix.inputs[0])
+                zmix.inputs[6].default_value = (0.68, 0.67, 0.63, 1.0)
+                zmix.inputs[7].default_value = (0.09, 0.095, 0.10, 1.0)
+                zl.new(zmix.outputs[2], zbsdf.inputs["Base Color"])
+            # Road asphalt sits at ground - 0.12 m in street_layout! Read optional z offset via height_m if needed.
+            z_road = -0.115
+            for si in range(n_str):
+                ox = (si - (n_str - 1) / 2) * pitch
+                obj_z = box(
+                    f"Illustrative zebra bar {idx}.{si}",
+                    (0, 0, 0),
+                    (bar_w, bar_len, 0.012),
+                    z_mat,
+                    collection,
+                )
+                obj_z.location = to_world(ox, 0.0, z_road)
+                obj_z.rotation_euler = (0.0, 0.0, rot)
+            # Signature Copenhagen muted blue cycle-crossing band beside the zebra crosswalk.
+            cyc_mat = material(f"Illustrative cycle blue {idx}", (0.075, 0.185, 0.30), 0.78)
+            obj_c = box(
+                f"Illustrative cycle crossing {idx}",
+                (0, 0, 0),
+                (n_str * pitch + 0.6, 1.75, 0.010),
+                cyc_mat,
+                collection,
+            )
+            obj_c.location = to_world(0.0, bar_len * 0.5 + 1.25, z_road - 0.001)
+            obj_c.rotation_euler = (0.0, 0.0, rot)
+
 
 def landscape(bounds, collection, rng, view, materials, terrain_elevation=None):
     x0, y0, z0, x1, y1, _ = bounds
@@ -4824,6 +6449,7 @@ def framing_summary(groups, view):
 
 
 def main(directory):
+    started = time.monotonic()
     options = json.loads((directory / "request.json").read_text())
     data = json.loads((directory / "mesh.json").read_text())
     bpy.ops.object.select_all(action="SELECT")
@@ -4911,6 +6537,43 @@ def main(directory):
         )
         if scanned_plaster is not None:
             mats["plaster"] = scanned_plaster
+        # Upgrade courtyard/plaza paving slabs to 2K photo-scanned natural stone flagstones with
+        # broad tonal & roughness variation (normal+bump keeps Metal GPU fast on large plazas!).
+        scanned_paving = lib.load_pbr_material(
+            "Scanned stone flagstones / illustrative",
+            "pavement_slabs",
+            photoreal=True,
+            role="paving",
+            displacement_m=0.0,
+        )
+        if scanned_paving is not None:
+            pn, pl = scanned_paving.node_tree.nodes, scanned_paving.node_tree.links
+            pbsdf = pn.get("Principled BSDF")
+            p_geom = pn.new("ShaderNodeNewGeometry")
+            p_patch = pn.new("ShaderNodeTexNoise")
+            p_patch.inputs["Scale"].default_value = 0.09
+            p_patch.inputs["Detail"].default_value = 5.0
+            pl.new(p_geom.outputs["Position"], p_patch.inputs["Vector"])
+            p_gain = pn.new("ShaderNodeMapRange")
+            p_gain.inputs["From Min"].default_value = 0.25
+            p_gain.inputs["From Max"].default_value = 0.75
+            p_gain.inputs["To Min"].default_value = 0.76
+            p_gain.inputs["To Max"].default_value = 1.18
+            pl.new(p_patch.outputs["Fac"], p_gain.inputs["Value"])
+            p_mul = pn.new("ShaderNodeVectorMath")
+            p_mul.operation = "SCALE"
+            pl.new(pbsdf.inputs["Base Color"].links[0].from_socket, p_mul.inputs[0])
+            pl.new(p_gain.outputs["Result"], p_mul.inputs["Scale"])
+            pl.new(p_mul.outputs["Vector"], pbsdf.inputs["Base Color"])
+            p_rmap = pn.new("ShaderNodeMapRange")
+            p_rmap.inputs["From Min"].default_value = 0.25
+            p_rmap.inputs["From Max"].default_value = 0.75
+            p_rmap.inputs["To Min"].default_value = 0.48
+            p_rmap.inputs["To Max"].default_value = 0.88
+            pl.new(p_patch.outputs["Fac"], p_rmap.inputs["Value"])
+            pl.new(p_rmap.outputs["Result"], pbsdf.inputs["Roughness"])
+            pbsdf.inputs["Specular IOR Level"].default_value = 0.46
+            mats["paving"] = scanned_paving
     if options.get("metal_finish") == "galvanised":
         mats["metal"] = galvanised("Hot-dip galvanised steel - illustrative")
     if options.get("zinc_finish") == "patinated":
@@ -4956,9 +6619,12 @@ def main(directory):
                 thin = role in ("joinery", "metal", "zinc", "deck")
                 round_edges(mat, min(radius, 0.002) if thin else radius, samples=bevel_samples)
     if photoreal:
-        for role in ("metal", "joinery", "soffit", "stone", "concrete"):
+        for role in ("joinery", "soffit", "stone", "concrete", "zinc"):
             if role in mats:
                 enhance_photoreal_material(mats[role], role)
+        if "metal" in mats:
+            # Enhance base powder-coated metal; coloured gilded metals are enhanced per swatch below.
+            enhance_photoreal_material(mats["metal"], "metal")
     glass = mats["glass"].node_tree.nodes.get("Principled BSDF")
     glass.inputs["Transmission Weight"].default_value = 1
     glass.inputs["IOR"].default_value = 1.52
@@ -4978,6 +6644,8 @@ def main(directory):
             if key not in coloured_materials:
                 rgb = linear(key[1])
                 is_terracotta = entry["role"] == "tile" and rgb[0] > rgb[1] * 1.35 and rgb[0] > 0.12
+                is_slate = entry["role"] == "tile" and not is_terracotta
+                is_red_brick = entry["role"] == "brick" and rgb[0] > rgb[2] * 1.35
                 if photoreal and is_terracotta and lib is not None:
                     # Photo-scanned 2K weathered clay pantiles with true Cycles 3D micro-displacement!
                     clay = lib.load_pbr_material(
@@ -4997,11 +6665,48 @@ def main(directory):
                         tint(custom, rgb, **keep)
                         enhance_photoreal_material(custom, entry["role"], rgb=rgb)
                         terracotta_mats.add(custom)
+                elif photoreal and is_slate and lib is not None:
+                    # Photo-scanned 2K weathered natural roof slates with crisp layered courses!
+                    slate = lib.load_pbr_material(
+                        "Illustrative scanned natural slate / " + colour,
+                        "roof_slate",
+                        photoreal=True,
+                        role="tile",
+                        displacement_m=0.012,
+                    )
+                    if slate is not None:
+                        tint(slate, rgb, keep_texture=True, chroma=min(1.0, max(0.65, weathering)))
+                        enhance_photoreal_material(slate, "tile", rgb=rgb)
+                        custom = slate
+                    else:
+                        custom = mat.copy()
+                        custom.name = "Illustrative " + " / ".join(key)
+                        tint(custom, rgb, **keep)
+                        enhance_photoreal_material(custom, entry["role"], rgb=rgb)
+                elif photoreal and is_red_brick and lib is not None:
+                    # Photo-scanned 2K historic red brick with natural grey lime mortar joints!
+                    rbrick = lib.load_pbr_material(
+                        "Illustrative scanned red brick / " + colour,
+                        "context_brick",
+                        photoreal=True,
+                        role="brick",
+                        displacement_m=0.005,
+                    )
+                    if rbrick is not None:
+                        tint(rbrick, rgb, keep_texture=True, chroma=min(1.0, max(0.75, weathering)))
+                        enhance_photoreal_material(rbrick, "brick", rgb=rgb)
+                        custom = rbrick
+                    else:
+                        custom = mat.copy()
+                        custom.name = "Illustrative " + " / ".join(key)
+                        tint(custom, rgb, **keep)
                 else:
                     custom = mat.copy()
                     custom.name = "Illustrative " + " / ".join(key)
                     tint(custom, rgb, **keep)
                     if photoreal:
+                        if entry["role"] == "metal" and rgb[0] > rgb[2] * 1.8 and rgb[0] > 0.12:
+                            custom["TetragonPhotorealEnhanced"] = False
                         enhance_photoreal_material(custom, entry["role"], rgb=rgb)
                         if is_terracotta:
                             terracotta_mats.add(custom)
@@ -5190,7 +6895,7 @@ def main(directory):
             weather(
                 mat, weathering, ground, (math.sin(north), math.cos(north)), photoreal=photoreal
             )
-    sun, lamp = options.get("sun_position"), None
+    sun, lamp, sun_source = options.get("sun_position"), None, None
     world = bpy.data.worlds.new("Danish daylight - illustrative")
     world.use_nodes = True
     scene.world = world
@@ -5219,7 +6924,15 @@ def main(directory):
             ) - math.atan2(target[1], target[0])
             strength = options.get("environment_strength", 1)
             strength *= options.get("sun_strength", 1)
-            lamp = [v * strength for v in found["irradiance"]]
+            lamp = found["irradiance"]
+            # An HDRI whose sun is hidden (low in haze, behind cloud) leaves almost nothing to
+            # move into the lamp: a clear sky's sun at the asked elevation stands in for it.
+            model = clear_sky_sun(sun["elevation_deg"], found["sky_horizontal"])
+            if luminance_of(lamp) < 0.1 * luminance_of(model):
+                lamp, sun_source = model, "clear-sky model"
+            else:
+                sun_source = "HDRI"
+            lamp = [v * strength for v in lamp]
             sun_lamp(scene.collection, target, lamp)
         links.new(sky_colour, nodes.get("Background").inputs["Color"])
         nodes.get("Background").inputs["Strength"].default_value = options.get(
@@ -5420,10 +7133,15 @@ def main(directory):
     scene["TetragonProject"] = data["project_id"]
     scene["TetragonRevision"] = data["project_revision"]
     scene["ContextStatus"] = "ILLUSTRATIVE - not surveyed, no solar study claim"
+    built = time.monotonic()
     bpy.ops.wm.save_as_mainfile(filepath=str(directory / "scene.blend"), compress=False)
+    saved = time.monotonic()
     bpy.ops.render.render(write_still=True)
     if supersample > 1:
         downsample(directory / "render-full.png", directory / "render.png", supersample)
+    # How long the worker took to build the scene, save it and render it, for the report.
+    timings = {"scene_s": built - started, "save_s": saved - built,
+               "render_s": time.monotonic() - saved}  # fmt: skip
     (directory / "result.json").write_text(
         json.dumps(
             {
@@ -5440,7 +7158,7 @@ def main(directory):
                 "packed_images": len([i for i in bpy.data.images if i.packed_file]),
                 "hdri": bool(assets.get("environment")),
                 "pbr_roles": list(assets.get("materials", {})),
-                **({"sun_lamp_irradiance": lamp} if lamp else {}),
+                **({"sun_lamp_irradiance": lamp, "sun_source": sun_source} if lamp else {}),
                 **(
                     {
                         "context_buildings": len(massing),
@@ -5452,6 +7170,7 @@ def main(directory):
                     else {}
                 ),
                 "framing": framing,
+                "timings_s": {k: round(v, 1) for k, v in timings.items()},
             }
         )
     )

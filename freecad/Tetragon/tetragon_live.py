@@ -370,6 +370,11 @@ class LiveSession(QtCore.QObject):
             path = live.live_copy(build)
             self.copy = path.parent
             doc = open_live_model(path)
+            from tetragon.workbench import restore_providers
+
+            # Its objects' view providers and colours: the document observer's restore runs
+            # before the file has loaded, and misses them.
+            restore_providers(doc)
             reason = live_ready(doc)
             if reason:
                 import FreeCAD as App

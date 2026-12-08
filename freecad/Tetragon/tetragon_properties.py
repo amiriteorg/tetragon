@@ -59,6 +59,9 @@ def shown(row):
     if isinstance(value, dict):  # a product reference: its maker and series, not its record
         named = [str(value[k]) for k in ("manufacturer", "series") if value.get(k)]
         return " · ".join(named) if named else "…"
+    spec = row.get("spec") or {}
+    if spec.get("labels") and value in spec.get("values", ()):  # a level by its name
+        return spec["labels"][spec["values"].index(value)]
     return number_text(value)
 
 

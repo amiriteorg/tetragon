@@ -1,0 +1,373 @@
+{
+  "schema_version": 1,
+  "id": "copenhagen-summer-v1",
+  "license": "CC0 1.0 (Poly Haven, https://polyhaven.com/license)",
+  "attribution": "Poly Haven CC0 (https://polyhaven.com/license): kloppenheim_06_puresky HDRI, a central European summer evening of scattered fair-weather cloud (Greg Zaal, sky edits Jarod Guest; https://polyhaven.com/a/kloppenheim_06_puresky), its sun low in haze, so renders take a clear sky's sun at the asked elevation (sun_source); church_bricks_02 hand-made red bricks in a Gothic bond (Rob Tuytel; https://polyhaven.com/a/church_bricks_02), 60 courses per tile mapped to 4.0 m (66 mm courses, 213 mm stretchers, a Danish 228 x 108 x 54 mm brick), not the 2 m the API states; roof_slates_03 natural slate (Rob Tuytel; https://polyhaven.com/a/roof_slates_03), native 3.0 m; concrete_tiles_02 large concrete slabs for squares and pavements (Charlotte Baglioni; https://polyhaven.com/a/concrete_tiles_02), native 1.825 m; plaster_grey_04 and teak_veneer as in summer-street-v2. 2K JPG maps (4K HDR), downloaded 2026-12-08 through the public Poly Haven API, MD5-checked and unmodified. Illustrative surfaces and sky, not site evidence or manufacturer finishes. Reflections (RenderOptions.street_reflections): Urban Street 04 by Greg Zaal, Poly Haven, CC0, https://polyhaven.com/a/urban_street_04.",
+  "environment": {
+    "sha256": "1bebd7cbbfb5c48a642f03d93bffbabb2c42d0b109061f37a72259d1cbdb3053",
+    "bytes": 17385661,
+    "source": {
+      "type": "polyhaven",
+      "asset": "kloppenheim_06_puresky",
+      "map": "hdri",
+      "resolution": "4k",
+      "format": "hdr",
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/kloppenheim_06_puresky_4k.hdr",
+      "md5": "63e9826c43b973f8b6ecb07cb6a89227"
+    },
+    "license": "CC0-1.0",
+    "attribution": "Kloppenheim 06 (Pure Sky) by Greg Zaal (original), Jarod Guest (sky edits), Poly Haven, https://polyhaven.com/a/kloppenheim_06_puresky"
+  },
+  "reflection_environment": {
+    "sha256": "e8cc071af1c8e2d19c0d734912b5ec4a094330ebbeae4d1afef439b01c967526",
+    "bytes": 26995524,
+    "source": {
+      "type": "polyhaven",
+      "asset": "urban_street_04",
+      "map": "hdri",
+      "resolution": "4k",
+      "format": "hdr",
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/urban_street_04_4k.hdr",
+      "md5": "7068383bf2cd109441e35f22b5dac71d"
+    },
+    "license": "CC0-1.0",
+    "attribution": "Urban Street 04 by Greg Zaal, Poly Haven, https://polyhaven.com/a/urban_street_04"
+  },
+  "materials": {
+    "brick": {
+      "albedo": {
+        "sha256": "f049e0a23f229100449ac7874b73bb5bd4d68c8c5f40d5348e616673ed7861ea",
+        "bytes": 2772609,
+        "source": {
+          "type": "polyhaven",
+          "asset": "church_bricks_02",
+          "map": "diff_png",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/church_bricks_02/church_bricks_02_diff_png_2k.jpg",
+          "md5": "fa4e0bc647c7e11bff843701e04cbfd7"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Church Bricks 02 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/church_bricks_02"
+      },
+      "normal": {
+        "sha256": "c36268017a13c3b16c9ea330f3aafd60aa0a8bbffc902d6ffd7fe061561c3d55",
+        "bytes": 3391297,
+        "source": {
+          "type": "polyhaven",
+          "asset": "church_bricks_02",
+          "map": "nor_gl",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/church_bricks_02/church_bricks_02_nor_gl_2k.jpg",
+          "md5": "b44a0399845027fe9cff7a639800447b"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Church Bricks 02 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/church_bricks_02"
+      },
+      "roughness": {
+        "sha256": "cf23c05ffe9d3d888f0518cc898b542454af94e30ea926b8946e8e5e5d6dae51",
+        "bytes": 1358826,
+        "source": {
+          "type": "polyhaven",
+          "asset": "church_bricks_02",
+          "map": "Rough",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/church_bricks_02/church_bricks_02_rough_2k.jpg",
+          "md5": "dafa826682679d85eed5a9c40cf73d41"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Church Bricks 02 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/church_bricks_02"
+      },
+      "displacement": {
+        "sha256": "75ccd94980b5dbe6c4d1ed3fa4df8ad6176750b69398aa972f9db61bfc800de4",
+        "bytes": 613675,
+        "source": {
+          "type": "polyhaven",
+          "asset": "church_bricks_02",
+          "map": "Displacement",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/church_bricks_02/church_bricks_02_disp_2k.jpg",
+          "md5": "319fcd0b4e8d2a563f11e4224abedf59"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Church Bricks 02 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/church_bricks_02"
+      },
+      "repeat_m": [
+        4.0,
+        4.0
+      ],
+      "bump_m": 0.004
+    },
+    "tile": {
+      "albedo": {
+        "sha256": "955eb467fc609e4509c2354f0b88755ffa137dac352b651efed95026f4a6aa5c",
+        "bytes": 2083015,
+        "source": {
+          "type": "polyhaven",
+          "asset": "roof_slates_03",
+          "map": "Diffuse",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/roof_slates_03/roof_slates_03_diff_2k.jpg",
+          "md5": "ac4940aeb369dd8c8919d3233cb42023"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Roof Slates 03 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/roof_slates_03"
+      },
+      "normal": {
+        "sha256": "f797ad9756e6584736831cf07f79872440a6a4811c80f9bcedd3b20b05c7596d",
+        "bytes": 2741713,
+        "source": {
+          "type": "polyhaven",
+          "asset": "roof_slates_03",
+          "map": "nor_gl",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/roof_slates_03/roof_slates_03_nor_gl_2k.jpg",
+          "md5": "3d52d34312b0e44096ce0db7ad9ee3d2"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Roof Slates 03 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/roof_slates_03"
+      },
+      "roughness": {
+        "sha256": "bd583b73aa9c496f0d8012c2d6acaa704d6acce912d7de1d5af723bbeffa9942",
+        "bytes": 49508,
+        "source": {
+          "type": "polyhaven",
+          "asset": "roof_slates_03",
+          "map": "Rough",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/roof_slates_03/roof_slates_03_rough_2k.jpg",
+          "md5": "3e42485a10fe9ff894b2da4587146dc4"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Roof Slates 03 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/roof_slates_03"
+      },
+      "displacement": {
+        "sha256": "84e305c7d08f0de5b32de510377e01989197c4a0af22ba19a94a0b151c5075a0",
+        "bytes": 588742,
+        "source": {
+          "type": "polyhaven",
+          "asset": "roof_slates_03",
+          "map": "Displacement",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/roof_slates_03/roof_slates_03_disp_2k.jpg",
+          "md5": "1a2c1383a37d3fb927e9cad925e54224"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Roof Slates 03 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/roof_slates_03"
+      },
+      "repeat_m": [
+        3.0,
+        3.0
+      ],
+      "bump_m": 0.004
+    },
+    "paving": {
+      "albedo": {
+        "sha256": "38b4783e646d534408ecf90432d0ef12814007d4271a8fea7fd2710dd116eb57",
+        "bytes": 2695971,
+        "source": {
+          "type": "polyhaven",
+          "asset": "concrete_tiles_02",
+          "map": "Diffuse",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/concrete_tiles_02/concrete_tiles_02_diff_2k.jpg",
+          "md5": "7db6f974b91e94c395ecdcdb96329e75"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Concrete Tiles 02 by Charlotte Baglioni, Poly Haven, https://polyhaven.com/a/concrete_tiles_02"
+      },
+      "normal": {
+        "sha256": "a22d1e0db8c4a131919c93dc603e5b9d8e3dfbd9765ae16030f3c3167f7dd13b",
+        "bytes": 2800699,
+        "source": {
+          "type": "polyhaven",
+          "asset": "concrete_tiles_02",
+          "map": "nor_gl",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/concrete_tiles_02/concrete_tiles_02_nor_gl_2k.jpg",
+          "md5": "2da0bec51e41be940d85629f8d1ff426"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Concrete Tiles 02 by Charlotte Baglioni, Poly Haven, https://polyhaven.com/a/concrete_tiles_02"
+      },
+      "roughness": {
+        "sha256": "78179c5f3bbd1f61c5b81e2f2eceb5d5efcd795907c763eda4dfafe2f36e66d1",
+        "bytes": 789194,
+        "source": {
+          "type": "polyhaven",
+          "asset": "concrete_tiles_02",
+          "map": "Rough",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/concrete_tiles_02/concrete_tiles_02_rough_2k.jpg",
+          "md5": "0e54945f4f4a451687d58d3395612ce4"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Concrete Tiles 02 by Charlotte Baglioni, Poly Haven, https://polyhaven.com/a/concrete_tiles_02"
+      },
+      "displacement": {
+        "sha256": "6489c911ef995795e372798fc8f183298777df29ae9fb879e81e10dbb2e57773",
+        "bytes": 1065482,
+        "source": {
+          "type": "polyhaven",
+          "asset": "concrete_tiles_02",
+          "map": "Displacement",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/concrete_tiles_02/concrete_tiles_02_disp_2k.jpg",
+          "md5": "901c4f17a945f79599f44208dda1c063"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Concrete Tiles 02 by Charlotte Baglioni, Poly Haven, https://polyhaven.com/a/concrete_tiles_02"
+      },
+      "repeat_m": [
+        1.825,
+        1.825
+      ],
+      "bump_m": 0.003
+    },
+    "plaster": {
+      "albedo": {
+        "sha256": "f8fd4a4263dc257060f34021bd537d968cc04b38b332f29ddd516f1fdd5ec201",
+        "bytes": 1987693,
+        "source": {
+          "type": "polyhaven",
+          "asset": "plaster_grey_04",
+          "map": "Diffuse",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/plaster_grey_04/plaster_grey_04_diff_2k.jpg",
+          "md5": "0cd020dc1e3bb4511d76176a7e2487ec"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Plaster Grey 04 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/plaster_grey_04"
+      },
+      "normal": {
+        "sha256": "25a501bd78e1b55d62bebe2f9fd5ff77ed796a66e092b2efbd5339e4bee15f0a",
+        "bytes": 3886433,
+        "source": {
+          "type": "polyhaven",
+          "asset": "plaster_grey_04",
+          "map": "nor_gl",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/plaster_grey_04/plaster_grey_04_nor_gl_2k.jpg",
+          "md5": "462753965205d0a23f43eb971553b1bf"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Plaster Grey 04 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/plaster_grey_04"
+      },
+      "roughness": {
+        "sha256": "8c7ecda523877e06f3f0e67cd7cefe4cf999972d9ef46d1ddc28cf3a16a8c35d",
+        "bytes": 1616488,
+        "source": {
+          "type": "polyhaven",
+          "asset": "plaster_grey_04",
+          "map": "Rough",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/plaster_grey_04/plaster_grey_04_rough_2k.jpg",
+          "md5": "11caa54cca2926a8a1c87abf28dfc31a"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Plaster Grey 04 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/plaster_grey_04"
+      },
+      "displacement": {
+        "sha256": "52b39d855eb9d3323ba99ec43b466746c5f015f48ab22526663b6aca03e174ee",
+        "bytes": 674691,
+        "source": {
+          "type": "polyhaven",
+          "asset": "plaster_grey_04",
+          "map": "Displacement",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/plaster_grey_04/plaster_grey_04_disp_2k.jpg",
+          "md5": "f5657740929cb3b044869103dcadca16"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Plaster Grey 04 by Rob Tuytel, Poly Haven, https://polyhaven.com/a/plaster_grey_04"
+      },
+      "repeat_m": [
+        1.5,
+        1.5
+      ],
+      "bump_m": 0.0008
+    },
+    "deck": {
+      "albedo": {
+        "sha256": "9041a872e0125064e94433117491b97f69488d94e375bb0265084fb93b11ef59",
+        "bytes": 2547317,
+        "source": {
+          "type": "polyhaven",
+          "asset": "teak_veneer",
+          "map": "Diffuse",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/teak_veneer/teak_veneer_diff_2k.jpg",
+          "md5": "e9e8bbaff47d03a1199e7560b7e3ed71"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Teak Veneer by Jenelle van Heerden, Poly Haven, https://polyhaven.com/a/teak_veneer"
+      },
+      "normal": {
+        "sha256": "0d61c141daf97e3294cd52306f5ea852afe2325e0d8f5e34a794611bcbc27618",
+        "bytes": 1947991,
+        "source": {
+          "type": "polyhaven",
+          "asset": "teak_veneer",
+          "map": "nor_gl",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/teak_veneer/teak_veneer_nor_gl_2k.jpg",
+          "md5": "0f5c7a4e9ee2b38e18b0b56ccd9e1152"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Teak Veneer by Jenelle van Heerden, Poly Haven, https://polyhaven.com/a/teak_veneer"
+      },
+      "roughness": {
+        "sha256": "fde99c4f1db3bcd138d7bac857b63d512bff9e08a4926045e99c081692d3a53f",
+        "bytes": 3122446,
+        "source": {
+          "type": "polyhaven",
+          "asset": "teak_veneer",
+          "map": "Rough",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/teak_veneer/teak_veneer_rough_2k.jpg",
+          "md5": "22944a45799833bf34afcd9f85df72ce"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Teak Veneer by Jenelle van Heerden, Poly Haven, https://polyhaven.com/a/teak_veneer"
+      },
+      "displacement": {
+        "sha256": "90e5dde6db087b9572c21aef71cdc6f572204b463d160ba90c2c56525f1f1613",
+        "bytes": 507736,
+        "source": {
+          "type": "polyhaven",
+          "asset": "teak_veneer",
+          "map": "Displacement",
+          "resolution": "2k",
+          "format": "jpg",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/teak_veneer/teak_veneer_disp_2k.jpg",
+          "md5": "27ced1fa16ffae4d9750bffc3668f20d"
+        },
+        "license": "CC0-1.0",
+        "attribution": "Teak Veneer by Jenelle van Heerden, Poly Haven, https://polyhaven.com/a/teak_veneer"
+      },
+      "repeat_m": [
+        1.0,
+        1.0
+      ],
+      "bump_m": 0.0004
+    }
+  }
+}

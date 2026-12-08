@@ -37,7 +37,8 @@ class ContextBuilding(Model):
     GeoDanmark outlines): walls from the ground up to eave_m round `ring`, flat at the eave, and
     a roof from `roof` (a simpler outline at the eave) up to `cap` at ridge_m (the same points,
     inset; `roof` itself for a flat roof). `party` flags each ring edge (ring[i] to ring[i + 1])
-    on a party wall: a blank gable."""
+    on a party wall: a blank gable. `roof_color` and `wall_color` (#rrggbb, sRGB), where known
+    (site_reference reads roofs from the orthophoto), replace the seeded context palette."""
 
     id: Annotated[str, Field(pattern=r"^[A-Za-z0-9-]{1,64}$")]
     ring: Annotated[list[tuple[Metres, Metres]], Field(min_length=3, max_length=400)]
@@ -46,6 +47,8 @@ class ContextBuilding(Model):
     roof: Annotated[list[tuple[Metres, Metres]], Field(min_length=3, max_length=400)]
     cap: Annotated[list[tuple[Metres, Metres]], Field(min_length=3, max_length=400)]
     ridge_m: Annotated[float, Field(ge=-100, le=520)]
+    roof_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
+    wall_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
 
     @model_validator(mode="after")
     def _matching(self):
@@ -208,19 +211,34 @@ class Tree(Model):
     translucent leaf crown for courtyard or street renders."""
 
     position_m: tuple[Metres, Metres]
-    height_m: Annotated[float, Field(ge=2.5, le=20)] = 7.0
-    crown_radius_m: Annotated[float, Field(ge=1.0, le=7)] = 2.6
-    species: Literal["deciduous", "birch", "blossom"] = "deciduous"
+    height_m: Annotated[float, Field(ge=2.5, le=22)] = 7.0
+    crown_radius_m: Annotated[float, Field(ge=1.0, le=7.5)] = 2.6
+    species: Literal["deciduous", "linden", "elm", "plane", "birch", "blossom"] = "deciduous"
     seed: Annotated[int, Field(ge=0, le=65535)] = 0
 
 
 class CourtyardProp(Model):
     """Illustrative Copenhagen courtyard or street furnishing in model metres; not surveyed.
     Supports slatted timber picnic tables, park benches, bicycle racks with parked city bikes,
-    raised planter boxes, and granite lawn edging curbs along a polyline."""
+    Christiania cargo bikes, cast-iron bollards, traffic lights, outdoor café parasols & sets,
+    flagpoles, historic Copenhagen kiosks, pedestrian zebra crossings, planters, lamps & curbs."""
 
     kind: Literal[
-        "picnic_table", "bench", "bike_rack", "planter", "curb", "street_lamp", "trash_can", "drain"
+        "picnic_table",
+        "bench",
+        "bike_rack",
+        "cargo_bike",
+        "bollard",
+        "traffic_light",
+        "cafe_set",
+        "flagpole",
+        "kiosk",
+        "zebra_crossing",
+        "planter",
+        "curb",
+        "street_lamp",
+        "trash_can",
+        "drain",
     ]
     position_m: tuple[Metres, Metres] | None = None
     rotation_deg: Annotated[float, Field(ge=-360, le=360)] = 0
@@ -228,9 +246,9 @@ class CourtyardProp(Model):
         None
     )
     closed: bool = True
-    width_m: Annotated[float, Field(ge=0.06, le=3)] = 0.14
-    height_m: Annotated[float, Field(ge=0.03, le=1.5)] = 0.09
-    count: Annotated[int, Field(ge=1, le=12)] = 4
+    width_m: Annotated[float, Field(ge=0.06, le=6.0)] = 0.14
+    height_m: Annotated[float, Field(ge=0.03, le=12.0)] = 0.09
+    count: Annotated[int, Field(ge=1, le=24)] = 4
 
     @model_validator(mode="after")
     def _shape(self):

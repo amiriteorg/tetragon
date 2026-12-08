@@ -451,6 +451,7 @@ class Tool:
             move = coin.SoTranslation()
             move.translation = self.preview_point(point, z, label=True)
             font = coin.SoFont()
+            font.name = "Sans"  # Coin's default font is a monospace one
             font.size = 22  # screen points; Retina halves the drawn size
             label = coin.SoText2()
             label.string = text

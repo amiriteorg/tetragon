@@ -1067,33 +1067,31 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         ):
             if room["storey"] != active_storey["id"]:
                 continue
-            if crop:  # its name where its outline, cut to the region, is
-                cut = clip_polygon(room["outline"], crop)
-                if len(cut) < 3 or not in_crop(room.get("label_position") or cut[0]):
-                    continue
-                room = dict(room, outline=[list(p) for p in cut])
-            shown_rooms.append(room)
-            poly = room["outline"]
-            area = (
-                abs(
-                    sum(
-                        a[0] * b[1] - b[0] * a[1]
-                        for a, b in zip(poly, poly[1:] + poly[:1], strict=True)
-                    )
-                )
-                / 2e6
-            )
+            # A room's area and label point are the whole room's, as Revit's room tag gives
+            # them in a callout or a cropped view: the tag shows where its point is in the
+            # region, with the room's own area, not the area of the part the crop leaves.
+            whole = room["outline"]
             cross = [
-                a[0] * b[1] - b[0] * a[1] for a, b in zip(poly, poly[1:] + poly[:1], strict=True)
+                a[0] * b[1] - b[0] * a[1] for a, b in zip(whole, whole[1:] + whole[:1], strict=True)
             ]
+            area = abs(sum(cross)) / 2e6
             center = room.get("label_position") or [
                 sum(
                     (a[i] + b[i]) * c
-                    for a, b, c in zip(poly, poly[1:] + poly[:1], cross, strict=True)
+                    for a, b, c in zip(whole, whole[1:] + whole[:1], cross, strict=True)
                 )
                 / (3 * sum(cross))
                 for i in (0, 1)
             ]
+            if crop:  # filled as far as the region shows it, tagged if its point is there
+                cut = clip_polygon(whole, crop)
+                if len(cut) < 3:
+                    continue
+                room = dict(room, outline=[list(p) for p in cut])
+            shown_rooms.append(room)
+            if crop and not in_crop(center):
+                continue
+            poly = room["outline"]
             x, y = paper((*center, pos))
             # Narrow rooms (kitchens, baths) shrink or move the name so its backing stays
             # off the walls; an explicit label_position is kept.
@@ -1130,6 +1128,33 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         id: i + 1
         for i, id in enumerate(id for id, s in specs.items() if s["kind"] in ("window", "door"))
     }
+    # The envelope: exterior walls, and walls of no stated role, as the cut draws them.
+    facades = [s for s in specs.values()
+               if s["kind"] == "wall" and s.get("role") != "interior"]  # fmt: skip
+
+    def behind_facade(point, host):
+        """Whether another exterior wall stands between `point` (an opening's middle, model
+        mm) and an elevation's viewer: its centre line crossed by the line of sight in plan,
+        nearer the viewer, and its height covering the point's."""
+        toward = (sign, 0.0) if axis == "x" else (0.0, sign)
+        for wall in facades:
+            if wall["id"] == host["id"]:
+                continue
+            bottom = levels[wall["storey"]] + wall.get("base_mm", 0)
+            if not bottom <= point[2] <= bottom + wall["height_mm"]:
+                continue
+            (ax, ay), (bx, by) = wall["start"], wall["end"]
+            ex, ey = bx - ax, by - ay
+            det = toward[0] * -ey - toward[1] * -ex
+            if abs(det) < 1e-9:
+                continue  # along the line of sight
+            px, py = ax - point[0], ay - point[1]
+            ahead = (px * -ey - py * -ex) / det  # along the sight line, toward the viewer
+            along = (toward[0] * py - toward[1] * px) / det  # along the wall, 0 to 1
+            if ahead > wall["thickness_mm"] and 0 <= along <= 1:
+                return True
+        return False
+
     for id in selected:
         if top_projection or axon or ceiling_plan:  # a ceiling plan tags its ceilings
             break
@@ -1164,9 +1189,15 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         label_extra = f'class="opening-tag" transform="rotate({angle} {x} {y})" paint-order="stroke" stroke="white" stroke-width=".7" stroke-linejoin="round"'
         if drawing["kind"] == "section":
             continue
-        # Elevations tag only openings facing the viewer, avoiding labels through the building.
+        # Elevations tag only what the viewer sees: openings in the envelope facing the
+        # viewer, not behind a nearer wall of it (a shed's window behind the building), so
+        # no label stands on the facade for a door inside it.
         facing = (uy, -ux)
-        if not plan and facing[0 if axis == "x" else 1] * sign < 0.5:
+        if not plan and (
+            facing[0 if axis == "x" else 1] * sign < 0.5
+            or host.get("role") == "interior"
+            or behind_facade(middle, host)
+        ):
             continue
         if show_tags:
             annotations.append(

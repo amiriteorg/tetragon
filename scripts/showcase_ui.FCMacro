@@ -1,0 +1,269 @@
+"""Screenshots of the Tetragon workbench for the website: the showcase block (scripts/showcase.py)
+opened live, its 3D view, its first-floor plan and that plan's sheet, each as FreeCAD shows it.
+
+Run in FreeCAD's GUI, with this checkout's workbench (as the GUI QA runs):
+
+  TETRAGON_REPOSITORY    this checkout
+  TETRAGON_QA_WORKSPACE  a scratch workspace: the run creates project `showcase` there
+  TETRAGON_QA_OUTPUT     where the screenshots go (ui-3d.png, ui-plan.png, ui-sheet.png)
+
+A widget's grab() can't read OpenGL, so each 3D view's own frame is drawn into the window's
+grab where the view stands.
+"""
+
+import json
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui
+
+import FreeCAD as App
+
+REPOSITORY = Path(os.environ["TETRAGON_REPOSITORY"]).resolve()
+OUTPUT = Path(os.environ["TETRAGON_QA_OUTPUT"])
+OUTPUT.mkdir(parents=True, exist_ok=True)
+WORKSPACE = Path(os.environ["TETRAGON_QA_WORKSPACE"]).resolve()
+# FreeCAD's installed workbench may have imported Tetragon from another checkout: detach its
+# document observer, so only this checkout's restores (and styles) the models here.
+_installed = sys.modules.get("tetragon.workbench")
+if getattr(_installed, "_observer", None) is not None:
+    App.removeDocumentObserver(_installed._observer)
+for name in list(sys.modules):
+    if name == "tetragon" or name.startswith(("tetragon.", "tetragon_")):
+        del sys.modules[name]
+for path in (REPOSITORY / "freecad/Tetragon", REPOSITORY / "src", REPOSITORY / "scripts"):
+    sys.path.insert(0, str(path))
+
+import showcase  # noqa: E402
+import tetragon_live  # noqa: E402
+import tetragon_views  # noqa: E402
+import tetragon_studio  # noqa: E402
+
+if "TetragonWorkbench" in Gui.listWorkbenches():
+    Gui.removeWorkbench("TetragonWorkbench")
+_init = REPOSITORY / "freecad/Tetragon/InitGui.py"
+exec(compile(_init.read_text(), str(_init), "exec"), {"Workbench": Gui.Workbench})
+
+
+class MemoryPreferences(tetragon_studio.Preferences):
+    def __init__(self):
+        self.memory = {}
+        self.group = None
+
+
+tetragon_studio.Preferences = MemoryPreferences
+tetragon_live.workspace = lambda: WORKSPACE
+result = {"ok": False, "screenshots": []}
+_saved = {}
+_hidden = []  # the overlay strips hidden for the screenshots, shown again at the end
+
+
+def settle(ms=300):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+
+
+def wait_until(predicate, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 100)
+        if predicate():
+            return True
+    return False
+
+
+def open_row(browser, key):
+    item = next(i for i in browser.tree.findItems(
+        "*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)
+        if i.data(0, QtCore.Qt.UserRole)["key"] == key)  # fmt: skip
+    browser._double_clicked(item, 0)
+    settle(800)
+
+
+def screenshot(name):
+    """The main window as it stands, each visible 3D view's own frame drawn into it. FreeCAD's
+    own task panel, which a tool may leave floating, is closed first."""
+    main = Gui.getMainWindow()
+    for dock in main.findChildren(QtGui.QDockWidget):
+        if dock.windowTitle() in ("Tasks", "Report view", "Python console") and dock.isVisible():
+            dock.hide()
+    # FreeCAD 1.x shows a hidden overlay dock as a title strip over the view: hide that too.
+    for widget in QtGui.QApplication.allWidgets():
+        if "Overlay" in widget.metaObject().className() and widget.isVisible():
+            widget.hide()
+            _hidden.append(widget)
+    settle(600)
+    shot = main.grab()
+    ratio = shot.devicePixelRatio()
+    painter = QtGui.QPainter(shot)
+    params = App.ParamGet("User parameter:BaseApp/Preferences/View")
+    old = params.GetString("SavePicture", "")
+    params.SetString("SavePicture", "GrabFramebuffer")
+    mdi = main.findChild(QtGui.QMdiArea)
+    front = mdi.activeSubWindow()
+    try:
+        for view in Gui.ActiveDocument.mdiViewsOfType("Gui::View3DInventor"):
+            port = view.graphicsView().viewport()
+            # Only the view in front: those behind it are hidden by it.
+            if front is None or not front.isAncestorOf(port) or not port.isVisible():
+                continue
+            corner = port.mapTo(main, QtCore.QPoint(0, 0))
+            frame = OUTPUT / f"_{name}-view.png"
+            view.saveImage(str(frame), int(port.width() * ratio), int(port.height() * ratio),
+                           "Current")  # fmt: skip
+            painter.drawImage(
+                QtCore.QRectF(corner.x(), corner.y(), port.width(), port.height()),
+                QtGui.QImage(str(frame)),
+            )
+            frame.unlink()
+    finally:
+        params.SetString("SavePicture", old)
+        painter.end()
+    shot.save(str(OUTPUT / f"{name}.png"))
+    result["screenshots"].append(f"{name}.png")
+
+
+def active_view():
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    window = mdi.activeSubWindow()
+    if window is not None:
+        window.showMaximized()
+    settle(500)
+
+
+def zoom_in(scale=0.72):
+    """The active live view fitted to its drawing, then closer, so the drawing fills it."""
+    record = tetragon_views.active_record()
+    if record is not None:
+        record["view"].fitAll()
+        if hasattr(record["view"], "getCameraNode"):
+            record["view"].getCameraNode().scaleHeight(scale)
+
+
+def run():
+    from tetragon.models import Project
+    from tetragon.storage import Workspace
+
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    from tetragon.config import Settings
+    from tetragon.service import Tetragon
+
+    Workspace(WORKSPACE).save(Project.model_validate(showcase.project()))
+    showcase.detail(Tetragon(Settings(workspace=WORKSPACE)))
+    main = Gui.getMainWindow()
+    # FreeCAD saves its window and docks on quit: keep them to put back, so the GUI QA, which
+    # clicks at positions in a maximized window, finds FreeCAD as it left it.
+    # The saved preferences, not the window: the macro starts before FreeCAD has maximised it.
+    pref = App.ParamGet("User parameter:BaseApp/Preferences/MainWindow")
+    _saved.update(state=main.saveState(), geometry=pref.GetString("Geometry", ""),
+                  maximized=pref.GetBool("Maximized", True))  # fmt: skip
+    main.showNormal()
+    main.resize(1680, 1050)
+    main.move(0, 0)
+    Gui.activateWorkbench("TetragonWorkbench")  # as a user works: its ribbon, its styles
+    settle(1500)
+    dock = tetragon_live.go_live("showcase")
+    browser = dock.browser
+    session = browser.session
+    main.resizeDocks([dock], [330], QtCore.Qt.Horizontal)
+    if not wait_until(lambda: session.state == "live", 900):
+        raise RuntimeError(f"not live: {session.state} {session.message}")
+    doc = session.document()
+    settle(1500)
+    tetragon = [o for o in doc.Objects if hasattr(o, "TetragonId")]
+    result["styles"] = {
+        "objects": len(tetragon),
+        "proxied": sum(1 for o in tetragon if o.ViewObject and not isinstance(o.ViewObject.Proxy, (int, type(None)))),
+        "colors": sorted({str(tuple(round(c, 2) for c in o.ViewObject.ShapeColor[:3])) for o in tetragon if o.ViewObject})[:8],
+    }
+
+    # The model in 3D, a window selected so Properties shows it.
+    view = Gui.getDocument(doc.Name).mdiViewsOfType("Gui::View3DInventor")[0]
+    Gui.getMainWindow().findChild(QtGui.QMdiArea).setActiveSubWindow(
+        next(w for w in Gui.getMainWindow().findChild(QtGui.QMdiArea).subWindowList()
+             if w.widget().windowTitle() == "{3D}"))  # fmt: skip
+    active_view()
+    view.viewIsometric()
+    view.fitAll()
+    camera = view.getCameraNode()
+    camera.scaleHeight(0.8)
+    window = next(o for o in doc.Objects if getattr(o, "TetragonId", "") == "second_ws3")
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(doc.Name, window.Name)
+    settle(1500)
+    screenshot("ui-3d")
+
+    # The first floor's plan, its rooms filled by name, filling the view.
+    Gui.Selection.clearSelection()
+    open_row(browser, "view/first")
+    active_view()
+    zoom_in()
+    settle(2000)
+    screenshot("ui-plan")
+
+    # Section A-A, the reflected ceiling plan and the callout of the stair.
+    for key, name in (("view/aa", "ui-section"), ("view/first_rcp", "ui-rcp"),
+                      ("view/stair_callout", "ui-callout")):  # fmt: skip
+        open_row(browser, key)
+        active_view()
+        zoom_in()
+        settle(1500)
+        screenshot(name)
+
+    # The Window Schedule.
+    import tetragon_schedules
+
+    open_row(browser, "schedule/window")
+    schedule = tetragon_schedules._open.get((doc.Name, "window"))
+    wait_until(lambda: schedule is not None, 30)
+    active_view()
+    screenshot("ui-schedule")
+
+    # The ribbon's tabs, each as it stands.
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    for index in range(ribbon.tabs.count()):
+        ribbon.tabs.setCurrentIndex(index)
+        settle(400)
+        name = ribbon.tabs.tabText(index).lower()
+        ribbon.grab().save(str(OUTPUT / f"ribbon-{name}.png"))
+        result["screenshots"].append(f"ribbon-{name}.png")
+    ribbon.tabs.setCurrentIndex(0)
+
+    # The plan's sheet, drawn from the live model as a build draws it.
+    open_row(browser, "sheet/first")
+    import tetragon_sheets
+
+    sheet = tetragon_sheets._sheets.get((doc.Name, "first"))
+    wait_until(lambda: sheet is not None and sheet.canvas.renderer is not None, 300)
+    active_view()
+    screenshot("ui-sheet")
+    result["ok"] = True
+
+
+try:
+    run()
+except Exception:
+    result["error"] = traceback.format_exc()
+finally:
+    (OUTPUT / "result.json").write_text(json.dumps(result, indent=2))
+    tetragon_live.shutdown()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    if _saved:
+        main = Gui.getMainWindow()
+        for widget in _hidden:
+            widget.show()
+        main.restoreState(_saved["state"])
+        main.showNormal()
+        box = [int(v) for v in _saved["geometry"].split()]
+        if len(box) == 4:
+            main.setGeometry(*box)
+        if _saved["maximized"]:
+            main.showMaximized()
+        settle(1500)  # FreeCAD saves the window as it stands when it quits
+    QtCore.QTimer.singleShot(500, QtCore.QCoreApplication.quit)

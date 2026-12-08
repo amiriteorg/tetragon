@@ -1542,6 +1542,34 @@ def test_a_callout_is_drawn_closer_and_its_parent_marks_it(settings, project_dat
     assert max(xs) - min(xs) == pytest.approx(100, abs=0.1)
 
 
+def test_an_elevation_tags_only_the_openings_it_shows(settings, project_data):
+    """An elevation tags the windows of the facade it looks at, not a door in an interior wall
+    behind it, nor the window of a shed behind the building that the facade hides."""
+    project_data["elements"] += [
+        {"kind": "wall", "id": "partition", "storey": "ground", "start": [500, 2000],
+         "end": [5500, 2000], "height_mm": 2700, "thickness_mm": 100, "role": "interior"},
+        {"kind": "door", "id": "inner_door", "storey": "ground", "host": "partition",
+         "offset_mm": 3000, "width_mm": 900, "height_mm": 2100},
+        {"kind": "wall", "id": "shed", "storey": "ground", "start": [1000, 6000],
+         "end": [4000, 6000], "height_mm": 2200, "thickness_mm": 150, "role": "exterior"},
+        {"kind": "window", "id": "shed_window", "storey": "ground", "host": "shed",
+         "offset_mm": 1000, "width_mm": 600, "height_mm": 600, "sill_mm": 1200},
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="south", title="South", kind="elevation", axis="y", direction=-1, scale=50,
+             paper="A3", detail="architectural")
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    ns = "{http://www.w3.org/2000/svg}"
+    root = ElementTree.parse(directory / "south.svg").getroot()
+    tags = [t.text for t in root.iter(ns + "text") if t.get("class") == "opening-tag"]
+    # The facade's window only: W01 and its size; not D02 (inside) or W03 (the shed's).
+    assert tags == ["W01", "1200 × 1500"], tags
+
+
 def test_saved_model_reopens_and_updates_host_cut(settings, project):
     ws = Workspace(settings.workspace)
     ws.save(project)
@@ -4243,6 +4271,40 @@ full,named=texts(plan),texts(dict(plan,show_room_areas=False))
 assert 'Køkken' in full and 'Køkken' in named
 assert any((t or '').endswith('m²') for t in full)
 assert not any((t or '').endswith('m²') for t in named)
+App.closeDocument(doc.Name)
+""",
+        Path("examples/presentation-study.json").resolve(),
+    )
+
+
+def test_a_cropped_plan_tags_its_rooms_with_their_own_areas(settings):
+    """Revit's room tag in a callout or a cropped view: a room whose tag point is in the region
+    is tagged there with its whole area, not the area of the part the crop leaves; a room the
+    region only grazes is drawn as far as it shows but not tagged. Before, the stair, the
+    living room and the hall, cut to slivers, were tagged with their slivers' areas."""
+    runtime_check(
+        settings,
+        """
+import json,sys
+from pathlib import Path
+from xml.etree import ElementTree
+from tetragon.freecad_native import bootstrap,build_document
+from tetragon.architectural_drawings import sheet
+App=bootstrap()
+p=json.loads(Path(sys.argv[1]).read_text())
+p['elements']=[e for e in p['elements'] if e['storey']=='ground' and e['kind'] in ('wall','slab')]
+plan=next(d for d in p['drawings'] if d['id']=='plan_ground')
+p['drawings']=[]
+doc,objects,report=build_document(p)
+def texts(drawing):
+    svg=sheet(objects,drawing,p)
+    return [e.text for e in ElementTree.fromstring(svg).iter() if e.tag.endswith('}text')]
+# x 3000..5900, y 4300..8000: the left kitchen (2260..4380 x 4560..7740, tagged at 3650, 7000)
+# cut through but its tag point in; slivers of the living room, the stair and the hall.
+cropped=texts(dict(plan,crop_view=True,crop_region_mm=[3000,4300,5900,8000]))
+assert 'Køkken' in cropped and '≈ 6.7 m²' in cropped, cropped
+assert not {'Ophold / spisestue','Trapperum','Entré'} & set(cropped), cropped
+assert [t for t in cropped if (t or '').endswith('m²')]==['≈ 6.7 m²'], cropped
 App.closeDocument(doc.Name)
 """,
         Path("examples/presentation-study.json").resolve(),

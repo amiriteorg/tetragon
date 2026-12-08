@@ -945,6 +945,12 @@ def more_tools(session, doc, plan):
     near = frame(plan, -600, 7600, 4600, 10700)
     Gui.Selection.clearSelection()
     Gui.Selection.addSelection(doc.Name, objects(doc)["window_1"].Name)
+    import tetragon_properties
+
+    palette = tetragon_properties.dock().palette
+    level = lambda: getattr(palette_rows(palette).get("Level"), "text", lambda: None)()
+    check("Properties names a window's level, as Revit's, not by its id",
+          wait_until(lambda: level() == "Ground floor", 10), {"level": level()})
     before = elements()["window_1"]["offset_mm"]
     revision = session.project["revision"]
     type_keys("M, V")
@@ -3459,6 +3465,13 @@ def run():
           {"file": doc.FileName})
     check("live model has no sheets",
           not [o for o in doc.Objects if o.TypeId.startswith("TechDraw::")])
+    bare = [o.TetragonId for o in doc.Objects if hasattr(o, "TetragonId") and o.ViewObject
+            and isinstance(o.ViewObject.Proxy, (int, type(None)))]  # fmt: skip
+    windows = {tuple(round(c, 2) for c in o.ViewObject.ShapeColor[:3]) for o in doc.Objects
+               if getattr(o, "TetragonId", "").startswith("ws")}  # fmt: skip
+    check("it opens in Tetragon's colours: every element its view provider, none FreeCAD's grey",
+          not bare and windows and (0.45, 0.47, 0.5) not in windows,
+          {"bare": bare[:5], "windows": sorted(windows)})
     check("label marks it live", doc.Label == "QA live link (live)", {"label": doc.Label})
     settle()
     wait_until(lambda: browser.doc_name == doc.Name, 10)

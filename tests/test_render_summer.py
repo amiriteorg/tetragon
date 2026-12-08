@@ -301,6 +301,78 @@ print("RESULT" + json.dumps(out))
         assert not any(n.startswith("Tetragon weathering") for n in case["rail"])
 
 
+def test_an_hdri_with_its_sun_hidden_gets_a_clear_sky_sun_in_blender(tmp_path):
+    """An HDRI whose sun is hidden (low in haze or behind cloud) has no disc for hdri_sun to
+    move into a lamp. The lamp then carries a clear sky's sun at the asked elevation, scaled to
+    the HDRI's own sky light and warmer the lower it stands; it used to carry almost nothing,
+    leaving the model in shade under a sunny sky. Skipped without Blender."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+    wall = dict(
+        element_id="wall",
+        role="brick",
+        vertices=[(x, y, z) for z in (0, 3) for y in (0, 0.3) for x in (0, 4)],
+        triangles=[(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4)],
+    )
+    mesh = dict(project_id="probe", project_revision=1, balconies=[], meshes=[wall])
+    sun = dict(azimuth_deg=222.6, elevation_deg=52.1, direction=list(sun_direction(222.6, 52.1, 0)))
+    options = RenderOptions(
+        width=320,
+        height=240,
+        samples=8,
+        device="cpu",
+        context="courtyard",
+        tone_mapping="agx",
+        sun=dict(time="2026-06-24T15:00:00+02:00", **COPENHAGEN),
+    )
+    hdri = dict(environment="sky.hdr", materials={}, attribution="Test sky", license="CC0")
+    directory = tmp_path / "hidden"
+    (directory / "assets").mkdir(parents=True)
+    (directory / "mesh.json").write_text(json.dumps(mesh))
+    request = {**options.model_dump(mode="json"), "assets": hdri, "balcony_layout": []}
+    request.update(sun_position=sun, north_angle_deg=0.0)
+    (directory / "request.json").write_text(json.dumps(request))
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json
+from pathlib import Path
+import bpy
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+root = Path({str(tmp_path)!r})
+# A sky of radiance 1 everywhere and no sun in it: nothing for the clamp to take out.
+image = bpy.data.images.new("sky", 360, 180, float_buffer=True)
+image.pixels.foreach_set([1.0] * (360 * 180 * 4))
+found = w.hdri_sun(image)
+bpy.context.scene.render.image_settings.file_format = "HDR"
+image.save_render(str(root / "hidden" / "assets" / "sky.hdr"), scene=bpy.context.scene)
+bpy.data.images.remove(image)
+w.main(root / "hidden")
+suns = [o for o in bpy.data.objects if o.type == "LIGHT" and o.data.type == "SUN"]
+print("RESULT" + json.dumps(dict(
+    found=found["irradiance"], sky=found["sky_horizontal"],
+    lamp=[[o.data.energy * c for c in o.data.color] for o in suns],
+    model=w.clear_sky_sun(52.1, found["sky_horizontal"]),
+    low=w.clear_sky_sun(8.0, found["sky_horizontal"]),
+    source=json.loads((root / "hidden" / "result.json").read_text()).get("sun_source"),
+)))
+"""
+    )
+    out = _blender_probe(blender, probe)
+    # Nothing to clamp: hdri_sun finds no sun, and the uniform sky lights level ground with pi.
+    assert max(out["found"]) < 1e-3
+    assert out["sky"] == pytest.approx([math.pi] * 3, rel=0.01)
+    # The lamp carries the clear sky's sun instead, several times the sky's own light.
+    assert out["source"] == "clear-sky model"
+    assert out["lamp"] == [pytest.approx(out["model"], rel=1e-3)]
+    assert 3 * math.pi < out["model"][1] < 12 * math.pi
+    # Low in the sky it reddens: less blue against red than at 52 degrees.
+    assert out["low"][2] / out["low"][0] < out["model"][2] / out["model"][0] < 1
+
+
 def test_patinated_zinc_is_matte_and_opt_in_in_blender(tmp_path):
     """Old zinc under its carbonate patina is rough and mostly diffuse, so dormer cheeks in shade
     read grey instead of mirroring the sky. The default keeps the earlier weathered zinc. Runs the
@@ -580,6 +652,67 @@ print("RESULT" + json.dumps(out))
 
 
 # ---- Round 2 (a later study): brighter sun, warmer brick, even textures, stik, sightlines ----
+
+
+def test_massing_in_front_of_what_the_building_hides_stays_in_blender(tmp_path):
+    """A neighbour between the camera and a balcony the building itself hides (one on the
+    courtyard, seen from the street) hides nothing, so it stays: before, it was cut away and
+    left the party wall it stood against bare."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+
+    def boxed(x0, y0, z0, x1, y1, z1):
+        vertices = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]
+        faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4)]
+        faces += [(2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+        return dict(vertices=vertices, triangles=faces)
+
+    def block(identifier, x0, y0, x1, y1, height):
+        ring = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        return dict(id=identifier, ring=ring, party=[False] * 4, eave_m=height, roof=ring,
+                    cap=ring, ridge_m=height)  # fmt: skip
+
+    # Behind the wall from the camera (on the street side, y < 0): the courtyard balcony.
+    rear = dict(id="rear", rotation_deg=0, origin_m=[-0.5, 0.3], width_m=1, projection_m=1)
+    rear.update(deck_elevation_m=1, railing_height_m=1)
+    mesh = dict(
+        project_id="probe",
+        project_revision=1,
+        balconies=[rear],
+        meshes=[
+            dict(element_id="wall", role="brick", **boxed(-3, 0, 0, 3, 0.3, 3)),
+            dict(element_id="rear", role="metal", **boxed(-0.5, 0.3, 1, 0.5, 1.3, 1.1)),
+        ],
+    )
+    options = RenderOptions(
+        width=320, height=240, samples=8, device="cpu", context="street", view="street",
+        camera_location_m=[0, -6, 1.5], camera_target_m=[0, 0, 1.5],
+        context_buildings=[block("before", -1, -2.2, 1, -2.0, 3)],
+    )  # fmt: skip
+    (tmp_path / "mesh.json").write_text(json.dumps(mesh))
+    request = {**options.model_dump(mode="json"), "assets": None, "balcony_layout": []}
+    (tmp_path / "request.json").write_text(json.dumps(request))
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json
+from pathlib import Path
+import bpy
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+w.main(Path({str(tmp_path)!r}))
+massing = {{o["GeoDanmarkId"]: not o.hide_render for o in bpy.data.objects
+           if o.name.startswith("Context massing")}}
+result = json.loads((Path({str(tmp_path)!r}) / "result.json").read_text())
+print("RESULT" + json.dumps(dict(massing=massing, cut=result.get("context_cut_away"),
+                                 framing=result.get("framing", {{}}).get("rear"))))
+"""
+    )
+    out = _blender_probe(blender, probe)
+    assert out["framing"]["visible_fraction"] == 1.0  # the balcony is in frame
+    assert out["cut"] == [] and out["massing"] == {"before": True}
 
 
 def test_round_two_options_are_opt_in_and_validated():

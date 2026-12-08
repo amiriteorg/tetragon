@@ -10,7 +10,11 @@ from tetragon import profiles
 from tetragon.models import Evidence, Project, Site, Storey, Sweep
 from tetragon.rainwater import downpipe_details, rainwater_fittings
 from tetragon.rendering import CourtyardProp, RenderOptions, Tree
-from tetragon.site_reference import extract_context_buildings, warp_ortho_to_model
+from tetragon.site_reference import (
+    extract_context_buildings,
+    roof_colors,
+    warp_ortho_to_model,
+)
 
 
 def test_photoreal_render_options_are_opt_in_and_validated():
@@ -23,9 +27,20 @@ def test_photoreal_render_options_are_opt_in_and_validated():
     opts = RenderOptions(
         context="courtyard",
         photoreal=True,
-        trees=[Tree(position_m=(12.0, 18.0), height_m=5.2, crown_radius_m=2.0, species="birch")],
+        trees=[
+            Tree(position_m=(12.0, 18.0), height_m=5.2, crown_radius_m=2.0, species="birch"),
+            Tree(position_m=(16.0, 22.0), height_m=11.0, crown_radius_m=3.8, species="linden"),
+            Tree(position_m=(24.0, 26.0), height_m=13.5, crown_radius_m=4.2, species="elm"),
+        ],
         courtyard_props=[
             CourtyardProp(kind="picnic_table", position_m=(20.0, 14.0), rotation_deg=90),
+            CourtyardProp(kind="cargo_bike", position_m=(15.0, 16.0), rotation_deg=35),
+            CourtyardProp(kind="bollard", position_m=(14.0, 12.0), width_m=2.4, count=6),
+            CourtyardProp(kind="traffic_light", position_m=(8.0, 10.0), rotation_deg=180),
+            CourtyardProp(kind="cafe_set", position_m=(18.0, 20.0), rotation_deg=15),
+            CourtyardProp(kind="flagpole", position_m=(10.0, 18.0), height_m=9.5),
+            CourtyardProp(kind="kiosk", position_m=(6.0, 22.0)),
+            CourtyardProp(kind="zebra_crossing", position_m=(4.0, 10.0), width_m=3.4, count=10),
             CourtyardProp(kind="street_lamp", position_m=(22.0, 15.0)),
             CourtyardProp(kind="trash_can", position_m=(23.0, 15.0)),
             CourtyardProp(kind="drain", position_m=(18.0, 15.0)),
@@ -97,6 +112,44 @@ def test_site_reference_warps_ortho_and_auto_excludes_concave_subject_wings(tmp_
     ]
     kept = extract_context_buildings(site, outlines, (0, 0, 30, 30), [l_wing_local])
     assert [b["id"] for b in kept] == ["neighbour_1"]
+
+
+def test_neighbours_take_their_roof_colour_from_the_orthophoto(tmp_path):
+    """A neighbour's roof colour is read from the north-up orthophoto inside its roof outline:
+    the median of its brighter half, so the half of a roof in shadow doesn't darken it. One the
+    photo doesn't cover keeps the seeded palette (no roof_color)."""
+    site = Site(
+        origin_easting_m=724200.0,
+        origin_northing_m=6180000.0,
+        origin_elevation_m=10.0,
+        north_angle_deg=30.0,
+    )
+    bbox = [724100.0, 6179900.0, 724300.0, 6180100.0]  # 1 px per metre
+    a = math.radians(site.north_angle_deg)
+
+    def pixel(mx, my):
+        east = site.origin_easting_m + math.cos(a) * mx - math.sin(a) * my
+        north = site.origin_northing_m + math.sin(a) * mx + math.cos(a) * my
+        return int(east - bbox[0]), int(bbox[3] - north)
+
+    # Grey street, and a 20 x 12 m roof whose north half (local y > 6) is red tile in sun and
+    # whose south half is the same tile in shadow.
+    im = Image.new("RGB", (200, 200), (90, 90, 90))
+    for my10 in range(0, 120):
+        for mx10 in range(0, 200):
+            mx, my = mx10 / 10, my10 / 10
+            im.putpixel(pixel(mx, my), (178, 74, 52) if my > 6 else (60, 25, 18))
+    ortho = tmp_path / "ortho.png"
+    im.save(ortho)
+    roof = [(0.5, 0.5), (19.5, 0.5), (19.5, 11.5), (0.5, 11.5)]
+    far = [(500.0, 500.0), (510.0, 500.0), (510.0, 510.0)]
+    neighbours = [
+        {"id": "near", "roof": roof, "ring": roof},
+        {"id": "far", "roof": far, "ring": far},
+    ]
+    coloured = roof_colors(neighbours, site, ortho, bbox)
+    assert coloured[0]["roof_color"] == "#b24a34"  # the sunlit tile, not the shadowed half
+    assert "roof_color" not in coloured[1]
 
 
 def test_classical_architectural_profiles_and_rainwater_fittings():

@@ -698,6 +698,7 @@ def dimension_segment(start, end, direction):
         (a + b) / 2 + c * 180 for a, b, c in zip(start, end, across, strict=True)
     )
     font = coin.SoFont()
+    font.name = "Sans"  # Coin's default font is a monospace one
     font.size = 22  # screen points; Retina halves the drawn size
     words = coin.SoText2()
     words.string = f"{length:.0f}"
@@ -716,6 +717,7 @@ def text_node(point, text, size=20, justification="CENTER"):
     move = coin.SoTranslation()
     move.translation = point
     font = coin.SoFont()
+    font.name = "Sans"  # Coin's default font is a monospace one
     font.size = size
     words = coin.SoText2()
     lines = text.split("\n")
