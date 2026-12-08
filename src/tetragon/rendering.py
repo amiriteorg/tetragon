@@ -398,9 +398,14 @@ class RenderOptions(Model):
     # with darker roofs, so the subject no longer stands alone on the paving. With
     # context_windows their non-party walls carry a faint window rhythm. Massing that holds the
     # camera or stands between it and the balconies or framed elements is cut away (listed in
-    # the report's context_cut_away). Illustrative only.
-    context_buildings: Annotated[list[ContextBuilding], Field(max_length=300)] | None = None
+    # the report's context_cut_away). Illustrative only. Up to 2000, for a city's worth round
+    # a civic building (prepare_site_reference's context_radius_m); those past 125 m are plain.
+    context_buildings: Annotated[list[ContextBuilding], Field(max_length=2000)] | None = None
     context_windows: bool = False
+    # The share of its roof_color (the orthophoto's colour, photographed in sun) a neighbour's
+    # roof reflects: the photo already holds the light, so about 0.55 keeps a city's roofs from
+    # going white in a sunlit aerial. 1 takes the colour as it is.
+    context_roof_albedo: Annotated[float, Field(ge=0.2, le=1)] = 1.0
     # The sun lamp's strength as a multiple of the HDRI sun it replaces (or of the sky texture's
     # sun): more for harder summer light against the same sky fill. 1 keeps the measured sun.
     sun_strength: Annotated[float, Field(gt=0, le=5)] = 1

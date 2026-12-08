@@ -3316,7 +3316,7 @@ class Tetragon:
             "room_audit": report.get("room_audit"),
         }
 
-    def prepare_site_reference(self, project_id, *, fetch_live=False):
+    def prepare_site_reference(self, project_id, *, fetch_live=False, context_radius_m=None):
         """Generate model-aligned orthophoto ground, GeoDanmark 3D context buildings, and
         detected courtyard lawn/tree hints for Option C photoreal rendering."""
         from tetragon.site_reference import build_site_reference
@@ -3333,7 +3333,12 @@ class Tetragon:
                 site_dir = alt_case
         out_dir = contained(self.workspace.root, project_dir / "site-reference")
         bundle = build_site_reference(
-            project_json, site_dir, out_dir, fetch_live=fetch_live, settings=self.settings
+            project_json,
+            site_dir,
+            out_dir,
+            fetch_live=fetch_live,
+            settings=self.settings,
+            context_radius_m=context_radius_m,
         )
         return {
             "project_id": project_id,

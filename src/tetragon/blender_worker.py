@@ -3790,15 +3790,15 @@ def street_context(
         )
 
 
-def recoloured(mat, color, cache):
-    """A copy of a context finish in a neighbour's own colour (#rrggbb, sRGB): every stop of its
-    seeded palette and every unlinked base tint set to it, so its weathering, tone and grain still
-    vary it. One copy per finish and colour."""
-    key = (mat.name, color)
+def recoloured(mat, color, cache, scale=1.0):
+    """A copy of a context finish in a neighbour's own colour (#rrggbb, sRGB, times `scale` in
+    linear light): every stop of its seeded palette and every unlinked base tint set to it, so
+    its weathering, tone and grain still vary it. One copy per finish, colour and scale."""
+    key = (mat.name, color, scale)
     if key not in cache:
-        rgb = hex_linear(color)
+        rgb = tuple(v * scale for v in hex_linear(color))
         copy = mat.copy()
-        copy.name = f"{mat.name} {color}"
+        copy.name = f"{mat.name} {color}" + (f" x{scale:g}" if scale != 1 else "")
         for node in copy.node_tree.nodes:
             if node.type == "VALTORGB" and node.label == "Tetragon palette":
                 for stop in node.color_ramp.elements:
@@ -4139,7 +4139,9 @@ def massing_materials(ground, windows, photoreal=False):
     return wall, gable, roof
 
 
-def context_massing(buildings, ground, collection, windows, photoreal=False, subject_bounds=None):
+def context_massing(
+    buildings, ground, collection, windows, photoreal=False, subject_bounds=None, roof_albedo=1.0
+):
     """Neighbouring buildings as plain volumes (see tetragon.rendering.ContextBuilding): walls
     from just below the ground to the eave, a flat top there, and the roof from its outline up
     to the inset cap. When photoreal & windows are enabled, nearby neighbours automatically get
@@ -4754,7 +4756,7 @@ def context_massing(buildings, ground, collection, windows, photoreal=False, sub
             own_wall = recoloured(wall, building["wall_color"], recolour_cache)
             own_gable = recoloured(gable, building["wall_color"], recolour_cache)
         if building.get("roof_color"):
-            own_roof = recoloured(roof, building["roof_color"], recolour_cache)
+            own_roof = recoloured(roof, building["roof_color"], recolour_cache, roof_albedo)
         obj = mesh_object(
             "Context massing " + building["id"], vertices, faces, own_wall, collection
         )
@@ -12676,6 +12678,7 @@ def main(directory):
             options.get("context_windows"),
             photoreal=photoreal,
             subject_bounds=bounds,
+            roof_albedo=options.get("context_roof_albedo", 1.0),
         )
         if options.get("context_buildings")
         else []

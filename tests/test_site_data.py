@@ -751,6 +751,106 @@ def test_build_site_reference_fetch_live_unpacks_provider_responses(tmp_path):
     assert (out_dir / "site_reference.json").exists()
 
 
+def _square(name, east, north, side=12.0, roof=20.0):
+    ring = [[east, north], [east + side, north], [east + side, north + side], [east, north + side]]
+    return {"id": name, "ring": ring, "roof_z": [roof] * 4}
+
+
+def test_a_wide_context_is_fetched_in_tiles_split_where_capped_and_kept_once():
+    """A city's worth of outlines comes back whole: tiles no wider than asked, a tile that
+    reports more than its cap split in four, and a building on a tile edge returned once."""
+    from tetragon.site_reference import fetch_outlines_tiled
+
+    # 15 x 15 buildings every 40 m, some straddling the 250 m tile edges.
+    town = [
+        _square(f"b{i}-{j}", 700000.0 + 40 * i, 6170000.0 + 40 * j)
+        for i in range(15)
+        for j in range(15)
+    ]
+
+    class Capped:
+        def __init__(self):
+            self.tiles = []
+
+        def building_outlines(self, bbox, limit=50):
+            self.tiles.append(bbox)
+            e0, n0, e1, n1 = bbox
+            hits = [
+                b
+                for b in town
+                if b["ring"][0][0] < e1 and b["ring"][2][0] > e0
+                and b["ring"][0][1] < n1 and b["ring"][2][1] > n0
+            ]  # fmt: skip
+            return {"features": hits[:limit], "provenance": {"has_more": len(hits) > limit}}
+
+    provider = Capped()
+    found = fetch_outlines_tiled(
+        provider, [700000.0, 6170000.0, 700600.0, 6170600.0], tile_m=250.0, limit=20
+    )
+    assert sorted(b["id"] for b in found) == sorted(b["id"] for b in town)
+    assert all(t[2] - t[0] <= 250.0 + 1e-6 and t[3] - t[1] <= 250.0 + 1e-6 for t in provider.tiles)
+    assert any(t[2] - t[0] < 150.0 for t in provider.tiles)  # a capped tile was split
+
+
+def test_context_radius_widens_the_neighbours_and_colours_their_roofs_wide(tmp_path):
+    """Neighbours stop 130 m out by default; context_radius_m takes them further, from outlines
+    fetched over that radius and roofs read from an orthophoto just as wide."""
+    from tetragon.site_reference import build_site_reference
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (92, 130, 84)).save(buf, format="JPEG")
+    jpeg = buf.getvalue()
+
+    class Stub:
+        def __init__(self):
+            self.maps = []
+
+        def map_image(self, bbox, width=1600, height=1600, layer="ortho"):
+            self.maps.append((bbox, width))
+            return jpeg
+
+        def building_outlines(self, bbox, limit=150):
+            e0, n0, e1, n1 = bbox
+            near, far = _square("near", 700060.0, 6170000.0), _square("far", 700250.0, 6170000.0)
+            hits = [b for b in (near, far) if e0 < b["ring"][2][0] and b["ring"][0][0] < e1]
+            return {"features": hits, "provenance": {"has_more": False}}
+
+    project = tmp_path / "project.json"
+    project.write_text(json.dumps({
+        "id": "wide",
+        "site": {"address": "Test", "origin_easting_m": 700000.0,
+                 "origin_northing_m": 6170000.0, "origin_elevation_m": 10.0,
+                 "north_angle_deg": 0.0},
+        "elements": [{"id": "s0", "kind": "slab",
+                      "outline": [[0, 0], [12000, 0], [12000, 10000], [0, 10000]]}],
+    }))  # fmt: skip
+    plain = build_site_reference(
+        project, tmp_path / "none", tmp_path / "a", fetch_live=True, provider=Stub()
+    )
+    assert {b["id"] for b in plain["context_buildings"]} == {"near"}
+
+    stub = Stub()
+    wide = build_site_reference(
+        project, tmp_path / "none", tmp_path / "b", provider=stub, context_radius_m=300.0
+    )
+    assert {b["id"] for b in wide["context_buildings"]} == {"near", "far"}
+    (e0, n0, e1, n1), width = stub.maps[-1]
+    assert e1 - e0 >= 600.0 and n1 - n0 >= 600.0 and width >= 2400
+    assert (tmp_path / "b" / "wide_ortho.jpg").is_file()
+    with pytest.raises(ValueError, match="context_radius_m"):
+        build_site_reference(project, tmp_path / "none", tmp_path / "c", context_radius_m=5000.0)
+
+
+def test_render_options_take_a_citys_worth_of_neighbours():
+    from tetragon.rendering import RenderOptions
+
+    ring = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+    building = {"ring": ring, "party": [False] * 4, "eave_m": 12.0, "roof": ring, "cap": ring,
+                "ridge_m": 12.0}  # fmt: skip
+    many = [{**building, "id": f"n{i}"} for i in range(1200)]
+    assert len(RenderOptions(context_buildings=many).context_buildings) == 1200
+
+
 def test_heights_cli_measures_the_address_building(settings, monkeypatch, capsys):
     from test_heights import EAVE, NORTH, PITCH, SOUTH, gable
 

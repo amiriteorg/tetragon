@@ -756,9 +756,13 @@ def create_server(service: Tetragon | None = None) -> FastMCP:
         )
 
     @mcp.tool()
-    def prepare_site_reference(project_id: str, fetch_live: bool = False) -> dict:
-        """Extract model-aligned 12.5 cm Danish orthophoto ground tile, GeoDanmark 3D context neighbours (with concave subject auto-exclusion), and courtyard lawn/tree hints for a georeferenced project. Pass the returned ortho_ground_image, ortho_ground_extent_m, and context_buildings (loaded from bundle_path) into render_project with photoreal=True."""
-        return service.prepare_site_reference(project_id, fetch_live=fetch_live)
+    def prepare_site_reference(
+        project_id: str, fetch_live: bool = False, context_radius_m: float | None = None
+    ) -> dict:
+        """Extract model-aligned 12.5 cm Danish orthophoto ground tile, GeoDanmark 3D context neighbours (with concave subject auto-exclusion), and courtyard lawn/tree hints for a georeferenced project. Pass the returned ortho_ground_image, ortho_ground_extent_m, and context_buildings (loaded from bundle_path) into render_project with photoreal=True. context_radius_m (30-600) widens the neighbours to that distance, fetched live in tiles, so aerials and long views don't run out of city at the frame's edge; default 130 m."""
+        return service.prepare_site_reference(
+            project_id, fetch_live=fetch_live, context_radius_m=context_radius_m
+        )
 
     @mcp.tool()
     def create_view_sheets(

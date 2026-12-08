@@ -346,6 +346,10 @@ def parser():
     )
     c.add_argument("id")
     c.add_argument("--fetch-live", action="store_true")
+    c.add_argument(
+        "--context-radius", type=float, metavar="M",
+        help="neighbours out to this many metres (30-600), fetched live in tiles; default 130",
+    )  # fmt: skip
     c = sub.add_parser("import-render-assets", help="Import an immutable local HDRI/PBR asset pack")
     c.add_argument("file", type=Path, help="AssetPack JSON; source files must be in allowed roots")
     c = sub.add_parser("reference")
@@ -854,7 +858,9 @@ def main():
                 design=design_choice(args.option),
             )
         elif command == "site-reference":
-            result = service.prepare_site_reference(args.id, fetch_live=args.fetch_live)
+            result = service.prepare_site_reference(
+                args.id, fetch_live=args.fetch_live, context_radius_m=args.context_radius
+            )
         elif command == "import-render-assets":
             from tetragon.render_assets import import_pack
 

@@ -418,6 +418,39 @@ def roof_colors(
     return out
 
 
+def fetch_outlines_tiled(provider, bbox, tile_m=250.0, limit=500, depth=0):
+    """GeoDanmark outlines over `bbox` (EPSG:25832) in tiles of at most `tile_m`, so a city
+    block's worth of neighbours isn't cut off by one request's cap: a tile that reports more
+    buildings than it returned is split in four, up to three times. Buildings crossing tiles
+    come back once, by id."""
+    e0, n0, e1, n1 = bbox
+    nx = max(1, math.ceil((e1 - e0) / tile_m - 1e-9))
+    ny = max(1, math.ceil((n1 - n0) / tile_m - 1e-9))
+    found: dict[str, dict[str, Any]] = {}
+    for i in range(nx):
+        for j in range(ny):
+            tile = [
+                e0 + (e1 - e0) * i / nx,
+                n0 + (n1 - n0) * j / ny,
+                e0 + (e1 - e0) * (i + 1) / nx,
+                n0 + (n1 - n0) * (j + 1) / ny,
+            ]
+            got = provider.building_outlines(tile, limit=limit)
+            more = isinstance(got, dict) and bool((got.get("provenance") or {}).get("has_more"))
+            if more and depth < 3:
+                rows = fetch_outlines_tiled(
+                    provider, tile, tile_m=(tile[2] - tile[0]) / 2, limit=limit, depth=depth + 1
+                )
+            else:
+                rows = got.get("features", []) if isinstance(got, dict) else list(got)
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                key = str(row.get("id")) if row.get("id") is not None else f"anon-{len(found)}"
+                found.setdefault(key, row)
+    return list(found.values())
+
+
 def build_site_reference(
     project_json_path: Path,
     site_dir: Path,
@@ -425,12 +458,20 @@ def build_site_reference(
     fetch_live: bool = False,
     settings=None,
     provider=None,
+    context_radius_m: float | None = None,
 ) -> dict[str, Any]:
     """Build a complete model-aligned site reference bundle for any georeferenced Tetragon project.
 
     Reads cached `site.json`, `map_ortho.jpg`, and `outlines.json` from `site_dir` (or fetches
     fresh orthophoto + GeoDanmark outlines via `DanishData` when `fetch_live=True`).
+
+    `context_radius_m` widens the neighbours to that distance from the building (30-600 m, so
+    an aerial or a long street view doesn't run out of city at the frame's edge): their outlines
+    are fetched live in tiles and their roofs coloured from an orthophoto of the same width.
+    Without it the neighbours stop 130 m out, from the cached site or one request.
     """
+    if context_radius_m is not None and not 30.0 <= context_radius_m <= 600.0:
+        raise ValueError("context_radius_m must be between 30 and 600 m")
     project = json.loads(Path(project_json_path).read_text())
     site = Site.model_validate(project["site"])
     subject_bounds, _ = _project_footprint_boxes(project)
@@ -447,12 +488,17 @@ def build_site_reference(
         raw = json.loads((Path(site_dir) / "outlines.json").read_text())
         outlines_raw = list(raw.get("features", raw) if isinstance(raw, dict) else raw)
 
-    if fetch_live or not ortho_path.exists() or not bbox:
+    def data():
+        nonlocal provider
         if provider is None:
             from tetragon.config import Settings
             from tetragon.providers import DanishData
 
             provider = DanishData(settings or Settings())
+        return provider
+
+    if fetch_live or not ortho_path.exists() or not bbox:
+        data()
         cx = (subject_bounds[0] + subject_bounds[2]) / 2.0 * 1000.0
         cy = (subject_bounds[1] + subject_bounds[3]) / 2.0 * 1000.0
         ce, cn, _ = model_to_map(site, (cx, cy, 0.0))
@@ -493,8 +539,26 @@ def build_site_reference(
     greens = extract_courtyard_greens(
         Path(warped["image"]), warped["extent_m"], building_polys, subject_bounds
     )
-    neighbours = extract_context_buildings(site, outlines_raw, subject_bounds, building_polys)
-    neighbours = roof_colors(neighbours, site, ortho_path, bbox)
+    roofs_ortho, roofs_bbox, radius = ortho_path, bbox, 130.0
+    if context_radius_m is not None:
+        radius = context_radius_m
+        cx = (subject_bounds[0] + subject_bounds[2]) / 2.0 * 1000.0
+        cy = (subject_bounds[1] + subject_bounds[3]) / 2.0 * 1000.0
+        ce, cn, _ = model_to_map(site, (cx, cy, 0.0))
+        span = max(subject_bounds[2] - subject_bounds[0], subject_bounds[3] - subject_bounds[1])
+        # The model's plan may be turned against the map: its half-diagonal covers either way.
+        half = span / 2.0 * math.sqrt(2.0) + context_radius_m
+        roofs_bbox = [ce - half, cn - half, ce + half, cn + half]
+        outlines_raw = fetch_outlines_tiled(data(), roofs_bbox)
+        side = max(64, min(4096, int(round(2 * half / 0.25))))
+        roofs_ortho = out_dir / "wide_ortho.jpg"
+        roofs_ortho.write_bytes(
+            data().map_image(roofs_bbox, width=side, height=side, layer="ortho")
+        )
+    neighbours = extract_context_buildings(
+        site, outlines_raw, subject_bounds, building_polys, radius_m=radius
+    )
+    neighbours = roof_colors(neighbours, site, roofs_ortho, roofs_bbox)
     bundle = {
         "project_id": project.get("id"),
         "subject_bounds_m": [round(v, 3) for v in subject_bounds],

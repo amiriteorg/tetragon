@@ -22,6 +22,14 @@ versions.
 
 ### Rendering
 
+- **A city round the building**: `prepare_site_reference` takes `context_radius_m` (30–600 m;
+  `tetragon site-reference --context-radius`), so aerials and long views don't run out of
+  city at the frame's edge. The GeoDanmark outlines come in tiles, a capped tile split in four,
+  and the roofs are coloured from an orthophoto just as wide. Renders take up to 2000
+  neighbours (was 300); those past 125 m stay plain volumes. Without it nothing changes.
+  `context_roof_albedo` (0.2–1, default 1) sets how much of that photographed colour a roof
+  reflects: the photo already holds the sun, so about 0.55 keeps a city's roofs from going white.
+
 - **Floodlit facades keep dark windows**: floodlights light the walls, not the glass or the
   rooms behind it (Blender light linking), so at blue hour the panes reflect the twilight sky
   instead of glowing white. Lit rooms are dimmer and warmer (2700 K), so blue hour's raised

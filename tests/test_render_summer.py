@@ -927,6 +927,70 @@ print("RESULT" + json.dumps(out))
     assert any("windows" in name for name in context["massing"]["side"]["materials"])
 
 
+def test_roof_albedo_is_opt_in_and_validated():
+    assert RenderOptions().context_roof_albedo == 1
+    assert RenderOptions(context_roof_albedo=0.55).context_roof_albedo == 0.55
+    for invalid in (0.1, 0, 1.2):
+        with pytest.raises(ValidationError):
+            RenderOptions(context_roof_albedo=invalid)
+
+
+def test_a_neighbours_orthophoto_roof_takes_the_albedo_share_in_blender(tmp_path):
+    """A roof coloured from the orthophoto (photographed in sun) reflects context_roof_albedo
+    of that colour in linear light; by default it takes the colour as it is."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+    ring = [(-20.0, 30.0), (-8.0, 30.0), (-8.0, 40.0), (-20.0, 40.0)]
+    roofed = dict(id="tile", ring=ring, party=[False] * 4, eave_m=10.0, roof=ring,
+                  cap=[(-16.0, 34.0), (-12.0, 34.0), (-12.0, 36.0), (-16.0, 36.0)], ridge_m=14.0,
+                  roof_color="#b24a34")  # fmt: skip
+    vertices = [(x, y, z) for z in (0, 3) for y in (0, 0.3) for x in (-3, 3)]
+    faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4)]
+    faces += [(2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+    mesh = dict(project_id="probe", project_revision=1,
+                meshes=[dict(element_id="wall", role="brick", vertices=vertices, triangles=faces)])  # fmt: skip
+    for case, albedo in (("plain", 1.0), ("half", 0.5)):
+        directory = tmp_path / case
+        directory.mkdir()
+        options = RenderOptions(
+            width=320, height=240, samples=8, device="cpu", context="street", view="street",
+            camera_location_m=[0, -30, 1.5], camera_target_m=[0, 0, 1.5],
+            context_buildings=[roofed], context_roof_albedo=albedo,
+        )  # fmt: skip
+        (directory / "mesh.json").write_text(json.dumps(mesh))
+        request = {**options.model_dump(mode="json"), "assets": None, "balcony_layout": []}
+        (directory / "request.json").write_text(json.dumps(request))
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json
+from pathlib import Path
+import bpy
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+out = {{}}
+for case in ("plain", "half"):
+    w.main(Path({str(tmp_path)!r}) / case)
+    obj = next(o for o in bpy.data.objects if o.name.startswith("Context massing"))
+    roof = obj.material_slots[2].material
+    tints = [list(n.inputs[0].default_value) for n in roof.node_tree.nodes
+             if n.type == "VECT_MATH" and n.operation == "SCALE" and not n.inputs[0].is_linked]
+    out[case] = dict(name=roof.name, tint=tints[0], linear=list(w.hex_linear("#b24a34")))
+    for collection in (bpy.data.objects, bpy.data.materials, bpy.data.lights, bpy.data.worlds):
+        for item in list(collection):
+            collection.remove(item)
+print("RESULT" + json.dumps(out))
+"""
+    )
+    out = _blender_probe(blender, probe)
+    linear = out["plain"]["linear"]
+    assert out["plain"]["tint"] == pytest.approx(linear, abs=1e-5)
+    assert out["half"]["tint"] == pytest.approx([v * 0.5 for v in linear], abs=1e-5)
+    assert out["half"]["name"].endswith("#b24a34 x0.5")
+
+
 # ---- Round 2 (a later study): brighter sun, warmer brick, even textures, stik, sightlines ----
 
 

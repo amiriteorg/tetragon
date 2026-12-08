@@ -116,7 +116,8 @@ to a proposal package, and the rules that keep the result honest.
 
    It adds the standard views (`create_view_sheets`) first when the project has none. Annotate
    with `apply_drawing_annotations` before packaging. For photoreal renders, run
-   `prepare_site_reference` (orthophoto ground, GeoDanmark neighbours) and then
+   `prepare_site_reference` (orthophoto ground, GeoDanmark neighbours;
+   `prepare_site_reference(context_radius_m=400)` for a city round aerials) and then
    `render_project(photoreal=True)`; `render=true` adds a plain render to the package.
 
 The `massing_from_address(address)` prompt walks steps 1–5; `reconstruct_building(address)`
