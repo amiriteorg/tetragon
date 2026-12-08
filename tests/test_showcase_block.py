@@ -51,3 +51,10 @@ def test_the_flat_doors_open_off_the_stair_landing():
         first = stair["runs"][0]
         assert first["origin"][1] > (well_y[0] + well_y[1]) / 2, (stair["id"], first)
         assert first["rotation_deg"] % 360 == 180, (stair["id"], first)
+    # Its walls are named, so its schedules' Host column reads as a project's would.
+    names = {e["id"]: e.get("name") for e in data["elements"] if e["kind"] == "wall"}
+    assert names["s"] == names["first_s"] == "Street facade"
+    assert names["second_n"] == "Courtyard facade"
+    # Section A-A looks toward the return flight, so it is drawn beyond the cut.
+    section = next(d for d in data["drawings"] if d["id"] == "aa")
+    assert section["direction"] == -1

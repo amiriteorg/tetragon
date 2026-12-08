@@ -288,6 +288,9 @@ class Crowd(Model):
     # as on a pavement; None lets them cross in any direction, as on a plaza.
     heading_deg: Annotated[float, Field(ge=-360, le=360)] | None = None
     seed: Annotated[int, Field(ge=0, le=1_000_000)] = 0
+    # With an explicit camera, no figure nearer to it than this (m): the modelled figures hold
+    # up from about 10 m; nearer, faces and hands are simplified.
+    clear_of_camera_m: Annotated[float, Field(ge=8, le=200)] = 20.0
 
 
 class TrafficLane(Model):

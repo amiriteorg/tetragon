@@ -252,6 +252,19 @@ def test_the_browser_names_windows_and_doors_by_mark_and_size(project_data):
     found = live.filter_tree(tree, "d02")
     assert found and "front_door" in json.dumps(found)
     assert "front_door" in json.dumps(live.filter_tree(tree, "front_door"))
+    # Once its wall has a name, a window's row names the wall beside it; ids still find it.
+    wall = next(e for e in data["elements"] if e["id"] == "wall")
+    wall["name"] = "Street facade"
+    tree = live.browser_tree(data)
+    rows = {
+        row["key"]: (row["label"], row["detail"])
+        for level in next(r for r in tree if r["label"] == "Levels")["children"]
+        for kind in level["children"]
+        for row in kind["children"]
+    }
+    assert rows["element/window"] == (f"W01 · {size}", "Street facade")
+    assert rows["element/w_named"] == ("Kitchen window", "w_named")
+    assert "front_door" in json.dumps(live.filter_tree(tree, "front_door"))
 
 
 def test_project_command_prints_what_the_worker_receives(tmp_path, project):

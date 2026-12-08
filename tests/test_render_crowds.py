@@ -60,7 +60,7 @@ def box(name, x0, y0, z0, x1, y1, z1, collection):
     return obj
 
 out = []
-for run, camera in ((0, None), (1, None), (2, (2.0, 18.0, 1.6))):
+for run, camera in ((0, None), (1, None), (2, (2.0, 18.0, 1.6)), (3, (2.0, 18.0, 1.6))):
     for obj in list(bpy.data.objects):
         bpy.data.objects.remove(obj)
     scene = bpy.context.scene
@@ -72,6 +72,8 @@ for run, camera in ((0, None), (1, None), (2, (2.0, 18.0, 1.6))):
     building = box("building", 5, 5, 0, 15, 15, 3, cad)
     box("bench", 16, 2, 0, 19, 2.5, 0.45, context)
     layout = [dict(points_m=[[0, 0], [20, 0], [20, 20], [0, 20]], per_100_m2=5.0, seed=3)]
+    if run == 3:
+        layout[0]["clear_of_camera_m"] = 9.0
     placed = w.build_crowds(layout, 0.0, context, 7, {{building.name}}, camera=camera)
     crowd = next(o for o in context.objects if o.name.startswith("Illustrative passers-by"))
     mesh = crowd.data
@@ -104,7 +106,7 @@ print("RESULT" + json.dumps(out))
     )
     assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
     line = next(line for line in run.stdout.splitlines() if line.startswith("RESULT"))
-    first, second, framed = json.loads(line[6:])
+    first, second, framed, near = json.loads(line[6:])
     # 5 per 100 m2 over 400 m2: 20, all of them placed on the open three quarters.
     assert first["placed"] == first["people"] == 20, first["placed"]
     # The riders' 24 materials, then the figures' own eight: skin, hair, cloth, denim, shell,
@@ -141,6 +143,11 @@ print("RESULT" + json.dumps(out))
     assert framed["figures"] and all(
         (x - 2) ** 2 + (y - 18) ** 2 >= 20**2 for x, y, _, _ in framed["figures"]
     )
+
+    # A crowd can ask for less room: 9 m. Nobody stands nearer, but some stand between 9 and
+    # 20 m, where the default leaves none.
+    gaps = [((x - 2) ** 2 + (y - 18) ** 2) ** 0.5 for x, y, _, _ in near["figures"]]
+    assert min(gaps) >= 9 and any(g < 20 for g in gaps), sorted(gaps)[:5]
 
 
 def test_passers_by_differ_in_body_dress_and_pose_in_blender(tmp_path):

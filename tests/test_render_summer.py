@@ -512,7 +512,11 @@ for case in ("dusk", "day", "court"):
         mist=scene.view_layers[0].use_pass_mist,
         night=json.loads((root / case / "result.json").read_text())["night"],
         spots=[dict(name=o.name, at=list(o.location), camera=o.visible_camera,
-                    aim=list(o.matrix_world.to_3x3() @ w.Vector((0, 0, -1)))) for o in spots],
+                    aim=list(o.matrix_world.to_3x3() @ w.Vector((0, 0, -1))),
+                    unlit=sorted(m.name for m, c in zip(o.light_linking.receiver_collection.objects,
+                                 o.light_linking.receiver_collection.collection_objects)
+                                 if c.light_linking.link_state == "EXCLUDE")
+                    if o.light_linking.receiver_collection else []) for o in spots],
     )
     for collection in (bpy.data.objects, bpy.data.materials, bpy.data.lights, bpy.data.worlds,
                        bpy.data.images):
@@ -536,6 +540,10 @@ print("RESULT" + json.dumps(out))
     # The washer across the street: 14 m out, 8 m up, aimed back at the wall and a little up,
     # unseen by the camera.
     assert dusk["night"]["washers"] == len(washers) == 1
+    # The floodlights light the wall, not the glass or the room behind it.
+    for spot in dusk["spots"]:
+        assert "pane / glass" in spot["unlit"], spot
+        assert "Illustrative 3D window interiors" in spot["unlit"], spot
     (x, y, z), aim = washers[0]["at"], washers[0]["aim"]
     assert 2.5 < x < 3.5 and -15.0 < y < -12.0 and 7.5 < z < 8.5
     assert aim[1] > 0.9 and 0.1 < aim[2] < 0.4 and not washers[0]["camera"]

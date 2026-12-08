@@ -30,6 +30,7 @@ TITLE = "Tetragon showcase block"
 # The showcase's stair turned end for end: it leaves and arrives at the north end of the
 # well, where the flats' halls meet the stairwell, so the flat doors open off its floor
 # landing, not beside a flight. (The GUI QA keeps qa_block's stair: its clicks follow it.)
+STOREYS = ("first_", "second_", "third_", "roof_")
 STAIR_START_N = (7230.0, 8220.0)
 STAIR_PICKS_N = ((7230.0, 5980.0), (8000.0, 5490.0), (8770.0, 7940.0))
 
@@ -76,6 +77,21 @@ def project(id="showcase", name=TITLE):
         "eaves_mm": 2200.0, "pitch_deg": 8.0, "overhang_mm": 0.0, "thickness_mm": 120.0,
         "material": "Zinc",
     })  # fmt: skip
+    # Walls named as an architect names them, so schedules and the browser read "Street
+    # facade", not "s".
+    wall_names = {"s": "Street facade", "n": "Courtyard facade", "e": "Party wall, east",
+                  "w": "Party wall, west", "cl": "Stairwell wall, west", "cr": "Stairwell wall, east",
+                  "spl": "Spine wall, left flat", "spr": "Spine wall, right flat"}  # fmt: skip
+    for e in elements:
+        if e["kind"] == "wall":
+            part = e["id"].split("_", 1)[1] if e["id"].startswith(STOREYS) else e["id"]
+            if part in wall_names:
+                e["name"] = wall_names[part]
+    # Section A-A cuts the stair's first flight looking west (-x), so the return flight beyond
+    # the cut is drawn in projection and each storey's stair reads whole.
+    for drawing in data["drawings"]:
+        if drawing["id"] == "aa":
+            drawing["direction"] = -1
     # The stairwell's name on its floor south of the stair, clear of the flights' treads.
     for room in data["rooms"]:
         if room["name"] == "Stairwell":

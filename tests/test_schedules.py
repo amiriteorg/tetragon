@@ -99,6 +99,11 @@ def test_a_window_schedule_lists_each_window_by_level_then_mark_as_revit_itemize
     assert first[column(schedule, "Type")] == "1000 x 1200 mm"
     assert first[column(schedule, "Head Height")] == "2100"
     assert first[column(schedule, "Host")] == "s"
+    # A named wall is named in the Host column, as Revit names a host; an unnamed one by id.
+    project = house()
+    next(e for e in project["elements"] if e["id"] == "s")["name"] = "Street facade"
+    named = schedules.table(project, "window")["rows"][0]["cells"]
+    assert named[column(schedule, "Host")] == "Street facade"
     assert schedule["total"] == "Grand total: 3"
 
 

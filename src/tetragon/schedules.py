@@ -236,6 +236,10 @@ def _value(project, record, key, levels, marks=None):
             return (math.dist(record["start"], record["end"]) * record["height_mm"] - holes) / 1e6
         holes = sum(polygon_area(hole) for hole in record.get("openings", []))
         return (polygon_area(record["outline"]) - holes) / 1e6
+    if key == "host":
+        # As Revit names a host: the wall's own name where it has one, else its id.
+        host = next((e for e in project["elements"] if e["id"] == record.get("host")), None)
+        return (host or {}).get("name") or record.get("host")
     return record.get(key)
 
 

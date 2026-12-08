@@ -1129,13 +1129,14 @@ def build_window_interiors(
     # share of rooms lit; their pick has its own seed, so the rooms themselves don't change.
     lit_mat = material("Illustrative interior ceiling light", (0.9, 0.86, 0.8), 0.6)
     lit_bsdf = lit_mat.node_tree.nodes.get("Principled BSDF")
-    # 2700 K: amber through the glass's cool tint, as lit rooms read from the street.
-    lit_bsdf.inputs["Emission Color"].default_value = (1.0, 0.62, 0.32, 1.0)
-    lit_bsdf.inputs["Emission Strength"].default_value = 45.0
+    # 2700 K, and dim enough that blue hour's raised exposure (about +3 stops) leaves it amber:
+    # brighter, AgX takes clipped highlights to white and the rooms read as white sheets.
+    lit_bsdf.inputs["Emission Color"].default_value = (1.0, 0.56, 0.24, 1.0)
+    lit_bsdf.inputs["Emission Strength"].default_value = 20.0
     lit_wall = material("Illustrative interior lit wall", (0.55, 0.50, 0.44), 0.9)
     lit_wall_bsdf = lit_wall.node_tree.nodes.get("Principled BSDF")
-    lit_wall_bsdf.inputs["Emission Color"].default_value = (1.0, 0.64, 0.36, 1.0)
-    lit_wall_bsdf.inputs["Emission Strength"].default_value = 4.5
+    lit_wall_bsdf.inputs["Emission Color"].default_value = (1.0, 0.58, 0.28, 1.0)
+    lit_wall_bsdf.inputs["Emission Strength"].default_value = 2.0
     lit_rng = random.Random(seed * 59 + 3)
     all_mats = [
         reveal_mat,
@@ -1366,11 +1367,24 @@ def build_window_interiors(
         if floodlights and facade_spots
         else ([], [])
     )
+    towers = tower_floodlights(cad, context, ground, seed=seed) if floodlights else []
     scene["TetragonFloodlights"] = len(uplights)
     scene["TetragonWashers"] = len(washers)
-    scene["TetragonTowerLights"] = (
-        len(tower_floodlights(cad, context, ground, seed=seed)) if floodlights else 0
-    )
+    scene["TetragonTowerLights"] = len(towers)
+    lamps = [*uplights, *washers, *towers]
+    if lamps:
+        # Floodlights light the walls, not the glass or the rooms behind it: a floodlit
+        # facade's windows stay dark unless their room is lit.
+        unlit = [o for o in cad.objects if o.name.endswith(" / glass")]
+        unlit += [o for o in context.objects if o.name == "Illustrative 3D window interiors"]
+        receivers = bpy.data.collections.new("Tetragon floodlight receivers")
+        for obj in unlit:
+            receivers.objects.link(obj)
+        for entry in receivers.collection_objects:  # each member's link state
+            entry.light_linking.link_state = "EXCLUDE"
+        for lamp in lamps:
+            lamp.light_linking.receiver_collection = receivers
+        scene["TetragonFloodlightExcluded"] = len(unlit)
     scene["TetragonWindowsFound"] = len(facade_spots)
 
 
@@ -1487,9 +1501,9 @@ def floodlight_facades(
     apart, 8 m up and up to 14 m out, aimed at the wall 12 m above the street. Each stands
     where a ray cast out from the wall finds open air, so a courtyard wall gets one only if
     the courtyard is wide enough (5 m or more), and none stands inside another building.
-    Returns the uplights and the washers placed."""
+    Returns the uplights' and the washers' lamps."""
     rng = random.Random(seed * 71 + 5)
-    placed, washers = [], []
+    placed, washers, uplights = [], [], []
     for centre, inward, bottom in sorted(spots, key=lambda s: (s[0].x, s[0].y)):
         if bottom > ground + 3.5:
             continue
@@ -1514,6 +1528,7 @@ def floodlight_facades(
         aim = (Vector((0, 0, 1)) + inward * tilt + along * turn).normalized()
         light.rotation_euler = aim.to_track_quat("-Z", "Y").to_euler()
         collection.objects.link(light)
+        uplights.append(light)
 
         wall = Vector((centre.x, centre.y, ground))
         if any((wall - q).length < wash_spacing for q, _ in washers):
@@ -1538,7 +1553,7 @@ def floodlight_facades(
         lamp.rotation_euler = (target - lamp.location).to_track_quat("-Z", "Y").to_euler()
         collection.objects.link(lamp)
         washers.append((wall, lamp))
-    return placed, [lamp for _, lamp in washers]
+    return uplights, [lamp for _, lamp in washers]
 
 
 def build_ortho_ground(image_path, extent_m, bounds, ground, collection, street_collar_m=14.0):
@@ -9273,9 +9288,9 @@ def build_crowds(layout, ground, collection, seed, blockers=(), camera=None):
     """Illustrative passers-by (rendering.Crowd): for each crowd, about per_100_m2 figures per
     100 m2 of its polygon (at most 400), at least 0.8 m apart, each on open, level ground (see
     _open_floor), walking or standing, one mesh per crowd: each a human_figure, a companion now
-    and then a child. `blockers` names the building's objects. None stands within 20 m of
-    `camera` (x, y, z): nearer, a procedural figure fills enough of the frame to show its
-    simplified face and hands. Returns the number placed."""
+    and then a child. `blockers` names the building's objects. None stands within the crowd's
+    `clear_of_camera_m` (20 m unless given) of `camera` (x, y, z): nearer, a procedural figure
+    fills enough of the frame to show its simplified face and hands. Returns the number placed."""
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     scene = bpy.context.scene
@@ -9291,14 +9306,16 @@ def build_crowds(layout, ground, collection, seed, blockers=(), camera=None):
         xs, ys = [p[0] for p in poly], [p[1] for p in poly]
         spots, tries = [], 0
 
-        def free(x, y, gap, edges=edges):
+        clear = crowd.get("clear_of_camera_m", 20.0)
+
+        def free(x, y, gap, edges=edges, clear=clear):
             inside = False
             for (ax, ay), (bx, by) in edges:
                 if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
                     inside = not inside
             if not inside or any((x - a) ** 2 + (y - b) ** 2 < gap**2 for a, b in taken):
                 return None
-            if camera is not None and (x - camera[0]) ** 2 + (y - camera[1]) ** 2 < 20.0**2:
+            if camera is not None and (x - camera[0]) ** 2 + (y - camera[1]) ** 2 < clear**2:
                 return None
             return _open_floor(scene, depsgraph, x, y, ground, blockers)
 

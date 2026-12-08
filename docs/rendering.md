@@ -123,7 +123,7 @@ Each figure is a low-poly cage that a Subdivision Surface smooths at render (one
 
 Each figure stands only on open, level ground. Rays down at the figure and 0.45 m round it must land on level surfaces within 4 cm of each other and within 1.2 m of the street's level, so nobody stands on a bench, a table, a kerb's edge or a low roof. Nothing of the building may stand above a figure, so nobody stands inside the building, on its floors or under its eaves. Figures stand at least 0.8 m apart, companions 0.55 m.
 
-The report gives `people`, the number placed. The figures are made to read as people from about 10 m; nearer, their faces and hands are simplified. With an explicit `camera_location_m`, none stands within 20 m of the camera. Illustrative, not surveyed.
+The report gives `people`, the number placed. The figures are made to read as people from about 10 m; nearer, their faces and hands are simplified. With an explicit `camera_location_m`, none stands within the crowd's `clear_of_camera_m` of the camera: 20 m unless given, at least 8. Illustrative, not surveyed.
 
 
 A `courtyard_props` entry of kind `statue` is a standing figure made the way passers-by are, a man in a long coat, `height_m` tall, facing `rotation_deg` (0 along +x), its feet on a base `elevation_m` over the ground, cast whole in `finish`: `gilt`, `bronze` (darkening to verdigris in its folds) or `stone`. Illustrative: a figure where a statue stands, not a likeness.

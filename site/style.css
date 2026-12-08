@@ -267,6 +267,8 @@ kbd {
 .figures dt small { font-size: 0.5em; letter-spacing: -0.02em; }
 .figures dd { margin: 0.9rem 0 0; font-size: 0.95rem; color: #c9ced6; max-width: 17rem; }
 .address .note { margin-top: 3rem; font-size: 0.9rem; color: var(--steel); }
+.address-compare { margin: clamp(3rem, 6vw, 5rem) 0 0; }
+.compare.wide { aspect-ratio: 1940 / 1478; }
 .registers { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1.75rem 0 0; padding: 0; list-style: none; }
 .registers li { padding: 0.45rem 0.8rem; border: 1px solid var(--hair-dark); border-radius: 2px; font-size: 0.85rem; color: #dfe3e8; }
 

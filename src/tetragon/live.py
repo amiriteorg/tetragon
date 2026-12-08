@@ -161,6 +161,18 @@ def element_label(element: dict, marks: dict[str, str]) -> str:
     return element["id"]
 
 
+def element_detail(element: dict, marks: dict[str, str], names: dict[str, str]) -> str:
+    """What stands beside an element's row: for a window or a door listed by its mark, the
+    name of its host wall when the wall has one ("Street facade"), else its id; for an element
+    listed by its name, its id; else nothing. The filter still finds every row by its id."""
+    label = element_label(element, marks)
+    if label == element["id"]:
+        return ""
+    if element["id"] in marks and not element.get("name") and names.get(element.get("host")):
+        return names[element["host"]]
+    return element["id"]
+
+
 def node(key, label, detail="", ids=(), open=None, children=()):
     """A browser row. `ids` are the element ids it selects; `open` is a file it opens."""
     return {
@@ -268,6 +280,7 @@ def browser_tree(project: dict, builds=(), sheets_from=None, built_at=None) -> l
     schedules = [node(f"schedule/{kind}", title) for kind, title in available(project)]
 
     marks = opening_marks(project)
+    names = {e["id"]: e["name"] for e in project["elements"] if e.get("name")}
     by_storey = {s["id"]: [] for s in project["storeys"]}
     for element in project["elements"]:
         by_storey.setdefault(element["storey"], []).append(element)
@@ -289,7 +302,7 @@ def browser_tree(project: dict, builds=(), sheets_from=None, built_at=None) -> l
                             node(
                                 f"element/{e['id']}",
                                 element_label(e, marks),
-                                e["id"] if element_label(e, marks) != e["id"] else "",
+                                element_detail(e, marks, names),
                                 [e["id"]],
                             )
                             for e in members

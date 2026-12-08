@@ -10,7 +10,7 @@
 <meta property="og:image" content="https://tetragon.sh/images/og.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Copenhagen City Hall in the evening sun, modelled from public data and rendered by Tetragon.">
+<meta property="og:image:alt" content="Copenhagen City Hall along H.C. Andersens Boulevard in evening sun, with its traffic and passers-by, modelled from public data and rendered by Tetragon.">
 <meta property="og:url" content="https://tetragon.sh/">
 <meta property="og:type" content="website">
 <link rel="canonical" href="https://tetragon.sh/">
@@ -121,15 +121,15 @@
       </figcaption>
     </figure>
     <figure class="shot timelapse">
-      <video src="/images/raadhus-sundown.mp4" poster="/images/raadhus-sundown.jpg" width="1920" height="1080" autoplay muted loop playsinline preload="metadata" aria-label="A timelapse of the City Hall along H.C. Andersens Boulevard from evening to blue hour: the low sun on the brick, then sunset, the rooms and floodlights coming on and cars' lights on the boulevard, cars, buses and bikes moving along the boulevard, fading back to evening as it loops." data-motion></video>
+      <video src="/images/raadhus-sundown.mp4" poster="/images/raadhus-sundown.jpg" width="1920" height="1080" autoplay muted loop playsinline preload="metadata" aria-label="A timelapse of the City Hall's main front from across Rådhuspladsen, evening to blue hour: the low sun moving over the brick, the tower turning pink at sunset, then the rooms and the floodlights coming on while people stand and cross the square, fading back to evening as it loops." data-motion></video>
       <figcaption>
-        <span class="title">Evening to blue hour, the traffic moving, one render a frame</span>
-        <dl><div><dt>Lens</dt><dd>18.8 mm, f/7.1</dd></div><div><dt>Sun</dt><dd>19:45 to 22:30, 24 June</dd></div><div><dt>Frames</dt><dd>36 renders at 1920 × 1080</dd></div></dl>
+        <span class="title">The main front across Rådhuspladsen, evening to blue hour, one render a frame</span>
+        <dl><div><dt>Lens</dt><dd>18 mm, f/8</dd></div><div><dt>Sun</dt><dd>19:45 to 22:30, 24 June</dd></div><div><dt>Frames</dt><dd>34 renders at 1920 × 1080</dd></div></dl>
       </figcaption>
     </figure>
   </div>
   <figure class="shot bleed raadhus-dusk">
-    <a href="/images/raadhus-blue-hour.jpg" class="finder"><picture><source type="image/avif" srcset="/images/raadhus-blue-hour-1600.avif 1600w, /images/raadhus-blue-hour.avif 3200w" sizes="100vw"><img src="/images/raadhus-blue-hour.jpg" srcset="/images/raadhus-blue-hour-1600.jpg 1600w, /images/raadhus-blue-hour.jpg 3200w" sizes="100vw" width="3200" height="1800" loading="lazy" alt="Copenhagen City Hall at blue hour: a violet twilight sky, the red brick washed in warm light from across the street and from uplights on its terrace, the clock tower floodlit from the roof, cars' head-lights on the boulevard, lit windows behind the trees and people crossing the square."></picture></a>
+    <a href="/images/raadhus-blue-hour.jpg" class="finder"><picture><source type="image/avif" srcset="/images/raadhus-blue-hour-1600.avif 1600w, /images/raadhus-blue-hour.avif 3200w" sizes="100vw"><img src="/images/raadhus-blue-hour.jpg" srcset="/images/raadhus-blue-hour-1600.jpg 1600w, /images/raadhus-blue-hour.jpg 3200w" sizes="100vw" width="3200" height="1800" loading="lazy" alt="Copenhagen City Hall at blue hour: a violet twilight sky, the red brick washed in warm light from across the street and from uplights on its terrace, the clock tower floodlit from the roof, cars' head-lights on the boulevard, lit rooms behind glass that reflects the sky, and people crossing the square."></picture></a>
     <figcaption>
       <span class="title">Blue hour: rooms lit, the facade and tower floodlit</span>
       <dl><div><dt>Lens</dt><dd>26 mm, f/8</dd></div><div><dt>Sun</dt><dd>2.9° below the horizon, 22:20, 24 June</dd></div><div><dt>Lit</dt><dd>192 rooms, 77 uplights, 35 washers, the tower</dd></div></dl>
@@ -277,6 +277,17 @@
         </ul>
       </div>
     </div>
+    <figure class="address-compare">
+      <div class="compare wide" data-compare>
+        <img src="/images/raadhus-nadir.jpg" srcset="/images/raadhus-nadir-970.jpg 970w, /images/raadhus-nadir.jpg 1940w" sizes="(max-width: 1440px) 100vw, 1440px" width="1940" height="1478" loading="lazy" alt="Tetragon's model of Københavns Rådhus and its neighbours, rendered from straight above at midday: the slate roofs, the courtyard, the tower, Rådhuspladsen and the boulevard with its traffic." draggable="false">
+        <div class="compare-over" data-compare-over>
+          <img src="/images/raadhus-ortho.jpg" srcset="/images/raadhus-ortho-970.jpg 970w, /images/raadhus-ortho.jpg 1940w" sizes="(max-width: 1440px) 100vw, 1440px" width="1940" height="1478" loading="lazy" alt="The orthophoto of Rådhuspladsen and the City Hall, the national aerial photograph Tetragon read the building from." draggable="false">
+        </div>
+        <input class="compare-range" type="range" min="0" max="100" value="50" aria-label="Show more of the orthophoto or of the model" data-compare-range>
+        <span class="compare-handle" aria-hidden="true" data-compare-handle></span>
+      </div>
+      <figcaption class="compare-labels"><span>Rådhuspladsen 1: the orthophoto, Klimadatastyrelsen</span><span>The model Tetragon made, rendered from above</span></figcaption>
+    </figure>
     <dl class="figures">
       <div><dt>60<small>/60</small></dt><dd>random addresses became models that build in FreeCAD, with IFC, clash-free</dd></div>
       <div><dt>1.2<small> s</small></dt><dd>median from address to project, network included</dd></div>

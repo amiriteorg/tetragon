@@ -14,8 +14,21 @@ versions.
 - **Door marks keep off their swings**: in plan a door's mark stands beside its wall on the side
   its leaf doesn't swing into, clear of the arc; a window's stays on the inside.
 
+### Workbench
+
+- **Hosts by name**: a window's or door's Host in a schedule, and the detail beside its mark
+  in the project browser, give its wall's name when the wall has one ("Street facade"), else
+  its id as before.
+
 ### Rendering
 
+- **Floodlit facades keep dark windows**: floodlights light the walls, not the glass or the
+  rooms behind it (Blender light linking), so at blue hour the panes reflect the twilight sky
+  instead of glowing white. Lit rooms are dimmer and warmer (2700 K), so blue hour's raised
+  exposure no longer clips them to white.
+- **A crowd's room round the lens**: `clear_of_camera_m` (default 20, at least 8) sets how
+  near an explicit camera a crowd's figures may stand. The modelled people hold up from about
+  10 m, so a wide shot can have people in its foreground.
 - **Blue hour, evened out**:
   - Facade washers stand every 8 m with 95° beams, so the wash runs over the corners and the
     gaps instead of leaving black wedges between scallops. The uplights are softer.
