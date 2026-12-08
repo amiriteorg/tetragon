@@ -4,6 +4,7 @@ import html
 import math
 import re
 
+from tetragon.live import opening_marks
 from tetragon.sheet_annotations import (
     hatch_segments,
     outside_boxes,
@@ -889,6 +890,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
     annotations = []
     dimension_lines = []  # each dimension string's line on paper, which markers stand outside
 
+    room_labels = []  # (x, y, size, bottom) of each room tag drawn, paper mm
+
     def text(x, y, value, size=2.5, anchor="middle", extra=""):
         return f'<text x="{x:.3f}" y="{y:.3f}" text-anchor="{anchor}" font-size="{size}" {extra}>{html.escape(str(value))}</text>'
 
@@ -1108,6 +1111,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 else ""
             )
             annotations.append(text(x, y, room["name"], size, extra=label_style))
+            bottom = y + (size + 1 + min(2.5, size) if drawing.get("show_room_areas", True) else 0)
+            room_labels.append((x, y, size, bottom))
             if drawing.get("show_room_areas", True):
                 annotations.append(
                     text(x, y + size + 1, f"≈ {area:.1f} m²", min(2.5, size), extra=label_style)
@@ -1124,10 +1129,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             annotations.append(
                 legend_svg(legend(shown_rooms, scheme, scheme_colors), scheme, 16, 18)
             )
-    opening_index = {
-        id: i + 1
-        for i, id in enumerate(id for id, s in specs.items() if s["kind"] in ("window", "door"))
-    }
+    marks = opening_marks(project)  # as the project browser names them
     # The envelope: exterior walls, and walls of no stated role, as the cut draws them.
     facades = [s for s in specs.values()
                if s["kind"] == "wall" and s.get("role") != "interior"]  # fmt: skip
@@ -1199,12 +1201,23 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             or behind_facade(middle, host)
         ):
             continue
+        tag_y, size_y = y - 1, y + 4
+        if not plan:
+            # On an elevation the tags stand in the wall, clear of the frame and its bars:
+            # under a window's sill, over a door's head.
+            half = spec["height_mm"] / 2
+            if spec["kind"] == "door":
+                _, head = paper((middle[0], middle[1], z + half))
+                tag_y, size_y = head - 4.6, head - 1.4
+            else:
+                _, sill = paper((middle[0], middle[1], z - half))
+                tag_y, size_y = sill + 3.2, sill + 6.0
         if show_tags:
             annotations.append(
                 text(
                     x,
-                    y - 1 if plan else y,
-                    f"{'D' if spec['kind'] == 'door' else 'W'}{opening_index[id]:02d}",
+                    tag_y,
+                    marks[id],
                     2.4,
                     extra=label_extra,
                 )
@@ -1213,10 +1226,10 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             annotations.append(
                 text(
                     x,
-                    y + 4,
+                    size_y,
                     f"{spec['width_mm']:.0f} × {spec['height_mm']:.0f}",
                     2.1,
-                    extra='class="opening-tag"',
+                    extra=label_extra,
                 )
             )
         if drawing.get("show_sill_heights") and spec["kind"] == "window":
@@ -1225,7 +1238,13 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             proof = spec.get("parameter_evidence", {}).get("sill_mm", {})
             mark = "" if proof.get("status") in ("documented", "measured") else "*"
             annotations.append(
-                text(x, y + (2 if plan else 8), f"BK {sill:.0f}{mark}", 2.1, extra=label_extra)
+                text(
+                    x,
+                    y + 2 if plan else size_y + 2.8,
+                    f"BK {sill:.0f}{mark}",
+                    2.1,
+                    extra=label_extra,
+                )
             )
         if plan and spec["kind"] == "door":
             from tetragon.opening_layout import door_swings
@@ -1253,8 +1272,19 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             middle = (sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring))
             if in_crop((*middle, pos)):
                 x, y = paper((*middle, pos))
+                for rx, ry, rsize, bottom in room_labels:
+                    if abs(rx - x) < 4 * rsize and ry - 2 * rsize < y < bottom + 3:
+                        x, y = rx, bottom + 3.2  # under the room's name and area
+                        break
                 annotations.append(
-                    text(x, y, f"{spec['height_mm']:g}", 2.5, extra='class="ceiling-tag"')
+                    text(
+                        x,
+                        y,
+                        f"{spec['height_mm']:g}",
+                        2.5,
+                        extra='class="ceiling-tag" paint-order="stroke" stroke="white" '
+                        'stroke-width=".85" stroke-linejoin="round"',
+                    )
                 )
     if plan and not top_projection and not ceiling_plan:
         from tetragon.stair_details import stair_arrival, stair_plan, stairs_arriving

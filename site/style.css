@@ -361,7 +361,7 @@ kbd {
 }
 @media (max-width: 560px) {
   .bar > .button { display: none; }
-  .hero-image img { object-position: 57% 35%; }
+  .hero-image img { object-position: 40% 35%; }
   .hero::before { background: linear-gradient(to bottom, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0) 6.5rem), linear-gradient(to top, rgba(0, 0, 0, 0.82) 0%, rgba(0, 0, 0, 0.6) 45%, rgba(0, 0, 0, 0) 78%); }
   .sheet.narrow a img { max-width: 15rem; }
   .pillars, .feature-groups, .board { grid-template-columns: minmax(0, 1fr); }
@@ -396,6 +396,8 @@ kbd {
 .raadhus-dusk { margin-top: clamp(3rem, 6vw, 5rem); }
 .raadhus .head { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: clamp(2rem, 5vw, 5rem); align-items: end; margin-bottom: clamp(3rem, 6vw, 5rem); }
 .raadhus .shot figcaption { color: var(--black); }
+.raadhus .render-list { color: var(--slate); }
+.raadhus .render-list li { border-top-color: var(--hair); }
 .raadhus .shot dt { color: var(--slate); }
 .raadhus .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(1rem, 2vw, 1.5rem); margin-top: clamp(3rem, 6vw, 5rem); }
 .raadhus .finder::before, .raadhus .finder::after { border-color: rgba(255, 255, 255, 0.9); }

@@ -1448,9 +1448,9 @@ def floodlight_facades(
             continue
         placed.append(base)
         beam = bpy.data.lights.new(f"Illustrative facade floodlight {len(placed)}", "SPOT")
-        beam.energy = 6000.0 * rng.uniform(0.82, 1.18)
+        beam.energy = 3500.0 * rng.uniform(0.82, 1.18)
         beam.color = (1.0, 0.80 + rng.uniform(-0.03, 0.03), 0.58 + rng.uniform(-0.05, 0.04))
-        beam.spot_size = math.radians(rng.uniform(56.0, 68.0))
+        beam.spot_size = math.radians(rng.uniform(70.0, 84.0))
         beam.spot_blend = 1.0
         beam.shadow_soft_size = 0.12
         light = bpy.data.objects.new(beam.name, beam)
@@ -3456,7 +3456,7 @@ def street_surfaces(pieces, bounds, ground, mats, collection, photoreal=False, l
         tar_m = an.new("ShaderNodeMapRange")
         tar_m.clamp = True
         tar_m.inputs["From Min"].default_value = 0.0
-        tar_m.inputs["From Max"].default_value = 0.011
+        tar_m.inputs["From Max"].default_value = 0.007
         tar_m.inputs["To Min"].default_value = 1.0
         tar_m.inputs["To Max"].default_value = 0.0
         al.new(tar_v.outputs["Distance"], tar_m.inputs["Value"])
@@ -3476,7 +3476,7 @@ def street_surfaces(pieces, bounds, ground, mats, collection, photoreal=False, l
         tar_r.data_type = "FLOAT"
         al.new(tar_m.outputs["Result"], tar_r.inputs[0])
         al.new(a_rmap.outputs["Result"], tar_r.inputs[2])
-        tar_r.inputs[3].default_value = 0.16
+        tar_r.inputs[3].default_value = 0.42  # matte enough not to mirror lamps at night
         al.new(tar_r.outputs[0], absdf.inputs["Roughness"])
         absdf.inputs["Specular IOR Level"].default_value = 0.48
         track_mat = asphalt_mat.copy()
@@ -5958,27 +5958,17 @@ def _open_floor(scene, depsgraph, x, y, ground, blockers):
     return heights[0]
 
 
-def build_crowds(layout, ground, collection, seed, blockers=()):
+def build_crowds(layout, ground, collection, seed, blockers=(), camera=None):
     """Illustrative passers-by (rendering.Crowd): for each crowd, about per_100_m2 figures per
     100 m2 of its polygon (at most 400), at least 0.8 m apart, each on open, level ground (see
     _open_floor), walking or standing, one mesh per crowd. `blockers` names the building's
-    objects. Returns the number placed."""
+    objects. None stands within 12 m of `camera` (x, y, z), where a figure would read as a
+    dummy and block the view. Returns the number placed."""
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     scene = bpy.context.scene
     blockers = set(blockers)
-    mats = (
-        [material(f"Illustrative passer-by skin {i}", c, 0.5) for i, c in enumerate(CROWD_SKIN)]
-        + [material(f"Illustrative passer-by hair {i}", c, 0.55) for i, c in enumerate(CROWD_HAIR)]
-        + [
-            material(f"Illustrative passer-by clothes {i}", c, 0.86)
-            for i, c in enumerate(CROWD_CLOTHES)
-        ]
-        + [
-            material("Illustrative passer-by shoes", (0.02, 0.02, 0.022), 0.45),
-            material("Illustrative passer-by trainers", (0.62, 0.62, 0.6), 0.6),
-        ]
-    )
+    mats = _crowd_materials()
     taken, total = [], 0
     for index, crowd in enumerate(layout):
         rng = random.Random(seed * 97 + crowd.get("seed", 0) * 131 + index * 7 + 11)
@@ -5995,6 +5985,8 @@ def build_crowds(layout, ground, collection, seed, blockers=()):
                 if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
                     inside = not inside
             if not inside or any((x - a) ** 2 + (y - b) ** 2 < gap**2 for a, b in taken):
+                return None
+            if camera is not None and (x - camera[0]) ** 2 + (y - camera[1]) ** 2 < 12.0**2:
                 return None
             return _open_floor(scene, depsgraph, x, y, ground, blockers)
 
@@ -6052,6 +6044,366 @@ def build_crowds(layout, ground, collection, seed, blockers=()):
         obj["TetragonFigures"] = figures  # x, y, z of the feet and the height, per figure
         total += len(spots)
     return total
+
+
+def _crowd_materials():
+    """The passers-by's materials in slot order: skin, hair, clothes, shoes (see SLOT_*)."""
+    return (
+        [material(f"Illustrative passer-by skin {i}", c, 0.5) for i, c in enumerate(CROWD_SKIN)]
+        + [material(f"Illustrative passer-by hair {i}", c, 0.55) for i, c in enumerate(CROWD_HAIR)]
+        + [
+            material(f"Illustrative passer-by clothes {i}", c, 0.86)
+            for i, c in enumerate(CROWD_CLOTHES)
+        ]
+        + [
+            material("Illustrative passer-by shoes", (0.02, 0.02, 0.022), 0.45),
+            material("Illustrative passer-by trainers", (0.62, 0.62, 0.6), 0.6),
+        ]
+    )
+
+
+# Traffic: car paints (linear RGB) as Copenhagen's streets show them, and city-bike frames.
+CAR_PAINTS = [
+    (0.012, 0.012, 0.014),  # black
+    (0.62, 0.62, 0.60),  # white
+    (0.30, 0.31, 0.32),  # silver
+    (0.10, 0.105, 0.11),  # graphite
+    (0.02, 0.035, 0.08),  # dark blue
+    (0.18, 0.02, 0.02),  # red
+    (0.16, 0.15, 0.13),  # champagne grey
+    (0.03, 0.06, 0.05),  # dark green
+]
+BIKE_FRAMES = [
+    (0.022, 0.024, 0.026),
+    (0.028, 0.082, 0.048),
+    (0.025, 0.048, 0.095),
+    (0.58, 0.54, 0.45),
+]
+# Slots after the crowd's 24: paints, glass, tyre, rim, head- and tail-lights, frames, saddle.
+SLOT_PAINT = 24
+SLOT_GLASS = SLOT_PAINT + len(CAR_PAINTS)
+SLOT_TYRE, SLOT_RIM, SLOT_HEAD, SLOT_TAIL = (
+    SLOT_GLASS + 1,
+    SLOT_GLASS + 2,
+    SLOT_GLASS + 3,
+    SLOT_GLASS + 4,
+)
+SLOT_FRAME = SLOT_GLASS + 5
+SLOT_SADDLE = SLOT_FRAME + len(BIKE_FRAMES)
+
+
+def _traffic_materials(lights_on=0.0):
+    """Cars' and bikes' materials in slot order after the crowd's. At dusk (lights_on > 0) the
+    head-lights glow warm white and the tail-lights red."""
+    mats = []
+    for i, c in enumerate(CAR_PAINTS):
+        paint = material(f"Illustrative car paint {i}", c, 0.22, 0.55)
+        paint.node_tree.nodes.get("Principled BSDF").inputs["Coat Weight"].default_value = 1.0
+        mats.append(paint)
+    glass = material("Illustrative car glass", (0.01, 0.012, 0.014), 0.04)
+    mats.append(glass)
+    mats.append(material("Illustrative car tyre", (0.02, 0.02, 0.021), 0.8))
+    mats.append(material("Illustrative car rim", (0.45, 0.46, 0.47), 0.3, 0.9))
+    for name, color, glow in (
+        ("head", (0.9, 0.88, 0.8), (1.0, 0.92, 0.78)),
+        ("tail", (0.25, 0.01, 0.01), (1.0, 0.05, 0.02)),
+    ):
+        lamp = material(f"Illustrative car {name}-light", color, 0.15)
+        if lights_on > 0:
+            bsdf = lamp.node_tree.nodes.get("Principled BSDF")
+            bsdf.inputs["Emission Color"].default_value = (*glow, 1)
+            bsdf.inputs["Emission Strength"].default_value = 40.0 if name == "head" else 12.0
+        mats.append(lamp)
+    mats += [
+        material(f"Illustrative bike frame {i}", c, 0.3, 0.35) for i, c in enumerate(BIKE_FRAMES)
+    ]
+    mats.append(material("Illustrative bike saddle", (0.03, 0.022, 0.018), 0.5))
+    return mats
+
+
+def _prism(part, profile, x0, x1):
+    """A closed profile in (forward, up) extruded across x from x0 to x1 into `part`."""
+    verts, faces = part
+    n, start = len(profile), len(verts)
+    for x in (x0, x1):
+        verts.extend(Vector((x, f, z)) for f, z in profile)
+    faces.append(tuple(start + i for i in reversed(range(n))))
+    faces.append(tuple(start + n + i for i in range(n)))
+    faces.extend(
+        (start + i, start + (i + 1) % n, start + n + (i + 1) % n, start + n + i) for i in range(n)
+    )
+
+
+def _loft(part, profile, half):
+    """A closed profile in (forward, up), extruded symmetrically across x to `half(up)` on each
+    side: a car's body swelling at its waist, or its glasshouse leaning in to the roof."""
+    verts, faces = part
+    n, start = len(profile), len(verts)
+    for sign in (-1, 1):
+        verts.extend(Vector((sign * half(z), f, z)) for f, z in profile)
+    faces.append(tuple(start + i for i in reversed(range(n))))
+    faces.append(tuple(start + n + i for i in range(n)))
+    faces.extend(
+        (start + i, start + (i + 1) % n, start + n + (i + 1) % n, start + n + i) for i in range(n)
+    )
+
+
+def _ring(part, c, r, t, seg=18, sides=5):
+    """A torus in the plane across x (a wheel's tyre), centred on c."""
+    verts, faces = part
+    start = len(verts)
+    for i in range(seg):
+        u = 2 * math.pi * i / seg
+        for j in range(sides):
+            v = 2 * math.pi * j / sides
+            rr = r + t * math.cos(v)
+            verts.append(c + Vector((t * math.sin(v), rr * math.cos(u), rr * math.sin(u))))
+    faces.extend(
+        (
+            start + i * sides + j,
+            start + i * sides + (j + 1) % sides,
+            start + ((i + 1) % seg) * sides + (j + 1) % sides,
+            start + ((i + 1) % seg) * sides + j,
+        )
+        for i in range(seg)
+        for j in range(sides)
+    )
+
+
+def car_body(rng):
+    """One car in local metres, centred on the origin, wheels on the ground, facing +y: a
+    hatchback, a saloon or an estate, 3.9 to 4.8 m long, in one of CAR_PAINTS, with tinted
+    glass, tyres and rims, and head- and tail-lights. Returns vertices, faces, slots and its
+    length."""
+    verts, faces, slots = [], [], []
+
+    def part(slot, build, *args):
+        before = len(faces)
+        build((verts, faces), *args)
+        slots.extend([slot] * (len(faces) - before))
+
+    kind = rng.choices(("hatch", "saloon", "estate"), (4, 3, 3))[0]
+    length = {
+        "hatch": rng.uniform(3.9, 4.3),
+        "saloon": rng.uniform(4.5, 4.8),
+        "estate": rng.uniform(4.4, 4.75),
+    }[kind]
+    width = rng.uniform(1.76, 1.86)
+    belt = rng.uniform(0.92, 1.0) + (0.06 if kind == "estate" else 0.0)
+    roof = belt + rng.uniform(0.44, 0.52)
+    paint = SLOT_PAINT + rng.choices(range(len(CAR_PAINTS)), (14, 9, 10, 8, 6, 2, 3, 2))[0]
+    half, lo = length / 2, 0.26
+    body = [
+        (-half, lo),
+        (-half, belt - 0.12),
+        (-half + 0.18, belt),
+        (half - 1.0, belt - 0.02),
+        (half - 0.18, belt - 0.2),
+        (half, 0.62),
+        (half, lo),
+    ]
+    waist = width / 2
+
+    def swell(z):  # the body's side: 6 cm in at the sill, full width at the waist
+        return waist - 0.06 + 0.06 * min(1.0, max(0.0, (z - lo) / 0.38))
+
+    part(paint, _loft, body, swell)
+    rear = {"hatch": -half + 0.12, "saloon": -half + 0.75, "estate": -half + 0.1}[kind]
+    front = half - 1.25
+    rise = roof - belt
+
+    def tumble(z):  # the glasshouse leans in by 22 cm to the roof
+        return waist - 0.09 - 0.22 * min(1.0, max(0.0, (z - belt) / rise))
+
+    back = 0.12 if kind != "saloon" else 0.45
+    cabin = [(rear, belt - 0.01), (rear + back, roof), (front - 0.55, roof), (front, belt - 0.01)]
+    part(SLOT_GLASS, _loft, cabin, tumble)
+    top = [
+        (rear + back + 0.04, roof - 0.03),
+        (rear + back + 0.06, roof + 0.012),
+        (front - 0.6, roof + 0.012),
+        (front - 0.58, roof - 0.03),
+    ]
+    part(paint, _loft, top, lambda z: waist - 0.29)
+    for f in (-half + 0.78, half - 0.86):
+        for side in (-1, 1):
+            outer = side * (waist + 0.012)  # the tyre stands proud of the body
+            inner = side * (waist - 0.22)
+            arch = Vector((side * (waist + 0.002), f, 0.4))  # the arch's shade above the tyre
+            part(SLOT_TYRE, _tube, arch, arch + Vector((side * 0.004, 0, 0)), 0.38, 0.38, 1.0, 16)
+            hub_in, hub_out = Vector((inner, f, 0.32)), Vector((outer, f, 0.32))
+            part(SLOT_TYRE, _tube, hub_in, hub_out, 0.32, 0.32, 1.0, 16)
+            rim = hub_out + Vector((side * 0.006, 0, 0))
+            part(SLOT_RIM, _tube, hub_out, rim, 0.21, 0.21, 1.0, 12)
+    for side in (-1, 1):
+        lamp = Vector((side * (waist - 0.3), half - 0.03, belt - 0.24))
+        part(SLOT_HEAD, _box, lamp, 0.17, 0.04, 0.05)
+        lamp = Vector((side * (waist - 0.22), -half + 0.02, belt - 0.14))
+        part(SLOT_TAIL, _box, lamp, 0.2, 0.03, 0.05)
+    return verts, faces, slots, length
+
+
+def cyclist(rng):
+    """A rider on an upright city bike in local metres, wheels on the ground, facing +y: the
+    frame in one of BIKE_FRAMES, wheels 0.68 m across, the rider seated with the pedals and
+    legs in step and the hands on the bar, leaning 10 to 20 degrees. Returns vertices, faces
+    and slots."""
+    verts, faces, slots = [], [], []
+
+    def part(slot, build, *args):
+        before = len(faces)
+        build((verts, faces), *args)
+        slots.extend([slot] * (len(faces) - before))
+
+    frame = SLOT_FRAME + rng.choices(range(len(BIKE_FRAMES)), (6, 2, 2, 2))[0]
+    rear, front = Vector((0, -0.55, 0.34)), Vector((0, 0.55, 0.34))
+    crank, seat, head = Vector((0, -0.05, 0.3)), Vector((0, -0.24, 0.9)), Vector((0, 0.42, 0.86))
+    for hub in (rear, front):
+        part(SLOT_TYRE, _ring, hub, 0.32, 0.022)
+        part(SLOT_RIM, _ring, hub, 0.29, 0.008, 14, 4)
+    for a, b in ((crank, seat), (head, crank), (crank, rear), (seat, rear), (head, front)):
+        part(frame, _tube, a, b, 0.017, 0.017, 1.0, 6)
+    bar = Vector((0, 0.36, 1.06))
+    part(frame, _tube, head, bar, 0.014, 0.014, 1.0, 6)
+    part(
+        frame,
+        _tube,
+        bar + Vector((-0.28, -0.06, 0)),
+        bar + Vector((0.28, -0.06, 0)),
+        0.012,
+        0.012,
+        1.0,
+        6,
+    )
+    part(SLOT_SADDLE, _box, seat + Vector((0, 0.02, 0.03)), 0.08, 0.13, 0.03)
+    # The rider.
+    k = rng.uniform(0.94, 1.06)
+    skin = SLOT_SKIN + rng.randrange(5)
+    hair = SLOT_HAIR + rng.randrange(5)
+    top = (
+        SLOT_CLOTHES
+        + rng.choices(range(len(CROWD_CLOTHES)), (16, 12, 10, 4, 5, 5, 3, 7, 9, 2, 2, 4))[0]
+    )
+    legs = SLOT_CLOTHES + rng.choices((0, 1, 2, 7, 8, 3, 5), (20, 10, 8, 16, 6, 2, 3))[0]
+    shoes = SLOT_SHOES + (1 if rng.random() < 0.15 else 0)
+    hip = seat + Vector((0, 0, 0.07))
+    phase = rng.uniform(0, 2 * math.pi)
+    for side, turn in ((-1, 0.0), (1, math.pi)):
+        a = phase + turn
+        pedal = crank + Vector((side * 0.11, 0.17 * math.cos(a), 0.17 * math.sin(a)))
+        h = hip + Vector((side * 0.09 * k, 0, 0))
+        reach = pedal - h
+        d = min(reach.length, 0.88 * k)
+        thigh = 0.45 * k
+        lift = math.sqrt(max(0.0, thigh**2 - (d / 2) ** 2))
+        forward = Vector((0, -reach.z, reach.y)).normalized()
+        if forward.y < 0:
+            forward = -forward
+        knee = h + reach * 0.5 + forward * lift
+        part(legs, _tube, h, knee, 0.07 * k, 0.055 * k)
+        part(legs, _tube, knee, pedal, 0.055 * k, 0.042 * k)
+        part(shoes, _box, pedal + Vector((0, 0.04, 0.03)), 0.045, 0.12, 0.04)
+    lean = math.radians(rng.uniform(10, 20))
+    shoulder = hip + 0.5 * k * Vector((0, math.sin(lean), math.cos(lean)))
+    part(top, _tube, hip, shoulder, 0.17 * k, 0.2 * k, 0.6)
+    part(top, _blob, shoulder, 0.2 * k, 0.12 * k, 0.05 * k)
+    if rng.random() < 0.35:
+        part(
+            top,
+            _tube,
+            shoulder - Vector((0, 0, 0.06)),
+            hip - Vector((0, 0.05, 0.25 * k)),
+            0.2 * k,
+            0.21 * k,
+            0.75,
+        )
+    neck_top = shoulder + Vector((0, 0.03, 0.09 * k))
+    part(skin, _tube, shoulder, neck_top, 0.05 * k, 0.05 * k)
+    face = neck_top + Vector((0, 0.02, 0.1 * k))
+    part(skin, _blob, face, 0.075 * k, 0.09 * k, 0.11 * k)
+    part(hair, _blob, face + Vector((0, -0.022 * k, 0.025 * k)), 0.08 * k, 0.088 * k, 0.095 * k)
+    for side in (-1, 1):
+        s = shoulder + Vector((side * 0.2 * k, 0, -0.04 * k))
+        hand = bar + Vector((side * 0.26, -0.06, 0.02))
+        part(top, _tube, s, hand, 0.045 * k, 0.034 * k)
+        part(skin, _blob, hand, 0.035, 0.04, 0.03, 6, 4)
+    return verts, faces, slots
+
+
+def build_traffic(layout, ground, collection, seed, lights_on=0.0, blockers=(), camera=None):
+    """Illustrative traffic (rendering.TrafficLane): for each lane, cars or cyclists along its
+    centre line, heading from its first point to its last, about per_100_m of them every 100 m
+    (at most 200), a car at least 8 m from the next and a bike 3 m, each a little off the line
+    and on open, level road (see _open_floor), none within 18 m of `camera` (x, y, z). One mesh
+    per lane. Returns how many cars and bikes were placed."""
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    scene = bpy.context.scene
+    blockers = set(blockers)
+    mats = _crowd_materials() + _traffic_materials(lights_on)
+    counts = {"car": 0, "bike": 0}
+    for index, lane in enumerate(layout):
+        rng = random.Random(seed * 89 + lane.get("seed", 0) * 151 + index * 13 + 3)
+        points = [Vector((x, y, 0.0)) for x, y in lane["points_m"]]
+        legs = [(a, b, (b - a).length) for a, b in zip(points, points[1:], strict=False)]
+        total = sum(length for *_, length in legs)
+        kind = lane["kind"]
+        gap = 8.0 if kind == "car" else 3.0
+        want = min(200, round(total * lane.get("per_100_m", 2.0) / 100))
+        stations = []
+        for _ in range(want * 30):
+            if len(stations) >= want:
+                break
+            t = rng.uniform(0, total)
+            if all(abs(t - u) >= gap for u in stations):
+                stations.append(t)
+        verts, faces, slots, placed, spots = [], [], [], 0, []
+        for t in sorted(stations):
+            leg = 0
+            while leg < len(legs) - 1 and t > legs[leg][2]:
+                t -= legs[leg][2]
+                leg += 1
+            a, b, _ = legs[leg]
+            direction = (b - a).normalized()
+            across = Vector((-direction.y, direction.x, 0))
+            spot = a + direction * t + across * rng.uniform(-0.25, 0.25)
+            if (
+                camera is not None
+                and (spot.x - camera[0]) ** 2 + (spot.y - camera[1]) ** 2 < 18.0**2
+            ):
+                continue
+            z = _open_floor(scene, depsgraph, spot.x, spot.y, ground, blockers)
+            if z is None:
+                continue
+            heading = math.atan2(direction.y, direction.x) + rng.uniform(-0.02, 0.02)
+            turn = heading - math.pi / 2
+            c, s = math.cos(turn), math.sin(turn)
+            if kind == "car":
+                fv, ff, fs, _length = car_body(rng)
+            else:
+                fv, ff, fs = cyclist(rng)
+            start = len(verts)
+            verts.extend(
+                (spot.x + v.x * c - v.y * s, spot.y + v.x * s + v.y * c, z + v.z) for v in fv
+            )
+            faces.extend(tuple(start + i for i in f) for f in ff)
+            slots.extend(fs)
+            placed += 1
+            spots += [spot.x, spot.y, z, heading]
+        if not placed:
+            continue
+        name = "cars" if kind == "car" else "cyclists"
+        obj = mesh_object(f"Illustrative {name} {index + 1}", verts, faces, mats[0], collection)
+        for mat in mats[1:]:
+            obj.data.materials.append(mat)
+        obj.data.polygons.foreach_set("material_index", slots)
+        # Bodies, glass and lamps keep their hard edges; tyres, frames and riders are round.
+        flat = set(range(SLOT_PAINT, SLOT_GLASS + 1)) | {SLOT_HEAD, SLOT_TAIL, SLOT_SADDLE}
+        obj.data.polygons.foreach_set("use_smooth", [slot not in flat for slot in slots])
+        obj["TetragonVehicles"] = placed
+        obj["TetragonVehicleSpots"] = spots  # x, y, z and heading (radians) of each
+        counts[kind] += placed
+    return counts
 
 
 def build_courtyard_props(
@@ -6276,7 +6628,7 @@ def build_courtyard_props(
                 if size and lights_on > 0:
                     # Lit at dusk: a warm point light in the lantern, under its cap.
                     glow = bpy.data.lights.new(f"Illustrative lamp light {idx}", "POINT")
-                    glow.energy = 70.0
+                    glow.energy = 220.0
                     glow.color = (1.0, 0.74, 0.46)
                     glow.shadow_soft_size = 0.12
                     light = bpy.data.objects.new(f"Illustrative lamp light {idx}", glow)
@@ -6285,9 +6637,9 @@ def build_courtyard_props(
                     bulb = material(f"Illustrative lamp bulb {idx}", (1.0, 0.85, 0.65), 0.4)
                     bulb_bsdf = bulb.node_tree.nodes.get("Principled BSDF")
                     bulb_bsdf.inputs["Emission Color"].default_value = (1.0, 0.76, 0.48, 1.0)
-                    bulb_bsdf.inputs["Emission Strength"].default_value = 60.0
+                    bulb_bsdf.inputs["Emission Strength"].default_value = 120.0
                     bpy.ops.mesh.primitive_uv_sphere_add(
-                        radius=0.07, segments=12, ring_count=8, location=light.location
+                        radius=0.11, segments=12, ring_count=8, location=light.location
                     )
                     globe = bpy.context.active_object
                     globe.name = f"Illustrative lamp bulb {idx}"
@@ -7495,10 +7847,28 @@ def main(directory):
         )
     scene["TetragonPeople"] = (
         build_crowds(
-            options["crowds"], ground, context, options["seed"], {o.name for o in cad.objects}
+            options["crowds"],
+            ground,
+            context,
+            options["seed"],
+            {o.name for o in cad.objects},
+            camera=options.get("camera_location_m"),
         )
         if options.get("crowds")
         else 0
+    )
+    traffic = (
+        build_traffic(
+            options["traffic"],
+            ground,
+            context,
+            options["seed"],
+            lights_on=options.get("lights_on", 0),
+            blockers={o.name for o in cad.objects},
+            camera=options.get("camera_location_m"),
+        )
+        if options.get("traffic")
+        else {"car": 0, "bike": 0}
     )
     paving = {
         obj.active_material
@@ -7814,6 +8184,7 @@ def main(directory):
                 "framing": framing,
                 "timings_s": {k: round(v, 1) for k, v in timings.items()},
                 "people": scene.get("TetragonPeople", 0),
+                "traffic": {"cars": traffic["car"], "bikes": traffic["bike"]},
                 "night": {
                     key: scene.get("Tetragon" + key.title().replace("_", ""), 0)
                     for key in (

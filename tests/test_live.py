@@ -224,6 +224,36 @@ def test_filter_keeps_matches_with_their_rows_and_the_way_to_them(payload):
     assert live.filter_tree(tree, "  ") is tree
 
 
+def test_the_browser_names_windows_and_doors_by_mark_and_size(project_data):
+    """Revit's browser shows types and marks, not ids: an unnamed window or door is its mark,
+    as the sheets tag it, and its size, with its id beside it; a named one keeps its name;
+    other elements keep their ids. A mark or an id finds its row."""
+    project_data["elements"] += [
+        {"kind": "door", "id": "front_door", "storey": "ground", "host": "wall",
+         "offset_mm": 3000, "width_mm": 900, "height_mm": 2100},
+        {"kind": "window", "id": "w_named", "name": "Kitchen window", "storey": "ground",
+         "host": "wall", "offset_mm": 4500, "width_mm": 600, "height_mm": 900, "sill_mm": 1200},
+    ]  # fmt: skip
+    data = Project.model_validate(project_data).model_dump(mode="json")
+    assert live.opening_marks(data) == {"window": "W01", "front_door": "D02", "w_named": "W03"}
+    tree = live.browser_tree(data)
+    rows = {
+        row["key"]: (row["label"], row["detail"])
+        for level in next(r for r in tree if r["label"] == "Levels")["children"]
+        for kind in level["children"]
+        for row in kind["children"]
+    }
+    window = next(e for e in data["elements"] if e["id"] == "window")
+    size = f"{window['width_mm']:.0f} × {window['height_mm']:.0f}"
+    assert rows["element/window"] == (f"W01 · {size}", "window")
+    assert rows["element/front_door"] == ("D02 · 900 × 2100", "front_door")
+    assert rows["element/w_named"] == ("Kitchen window", "w_named")
+    assert rows["element/wall"] == ("wall", "")
+    found = live.filter_tree(tree, "d02")
+    assert found and "front_door" in json.dumps(found)
+    assert "front_door" in json.dumps(live.filter_tree(tree, "front_door"))
+
+
 def test_project_command_prints_what_the_worker_receives(tmp_path, project):
     Workspace(tmp_path).save(project)
     result = subprocess.run(

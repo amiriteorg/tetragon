@@ -33,7 +33,7 @@ def test_passers_by_stand_on_open_level_ground_in_blender(tmp_path):
     a 3 x 0.5 m slab 0.45 m high. A crowd over the whole square at 5 per 100 m2: each figure
     stands on the street (z 0), none on the building or the bench, none within 0.55 m of
     another (companions walk 0.68 m apart), each 1.5 to 2 m tall. The same seed places the
-    same figures."""
+    same figures, and none stands within 12 m of the camera."""
     blender = find_blender()
     if not blender:
         pytest.skip("Blender not installed")
@@ -57,7 +57,7 @@ def box(name, x0, y0, z0, x1, y1, z1, collection):
     return obj
 
 out = []
-for run in range(2):
+for run, camera in ((0, None), (1, None), (2, (2.0, 18.0, 1.6))):
     for obj in list(bpy.data.objects):
         bpy.data.objects.remove(obj)
     scene = bpy.context.scene
@@ -69,7 +69,7 @@ for run in range(2):
     building = box("building", 5, 5, 0, 15, 15, 3, cad)
     box("bench", 16, 2, 0, 19, 2.5, 0.45, context)
     layout = [dict(points_m=[[0, 0], [20, 0], [20, 20], [0, 20]], per_100_m2=5.0, seed=3)]
-    placed = w.build_crowds(layout, 0.0, context, 7, {{building.name}})
+    placed = w.build_crowds(layout, 0.0, context, 7, {{building.name}}, camera=camera)
     crowd = next(o for o in context.objects if o.name.startswith("Illustrative passers-by"))
     mesh = crowd.data
     figures = list(crowd["TetragonFigures"])
@@ -89,7 +89,7 @@ print("RESULT" + json.dumps(out))
     )
     assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
     line = next(line for line in run.stdout.splitlines() if line.startswith("RESULT"))
-    first, second = json.loads(line[6:])
+    first, second, framed = json.loads(line[6:])
     # 5 per 100 m2 over 400 m2: 20, all of them placed on the open three quarters.
     assert first["placed"] == first["people"] == 20, first["placed"]
     assert first["materials"] == 24
@@ -107,4 +107,8 @@ print("RESULT" + json.dumps(out))
         (ax - bx) ** 2 + (ay - by) ** 2 >= 0.55**2
         for i, (ax, ay, _, _) in enumerate(figures)
         for bx, by, _, _ in figures[i + 1 :]
+    )
+    # Nobody within 12 m of a camera standing at (2, 18).
+    assert framed["figures"] and all(
+        (x - 2) ** 2 + (y - 18) ** 2 >= 12**2 for x, y, _, _ in framed["figures"]
     )

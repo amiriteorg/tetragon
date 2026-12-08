@@ -14,6 +14,13 @@ versions.
   Blender, the render packs). Rerun it to update; it needs no sudo. `site/install.sh` is the
   script.
 
+### Workbench
+
+- **The browser names windows and doors as the sheets do**: an unnamed window or door is
+  listed by its mark and size (*W53 · 1200 × 1800*), not its id, which stands beside it. The
+  sheets and the browser take their marks from one place (`live.opening_marks`), so W53 in
+  the browser is W53 on every sheet.
+
 ### Rendering
 
 - **Blue hour**: a sun below the horizon (an evening `sun.time` after sunset) gives the
@@ -22,6 +29,18 @@ versions.
   light and lights the street lamps; `floodlights` stands warm uplights on the ground (or a
   raised terrace) in front of the ground-floor windows, aimed up the facade. The report's
   `night` gives the rooms lit, the floodlights placed and the windows found.
+- **Tags keep clear of what they tag**: on a ceiling plan the height tag stands under a
+  room's name and area, not on them. On elevations a window's mark and size stand in the wall
+  under its sill, and a door's over its head, with a white halo, clear of frames and bars.
+- **Traffic**: `traffic` lays cars and cyclists along lanes at a density per 100 m:
+  hatchbacks, saloons and estates in Copenhagen colours, and riders on city bikes. They keep
+  their lanes and spacing on open, level road, and at dusk the cars' lights glow. The report
+  gives `traffic`.
+- **Nobody walks into the lens**: with an explicit camera, no passer-by stands within 12 m of
+  it and no vehicle within 18 m. Up close they read as dummies and block the view.
+- **Blue hour, quieter**: the uplights are softer and wider, so with the washers the base
+  reads as a wash. The street lamps are brighter with a visible bulb. The asphalt's tar seams
+  are thinner and matte, so they no longer mirror the floodlights as glowing lines.
 - **Towers are floodlit at blue hour**: with `floodlights`, a tower is any part of the
   walls rising 15 m and more above the eaves and 3 to 25 m across. Each gets a narrow warm
   spot at each face, on the roof 5 m out and aimed up the shaft. Merlons, chimneys and

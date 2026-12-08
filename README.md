@@ -198,9 +198,9 @@ The **project browser** (its toolbar button, or Studio's *Live*) is a dock besid
 - **Views (all):** the project's drawings by view type (Floor Plans, with site plans; Elevations; Sections; 3D Views) and scale. Double-click opens the sheet from the latest build.
 - **Sheets (all):** as *number - name*. Double-click opens the sheet.
 - **Families:** the families in use, by category (Walls, Windows, Doors, Floors, Roofs, Balconies, Wall Sweeps, Sweeps, Gutters), with their instance counts. Selecting one selects its instances.
-- **Levels:** each level with its elevation, its elements by category, and each element. Selecting rows selects their elements in the model, and selecting in the model selects their rows. (Revit's browser has no element list; this is Tetragon's.)
+- **Levels:** each level with its elevation, its elements by category, and each element. An element shows its name. An unnamed window or door shows its mark as the sheets tag it, and its size (*W53 · 1200 × 1800*), with its id beside it. Selecting rows selects their elements in the model, and selecting in the model selects their rows. (Revit's browser has no element list; this is Tetragon's.)
 - **Builds:** the newest 20 with their revisions; double-click opens one as it was built.
-- A filter matches names, ids and details.
+- A filter matches names, marks, ids and details.
 
 **Go live** keeps a model in step with its project:
 

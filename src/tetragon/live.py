@@ -140,6 +140,27 @@ def view_type(drawing):
     return drawing["kind"]
 
 
+def opening_marks(project: dict) -> dict[str, str]:
+    """Each window's and door's mark as the sheets tag it: W or D and its number among the
+    project's windows and doors, in the order the project lists its elements (W01, D02, ...)."""
+    marks: dict[str, str] = {}
+    for element in project["elements"]:
+        if element["kind"] in ("window", "door"):
+            prefix = "D" if element["kind"] == "door" else "W"
+            marks[element["id"]] = f"{prefix}{len(marks) + 1:02d}"
+    return marks
+
+
+def element_label(element: dict, marks: dict[str, str]) -> str:
+    """An element's row in the browser: its own name; else, for a window or a door, its mark
+    and size as the sheets give them ("W53 · 1200 × 1800"); else its id."""
+    if element.get("name"):
+        return element["name"]
+    if element["id"] in marks and element.get("width_mm") and element.get("height_mm"):
+        return f"{marks[element['id']]} · {element['width_mm']:.0f} × {element['height_mm']:.0f}"
+    return element["id"]
+
+
 def node(key, label, detail="", ids=(), open=None, children=()):
     """A browser row. `ids` are the element ids it selects; `open` is a file it opens."""
     return {
@@ -246,6 +267,7 @@ def browser_tree(project: dict, builds=(), sheets_from=None, built_at=None) -> l
 
     schedules = [node(f"schedule/{kind}", title) for kind, title in available(project)]
 
+    marks = opening_marks(project)
     by_storey = {s["id"]: [] for s in project["storeys"]}
     for element in project["elements"]:
         by_storey.setdefault(element["storey"], []).append(element)
@@ -266,8 +288,8 @@ def browser_tree(project: dict, builds=(), sheets_from=None, built_at=None) -> l
                         children=[
                             node(
                                 f"element/{e['id']}",
-                                e.get("name") or e["id"],
-                                e["id"] if e.get("name") else "",
+                                element_label(e, marks),
+                                e["id"] if element_label(e, marks) != e["id"] else "",
                                 [e["id"]],
                             )
                             for e in members

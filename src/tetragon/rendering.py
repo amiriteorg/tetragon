@@ -282,6 +282,19 @@ class Crowd(Model):
     seed: Annotated[int, Field(ge=0, le=1_000_000)] = 0
 
 
+class TrafficLane(Model):
+    """Illustrative traffic in model metres, not surveyed: cars or cyclists along a lane's
+    centre line `points_m`, all heading from its first point to its last (lay a lane per
+    direction, on the side the country drives), about `per_100_m` of them every 100 m, seeded.
+    Each stands on the level road found under it, a car at least 8 m from the next and a bike
+    3 m; at dusk (lights_on) the cars' lights glow."""
+
+    kind: Literal["car", "bike"]
+    points_m: Annotated[list[tuple[Metres, Metres]], Field(min_length=2, max_length=200)]
+    per_100_m: Annotated[float, Field(gt=0, le=30)] = 2.0
+    seed: Annotated[int, Field(ge=0, le=1_000_000)] = 0
+
+
 class RenderOptions(Model):
     view: Literal["garden", "street", "detail", "axonometric"] = "garden"
     # "courtyard" is paved ground only: no road or kerb, for balconies facing a courtyard.
@@ -449,6 +462,8 @@ class RenderOptions(Model):
     )
     # Opt-in passers-by (see Crowd): illustrative scale figures for the middle distance.
     crowds: Annotated[list[Crowd], Field(min_length=1, max_length=20)] | None = None
+    # Opt-in traffic (see TrafficLane): illustrative cars and cyclists along their lanes.
+    traffic: Annotated[list[TrafficLane], Field(min_length=1, max_length=40)] | None = None
     # Physics-based camera & atmospheric finishing (opt-in): subtle full-frame sensor micro-grain,
     # Cycles atmospheric mist haze over distance, and physical aperture iris blade count.
     film_grain: Annotated[float, Field(ge=0, le=0.1)] = 0

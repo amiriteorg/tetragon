@@ -1469,7 +1469,8 @@ assert names == ['c1'], names
 def test_a_reflected_ceiling_plan_draws_its_levels_ceilings_and_cut_walls(settings, project_data):
     """Revit's Reflected Ceiling Plan, cut 2300 up: the walls it cuts (with no gap where the
     window, below the cut, stands), the acoustic tile ceiling's edges, its 600 mm grid and its
-    height tagged in it; no door swing, opening tag or anything under the cut."""
+    height tagged in it, under the room's name and area rather than on them; no door swing,
+    opening tag or anything under the cut."""
     walls = [((6000, 0), (6000, 4000)), ((6000, 4000), (0, 4000)), ((0, 4000), (0, 0))]
     project_data["elements"][1].update(sill_mm=300)  # the window's head at 1800, under the cut
     project_data["elements"] += [
@@ -1481,6 +1482,10 @@ def test_a_reflected_ceiling_plan_draws_its_levels_ceilings_and_cut_walls(settin
          "width_mm": 900, "height_mm": 2100},
         {"kind": "ceiling", "id": "c1", "storey": "ground", "material": "Acoustic tile ceiling",
          "thickness_mm": 20, "height_mm": 2400,
+         "outline": [[150, 150], [5850, 150], [5850, 3850], [150, 3850]]},
+    ]  # fmt: skip
+    project_data["rooms"] = [
+        {"id": "hall", "name": "Hall", "storey": "ground",
          "outline": [[150, 150], [5850, 150], [5850, 3850], [150, 3850]]},
     ]  # fmt: skip
     project_data["drawings"] = [
@@ -1507,6 +1512,14 @@ def test_a_reflected_ceiling_plan_draws_its_levels_ceilings_and_cut_walls(settin
     assert "joined-walls" in cut and "window" not in cut and "door" not in cut, cut
     texts = [t.text for t in root.iter(ns + "text") if t.get("class") == "ceiling-tag"]
     assert texts == ["2400"]
+    rooms = [t for t in root.iter(ns + "text") if t.get("class") == "room-tag"]
+    name = next(t for t in rooms if t.text == "Hall")
+    area = next(t for t in rooms if (t.text or "").startswith("≈"))
+    (tag,) = [t for t in root.iter(ns + "text") if t.get("class") == "ceiling-tag"]
+    # The ceiling's centre is the room's label point: its tag stands under both, not on them.
+    assert float(tag.get("x")) == pytest.approx(float(name.get("x")), abs=0.01)
+    assert float(tag.get("y")) >= float(area.get("y")) + 2.5
+    assert tag.get("paint-order") == "stroke" and tag.get("stroke") == "white"
     assert not [t for t in root.iter(ns + "text") if (t.text or "").startswith(("D0", "W0"))]
 
 
@@ -1544,7 +1557,9 @@ def test_a_callout_is_drawn_closer_and_its_parent_marks_it(settings, project_dat
 
 def test_an_elevation_tags_only_the_openings_it_shows(settings, project_data):
     """An elevation tags the windows of the facade it looks at, not a door in an interior wall
-    behind it, nor the window of a shed behind the building that the facade hides."""
+    behind it, nor the window of a shed behind the building that the facade hides. The tags
+    stand under the window's sill, clear of its frame and bars, with a white halo: the same
+    window 500 mm shorter on the same sill leaves them where they were."""
     project_data["elements"] += [
         {"kind": "wall", "id": "partition", "storey": "ground", "start": [500, 2000],
          "end": [5500, 2000], "height_mm": 2700, "thickness_mm": 100, "role": "interior"},
@@ -1561,13 +1576,24 @@ def test_an_elevation_tags_only_the_openings_it_shows(settings, project_data):
     ]  # fmt: skip
     project = Project.model_validate(project_data)
     ws = Workspace(settings.workspace)
-    ws.save(project)
+    project = ws.save(project)
     directory = Path(build(settings, ws, project, ["svg"])["directory"])
     ns = "{http://www.w3.org/2000/svg}"
     root = ElementTree.parse(directory / "south.svg").getroot()
-    tags = [t.text for t in root.iter(ns + "text") if t.get("class") == "opening-tag"]
+    tags = [t for t in root.iter(ns + "text") if t.get("class") == "opening-tag"]
     # The facade's window only: W01 and its size; not D02 (inside) or W03 (the shed's).
-    assert tags == ["W01", "1200 × 1500"], tags
+    assert [t.text for t in tags] == ["W01", "1200 × 1500"], [t.text for t in tags]
+    assert all(t.get("paint-order") == "stroke" and t.get("stroke") == "white" for t in tags)
+    tall = [float(t.get("y")) for t in tags]
+    assert tall[1] > tall[0]  # the size under the mark
+    window = next(e for e in project_data["elements"] if e["kind"] == "window")
+    window["height_mm"] -= 500
+    project = ws.save(Project.model_validate(project_data), expected_revision=project.revision)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    root = ElementTree.parse(directory / "south.svg").getroot()
+    short = [float(t.get("y")) for t in root.iter(ns + "text") if t.get("class") == "opening-tag"]
+    # Under the sill, the tags don't move; at the window's middle they would move 5 mm (1:50).
+    assert short == pytest.approx(tall, abs=0.01), (short, tall)
 
 
 def test_saved_model_reopens_and_updates_host_cut(settings, project):
