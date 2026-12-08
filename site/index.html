@@ -39,7 +39,7 @@
     <a href="#roadmap">Roadmap</a>
     <a href="#install">Install</a>
   </nav>
-  <a class="button small" href="#install">Install 0.6.0</a>
+  <a class="button small" href="#install">Install 0.7.0</a>
 </header>
 
 <main id="main">
@@ -70,7 +70,7 @@
     <div class="top">
       <h2 class="statement" id="intro-title">One model in FreeCAD gives you the plans, sections, elevations, schedules, sheets and renders, and keeps them in step as you edit.</h2>
       <dl class="facts">
-        <div><dt>Latest</dt><dd>0.6.0, 8 December 2026</dd></div>
+        <div><dt>Latest</dt><dd>0.7.0, 8 December 2026</dd></div>
         <div><dt>Runs on</dt><dd>macOS, FreeCAD 26.3</dd></div>
         <div><dt>Renders in</dt><dd>Blender 5.2, Cycles</dd></div>
         <div><dt>License</dt><dd>MIT</dd></div>
@@ -131,7 +131,7 @@
   <figure class="shot bleed raadhus-dusk">
     <a href="/images/raadhus-blue-hour.jpg" class="finder"><picture><source type="image/avif" srcset="/images/raadhus-blue-hour-1600.avif 1600w, /images/raadhus-blue-hour.avif 3200w" sizes="100vw"><img src="/images/raadhus-blue-hour.jpg" srcset="/images/raadhus-blue-hour-1600.jpg 1600w, /images/raadhus-blue-hour.jpg 3200w" sizes="100vw" width="3200" height="1800" loading="lazy" alt="Copenhagen City Hall at blue hour: a violet twilight sky, the red brick washed in warm light from across the street and from uplights on its terrace, the clock tower floodlit from the roof, cars' head-lights on the boulevard, lit windows behind the trees and people crossing the square."></picture></a>
     <figcaption>
-      <span class="title">Blue hour, coming in 0.7: rooms lit, the facade and tower floodlit</span>
+      <span class="title">Blue hour: rooms lit, the facade and tower floodlit</span>
       <dl><div><dt>Lens</dt><dd>26 mm, f/8</dd></div><div><dt>Sun</dt><dd>2.9° below the horizon, 22:20, 24 June</dd></div><div><dt>Lit</dt><dd>192 rooms, 77 uplights, 35 washers, the tower</dd></div></dl>
     </figcaption>
   </figure>
@@ -286,7 +286,7 @@
 <section id="features" class="features" aria-labelledby="features-title">
   <div class="wrap">
     <div class="head">
-      <h2 id="features-title">Everything in 0.6.0</h2>
+      <h2 id="features-title">Everything in 0.7.0</h2>
       <a class="button" href="https://github.com/amiriteorg/tetragon/blob/main/CHANGELOG.md">Read the changelog</a>
     </div>
     <div class="feature-groups" data-features>
@@ -306,24 +306,28 @@
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-sheet.svg" alt="" width="32" height="32"><h3>Document</h3><span class="count">7</span></summary>
+        <summary><img src="/icons/ribbon-sheet.svg" alt="" width="32" height="32"><h3>Document</h3><span class="count">8</span></summary>
         <ul>
           <li>Floor plans, sections, elevations, ceiling plans, callouts, area plans</li>
           <li>Crop regions, view range, Visibility/Graphics</li>
           <li>Aligned, string and angular dimensions; spot elevations</li>
           <li>Text with leaders, tags, detail lines</li>
+          <li>Window, door and ceiling tags that keep clear of what they tag</li>
           <li>Filled and masking regions, revision clouds</li>
           <li>Room color fill with a legend</li>
           <li>Sheets of several views, title blocks, the sheet list</li>
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-3d.svg" alt="" width="32" height="32"><h3>Render</h3><span class="count">6</span></summary>
+        <summary><img src="/icons/ribbon-3d.svg" alt="" width="32" height="32"><h3>Render</h3><span class="count">9</span></summary>
         <ul>
           <li>Cycles in Blender, from the model's own geometry</li>
           <li>The sun for a place, a date and a time</li>
           <li>Scanned materials, weathering and patina</li>
-          <li>Staged balconies, gardens, trees and street furniture</li>
+          <li>Staged balconies, gardens and street furniture</li>
+          <li>Trees with real leaves, species by species</li>
+          <li>Passers-by, cyclists and traffic, kept out of the lens</li>
+          <li>Blue hour: lit rooms, street lamps, floodlit facades and towers</li>
           <li>Neighbours as massing, cut away where they hide the model</li>
           <li>Tilt-shift framing, depth of field, AgX tone mapping</li>
         </ul>
@@ -339,12 +343,13 @@
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-schedule.svg" alt="" width="32" height="32"><h3>Quantify</h3><span class="count">4</span></summary>
+        <summary><img src="/icons/ribbon-schedule.svg" alt="" width="32" height="32"><h3>Quantify</h3><span class="count">5</span></summary>
         <ul>
           <li>Door, window, wall, floor, stair, railing, column, dormer and room schedules</li>
           <li>Material takeoff of walls, floors, roofs, columns and ceilings</li>
           <li>Gross areas and the area schedule</li>
           <li>Edit values in a schedule, as in Revit</li>
+          <li>Marks shared by the sheets, the browser and the schedules</li>
         </ul>
       </details>
       <details open>
@@ -382,43 +387,38 @@
   <div class="wrap">
     <div class="head">
       <h2 id="roadmap-title">Roadmap</h2>
-      <p class="lede">Small releases, each one usable on its own. What has shipped, what is being built, and what comes after. <a href="https://github.com/amiriteorg/tetragon/blob/main/docs/quality-and-speed.md">The plan behind 0.7 and 0.8</a></p>
+      <p class="lede">Small releases, each one usable on its own. What has shipped, what is being built, and what comes after. <a href="https://github.com/amiriteorg/tetragon/blob/main/docs/quality-and-speed.md">The plan behind 0.8 and 0.9</a></p>
     </div>
     <ol class="board">
       <li class="now">
         <p class="stage">Now</p>
-        <h3>0.6.0</h3>
+        <h3>0.7.0</h3>
         <p class="when">Released 8 December 2026</p>
         <ul>
-          <li>Columns, railings and ceilings</li>
-          <li>Reflected ceiling plans, callouts and area plans</li>
-          <li>Angular dimensions and annotated sections</li>
-          <li>DXF export on AIA layers</li>
-          <li>Render scenes built several times faster</li>
-          <li>Neighbours' roofs coloured from the orthophoto</li>
+          <li>Blue hour: twilight, lit rooms, floodlit facades and towers</li>
+          <li>Passers-by, cyclists and traffic</li>
+          <li>Trees with real leaves, species by species</li>
+          <li>Sheet tags that keep clear of names and frames</li>
+          <li>Marks shared by sheets, browser and schedules</li>
+          <li>One line installs Tetragon</li>
         </ul>
       </li>
       <li class="next">
         <p class="stage">Next</p>
-        <h3>0.7</h3>
+        <h3>0.8</h3>
         <p class="when">In progress</p>
         <ul>
-          <li class="done"><span class="sr">Done: </span>Blue hour: twilight, lit rooms, floodlit facades</li>
-          <li class="done"><span class="sr">Done: </span>Trees with real leaves, species by species</li>
-          <li class="done"><span class="sr">Done: </span>Passers-by on plazas and pavements</li>
-          <li class="done"><span class="sr">Done: </span>Floodlit facades and towers</li>
-          <li class="done"><span class="sr">Done: </span>Traffic and cyclists on the streets</li>
-          <li class="done"><span class="sr">Done: </span>Sheet tags that keep clear of names and frames</li>
           <li>A render server: previews in seconds</li>
           <li>Automatic checks that catch a badly framed or flatly lit render</li>
           <li>Towers, courtyards and roof wings from the laser scan</li>
           <li>Renders matched to aerial photographs</li>
+          <li>Neighbours with shopfronts, cornices and window rhythm</li>
           <li>Curtain walls; railings that turn at landings</li>
         </ul>
       </li>
       <li class="then">
         <p class="stage">Then</p>
-        <h3>0.8</h3>
+        <h3>0.9</h3>
         <p class="when">Planned</p>
         <ul>
           <li>Look and camera presets</li>
@@ -441,10 +441,10 @@
         </ul>
       </li>
     </ol>
-    <p class="board-key" aria-hidden="true"><span class="done">Done, in the next release</span><span>To do</span></p>
-    <details class="history">
+        <details class="history">
       <summary>Earlier releases</summary>
       <dl>
+        <div><dt>0.6.0<span>8 December 2026</span></dt><dd>Columns, railings and ceilings; reflected ceiling plans, callouts, area plans and annotated sections; DXF export; render scenes built several times faster, with neighbours' roofs coloured from the orthophoto.</dd></div>
         <div><dt>0.5.0<span>7 December 2026</span></dt><dd>Design options, revisions and clouds, dimension strings, room color fill, gross areas, the sheet list and the material takeoff.</dd></div>
         <div><dt>0.4.0<span>6 December 2026</span></dt><dd>Annotation: text, regions, detail lines, spot elevations, markers and crop regions. Project North. Phasing.</dd></div>
         <div><dt>0.3.0<span>6 December 2026</span></dt><dd>Wall joins, Two Cut - Plumb eaves, roofs by picked walls, wall sweeps, attached tops, dormers, the ribbon and its icons; views, sheets and levels as in Revit.</dd></div>
