@@ -1,5 +1,5 @@
-// tetragon.sh: the bar over the hero, the render/drawing comparison, the workbench tabs and
-// the copy button. Nothing else runs.
+// tetragon.sh: the bar over the hero and its menu, the render/drawing comparison, the
+// workbench tabs, the feature groups and the copy button. Nothing else runs.
 
 const bar = document.querySelector("[data-bar]");
 const hero = document.querySelector("[data-hero]");
@@ -10,6 +10,38 @@ if (bar && hero && "IntersectionObserver" in window) {
   }).observe(hero);
 } else if (bar) {
   bar.classList.add("solid");
+}
+
+const menu = document.querySelector("[data-menu]");
+if (bar && menu) {
+  // On narrow screens the sections fold into a menu under the bar.
+  const setOpen = (open) => {
+    bar.classList.toggle("open", open);
+    menu.setAttribute("aria-expanded", String(open));
+  };
+  menu.addEventListener("click", () => setOpen(!bar.classList.contains("open")));
+  for (const link of bar.querySelectorAll("nav a")) link.addEventListener("click", () => setOpen(false));
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && bar.classList.contains("open")) {
+      setOpen(false);
+      menu.focus();
+    }
+  });
+}
+
+const features = document.querySelector("[data-features]");
+if (features) {
+  // Every group open on wide screens; on phones they start closed and open one by one.
+  const phone = window.matchMedia("(max-width: 560px)");
+  const groups = [...features.querySelectorAll("details")];
+  const fit = () => groups.forEach((group) => (group.open = !phone.matches));
+  fit();
+  phone.addEventListener("change", fit);
+  for (const group of groups) {
+    group.querySelector("summary").addEventListener("click", (event) => {
+      if (!phone.matches) event.preventDefault();
+    });
+  }
 }
 
 for (const compare of document.querySelectorAll("[data-compare]")) {

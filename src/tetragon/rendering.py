@@ -366,7 +366,8 @@ class RenderOptions(Model):
     # any are: 0 by day; about 0.4-0.7 at dusk, with a sun just below the horizon (which turns
     # the sky into the physical twilight sky).
     lights_on: Annotated[float, Field(ge=0, le=1)] = 0
-    # Facade floodlighting at night: warm uplights in the ground below the ground-floor windows.
+    # Facade floodlighting at night: warm uplights in the ground below the ground-floor windows,
+    # and washers across the street lighting the wall above them.
     floodlights: bool = False
     # Recolour element display colours in this render only (drawings keep the project's):
     # e.g. {"#8c8270": "#a58a55"} warms a facade brick swatch for a summer look.

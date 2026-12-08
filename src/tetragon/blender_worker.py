@@ -1321,22 +1321,39 @@ def build_window_interiors(
         room_obj.data.polygons.foreach_set("material_index", mat_ids)
         room_obj["TetragonLitRooms"] = lit_rooms
     scene["TetragonLitRooms"] = lit_rooms
-    scene["TetragonFloodlights"] = (
-        len(floodlight_facades(context, facade_spots, ground, scene, depsgraph))
+    uplights, washers = (
+        floodlight_facades(context, facade_spots, ground, scene, depsgraph, seed=seed)
         if floodlights and facade_spots
-        else 0
+        else ([], [])
     )
+    scene["TetragonFloodlights"] = len(uplights)
+    scene["TetragonWashers"] = len(washers)
     scene["TetragonWindowsFound"] = len(facade_spots)
 
 
-def floodlight_facades(collection, spots, ground, scene, depsgraph, spacing=4.5):
+def floodlight_facades(
+    collection, spots, ground, scene, depsgraph, spacing=4.5, seed=0, wash_spacing=12.0
+):
     """Facade floodlighting, as a city hall or a church is lit at night: warm (3000 K) spot
     lights in the ground just outside the walls, below ground-floor windows at least `spacing`
     metres apart, each aimed up the wall it stands at. `spots` holds (window centre, inward
     direction, sill height) for every window found. Each light stands on whatever lies 1.6 m in
     front of its window (a raised terrace, a step, the pavement), found by a ray cast down
-    from there, and never below `ground`, the street's level. Returns the lights placed."""
-    placed = []
+    from there, and never below `ground`, the street's level.
+
+    The beams are wide and fully blended, so neighbours overlap into one wash instead of a row
+    of hard V-shaped cones, and no two are quite alike: energy, beam, tilt, a slight turn
+    along the wall and the lamp's colour vary a little, seeded by `seed`, as real fittings
+    and their aiming do.
+
+    Uplights at the foot of a wall fade within a storey or two, so the facade is also washed
+    from across the street, as civic buildings are: wide warm spots `wash_spacing` metres
+    apart, 8 m up and up to 14 m out, aimed at the wall 12 m above the street. Each stands
+    where a ray cast out from the wall finds open air, so a courtyard wall gets one only if
+    the courtyard is wide enough (5 m or more), and none stands inside another building.
+    Returns the uplights and the washers placed."""
+    rng = random.Random(seed * 71 + 5)
+    placed, washers = [], []
     for centre, inward, bottom in sorted(spots, key=lambda s: (s[0].x, s[0].y)):
         if bottom > ground + 3.5:
             continue
@@ -1348,17 +1365,44 @@ def floodlight_facades(collection, spots, ground, scene, depsgraph, spacing=4.5)
             continue
         placed.append(base)
         beam = bpy.data.lights.new(f"Illustrative facade floodlight {len(placed)}", "SPOT")
-        beam.energy = 7000.0
-        beam.color = (1.0, 0.80, 0.58)
-        beam.spot_size = math.radians(34)
-        beam.spot_blend = 0.65
-        beam.shadow_soft_size = 0.06
+        beam.energy = 6000.0 * rng.uniform(0.82, 1.18)
+        beam.color = (1.0, 0.80 + rng.uniform(-0.03, 0.03), 0.58 + rng.uniform(-0.05, 0.04))
+        beam.spot_size = math.radians(rng.uniform(56.0, 68.0))
+        beam.spot_blend = 1.0
+        beam.shadow_soft_size = 0.12
         light = bpy.data.objects.new(beam.name, beam)
         light.location = base
-        aim = (Vector((0, 0, 1)) + inward * 0.16).normalized()
+        along = inward.cross(Vector((0, 0, 1)))
+        along = along.normalized() if along.length > 1e-6 else Vector((0, 0, 0))
+        tilt, turn = rng.uniform(0.12, 0.24), rng.uniform(-0.06, 0.06)
+        aim = (Vector((0, 0, 1)) + inward * tilt + along * turn).normalized()
         light.rotation_euler = aim.to_track_quat("-Z", "Y").to_euler()
         collection.objects.link(light)
-    return placed
+
+        wall = Vector((centre.x, centre.y, ground))
+        if any((wall - q).length < wash_spacing for q, _ in washers):
+            continue
+        hit, point, *_ = scene.ray_cast(
+            depsgraph, Vector((front.x, front.y, ground + 8.0)), -inward, distance=16.0
+        )
+        out = min(14.0, 1.6 + (point - Vector((front.x, front.y, ground + 8.0))).length - 1.5)
+        out = out if hit else 14.0
+        if out < 5.0:
+            continue
+        washer = bpy.data.lights.new(f"Illustrative facade washer {len(washers) + 1}", "SPOT")
+        washer.energy = 14000.0 * rng.uniform(0.9, 1.1)
+        washer.color = (1.0, 0.72 + rng.uniform(-0.02, 0.02), 0.45 + rng.uniform(-0.03, 0.03))
+        washer.spot_size = math.radians(70.0)
+        washer.spot_blend = 0.9
+        washer.shadow_soft_size = 0.25
+        lamp = bpy.data.objects.new(washer.name, washer)
+        lamp.location = wall - inward * out + Vector((0, 0, 8.0))
+        lamp.visible_camera = False
+        target = wall + Vector((0, 0, 12.0))
+        lamp.rotation_euler = (target - lamp.location).to_track_quat("-Z", "Y").to_euler()
+        collection.objects.link(lamp)
+        washers.append((wall, lamp))
+    return placed, [lamp for _, lamp in washers]
 
 
 def build_ortho_ground(image_path, extent_m, bounds, ground, collection, street_collar_m=14.0):
@@ -7363,7 +7407,7 @@ def main(directory):
                 "timings_s": {k: round(v, 1) for k, v in timings.items()},
                 "night": {
                     key: scene.get("Tetragon" + key.title().replace("_", ""), 0)
-                    for key in ("lit_rooms", "floodlights", "windows_found")
+                    for key in ("lit_rooms", "floodlights", "washers", "windows_found")
                 },
             }
         )

@@ -416,9 +416,10 @@ print("RESULT" + json.dumps(dict(leaves=leaves, size=size, digest=digest)))
 def test_blue_hour_lights_the_rooms_and_floodlights_the_facade_in_blender(tmp_path):
     """At dusk (a sun below the horizon) the sky is the physical twilight sky, not the pack's
     daylight HDRI, with no sun lamp and no daylight haze; lights_on lights rooms behind the
-    windows and floodlights stand on the ground in front of the facade, aimed up it. By day
-    and with lights_on 0 nothing changes. Runs the worker on a small closed house with one
-    window: skipped without Blender."""
+    windows and floodlights stand on the ground in front of the facade, aimed up it, with a
+    washer across the street lighting the wall above them, unless something stands within
+    5 m of the wall. By day and with lights_on 0 nothing changes. Runs the worker on a small
+    closed house with one window: skipped without Blender."""
     blender = find_blender()
     if not blender:
         pytest.skip("Blender not installed")
@@ -443,15 +444,18 @@ def test_blue_hour_lights_the_rooms_and_floodlights_the_facade_in_blender(tmp_pa
         dict(element_id="ceiling", role="concrete", **boxed(0.3, 0.3, 2.8, 5.7, 5.7, 3.0)),
         dict(element_id="pane", role="glass", **boxed(2.5, 0.14, 1, 3.5, 0.16, 2)),
     ]
-    mesh = dict(project_id="probe", project_revision=1, balconies=[], meshes=meshes)
+    # A wall 4 m across a narrow court from the house's south wall, 10 m tall.
+    opposite = dict(element_id="opposite", role="brick", **boxed(0, -4.3, 0, 6, -4.0, 10))
     hdri = dict(environment="sky.hdr", materials={}, attribution="Test sky", license="CC0")
     common = dict(width=320, height=240, samples=8, device="cpu", context="courtyard",
                   photoreal=True, aerial_haze=0.05, terrain_elevation_m=0.0)  # fmt: skip
     cases = {
-        "dusk": (-4.0, dict(lights_on=1.0, floodlights=True)),
-        "day": (40.0, dict(lights_on=0.0)),
+        "dusk": (-4.0, dict(lights_on=1.0, floodlights=True), meshes),
+        "day": (40.0, dict(lights_on=0.0), meshes),
+        "court": (-4.0, dict(lights_on=1.0, floodlights=True), [*meshes, opposite]),
     }
-    for name, (elevation, more) in cases.items():
+    for name, (elevation, more, parts) in cases.items():
+        mesh = dict(project_id="probe", project_revision=1, balconies=[], meshes=parts)
         options = RenderOptions(
             **common, sun=dict(time="2026-06-24T15:00:00+02:00", **COPENHAGEN), **more
         )
@@ -476,11 +480,11 @@ root = Path({str(tmp_path)!r})
 image = bpy.data.images.new("sky", 360, 180, float_buffer=True)
 image.pixels.foreach_set([1.0] * (360 * 180 * 4))
 bpy.context.scene.render.image_settings.file_format = "HDR"
-for case in ("dusk", "day"):
+for case in ("dusk", "day", "court"):
     image.save_render(str(root / case / "assets" / "sky.hdr"), scene=bpy.context.scene)
 bpy.data.images.remove(image)
 out = {{}}
-for case in ("dusk", "day"):
+for case in ("dusk", "day", "court"):
     w.main(root / case)
     scene = bpy.context.scene
     world = [n.type for n in scene.world.node_tree.nodes]
@@ -491,8 +495,8 @@ for case in ("dusk", "day"):
         suns=sum(o.data.type == "SUN" for o in lights),
         mist=scene.view_layers[0].use_pass_mist,
         night=json.loads((root / case / "result.json").read_text())["night"],
-        spots=[dict(at=list(o.location), up=(o.matrix_world.to_3x3() @ w.Vector((0, 0, -1))).z)
-               for o in spots],
+        spots=[dict(name=o.name, at=list(o.location), camera=o.visible_camera,
+                    aim=list(o.matrix_world.to_3x3() @ w.Vector((0, 0, -1)))) for o in spots],
     )
     for collection in (bpy.data.objects, bpy.data.materials, bpy.data.lights, bpy.data.worlds,
                        bpy.data.images):
@@ -502,18 +506,29 @@ print("RESULT" + json.dumps(out))
 """
     )
     out = _blender_probe(blender, probe)
-    dusk, day = out["dusk"], out["day"]
+    dusk, day, court = out["dusk"], out["day"], out["court"]
     # Dusk: the physical twilight sky, no sun lamp, no daylight haze.
     assert dusk["sky"] and not dusk["hdri"] and dusk["suns"] == 0 and not dusk["mist"]
     # The room behind the window lit, and a floodlight on the ground in front of the south
     # wall (outside it: y < 0), just above the street, aimed up.
     assert dusk["night"]["windows_found"] == 1 and dusk["night"]["lit_rooms"] == 1
-    assert dusk["night"]["floodlights"] == len(dusk["spots"]) == 1
-    (x, y, z), up = dusk["spots"][0]["at"], dusk["spots"][0]["up"]
+    uplights = [s for s in dusk["spots"] if "floodlight" in s["name"]]
+    washers = [s for s in dusk["spots"] if "washer" in s["name"]]
+    assert len(dusk["spots"]) == 2 and dusk["night"]["floodlights"] == len(uplights) == 1
+    (x, y, z), up = uplights[0]["at"], uplights[0]["aim"][2]
     assert 2.5 < x < 3.5 and -2.0 < y < 0 and 0.15 <= z <= 0.3 and up > 0.9
+    # The washer across the street: 14 m out, 8 m up, aimed back at the wall and a little up,
+    # unseen by the camera.
+    assert dusk["night"]["washers"] == len(washers) == 1
+    (x, y, z), aim = washers[0]["at"], washers[0]["aim"]
+    assert 2.5 < x < 3.5 and -15.0 < y < -12.0 and 7.5 < z < 8.5
+    assert aim[1] > 0.9 and 0.1 < aim[2] < 0.4 and not washers[0]["camera"]
+    # Across a 4 m court there is no room for a washer: the floodlight stays, no washer.
+    assert court["night"]["floodlights"] == 1 and court["night"]["washers"] == 0
+    assert [s["name"] for s in court["spots"]] == [uplights[0]["name"]]
     # Day: the HDRI and its sun lamp, haze, nothing lit.
     assert day["hdri"] and not day["sky"] and day["suns"] == 1 and day["mist"]
-    assert day["night"] == dict(lit_rooms=0, floodlights=0, windows_found=1)
+    assert day["night"] == dict(lit_rooms=0, floodlights=0, washers=0, windows_found=1)
     assert day["spots"] == []
 
 

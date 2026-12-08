@@ -22,6 +22,11 @@ versions.
   light and lights the street lamps; `floodlights` stands warm uplights on the ground (or a
   raised terrace) in front of the ground-floor windows, aimed up the facade. The report's
   `night` gives the rooms lit, the floodlights placed and the windows found.
+- **Floodlit facades read as a wash, not a row of cones**: the uplights' beams are wide and
+  fully blended, and each varies a little in power, spread, tilt and colour, as real fittings
+  do. Washers across the street, 8 m up and up to 14 m out, light the wall above the ground
+  floor. None stands within 5 m of the wall, so a narrow courtyard gets none. `night`
+  reports them as `washers`.
 - **Photoreal trees have real leaves in real numbers**: a linden's leaves are 6 to 12 cm
   across, where they were 20 cm cards, and a tree carries tens of thousands of them, round its
   twigs and over a lumpy outer shell of its crown, so crowns read as foliage, darker inside,
