@@ -3948,53 +3948,92 @@ def massing_materials(ground, windows, photoreal=False):
             g_b.inputs["Strength"].default_value = 0.55
             links.new(height.outputs[0], g_b.inputs["Height"])
             links.new(g_b.outputs["Normal"], g_bsdf.inputs["Normal"])
-        # Wall UVs run in metres along the wall (u) and up (v = z): 3 m bays and storeys from
-        # the ground, a 1.2 x 1.7 m window in each, glass inside a 60 mm light frame.
+        # Wall UVs run in metres along the wall (u) and up (v = z). Each neighbour, by its
+        # object's random number, takes its own rhythm, so a street reads as different houses
+        # rather than one barracks: bays 2.7-3.5 m, storeys 2.85-3.25 m, windows 36-50 % of a
+        # bay wide and 1.45-1.85 m tall with a stone sill, over a ground floor 3.4-4.0 m tall
+        # that is a shopfront (glass under a dark fascia) for two in three of them. A bump
+        # round each pane reads as its reveal. Painted, not modelled: context stays
+        # subordinate to the subject.
         wall = gable.copy()
         wall.name = "Context massing facade with windows - illustrative"
         nodes, links = wall.node_tree.nodes, wall.node_tree.links
         uv = nodes.new("ShaderNodeSeparateXYZ")
         links.new(nodes.new("ShaderNodeTexCoord").outputs["UV"], uv.inputs[0])
+        rnd = nodes.new("ShaderNodeObjectInfo").outputs["Random"]
 
-        def band(socket, offset, period, low, high):
-            shifted = nodes.new("ShaderNodeMath")
-            shifted.operation = "MULTIPLY_ADD"
-            links.new(socket, shifted.inputs[0])
-            shifted.inputs[1].default_value = 1 / period
-            shifted.inputs[2].default_value = -offset / period
-            fraction = nodes.new("ShaderNodeMath")
-            fraction.operation = "FRACT"
-            links.new(shifted.outputs[0], fraction.inputs[0])
-            above, below = nodes.new("ShaderNodeMath"), nodes.new("ShaderNodeMath")
-            above.operation, below.operation = "GREATER_THAN", "LESS_THAN"
-            links.new(fraction.outputs[0], above.inputs[0])
-            links.new(fraction.outputs[0], below.inputs[0])
-            above.inputs[1].default_value, below.inputs[1].default_value = low, high
-            both = nodes.new("ShaderNodeMath")
-            both.operation = "MULTIPLY"
-            links.new(above.outputs[0], both.inputs[0])
-            links.new(below.outputs[0], both.inputs[1])
-            return both.outputs[0]
+        def op(operation, *values):
+            node = nodes.new("ShaderNodeMath")
+            node.operation = operation
+            for i, value in enumerate(values):
+                if isinstance(value, int | float):
+                    node.inputs[i].default_value = value
+                else:
+                    links.new(value, node.inputs[i])
+            return node.outputs[0]
 
-        def rect(inset):
-            area = nodes.new("ShaderNodeMath")
-            area.operation = "MULTIPLY"
-            x = band(uv.outputs["X"], 0, 3.0, 0.3 + inset / 3, 0.7 - inset / 3)
-            y = band(uv.outputs["Y"], ground + 0.95, 3.0, inset / 3, (1.7 - inset) / 3)
-            links.new(x, area.inputs[0])
-            links.new(y, area.inputs[1])
-            return area.outputs[0]
+        def pick(low, high, salt):  # this building's value in [low, high]
+            share = op("FRACT", op("MULTIPLY", rnd, salt))
+            return op("MULTIPLY_ADD", share, high - low, low)
+
+        def within(value, low, high):
+            return op("MULTIPLY", op("GREATER_THAN", value, low), op("LESS_THAN", value, high))
+
+        def both(*masks):
+            out = masks[0]
+            for mask in masks[1:]:
+                out = op("MULTIPLY", out, mask)
+            return out
+
+        bay = pick(2.7, 3.5, 1.0)
+        storey = pick(2.85, 3.25, 7.31)
+        width = pick(0.36, 0.5, 13.7)  # of the bay
+        tall = pick(1.45, 1.85, 3.97)
+        shop_floor = pick(3.4, 4.0, 5.53)
+        shop = op("LESS_THAN", pick(0.0, 1.0, 9.17), 0.67)
+        house = op("SUBTRACT", 1.0, shop)
+        z = op("SUBTRACT", uv.outputs["Y"], ground)
+        across = op("FRACT", op("DIVIDE", uv.outputs["X"], bay))  # 0-1 across each bay
+        half = op("MULTIPLY", width, 0.5)
+        inset = op("DIVIDE", 0.06, bay)  # a 60 mm frame, as a share of the bay
+        left, right = op("SUBTRACT", 0.5, half), op("ADD", 0.5, half)
+        pane_l, pane_r = op("ADD", left, inset), op("SUBTRACT", right, inset)
+        upper = op("GREATER_THAN", z, shop_floor)
+        rise = op(
+            "MULTIPLY", op("FRACT", op("DIVIDE", op("SUBTRACT", z, shop_floor), storey)), storey
+        )
+        head = op("ADD", tall, 0.85)
+        frames = both(upper, within(across, left, right), within(rise, 0.85, head))
+        panes = both(
+            upper, within(across, pane_l, pane_r), within(rise, 0.91, op("SUBTRACT", head, 0.06))
+        )
+        sills = both(
+            upper,
+            within(across, op("SUBTRACT", left, inset), op("ADD", right, inset)),
+            within(rise, 0.77, 0.85),
+        )
+        # The ground floor: a shopfront and its fascia, or a house's windows.
+        g_head = op("ADD", tall, 0.95)
+        g_frames = both(house, within(across, left, right), within(z, 0.95, g_head))
+        g_panes = both(
+            house, within(across, pane_l, pane_r), within(z, 1.01, op("SUBTRACT", g_head, 0.06))
+        )
+        fascia = both(
+            shop, within(z, op("SUBTRACT", shop_floor, 0.62), op("SUBTRACT", shop_floor, 0.18))
+        )
+        shopfront = both(
+            shop, within(across, 0.07, 0.93), within(z, 0.35, op("SUBTRACT", shop_floor, 0.75))
+        )
+        glass = op("MAXIMUM", op("MAXIMUM", panes, g_panes), shopfront)
 
         bsdf = nodes.get("Principled BSDF")
         colour, rough = bsdf.inputs["Base Color"].links[0].from_socket, 0.9
-        plinth = nodes.new("ShaderNodeMath")
-        plinth.operation = "LESS_THAN"
-        links.new(uv.outputs["Y"], plinth.inputs[0])
-        plinth.inputs[1].default_value = ground + 0.8
         for mask, tone, value in (
-            (plinth.outputs[0], (0.13, 0.13, 0.125, 1), 0.85),
-            (rect(0.0), (0.55, 0.54, 0.5, 1), 0.5),  # frames
-            (rect(0.06), (0.07, 0.08, 0.09, 1), 0.08),  # glass, reflecting the sky
+            (op("LESS_THAN", z, 0.4), (0.13, 0.13, 0.125, 1), 0.85),  # plinth
+            (sills, (0.6, 0.58, 0.54, 1), 0.6),  # stone sills
+            (op("MAXIMUM", frames, g_frames), (0.55, 0.54, 0.5, 1), 0.5),  # frames
+            (fascia, (0.03, 0.032, 0.036, 1), 0.4),  # shop fascia
+            (glass, (0.07, 0.08, 0.09, 1), 0.07),  # glass, reflecting the sky
         ):
             mix = nodes.new("ShaderNodeMix")
             mix.data_type = "RGBA"
@@ -4013,6 +4052,13 @@ def massing_materials(ground, windows, photoreal=False):
             rough = gloss.outputs[0]
         links.new(colour, bsdf.inputs["Base Color"])
         links.new(rough, bsdf.inputs["Roughness"])
+        # Reveals: each pane sits back, so its edges catch the light and the shade.
+        reveal = nodes.new("ShaderNodeBump")
+        reveal.inputs["Distance"].default_value = 0.05
+        links.new(op("SUBTRACT", 1.0, glass), reveal.inputs["Height"])
+        if bsdf.inputs["Normal"].is_linked:
+            links.new(bsdf.inputs["Normal"].links[0].from_socket, reveal.inputs["Normal"])
+        links.new(reveal.outputs["Normal"], bsdf.inputs["Normal"])
     return wall, gable, roof
 
 

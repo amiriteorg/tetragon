@@ -4,6 +4,15 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
+## Unreleased
+
+### Rendering
+
+- **Neighbours are houses, not barracks**: with `context_windows`, each neighbour takes its
+  own rhythm, bays 2.7 to 3.5 m and storeys 2.85 to 3.25 m, with windows of its own width and
+  height on stone sills. Two in three have a shopfront ground floor, dark glass under a fascia;
+  the rest a house's windows. A bump round each pane reads as its reveal.
+
 ## 0.7.0 (2026-12-08)
 
 ### Install

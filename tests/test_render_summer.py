@@ -1332,3 +1332,81 @@ print("RESULT" + json.dumps(out))
         assert out[case]["target"] == pytest.approx([0.5, 0.5], abs=1e-3)
     assert out["parallel"]["pitch"] == pytest.approx(math.pi / 2)  # level: verticals parallel
     assert out["converging"]["pitch"] < math.pi / 2  # tilted down at the target
+
+
+def test_neighbours_differ_and_most_have_shopfronts_in_blender(tmp_path):
+    """Context facades with windows (context_windows): each neighbour takes its own rhythm
+    from its object's random number, and two in three have a shopfront, a ground floor of dark
+    glass, the rest a house's windows. Six 20 x 18 m facades side by side, rendered straight
+    on: their ground floors are not all alike, and their upper storeys differ in how much of
+    the wall is window. Skipped without Blender."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+    worker = Path("src/tetragon/blender_worker.py").resolve()
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json, math
+import bpy
+spec = importlib.util.spec_from_file_location("w", {str(worker)!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+wall, gable, roof = w.massing_materials(0.0, True, photoreal=False)
+for i in range(6):
+    x0 = i * 22.0
+    verts = [(x0, 0, 0), (x0 + 20, 0, 0), (x0 + 20, 0, 18), (x0, 0, 18)]
+    mesh = bpy.data.meshes.new(f"n{{i}}")
+    mesh.from_pydata(verts, [], [(0, 1, 2, 3)])
+    uv = mesh.uv_layers.new(name="UV")
+    for loop in mesh.loops:
+        v = mesh.vertices[loop.vertex_index].co
+        uv.data[loop.index].uv = (v.x - x0, v.z)
+    obj = bpy.data.objects.new(f"neighbour {{i}}", mesh)
+    obj.data.materials.append(wall)
+    bpy.context.scene.collection.objects.link(obj)
+cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+bpy.context.scene.collection.objects.link(cam)
+cam.data.type, cam.data.ortho_scale = "ORTHO", 132.0
+cam.location, cam.rotation_euler = (65.0, -60.0, 9.0), (math.pi / 2, 0, 0)
+scene = bpy.context.scene
+scene.camera = cam
+scene.render.engine, scene.cycles.samples, scene.cycles.device = "CYCLES", 4, "CPU"
+scene.render.resolution_x, scene.render.resolution_y = 660, 90
+scene.world = bpy.data.worlds.new("w")
+scene.world.use_nodes = True
+# A black sky, so glass reads dark, and a sun on the facade, so the wall reads light.
+scene.world.node_tree.nodes["Background"].inputs[1].default_value = 0.0
+sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
+sun.data.energy, sun.rotation_euler = 4.0, (math.radians(60), 0, 0)
+scene.collection.objects.link(sun)
+scene.view_settings.view_transform = "Standard"
+scene.render.filepath = {str(tmp_path / "f.png")!r}
+bpy.ops.render.render(write_still=True)
+image = bpy.data.images.load(scene.render.filepath)
+px = list(image.pixels)
+W, H = image.size
+def lum(x, y):
+    i = (y * W + x) * 4
+    return 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]
+out = []
+for i in range(6):
+    xs = range(int((i * 22 + 2) * 5), int((i * 22 + 18) * 5))  # 5 px a metre
+    ground = sum(lum(x, int(1.8 * 5) + 0) for x in xs) / len(xs)  # 1.8 m up (y from the bottom)
+    upper = [lum(x, y) for x in xs for y in range(int(6 * 5), int(15 * 5))]
+    out.append(dict(ground=ground, upper_dark=sum(v < 0.5 * max(upper) for v in upper) / len(upper)))
+print("RESULT" + json.dumps(out))
+"""
+    )
+    facades = _blender_probe(blender, probe)
+    grounds = sorted(f["ground"] for f in facades)
+    # Shopfronts read as dark glass across the ground floor, a house's as wall between its
+    # windows: the six split into a darker and a lighter group, both there.
+    gaps = [(b - a, i) for i, (a, b) in enumerate(zip(grounds, grounds[1:], strict=False))]
+    gap, split = max(gaps)
+    assert gap > 0.25 * grounds[split], grounds
+    # The upper storeys' share of window differs from house to house.
+    shares = [f["upper_dark"] for f in facades]
+    assert max(shares) - min(shares) > 0.04, shares
