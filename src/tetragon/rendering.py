@@ -221,7 +221,10 @@ class CourtyardProp(Model):
     """Illustrative Copenhagen courtyard or street furnishing in model metres; not surveyed.
     Supports slatted timber picnic tables, park benches, bicycle racks with parked city bikes,
     Christiania cargo bikes, cast-iron bollards, traffic lights, outdoor café parasols & sets,
-    flagpoles, historic Copenhagen kiosks, pedestrian zebra crossings, planters, lamps & curbs."""
+    flagpoles, historic Copenhagen kiosks, pedestrian zebra crossings, planters, lamps & curbs.
+    A `statue` is a standing figure `height_m` tall, cast in `finish` (gilt, bronze or stone),
+    facing `rotation_deg` (0 along model +x) on a base `elevation_m` over the ground: a niche's
+    or a pedestal's top."""
 
     kind: Literal[
         "picnic_table",
@@ -239,6 +242,7 @@ class CourtyardProp(Model):
         "street_lamp",
         "trash_can",
         "drain",
+        "statue",
     ]
     position_m: tuple[Metres, Metres] | None = None
     rotation_deg: Annotated[float, Field(ge=-360, le=360)] = 0
@@ -249,6 +253,9 @@ class CourtyardProp(Model):
     width_m: Annotated[float, Field(ge=0.06, le=6.0)] = 0.14
     height_m: Annotated[float, Field(ge=0.03, le=12.0)] = 0.09
     count: Annotated[int, Field(ge=1, le=24)] = 4
+    # A statue's base over the ground, and its finish.
+    elevation_m: Annotated[float, Field(ge=0, le=200)] = 0
+    finish: Literal["gilt", "bronze", "stone"] = "bronze"
 
     @model_validator(mode="after")
     def _shape(self):
@@ -269,8 +276,9 @@ class Crowd(Model):
     """Illustrative passers-by in model metres, not surveyed: scale figures walking or standing
     on open ground inside `points_m` (a plaza, a pavement), about `per_100_m2` of them to
     100 m2, seeded. Each stands on the surface found under it; none lands on a bench, a step,
-    a tree or another figure, or under or inside the building. They read as people from about
-    20 m away; nearer, they read as scale figures."""
+    a tree or another figure, or under or inside the building. They are modelled people,
+    dressed and posed, made to read as people from about 10 m away; nearer, their faces and
+    hands are simplified."""
 
     points_m: Annotated[list[tuple[Metres, Metres]], Field(min_length=3, max_length=200)]
     per_100_m2: Annotated[float, Field(gt=0, le=12)] = 1.0
@@ -283,13 +291,14 @@ class Crowd(Model):
 
 
 class TrafficLane(Model):
-    """Illustrative traffic in model metres, not surveyed: cars or cyclists along a lane's
-    centre line `points_m`, all heading from its first point to its last (lay a lane per
-    direction, on the side the country drives), about `per_100_m` of them every 100 m, seeded.
-    Each stands on the level road found under it, a car at least 8 m from the next and a bike
-    3 m; at dusk (lights_on) the cars' lights glow."""
+    """Illustrative traffic in model metres, not surveyed: cars, cyclists or mixed traffic along
+    a lane's centre line `points_m`, all heading from its first point to its last (lay a lane
+    per direction, on the side the country drives), about `per_100_m` of them every 100 m,
+    seeded. "mixed" is cars with about one van in six and, on a lane of 80 m or more, one city
+    bus. Each stands on the level road found under it, a car or van at least 8 m from the next,
+    a bus 11 m and a bike 3 m; at dusk (lights_on) their lights glow."""
 
-    kind: Literal["car", "bike"]
+    kind: Literal["car", "bike", "mixed"]
     points_m: Annotated[list[tuple[Metres, Metres]], Field(min_length=2, max_length=200)]
     per_100_m: Annotated[float, Field(gt=0, le=30)] = 2.0
     seed: Annotated[int, Field(ge=0, le=1_000_000)] = 0

@@ -4306,6 +4306,46 @@ App.closeDocument(doc.Name)
     )
 
 
+def test_a_plan_tags_a_door_on_the_side_it_does_not_swing_into(settings, project_data):
+    """A door's mark in plan stands beside its wall on the side its leaf doesn't swing into,
+    clear of the swing's arc; a window's on the inside. A door swinging in has its mark
+    outside, one swinging out has it inside."""
+    import re
+
+    project_data["elements"] += [
+        {"kind": "door", "id": "door_in", "storey": "ground", "host": "wall",
+         "offset_mm": 3200, "width_mm": 900, "height_mm": 2100, "swing": "in"},
+        {"kind": "door", "id": "door_out", "storey": "ground", "host": "wall",
+         "offset_mm": 4600, "width_mm": 900, "height_mm": 2100, "swing": "out"},
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural")
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    ns = "{http://www.w3.org/2000/svg}"
+    root = ElementTree.parse(directory / "plan.svg").getroot()
+    tags = {t.text: (float(t.get("x")), float(t.get("y")))
+            for t in root.iter(ns + "text") if t.get("class") == "opening-tag"}  # fmt: skip
+    swings = [p.get("d") for p in root.iter(ns + "path") if p.get("class") == "door-swing"]
+    ys = [[float(v) for v in re.findall(r"[-\d.]+,([-\d.]+)", d)] for d in swings]
+    # The wall runs along x at model y 0; each swing lies on one side of it in paper y.
+    marks = sorted(k for k in tags if k.startswith("D"))
+    assert len(marks) == 2 and len(ys) == 2, (tags, swings)
+    window_y = next(y for k, (x, y) in tags.items() if k.startswith("W"))
+    for mark, swing in zip(marks, ys, strict=True):
+        tag_y = tags[mark][1]
+        # The mark is not among the arc's points: it stands on the far side of the wall.
+        assert tag_y < min(swing) - 0.5 or tag_y > max(swing) + 0.5, (mark, tag_y, swing)
+    # The door that swings in has its mark on the other side from the window's (inside) tag.
+    in_y, out_y = tags[marks[0]][1], tags[marks[1]][1]
+    # The door swinging in has its mark outside; the one swinging out, inside with the window's.
+    assert (in_y - window_y) * (out_y - window_y) < 0 or abs(out_y - window_y) < 1, (in_y, out_y)
+
+
 def test_a_cropped_plan_tags_its_rooms_with_their_own_areas(settings):
     """Revit's room tag in a callout or a cropped view: a room whose tag point is in the region
     is tagged there with its whole area, not the area of the part the crop leaves; a room the

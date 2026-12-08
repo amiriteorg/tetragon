@@ -22,6 +22,45 @@ def material(name, color, roughness=0.65, metal=0):
     return mat
 
 
+def standing_seams(mat, spacing=0.5, height=0.03, shade=0.55):
+    """Standing seams on a sheet-metal roof or spire: a ridge every `spacing` metres along the
+    face's metre UVs (u across the fall line, v down it), `height` tall in bump, each throwing a
+    dark line on one side as a 25-38 mm seam does in low sun, so a copper or zinc roof reads as
+    sheets, not one cast surface, from the street."""
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
+    wave = nodes.new("ShaderNodeTexWave")
+    wave.wave_type, wave.bands_direction, wave.wave_profile = "BANDS", "X", "SAW"
+    # Blender's banded wave repeats every 2 pi / (20 x scale) units along its axis.
+    wave.inputs["Scale"].default_value = 2 * math.pi / (20 * spacing)
+    wave.inputs["Distortion"].default_value = 0.0
+    links.new(nodes.new("ShaderNodeTexCoord").outputs["UV"], wave.inputs["Vector"])
+    ridge = nodes.new("ShaderNodeMapRange")
+    ridge.inputs["From Min"].default_value, ridge.inputs["From Max"].default_value = 0.9, 0.975
+    links.new(wave.outputs["Fac"], ridge.inputs["Value"])
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Distance"].default_value = height
+    links.new(ridge.outputs["Result"], bump.inputs["Height"])
+    if bsdf.inputs["Normal"].is_linked:
+        links.new(bsdf.inputs["Normal"].links[0].from_socket, bump.inputs["Normal"])
+    links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    colour = bsdf.inputs["Base Color"]
+    if colour.is_linked:
+        base = colour.links[0].from_socket
+    else:
+        rgb = nodes.new("ShaderNodeRGB")
+        rgb.outputs[0].default_value = colour.default_value[:]
+        base = rgb.outputs[0]
+    line = nodes.new("ShaderNodeMix")
+    line.data_type = "RGBA"
+    line.blend_type = "MULTIPLY"
+    links.new(ridge.outputs["Result"], line.inputs[0])
+    links.new(base, line.inputs[6])
+    line.inputs[7].default_value = (shade, shade, shade, 1.0)
+    links.new(line.outputs[2], colour)
+    mat["TetragonStandingSeams"] = spacing
+
+
 def textured(name, colors, width, height, mortar, bump_depth):
     mat = material(name, colors[0])
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
@@ -1865,7 +1904,8 @@ def enhance_photoreal_material(mat, role, rgb=None):
         seam.wave_type = "BANDS"
         seam.bands_direction = "X"
         seam.wave_profile = "SAW"
-        seam.inputs["Scale"].default_value = 1.75
+        # A seam every 0.5 m: the wave repeats every 2 pi / (20 x scale) units of the metre UVs.
+        seam.inputs["Scale"].default_value = 2 * math.pi / (20 * 0.5)
         seam.inputs["Distortion"].default_value = 0.08
         links.new(coord.outputs["UV"], seam.inputs["Vector"])
         seam_ramp = nodes.new("ShaderNodeMapRange")
@@ -1875,7 +1915,7 @@ def enhance_photoreal_material(mat, role, rgb=None):
         seam_ramp.inputs["To Max"].default_value = 1.0
         links.new(seam.outputs["Fac"], seam_ramp.inputs["Value"])
         seam_bump = nodes.new("ShaderNodeBump")
-        seam_bump.inputs["Distance"].default_value = 0.008
+        seam_bump.inputs["Distance"].default_value = 0.03  # 25-38 mm, as standing seams are
         seam_bump.inputs["Strength"].default_value = 0.72
         links.new(seam_ramp.outputs["Result"], seam_bump.inputs["Height"])
         chain_normal(seam_bump.outputs["Normal"])
@@ -1911,7 +1951,7 @@ def enhance_photoreal_material(mat, role, rgb=None):
         links.new(ox_noise.outputs["Fac"], ox_mask.inputs["Value"])
         dark_seam = nodes.new("ShaderNodeMath")
         dark_seam.operation = "MULTIPLY"
-        dark_seam.inputs[1].default_value = 0.48
+        dark_seam.inputs[1].default_value = 0.7
         links.new(seam_ramp.outputs["Result"], dark_seam.inputs[0])
         ox_a = nodes.new("ShaderNodeMath")
         ox_a.operation = "MAXIMUM"
@@ -4886,11 +4926,11 @@ def lawn_material(materials, photoreal=False, lib=None):
     links.new(w_fine.outputs[0], blend.inputs[2])
     ramp = nodes.new("ShaderNodeValToRGB")
     ramp.color_ramp.elements[0].position = 0.26
-    ramp.color_ramp.elements[0].color = (0.018, 0.048, 0.008, 1)
+    ramp.color_ramp.elements[0].color = (0.011, 0.032, 0.005, 1)
     e_mid = ramp.color_ramp.elements.new(0.54)
-    e_mid.color = (0.048, 0.102, 0.016, 1)
+    e_mid.color = (0.030, 0.070, 0.010, 1)
     ramp.color_ramp.elements[2].position = 0.82
-    ramp.color_ramp.elements[2].color = (0.095, 0.145, 0.025, 1)
+    ramp.color_ramp.elements[2].color = (0.060, 0.100, 0.016, 1)
     links.new(blend.outputs[0], ramp.inputs[0])
     # Subtle 1.15 m lawnmower striping adds quiet photographic authenticity to courtyard grass.
     sep_y = nodes.new("ShaderNodeSeparateXYZ")
@@ -4918,6 +4958,8 @@ def lawn_material(materials, photoreal=False, lib=None):
     bump.inputs["Strength"].default_value = 0.45
     links.new(fine.outputs["Fac"], bump.inputs["Height"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    # Turf seen at a grazing angle shows the blades' dark sides, not a sheen.
+    bsdf.inputs["Specular IOR Level"].default_value = 0.2
     return lawn
 
 
@@ -4965,102 +5007,354 @@ def grass_blades(name, count, sample, ground, rng, collection, photoreal=False):
     return blades
 
 
-HEDGE_LEAVES_PER_M2 = 650
+LAWN_COLOURS = dict(
+    grass=((0.020, 0.052, 0.008), (0.040, 0.092, 0.014), (0.078, 0.135, 0.022)),
+    straw=(0.20, 0.18, 0.08),
+    dry=(0.13, 0.12, 0.045),
+    herb=(0.020, 0.056, 0.011),
+    yellow=(0.80, 0.52, 0.015),
+    white=(0.80, 0.80, 0.76),
+)
 
 
-def plantings(layout, ground, collection, rng, materials, photoreal=False, lib=None):
-    """Front gardens from rendering.planting_layout: lawns as grass over their triangles, just
-    above the ground, and clipped hedges (see hedge). With `lib`, scatters GPU-instanced
-    photo-scanned botanical grass tufts over scanned grass turf."""
-    lawn = lawn_material(materials, photoreal=photoreal, lib=lib)
-    leaf_mats = [
-        material("Hedge leaf " + str(i), color, 0.48 if photoreal else 0.8)
-        for i, color in enumerate(
-            [(0.035, 0.085, 0.018), (0.07, 0.15, 0.03), (0.12, 0.21, 0.045), (0.05, 0.12, 0.028)]
+def grass_material():
+    """Grass blades: their green from each blade's blade_rand and the tuft's `tint` (instance
+    attributes), dark at the foot (tip 0), the mown tips straw-pale, a mowing stripe (`stripe`)
+    a shade lighter, a few dry patches; glossy, and lit through against the sun."""
+    name = "Tetragon grass"
+    if (mat := bpy.data.materials.get(name)) is not None:
+        return mat
+    dark, mid, light = LAWN_COLOURS["grass"]
+    mat = material(name, mid, 0.45)
+    b = Botany(mat)
+    bsdf = b.nodes.get("Principled BSDF")
+    tint, stripe = b.attribute("tint", "INSTANCER"), b.attribute("stripe", "INSTANCER")
+    rand, tip = b.attribute("blade_rand"), b.attribute("tip")
+    key = b.math("ADD", b.math("MULTIPLY", rand, 0.5), b.math("MULTIPLY", tint, 0.5))
+    colour = b.gradient(key, [(0.0, dark), (0.5, mid), (1.0, light)])
+    colour = b.vector("SCALE", colour, b.ramp(tip, 0.0, 0.45, 0.45, 1.0))
+    colour = b.mix(b.math("MULTIPLY", b.ramp(tip, 0.88, 1.0), 0.25), colour, LAWN_COLOURS["straw"])
+    colour = b.vector("SCALE", colour, b.lerp(stripe, 0.93, 1.07))
+    colour = b.mix(b.math("MULTIPLY", b.ramp(tint, 0.88, 1.0), 0.5), colour, LAWN_COLOURS["dry"])
+    b.links.new(colour, bsdf.inputs["Base Color"])
+    bsdf.inputs["Specular IOR Level"].default_value = 0.3
+    bsdf.inputs["Roughness"].default_value = 0.55
+    glow = b.add(
+        "ShaderNodeBsdfTranslucent", {"Color": b.vector("MULTIPLY", colour, (1.3, 1.5, 0.5))}
+    )
+    mix = b.add("ShaderNodeMixShader", (0.3, bsdf.outputs["BSDF"], glow.outputs["BSDF"]))
+    b.finish(mix.outputs["Shader"])
+    return mat
+
+
+def build_tuft(shape, rng, blades=(18, 28), height=0.055):
+    """A tuft of grass in `shape`: blades from a clump a few cm across, 3-11 cm long, narrow
+    strips tapering to their tips, leaning out and curling over, mostly towards +x (the way the
+    mower laid them, see lawn_tufts), `tip` 0 at their foot to 1 at their tips."""
+    for _ in range(rng.randint(*blades)):
+        foot = Vector((rng.gauss(0, 0.012), rng.gauss(0, 0.012), 0.0))
+        length = min(0.11, max(0.03, rng.lognormvariate(math.log(height), 0.25)))
+        heading = rng.gauss(0, 1.1)
+        lean, curl = rng.uniform(0.10, 0.45), rng.uniform(0.15, 0.75)
+        width, twist = rng.uniform(0.0026, 0.0040), rng.uniform(-0.6, 0.6)
+        out = Vector((math.cos(heading), math.sin(heading), 0.0))
+        rand = rng.random()
+        rings, at = [], foot
+        for s in range(5):
+            t = s / 4
+            if s:
+                tilt = lean + curl * t * t
+                at = at + (out * math.sin(tilt) + Vector((0, 0, math.cos(tilt)))) * length / 4
+            across = Vector((-out.y, out.x, 0.0))
+            across = (across + out * twist * t).normalized() * width * (1 - 0.88 * t**1.4) / 2
+            rings.append((shape.vertex(at - across, tip=t), shape.vertex(at + across, tip=t)))
+        for (l0, r0), (l1, r1) in zip(rings, rings[1:], strict=False):
+            shape.tri(l0, r0, r1, 0, blade_rand=rand)
+            shape.tri(l0, r1, l1, 0, blade_rand=rand)
+
+
+def _fan(shape, centre, outline, slot, **floats):
+    """A flat fan of triangles from `centre` round `outline` (Vectors)."""
+    hub = shape.vertex(centre)
+    ring = [shape.vertex(p) for p in outline]
+    for k in range(len(ring)):
+        shape.tri(hub, ring[k], ring[(k + 1) % len(ring)], slot, **floats)
+
+
+def build_herb(shape, rng, kind):
+    """A lawn's weed in `shape`: white clover (trifoliate leaves on stalks), a dandelion
+    (a flat rosette of toothed leaves, often a flower) or daisies (a little rosette and white
+    flowers with yellow eyes on short stalks)."""
+    if kind == "clover":
+        for _ in range(rng.randint(4, 7)):
+            a, lean = rng.uniform(0, 2 * math.pi), rng.uniform(0.1, 0.5)
+            foot = Vector((rng.gauss(0, 0.015), rng.gauss(0, 0.015), 0.0))
+            top = foot + Vector(
+                (math.cos(a) * math.sin(lean), math.sin(a) * math.sin(lean), math.cos(lean))
+            ) * rng.uniform(0.025, 0.05)
+            shape.tube([foot, top], [0.0008, 0.0006], 1)
+            size = rng.uniform(0.009, 0.013)
+            for f in range(3):
+                b = a + f * 2 * math.pi / 3 + rng.uniform(-0.2, 0.2)
+                out = Vector((math.cos(b), math.sin(b), rng.uniform(0.05, 0.3))).normalized()
+                side = Vector((-out.y, out.x, 0.0)).normalized()
+                outline = [top + out * (size * r * math.cos(t)) + side * (size * 0.55 * math.sin(t) * (0.6 + 0.4 * math.cos(t)))
+                           for t, r in ((-1.4, 0.2), (-1.0, 0.6), (-0.6, 0.95), (-0.25, 1.05), (0.0, 0.9), (0.25, 1.05), (0.6, 0.95), (1.0, 0.6), (1.4, 0.2))]  # fmt: skip
+                _fan(shape, top + out * size * 0.45, [top] + outline, 1, blade_rand=rng.random())
+    elif kind == "dandelion":
+        for _ in range(rng.randint(7, 11)):
+            a, length = rng.uniform(0, 2 * math.pi), rng.uniform(0.09, 0.17)
+            out = Vector((math.cos(a), math.sin(a), rng.uniform(0.12, 0.35))).normalized()
+            side = Vector((-out.y, out.x, 0.0)).normalized()
+            spine = [Vector((0, 0, 0.004)) + out * length * t for t in (i / 10 for i in range(11))]
+            for i in range(10):
+                t = i / 10
+                w = (
+                    length
+                    * 0.12
+                    * math.sin(math.pi * min(1, t**0.7 + 0.05))
+                    * (0.45 + 0.55 * ((t * 5) % 1) ** 0.5)
+                )
+                w2 = (
+                    length
+                    * 0.12
+                    * math.sin(math.pi * min(1, (t + 0.1) ** 0.7 + 0.05))
+                    * (0.45 + 0.55 * (((t + 0.1) * 5) % 1) ** 0.5)
+                )
+                for sgn in (-1, 1):
+                    a0, a1 = spine[i] + side * sgn * w, spine[i + 1] + side * sgn * w2
+                    v = [shape.vertex(p) for p in (spine[i], a0, a1, spine[i + 1])]
+                    shape.tri(v[0], v[1], v[2], 1, blade_rand=0.3)
+                    shape.tri(v[0], v[2], v[3], 1, blade_rand=0.3)
+        if rng.random() < 0.6:
+            top = Vector((rng.gauss(0, 0.02), rng.gauss(0, 0.02), rng.uniform(0.06, 0.12)))
+            shape.tube([Vector((0, 0, 0)), top], [0.0016, 0.0013], 1, sides=4)
+            outline = [
+                top + Vector((math.cos(t), math.sin(t), 0.0)) * rng.uniform(0.011, 0.016)
+                for t in (i * math.pi / 12 for i in range(24))
+            ]
+            _fan(shape, top + Vector((0, 0, 0.004)), outline, 2)
+    else:  # daisies
+        for _ in range(rng.randint(4, 6)):
+            a = rng.uniform(0, 2 * math.pi)
+            out = Vector((math.cos(a), math.sin(a), 0.15)).normalized()
+            side = Vector((-out.y, out.x, 0.0))
+            outline = [
+                out * (0.025 * s) + side * (0.006 * w)
+                for s, w in (
+                    (0.2, -0.3),
+                    (0.6, -0.8),
+                    (0.95, -0.6),
+                    (1.0, 0.0),
+                    (0.95, 0.6),
+                    (0.6, 0.8),
+                    (0.2, 0.3),
+                )
+            ]
+            _fan(shape, Vector((0, 0, 0.003)), outline, 1, blade_rand=0.6)
+        for _ in range(rng.randint(2, 4)):
+            top = Vector((rng.gauss(0, 0.02), rng.gauss(0, 0.02), rng.uniform(0.03, 0.07)))
+            shape.tube([Vector((0, 0, 0)), top], [0.0009, 0.0008], 1)
+            outline = [
+                top + Vector((math.cos(t), math.sin(t), 0.0)) * (0.009 if i % 2 else 0.0035)
+                for i, t in enumerate(i * math.pi / 22 for i in range(44))
+            ]
+            _fan(shape, top, outline, 3)
+            eye = [top + Vector((0.003 * math.cos(t), 0.003 * math.sin(t), 0.001)) for t in (i * math.pi / 6 for i in range(12))]  # fmt: skip
+            _fan(shape, top + Vector((0, 0, 0.0015)), eye, 2)
+
+
+def lawn_shapes():
+    """The lawn's instanced shapes: eight grass tufts, two clovers, a dandelion and two daisy
+    clumps (indices 0-7, 8-9, 10, 11-12), sharing the grass, herb, yellow and white materials."""
+    mats = (
+        grass_material(),
+        material("Tetragon lawn herb", LAWN_COLOURS["herb"], 0.8),
+        petal_material("Tetragon lawn yellow", LAWN_COLOURS["yellow"], 0.2),
+        petal_material("Tetragon lawn white", LAWN_COLOURS["white"], 0.3),
+    )
+    builds = [("tuft", v) for v in range(8)] + [("clover", 0), ("clover", 1), ("dandelion", 0)]
+    builds += [("daisy", 0), ("daisy", 1)]
+    shapes = []
+    for kind, v in builds:
+        name = f"Tetragon lawn {kind} {v}"
+
+        def build(shape, name=name, kind=kind, v=v):
+            rng = random.Random(zlib.crc32(name.encode()))
+            if kind == "tuft":
+                build_tuft(shape, rng, height=0.038 + 0.004 * v)
+            else:
+                build_herb(shape, rng, kind)
+
+        shapes.append(plant_object(name, build, mats))
+    return shapes
+
+
+LAWN_TUFTS_PER_M2 = 900  # within LAWN_NEAR_M of the camera; a lawn without one, at most
+LAWN_NEAR_M = 8.0
+LAWN_TUFTS_MAX = 400_000
+
+
+def _field(points, wavelength, rng):
+    """A smooth random field over plan points (n, 2), 0..1, varying over `wavelength` metres."""
+    import numpy
+
+    total = numpy.zeros(len(points))
+    for _ in range(4):
+        a = rng.uniform(0, 2 * math.pi)
+        k = 2 * math.pi / (wavelength * rng.uniform(0.7, 1.4))
+        total += numpy.cos(
+            k * (points[:, 0] * math.cos(a) + points[:, 1] * math.sin(a))
+            + rng.uniform(0, 2 * math.pi)
         )
-    ]
-    for mat in leaf_mats:
-        bsdf = mat.node_tree.nodes.get("Principled BSDF")
-        bsdf.inputs["Subsurface Weight"].default_value = 0.22 if photoreal else 0.08
-        if photoreal:
-            bsdf.inputs["Subsurface Scale"].default_value = 0.015
-            bsdf.inputs["Specular IOR Level"].default_value = 0.55
+    return numpy.clip(0.5 + total / 5, 0, 1)
+
+
+def lawn_tufts(item, ground, rng, camera):
+    """Where a lawn's tufts grow (lawn_shapes): LAWN_TUFTS_PER_M2 within LAWN_NEAR_M of
+    `camera` (x, y, z), thinning with the square of the distance beyond (none past 60 m, where
+    the lawn's texture carries it), or evenly, at most LAWN_TUFTS_MAX, without a camera; clumped,
+    taller in clumps, with patches of clover, daisies in a few places and the odd dandelion;
+    each tuft leaning along its mowing stripe (1.15 m bands across y, alternately towards +x and
+    -x, as the lawn's material stripes them). Returns positions, rotations, scales, shapes and
+    the floats `tint` and `stripe`."""
+    import numpy
+
+    gen = numpy.random.default_rng(rng.randrange(2**32))
+    tris = numpy.asarray(item["triangles"], dtype=float)
+    # Split large triangles so each takes candidates by its own distance from the camera.
+    while True:
+        a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+        area = 0.5 * numpy.abs((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0])
+        big = area > 2.0
+        if not big.any() or len(tris) > 200_000:
+            break
+        ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
+        split = numpy.concatenate(
+            [
+                numpy.stack(t, axis=1)[big]
+                for t in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))
+            ]
+        )
+        tris = numpy.concatenate([tris[~big], split])
+    a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+    area = 0.5 * numpy.abs((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0])
+    density = numpy.full(len(tris), float(LAWN_TUFTS_PER_M2))
+    if camera is not None:
+        cx, cy, cz = camera
+        centroid = (a + b + c) / 3
+        span = numpy.max(numpy.linalg.norm(tris - centroid[:, None, :], axis=2), axis=1)
+        nearest = numpy.maximum(numpy.hypot(centroid[:, 0] - cx, centroid[:, 1] - cy) - span, 0)
+        nearest = numpy.hypot(nearest, cz - ground)
+        density *= numpy.clip((LAWN_NEAR_M / numpy.maximum(nearest, 0.1)) ** 1.6, 0, 1)
+        density[nearest > 60] = 0
+    else:
+        density *= min(1.0, LAWN_TUFTS_MAX / max(1.0, area.sum() * LAWN_TUFTS_PER_M2))
+    counts = gen.poisson(area * density)
+    on = numpy.repeat(numpy.arange(len(tris)), counts)
+    u, v = gen.random(len(on)), gen.random(len(on))
+    flip = u + v > 1
+    u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
+    plan = a[on] + (b - a)[on] * u[:, None] + (c - a)[on] * v[:, None]
+    keep = numpy.ones(len(on))
+    if camera is not None:
+        d = numpy.hypot(numpy.hypot(plan[:, 0] - cx, plan[:, 1] - cy), cz - ground)
+        keep = numpy.clip((LAWN_NEAR_M / d) ** 1.6, 0, 1) / numpy.maximum(
+            density[on] / LAWN_TUFTS_PER_M2, 1e-9
+        )
+    clump = _field(plan, 0.45, gen)
+    keep = keep * (0.55 + 0.45 * clump)
+    chosen = gen.random(len(on)) < keep
+    plan, clump = plan[chosen], clump[chosen]
+    if len(plan) > LAWN_TUFTS_MAX:
+        pick = gen.choice(len(plan), LAWN_TUFTS_MAX, replace=False)
+        plan, clump = plan[pick], clump[pick]
+    count = len(plan)
+    variants = gen.integers(0, 8, count)
+    clover = (_field(plan, 2.2, gen) > 0.7) & (gen.random(count) < 0.45)
+    variants[clover] = 8 + gen.integers(0, 2, int(clover.sum()))
+    daisy = (_field(plan, 3.0, gen) > 0.8) & (gen.random(count) < 0.04)
+    variants[daisy] = 11 + gen.integers(0, 2, int(daisy.sum()))
+    variants[gen.random(count) < 0.0012] = 10
+    stripe = (numpy.floor(plan[:, 1] / 1.15) % 2).astype(float)
+    heading = stripe * math.pi + gen.normal(0, 0.6, count)
+    rotations = numpy.stack(
+        [numpy.cos(heading / 2), 0 * heading, 0 * heading, numpy.sin(heading / 2)], axis=1
+    )
+    size = gen.uniform(0.8, 1.2, count)
+    tall = size * (0.85 + 0.35 * clump)
+    scales = numpy.stack([size, size, numpy.where(variants < 8, tall, size)], axis=1)
+    points = numpy.column_stack([plan, numpy.full(count, ground + 0.008)])
+    tint = numpy.clip(0.6 * clump + 0.4 * gen.random(count), 0, 1)
+    return points, rotations, scales, variants, dict(tint=tint, stripe=stripe)
+
+
+HEDGE_SPRAYS_PER_M2 = 650
+
+
+def plantings(layout, ground, collection, rng, materials, photoreal=False, lib=None, camera=None):
+    """Front gardens from rendering.planting_layout: lawns as grass over their triangles, just
+    above the ground, mown tufts of real blades, clover and the odd daisy and dandelion
+    instanced over them (lawn_tufts; densest near `camera`), and clipped hedges (see hedge).
+    With `lib`, the lawn under the tufts is scanned turf and a few of the pack's meadow herbs
+    stand at its edges."""
+    lawn = lawn_material(materials, photoreal=photoreal, lib=lib)
     core = material("Hedge core", (0.012, 0.03, 0.008), 1)
     for k, item in enumerate(layout):
-        if item["kind"] == "lawn":
-            vertices, faces = [], []
-            for triangle in item["triangles"]:
-                faces.append(tuple(range(len(vertices), len(vertices) + 3)))
-                vertices.extend((x, y, ground + 0.012) for x, y in triangle)
-            mesh_object(f"Illustrative lawn {k}", vertices, faces, lawn, collection)
-            weights = []
-            for (ax, ay), (bx, by), (cx, cy) in item["triangles"]:
-                weights.append(abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / 2)
-
-            def sample(triangles=item["triangles"], weights=weights):
-                (ax, ay), (bx, by), (cx, cy) = rng.choices(triangles, weights)[0]
-                u, v = rng.random(), rng.random()
-                if u + v > 1:
-                    u, v = 1 - u, 1 - v
-                return ax + u * (bx - ax) + v * (cx - ax), ay + u * (by - ay) + v * (cy - ay)
-
-            if photoreal and lib is not None:
-                # Continuous velvety mowed 3D grass blades across courtyard/boulevard lawns;
-                # keep huge distant park expanses (> 1,500 m²) lean so Metal GPU stays fast!
-                blade_count = (
-                    24000
-                    if item["area_m2"] > 1500.0
-                    else max(18000, min(90000, int(item["area_m2"] * 1200)))
-                )
-                grass_blades(
-                    f"Illustrative lawn blades {k}",
-                    blade_count,
-                    sample,
-                    ground + 0.011,
-                    rng,
-                    collection,
-                    photoreal=True,
-                )
-                # Tuck a small number of delicate botanical meadow herbs near lawn borders.
-                has_cel = "celandine_01" in lib.manifest.get("models", {})
-                if has_cel:
-                    pts_ring = [p for t in item["triangles"] for p in t]
-                    xs, ys = [p[0] for p in pts_ring], [p[1] for p in pts_ring]
-                    lx0, lx1, ly0, ly1 = min(xs), max(xs), min(ys), max(ys)
-                    cel = (
-                        "celandine_01_a_LOD0",
-                        "celandine_01_b_LOD0",
-                        "celandine_01_c_LOD0",
-                    )
-                    placed = 0
-                    for _ in range(max(40, int(item["area_m2"] * 4))):
-                        if placed >= max(12, min(48, int(item["area_m2"] * 0.45))):
-                            break
-                        gx, gy = sample()
-                        if min(gx - lx0, lx1 - gx, gy - ly0, ly1 - gy) < 0.45:
-                            lib.instance(
-                                "celandine_01",
-                                f"Illustrative lawn edge herb {k}.{placed}",
-                                (gx, gy, ground + 0.008),
-                                rotation_z=rng.uniform(0, 2 * math.pi),
-                                scale=rng.uniform(0.28, 0.44),
-                                collection=collection,
-                                keep_meshes=(cel[rng.randrange(len(cel))],),
-                            )
-                            placed += 1
-                continue
-
-            grass_blades(
-                f"Illustrative lawn blades {k}",
-                int(item["area_m2"] * (420 if photoreal else 260)),
-                sample,
-                ground + 0.012,
-                rng,
-                collection,
-                photoreal=photoreal,
-            )
+        if item["kind"] != "lawn":
+            hedge(item, k, ground, collection, rng, core)
             continue
-        hedge(item, k, ground, collection, rng, leaf_mats, core)
+        vertices, faces = [], []
+        for triangle in item["triangles"]:
+            faces.append(tuple(range(len(vertices), len(vertices) + 3)))
+            vertices.extend((x, y, ground + 0.012) for x, y in triangle)
+        mesh_object(f"Illustrative lawn {k}", vertices, faces, lawn, collection)
+        shapes = lawn_shapes()
+        points, rotations, scales, variants, floats = lawn_tufts(item, ground, rng, camera)
+        instancer(
+            f"Illustrative lawn blades {k}",
+            point_mesh(
+                f"Illustrative lawn blades {k}", points, rotations, scales, variants, floats
+            ),
+            collection,
+            instancing_group("Tetragon lawn", shapes),
+            materials=shapes[0].data.materials,
+        )
+        if not (photoreal and lib is not None and "celandine_01" in lib.manifest.get("models", {})):
+            continue
+        # A few of the pack's botanical meadow herbs near the lawn's borders.
+        weights = [
+            abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / 2
+            for (ax, ay), (bx, by), (cx, cy) in item["triangles"]
+        ]
+
+        def sample(triangles=item["triangles"], weights=weights):
+            (ax, ay), (bx, by), (cx, cy) = rng.choices(triangles, weights)[0]
+            u, v = rng.random(), rng.random()
+            if u + v > 1:
+                u, v = 1 - u, 1 - v
+            return ax + u * (bx - ax) + v * (cx - ax), ay + u * (by - ay) + v * (cy - ay)
+
+        pts_ring = [p for t in item["triangles"] for p in t]
+        xs, ys = [p[0] for p in pts_ring], [p[1] for p in pts_ring]
+        lx0, lx1, ly0, ly1 = min(xs), max(xs), min(ys), max(ys)
+        cel = ("celandine_01_a_LOD0", "celandine_01_b_LOD0", "celandine_01_c_LOD0")
+        placed = 0
+        for _ in range(max(40, int(item["area_m2"] * 4))):
+            if placed >= max(12, min(48, int(item["area_m2"] * 0.45))):
+                break
+            gx, gy = sample()
+            if min(gx - lx0, lx1 - gx, gy - ly0, ly1 - gy) < 0.45:
+                lib.instance(
+                    "celandine_01",
+                    f"Illustrative lawn edge herb {k}.{placed}",
+                    (gx, gy, ground + 0.008),
+                    rotation_z=rng.uniform(0, 2 * math.pi),
+                    scale=rng.uniform(0.28, 0.44),
+                    collection=collection,
+                    keep_meshes=(cel[rng.randrange(len(cel))],),
+                )
+                placed += 1
 
 
 def hex_linear(swatch):
@@ -5103,21 +5397,25 @@ def hedge_profile(w, h):
     return sum(pieces), at, inside
 
 
-def hedge(item, k, ground, collection, rng, leaf_mats, core):
-    """One hedge from planting_layout, leg by leg: a dark core, inset 0.1 m, of the hedge's rounded
-    profile, and leaves (and flowers) scattered over its sides, top and ends, a few cm in or out
-    of the clipped surface, which billows in and out by up to billow_m in slow waves."""
+def hedge(item, k, ground, collection, rng, core):
+    """One hedge from planting_layout, leg by leg: a dark core, inset 0.1 m, of the hedge's
+    rounded profile, and sprays of small leaves (spray_shapes "hedge") rooted 5-15 cm inside its
+    clipped surface, which billows in and out by up to billow_m in slow waves, their twigs
+    reaching out and up through it, sparser at its foot where a hedge goes bare; in bloom,
+    `flower_share` of the sprays flowering ones in its colour, nearer the surface."""
+    import numpy
+
     w, h, billow = item["width_m"], item["height_m"], item.get("billow_m", 0)
     share = item.get("flower_share", 0) if item.get("flower_color") else 0
-    flower_mats = []
+    kinds = {"leaves": spray_shapes("hedge", 6)}
+    groups = {"leaves": instancing_group("Tetragon sprays hedge", kinds["leaves"])}
+    slots = {"leaves": list(kinds["leaves"][0].data.materials)}
     if share:
-        base = hex_linear(item["flower_color"])
-        for i, f in enumerate((1.0, 1.25, 0.8)):
-            mat = material(f"Hedge flower {k}.{i}", tuple(min(1, c * f) for c in base), 0.55)
-            mat.node_tree.nodes.get("Principled BSDF").inputs[
-                "Subsurface Weight"
-            ].default_value = 0.1
-            flower_mats.append(mat)
+        colour = item["flower_color"]
+        kinds["flowers"] = spray_shapes("hedge", 4, flower_colour=colour)
+        groups["flowers"] = instancing_group(f"Tetragon blossom sprays {colour}", kinds["flowers"])
+        leaf, twig, petals = kinds["flowers"][0].data.materials
+        slots["flowers"] = [petals, leaf, twig]
     perimeter, at, inside = hedge_profile(w, h)
     inner_perimeter, inner_at, _ = hedge_profile(w - 0.2, h - 0.1)
     end_area = sum(
@@ -5157,50 +5455,58 @@ def hedge(item, k, ground, collection, rng, leaf_mats, core):
             )
 
         mantle, ends = perimeter * length, 2 * end_area
-        count = int((mantle + ends) * HEDGE_LEAVES_PER_M2 * (1 + share))
-        groups = {"leaves": ([], [], []), "flowers": ([], [], [])}
-        for _ in range(count):
-            # Flowers (forsythia's clusters along the twigs) crowd the outer surface; leaves
-            # reach further in.
+        found = {"leaves": [], "flowers": []}
+        for _ in range(int((mantle + ends) * HEDGE_SPRAYS_PER_M2)):
             flower = rng.random() < share
-            depth = rng.uniform(-0.03, 0.04) if flower else rng.uniform(-0.07, 0.035)
+            depth = rng.uniform(-0.09, -0.04) if flower else rng.uniform(-0.17, -0.07)
             if rng.random() * (mantle + ends) < mantle:
                 t, s = rng.random() * length, rng.random() * perimeter
                 (ly, lz), (ny, nz) = at(s)
                 out = bulge(t, s) + depth
                 lx, ly, lz = t, ly + ny * out, lz + nz * out
+                normal = (-ny * sa, ny * ca, nz)
             else:
                 while True:
                     ly, lz = rng.random() * w, rng.random() * h
                     if inside(ly, lz):
                         break
                 out = bulge(0, ly + lz) + depth  # outward from the end
-                lx = -out if rng.random() < 0.5 else length + out
-            vertices, tris, material_ids = groups["flowers" if flower else "leaves"]
-            point = world(lx, ly, lz)
-            size = rng.uniform(0.022, 0.036) if flower else rng.uniform(0.03, 0.06)
-            u = Vector([rng.uniform(-1, 1) for _ in range(3)]).normalized() * size
-            v = u.cross(Vector((0.2, 0.4, 1))).normalized() * size * (0.8 if flower else 0.5)
-            offset = len(vertices)
-            vertices.append(tuple(point + u.cross(v).normalized() * size * 0.09))
-            for i in range(6):
-                a = i * math.pi / 3
-                vertices.append(tuple(point + u * math.cos(a) + v * math.sin(a)))
-            index = rng.randrange(len(flower_mats if flower else leaf_mats))
-            for i in range(6):
-                tris.append((offset, offset + 1 + i, offset + 1 + (i + 1) % 6))
-                material_ids.append(index)
-        for name, mats in (("leaves", leaf_mats), ("flowers", flower_mats)):
-            vertices, tris, material_ids = groups[name]
-            if not tris:
+                start = rng.random() < 0.5
+                lx = -out if start else length + out
+                normal = (-ca, -sa, 0.0) if start else (ca, sa, 0.0)
+            if lz < 0.3 and rng.random() > 0.35 + 2.2 * max(lz, 0.0):
                 continue
-            obj = mesh_object(
-                f"Illustrative hedge {name} {k}.{j}", vertices, tris, mats[0], collection
+            found["flowers" if flower else "leaves"].append((*world(lx, ly, lz), *normal))
+        for name, rows in found.items():
+            if not rows:
+                continue
+            rows = numpy.asarray(rows)
+            points, normal = rows[:, :3], rows[:, 3:]
+            count = len(rows)
+            gen = numpy.random.default_rng(rng.randrange(2**32))
+            heading = normal * 0.6 + gen.normal(0, 0.55, (count, 3)) + [0, 0, 0.2]
+            up = _unit(normal * 0.6 + [0, 0, 1.0])
+            size = gen.uniform(0.85, 1.2, count)
+            floats = dict(
+                sun=numpy.clip(0.55 + 0.45 * normal[:, 2], 0, 1),
+                tint=gen.random(count),
+                age=gen.beta(1.3, 9.0, count),
             )
-            for mat in mats[1:]:
-                obj.data.materials.append(mat)
-            obj.data.polygons.foreach_set("material_index", material_ids)
-            obj.data.polygons.foreach_set("use_smooth", [True] * len(material_ids))
+            mesh = point_mesh(
+                f"Illustrative hedge {name} {k}.{j}",
+                points,
+                quaternions(heading, up),
+                numpy.repeat(size[:, None], 3, axis=1),
+                gen.integers(0, len(kinds[name]), count),
+                floats,
+            )
+            instancer(
+                f"Illustrative hedge {name} {k}.{j}",
+                mesh,
+                collection,
+                groups[name],
+                materials=slots[name],
+            )
 
 
 def _append_tube(verts, faces, a, b, r0, r1, segs=8):
@@ -5249,73 +5555,6 @@ def _append_torus(verts, faces, center, major_r, minor_r, normal_vec, major_segs
             faces.append((a0, b0, b1, a1))
 
 
-def _bark_material(name, birch=False, ground=0.0):
-    """Procedural multi-scale European tree bark: deep vertical fissures with subtle mossy basal
-    dampness for linden/elm/plane, or peeling papery lenticel bark with rugged dark base for birch."""
-    mat = material(name, (0.58, 0.56, 0.52) if birch else (0.095, 0.076, 0.058), 0.88)
-    nodes, links = mat.node_tree.nodes, mat.node_tree.links
-    bsdf = nodes.get("Principled BSDF")
-    geom = nodes.new("ShaderNodeNewGeometry")
-    sep_z = nodes.new("ShaderNodeSeparateXYZ")
-    links.new(geom.outputs["Position"], sep_z.inputs[0])
-    scale = nodes.new("ShaderNodeVectorMath")
-    scale.operation = "MULTIPLY"
-    scale.inputs[1].default_value = (3.6, 3.6, 26.0) if birch else (18.0, 18.0, 2.2)
-    links.new(geom.outputs["Position"], scale.inputs[0])
-    noise = nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 1.0
-    noise.inputs["Detail"].default_value = 4.0
-    noise.inputs["Roughness"].default_value = 0.68
-    links.new(scale.outputs["Vector"], noise.inputs["Vector"])
-    vor = nodes.new("ShaderNodeTexVoronoi")
-    vor.feature = "DISTANCE_TO_EDGE"
-    vor.inputs["Scale"].default_value = 1.4 if birch else 1.8
-    links.new(scale.outputs["Vector"], vor.inputs["Vector"])
-    comb = nodes.new("ShaderNodeMath")
-    comb.operation = "MULTIPLY_ADD"
-    comb.inputs[1].default_value = 0.35 if birch else 0.58
-    links.new(vor.outputs["Distance"], comb.inputs[0])
-    links.new(noise.outputs["Fac"], comb.inputs[2])
-    ramp = nodes.new("ShaderNodeValToRGB")
-    if birch:
-        ramp.color_ramp.elements[0].position = 0.28
-        ramp.color_ramp.elements[0].color = (0.055, 0.050, 0.045, 1)
-        e1 = ramp.color_ramp.elements.new(0.44)
-        e1.color = (0.50, 0.48, 0.44, 1)
-        ramp.color_ramp.elements[2].position = 0.78
-        ramp.color_ramp.elements[2].color = (0.72, 0.70, 0.65, 1)
-    else:
-        ramp.color_ramp.elements[0].position = 0.25
-        ramp.color_ramp.elements[0].color = (0.020, 0.016, 0.013, 1)
-        e1 = ramp.color_ramp.elements.new(0.56)
-        e1.color = (0.062, 0.050, 0.038, 1)
-        ramp.color_ramp.elements[2].position = 0.86
-        ramp.color_ramp.elements[2].color = (0.105, 0.088, 0.070, 1)
-    links.new(comb.outputs[0], ramp.inputs[0])
-    # Subtle dark mossy / rugged bark band near the base of the trunk (Z < ground + 1.35 m).
-    base_m = nodes.new("ShaderNodeMapRange")
-    base_m.clamp = True
-    base_m.inputs["From Min"].default_value = ground + 0.05
-    base_m.inputs["From Max"].default_value = ground + (0.95 if birch else 1.45)
-    base_m.inputs["To Min"].default_value = 0.72 if birch else 0.38
-    base_m.inputs["To Max"].default_value = 0.0
-    links.new(sep_z.outputs["Z"], base_m.inputs["Value"])
-    base_mix = nodes.new("ShaderNodeMix")
-    base_mix.data_type = "RGBA"
-    links.new(base_m.outputs["Result"], base_mix.inputs[0])
-    links.new(ramp.outputs["Color"], base_mix.inputs[6])
-    base_mix.inputs[7].default_value = (
-        (0.042, 0.038, 0.033, 1.0) if birch else (0.024, 0.038, 0.014, 1.0)
-    )
-    links.new(base_mix.outputs[2], bsdf.inputs["Base Color"])
-    bump = nodes.new("ShaderNodeBump")
-    bump.inputs["Distance"].default_value = 0.010 if birch else 0.020
-    bump.inputs["Strength"].default_value = 0.45 if birch else 0.80
-    links.new(noise.outputs["Fac"], bump.inputs["Height"])
-    links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    return mat
-
-
 def _append_botanical_leaf(verts, faces, mids, pt, fwd, side, size, width_k, m_idx):
     """Append a sculpted 3D V-folded ovate/heart botanical leaf (6 verts, 4 tris) with midrib
     crease and pointed tip so sunlit crowns catch natural micro-specular highlights."""
@@ -5339,152 +5578,1366 @@ def _append_botanical_leaf(verts, faces, mids, pt, fwd, side, size, width_k, m_i
     mids.extend((m_idx, m_idx, m_idx, m_idx))
 
 
-def botanical_foliage(sprays, n_mats, leaf_scale, width_k, is_birch, is_blossom, per_spray, seed):
-    """A tree's leaves round its twig sprays ((tip, direction, cloud radius, height / tree
-    height) each), as numpy (vertices, triangles, material indices): `per_spray` V-folded
-    leaves per spray, 7-11 cm across times leaf_scale, spread through an ellipsoidal cloud
-    and denser towards its surface, facing out and up with a jitter, and coloured from dark
-    inside low down to light at the sunlit top (material index), as _append_botanical_leaf
-    makes one."""
+# Vegetation: trees, hedges and lawns, every part of them Tetragon's own procedural code, nothing
+# bought or downloaded. Leaf silhouettes are drawn in numpy into small images packed into the
+# .blend; leaves sit on sprays (a twig and its leaves) and grass blades in tufts, each a small
+# mesh shared by every plant of its kind and instanced by the thousand with Geometry Nodes; trees
+# are grown by space colonisation. The instancing modifiers are off in the viewport (see
+# instancer), so the worker's ray casts (crowds, cut-aways) and a .blend opened in Blender stay
+# fast; renders show everything.
+
+LEAF_SHAPES = {
+    # A leaf's outline in polar form about `centre` on its midrib, in leaf lengths: `radii` as
+    # (degrees from the tip, radius) for the right half, the left mirroring it with its base
+    # `skew` times as deep (elm and linden leaves are lopsided there), all `stretch`ed across;
+    # its teeth as (count per side, depth); its veins: `pairs` along the midrib at `angle` to
+    # it and, for palmate leaves, main veins from the base to the `lobes` (degrees).
+    "linden": dict(
+        centre=0.45,
+        radii=(
+            (0, 0.56),
+            (8, 0.47),
+            (20, 0.42),
+            (40, 0.42),
+            (65, 0.45),
+            (90, 0.46),
+            (115, 0.47),
+            (138, 0.50),
+            (158, 0.48),
+            (172, 0.42),
+            (180, 0.38),
+        ),
+        stretch=0.98,
+        skew=1.08,
+        smooth=11,
+        teeth=((28, 0.020),),
+        pairs=5,
+        angle=50,
+        lobes=(104, 142),
+    ),  # fmt: skip
+    "elm": dict(
+        centre=0.50,
+        radii=(
+            (0, 0.50),
+            (10, 0.40),
+            (25, 0.33),
+            (45, 0.30),
+            (70, 0.29),
+            (90, 0.29),
+            (115, 0.31),
+            (140, 0.36),
+            (160, 0.44),
+            (172, 0.48),
+            (180, 0.50),
+        ),
+        stretch=1.0,
+        skew=1.12,
+        smooth=9,
+        teeth=((16, 0.045), (48, 0.012)),
+        pairs=13,
+        angle=38,
+        lobes=(),
+    ),  # fmt: skip
+    "plane": dict(
+        centre=0.42,
+        radii=(
+            (0, 0.60),
+            (8, 0.46),
+            (18, 0.34),
+            (27, 0.31),
+            (38, 0.45),
+            (50, 0.58),
+            (60, 0.44),
+            (72, 0.33),
+            (84, 0.38),
+            (100, 0.47),
+            (115, 0.40),
+            (135, 0.34),
+            (160, 0.33),
+            (180, 0.31),
+        ),
+        stretch=1.18,
+        skew=1.0,
+        smooth=5,
+        teeth=((10, 0.025),),
+        pairs=2,
+        angle=55,
+        lobes=(50, 100),
+    ),  # fmt: skip
+    "birch": dict(
+        centre=0.36,
+        radii=(
+            (0, 0.64),
+            (10, 0.46),
+            (25, 0.36),
+            (45, 0.33),
+            (70, 0.37),
+            (90, 0.40),
+            (108, 0.40),
+            (125, 0.34),
+            (150, 0.33),
+            (180, 0.35),
+        ),
+        stretch=1.0,
+        skew=1.0,
+        smooth=9,
+        teeth=((12, 0.050), (36, 0.016)),
+        pairs=7,
+        angle=42,
+        lobes=(),
+    ),  # fmt: skip
+    "cherry": dict(
+        centre=0.50,
+        radii=(
+            (0, 0.50),
+            (10, 0.36),
+            (25, 0.29),
+            (50, 0.27),
+            (90, 0.25),
+            (130, 0.27),
+            (160, 0.38),
+            (180, 0.48),
+        ),
+        stretch=1.0,
+        skew=1.0,
+        smooth=9,
+        teeth=((40, 0.013),),
+        pairs=9,
+        angle=55,
+        lobes=(),
+    ),  # fmt: skip
+    "hedge": dict(
+        centre=0.48,
+        radii=(
+            (0, 0.52),
+            (12, 0.40),
+            (30, 0.35),
+            (60, 0.34),
+            (90, 0.34),
+            (125, 0.36),
+            (160, 0.42),
+            (180, 0.45),
+        ),
+        stretch=1.0,
+        skew=1.04,
+        smooth=9,
+        teeth=((14, 0.022), (42, 0.008)),
+        pairs=9,
+        angle=40,
+        lobes=(),
+    ),  # fmt: skip
+}
+
+# A leaf tile spans leaf coordinates x -0.6..0.6 and y -0.12..1.08 (the petiole's end at the
+# origin, the tip near y 1); a species' atlas holds 2 x 2 tiles, four of its leaves.
+LEAF_SPAN, LEAF_Y0, LEAF_TILE = 1.2, -0.12, 256
+
+
+def leaf_outline(shape, rng, samples=720):
+    """A leaf's outline: its radius about its centre (leaf lengths) at `samples` angles from the
+    tip (radians, -pi to pi, negative on the left), teeth included, jittered by rng."""
     import numpy
 
-    rng = numpy.random.default_rng(seed)
-    tips = numpy.array([tuple(t[0]) for t in sprays], dtype=numpy.float64)
-    dirs = numpy.array([tuple(t[1]) for t in sprays], dtype=numpy.float64)
-    crad = numpy.array([t[2] for t in sprays], dtype=numpy.float64)
-    hnorm = numpy.array([t[3] for t in sprays], dtype=numpy.float64)
-    n = per_spray
-    count = len(sprays) * n
-    tip = numpy.repeat(tips, n, axis=0)
-    tdir = numpy.repeat(dirs, n, axis=0)
-    rad_xy = numpy.repeat(crad * rng.uniform(0.85, 1.15, len(sprays)), n)
-    rad_z = numpy.repeat(crad * rng.uniform(0.60, 0.85, len(sprays)), n)
-    h_n = numpy.repeat(hnorm, n)
-    ang = rng.uniform(0, 2 * math.pi, count)
-    elev = rng.uniform(-0.75, 0.9, count)
-    dist = rng.uniform(0.12, 1.0, count) ** 0.55  # denser towards the cloud's surface
-    off = numpy.stack(
-        [
-            numpy.cos(ang) * numpy.cos(elev) * rad_xy * dist,
-            numpy.sin(ang) * numpy.cos(elev) * rad_xy * dist,
-            numpy.sin(elev) * rad_z * dist,
-        ],
-        axis=1,
+    phi = numpy.linspace(-math.pi, math.pi, samples, endpoint=False)
+    turn = numpy.abs(phi)
+    angles = numpy.radians([a for a, _ in shape["radii"]])
+    radii = numpy.array([r for _, r in shape["radii"]]) * rng.uniform(0.97, 1.03, len(angles))
+    radius = numpy.interp(turn, angles, radii)
+    skew = 1 + (shape["skew"] - 1) * numpy.clip((turn - 1.6) / 1.5, 0, 1)
+    radius = numpy.where(phi < 0, radius * skew, radius)
+    k = shape["smooth"]
+    padded = numpy.concatenate([radius[-k:], radius, radius[:k]])
+    radius = numpy.convolve(padded, numpy.ones(k) / k, mode="same")[k:-k]
+    # Teeth point to the tip: each rises slowly from its sinus towards the tip, then drops.
+    fade = numpy.clip((math.pi - turn) / 0.45, 0, 1) * numpy.clip(turn / 0.12, 0, 1)
+    for count, depth in shape["teeth"]:
+        phase = numpy.where(phi < 0, rng.uniform(0, 1), rng.uniform(0, 1))
+        saw = (count * (math.pi - turn) / math.pi + phase) % 1.0
+        radius = radius - depth * (1 - saw**1.6) * fade
+    return phi, radius
+
+
+def leaf_margin(shape, outline, x, y):
+    """How far inside the leaf (leaf lengths) the points (x, y) lie: negative outside."""
+    import numpy
+
+    phi_t, r_t = outline
+    across, along = x / shape["stretch"], y - shape["centre"]
+    rho, phi = numpy.hypot(across, along), numpy.arctan2(across, along)
+    return numpy.interp(phi, phi_t, r_t, period=2 * math.pi) - rho
+
+
+def leaf_veins(shape, outline, x, y, rng):
+    """The leaf's veins as a height over the tile's grid (x, y): the midrib, `pairs` of veins
+    either side curving out to the margin and, in a palmate leaf, main veins to its lobes."""
+    import numpy
+
+    def inside(px, py):
+        return float(leaf_margin(shape, outline, numpy.array(px), numpy.array(py)))
+
+    tip = shape["centre"] + float(numpy.interp(0.0, *outline, period=2 * math.pi))
+    segments = [(0.0, 0.0, 0.0, tip - 0.03, 0.016, 1.0)]
+
+    def march(px, py, angle, width, strength, bend=0.05, step=0.055):
+        for _ in range(24):
+            nx, ny = px + step * math.sin(angle), py + step * math.cos(angle)
+            if inside(nx, ny) < 0.025:
+                break
+            segments.append((px, py, nx, ny, width, strength))
+            px, py, width = nx, ny, width * 0.9
+            angle -= bend * math.copysign(1, angle)
+
+    for lobe in (math.radians(a) for a in shape["lobes"]):  # palmate: base to each lobe
+        r = float(numpy.interp(lobe, *outline, period=2 * math.pi))
+        lx, ly = shape["stretch"] * r * math.sin(lobe), shape["centre"] + r * math.cos(lobe)
+        for side in (-1, 1):
+            march(0.0, 0.03, side * math.atan2(abs(lx), ly - 0.03), 0.011, 0.85, bend=0.0)
+    first = 0.35 if shape["lobes"] else 0.08
+    for k in range(shape["pairs"]):
+        yk = first + (tip * 0.8 - first) * (k + 0.5) / shape["pairs"] + rng.normal(0, 0.01)
+        for side in (-1, 1):
+            angle = math.radians(shape["angle"] + rng.normal(0, 3))
+            march(0.0, yk + (0.012 if side > 0 else 0.0), side * angle, 0.008, 0.7)
+    size = x.shape[0]
+    height = numpy.zeros_like(x)
+    for ax, ay, bx, by, w, strength in segments:
+        i0 = max(0, int((min(ax, bx) - w + LEAF_SPAN / 2) / LEAF_SPAN * size))
+        i1 = min(size, int((max(ax, bx) + w + LEAF_SPAN / 2) / LEAF_SPAN * size) + 2)
+        j0 = max(0, int((min(ay, by) - w - LEAF_Y0) / LEAF_SPAN * size))
+        j1 = min(size, int((max(ay, by) + w - LEAF_Y0) / LEAF_SPAN * size) + 2)
+        if i0 >= i1 or j0 >= j1:
+            continue
+        sx, sy = x[j0:j1, i0:i1], y[j0:j1, i0:i1]
+        dx, dy = bx - ax, by - ay
+        t = numpy.clip(((sx - ax) * dx + (sy - ay) * dy) / (dx * dx + dy * dy + 1e-12), 0, 1)
+        d = numpy.hypot(sx - ax - t * dx, sy - ay - t * dy)
+        ridge = strength * numpy.clip(1 - d / w, 0, 1) ** 1.3
+        numpy.maximum(height[j0:j1, i0:i1], ridge, out=height[j0:j1, i0:i1])
+    return height
+
+
+def leaf_tile(shape, rng, size=LEAF_TILE):
+    """One leaf drawn on a size x size tile, RGBA: R its veins (a height), G a mottle, B its
+    margin and a few spots (where it browns as it ages), A its silhouette, anti-aliased. Returns
+    the tile (rows bottom up, as Blender's pixels) and the outline its card follows."""
+    import numpy
+
+    outline = leaf_outline(shape, rng)
+    centres = (numpy.arange(size) + 0.5) / size * LEAF_SPAN
+    x, y = numpy.meshgrid(centres - LEAF_SPAN / 2, centres + LEAF_Y0)
+    inside = leaf_margin(shape, outline, x, y)
+    alpha = numpy.clip(inside / (LEAF_SPAN / size) + 0.5, 0, 1)
+    veins = leaf_veins(shape, outline, x, y, rng)
+    mottle = numpy.zeros_like(x)
+    for _ in range(4):
+        kx, ky = rng.normal(0, 8, 2)
+        mottle += numpy.cos(kx * x + ky * y + rng.uniform(0, 2 * math.pi))
+    mottle = 0.5 + 0.12 * mottle
+    edge = numpy.clip(1 - inside / 0.07, 0, 1) ** 2
+    for _ in range(int(rng.integers(1, 4))):
+        cx, cy = rng.uniform(-0.25, 0.25), rng.uniform(0.15, 0.9)
+        spot = numpy.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * rng.uniform(0.012, 0.03) ** 2))
+        edge = numpy.maximum(edge, spot * rng.uniform(0.5, 1.0))
+        mottle -= 0.1 * spot
+    tile = numpy.stack([veins, numpy.clip(mottle, 0, 1), edge, alpha], axis=-1)
+    return tile.astype(numpy.float32), outline
+
+
+def leaf_atlas(kind):
+    """A species' four leaves (leaf_tile) drawn into one image, packed into the .blend, and
+    their outlines; the image once per Blender session."""
+    import numpy
+
+    name = f"Tetragon leaf mask {kind}"
+    rng = numpy.random.default_rng(zlib.crc32(name.encode()))
+    tiles = [leaf_tile(LEAF_SHAPES[kind], rng) for _ in range(4)]
+    image = bpy.data.images.get(name)
+    if image is None:
+        size = LEAF_TILE
+        pixels = numpy.zeros((2 * size, 2 * size, 4), dtype=numpy.float32)
+        for index, (tile, _) in enumerate(tiles):
+            row, col = divmod(index, 2)
+            pixels[row * size : (row + 1) * size, col * size : (col + 1) * size] = tile
+        image = bpy.data.images.new(name, 2 * size, 2 * size, alpha=True)
+        image.pixels.foreach_set(pixels.ravel())
+        image.pack()
+        image.colorspace_settings.name = "Non-Color"
+        image.alpha_mode = "CHANNEL_PACKED"
+    return image, [outline for _, outline in tiles]
+
+
+def card_polygon(shape, outline, corners):
+    """A leaf card's polygon (leaf coordinates): `corners` points round the outline, just out
+    past its teeth, so the mask cuts the silhouette and little of the card is transparent."""
+    import numpy
+
+    phi_t, r_t = outline
+    points = []
+    for b in numpy.array_split(numpy.arange(len(phi_t)), corners):
+        phi, r = float(phi_t[b].mean()), float(r_t[b].max()) * 1.02 + 0.012
+        points.append((shape["stretch"] * r * math.sin(phi), shape["centre"] + r * math.cos(phi)))
+    return points
+
+
+def tile_uv(index, x, y):
+    """The atlas UV of leaf coordinates (x, y) on tile `index` (0-3)."""
+    row, col = divmod(index, 2)
+    u, v = (x + LEAF_SPAN / 2) / LEAF_SPAN, (y - LEAF_Y0) / LEAF_SPAN
+    return ((u + col) / 2, (v + row) / 2)
+
+
+def _numpy_mesh(name, vertices, faces):
+    """A mesh from numpy-able vertices (n, 3) and faces (m, k), all of k corners."""
+    import numpy
+
+    vertices = numpy.asarray(vertices, dtype=numpy.float32).reshape(-1, 3)
+    faces = numpy.asarray(faces, dtype=numpy.int32)
+    mesh = bpy.data.meshes.new(name)
+    mesh.vertices.add(len(vertices))
+    mesh.vertices.foreach_set("co", vertices.ravel())
+    mesh.loops.add(faces.size)
+    mesh.loops.foreach_set("vertex_index", faces.ravel())
+    mesh.polygons.add(len(faces))
+    mesh.polygons.foreach_set(
+        "loop_start", numpy.arange(0, faces.size, faces.shape[1], dtype=numpy.int32)
     )
-    pt = tip + off
+    mesh.update(calc_edges=True)
+    return mesh
 
-    def unit(v):
-        return v / numpy.maximum(numpy.linalg.norm(v, axis=1, keepdims=True), 1e-9)
 
-    out = unit(off + tdir * 0.35 + numpy.array([0.0, 0.0, 0.25]))
-    jitter = rng.uniform(-1, 1, (count, 3)) * numpy.array([0.45, 0.45, 0.35])
-    fwd = unit(out + jitter)
-    ref = numpy.where(numpy.abs(fwd[:, 2:3]) > 0.9, [[1.0, 0, 0]], [[0, 0, 1.0]])
-    side = unit(numpy.cross(fwd, ref))
-    up = unit(numpy.cross(fwd, side))
-    size = (rng.uniform(0.052, 0.085, count) * leaf_scale)[:, None]
-    w = size * width_k
-    verts = numpy.stack(
-        [
-            pt - fwd * size * 0.46,
-            pt + up * size * 0.08,
-            pt - side * w + up * size * 0.16 - fwd * size * 0.06,
-            pt + side * w + up * size * 0.16 - fwd * size * 0.06,
-            pt + fwd * size * 0.56 - up * size * 0.06,
-        ],
-        axis=1,
-    ).reshape(-1, 3)
-    base = (numpy.arange(count) * 5)[:, None]
-    tris = base[:, None, :] + numpy.array([[0, 1, 2], [0, 3, 1], [1, 4, 2], [1, 3, 4]])[None]
-    tris = tris.reshape(-1, 3)
-    sun = numpy.clip(h_n * 0.65 + dist * 0.35 + rng.uniform(-0.28, 0.28, count), 0, 1)
-    if is_blossom:
-        mids = rng.integers(0, n_mats, count)
-    elif not is_birch and n_mats >= 6:
-        # Lit leaves light at the top and the outside, dark low inside; a few (5.5 %) bronze.
-        mids = numpy.minimum(4, (sun * 4.99).astype(int))
-        mids[rng.random(count) < 0.055] = 5
+class PlantShape:
+    """A small plant part built triangle by triangle (a spray, a tuft, a flower): per-corner
+    UVs, a material slot per triangle, and attributes: `leaf` (which leaf of the shape a
+    triangle belongs to, -1 for twigs and flowers), per-triangle floats (leaf_rand, leaf_pos,
+    blade_rand) and per-vertex floats (tip)."""
+
+    def __init__(self):
+        self.verts, self.tris, self.uvs, self.slots, self.leaf = [], [], [], [], []
+        self.face_floats, self.point_floats = {}, {}
+        self.leaves = 0
+
+    def vertex(self, co, **floats):
+        for key in set(self.point_floats) | set(floats):
+            column = self.point_floats.setdefault(key, [0.0] * len(self.verts))
+            column.append(floats.get(key, 0.0))
+        self.verts.append(tuple(co))
+        return len(self.verts) - 1
+
+    def tri(self, a, b, c, slot, uvs=((0, 0),) * 3, leaf=-1, **floats):
+        for key in set(self.face_floats) | set(floats):
+            column = self.face_floats.setdefault(key, [0.0] * len(self.tris))
+            column.append(floats.get(key, 0.0))
+        self.tris.append((a, b, c))
+        self.uvs.extend(uvs)
+        self.slots.append(slot)
+        self.leaf.append(leaf)
+
+    def tube(self, points, radii, slot, sides=3, **floats):
+        """A thin tube through `points` (Vectors) with `radii`."""
+        rings = []
+        for i, (p, r) in enumerate(zip(points, radii, strict=True)):
+            axis = (points[min(i + 1, len(points) - 1)] - points[max(i - 1, 0)]).normalized()
+            ref = Vector((0, 0, 1)) if abs(axis.z) < 0.9 else Vector((1, 0, 0))
+            u = axis.cross(ref).normalized()
+            v = axis.cross(u)
+            angles = [2 * math.pi * k / sides for k in range(sides)]
+            rings.append([self.vertex(p + (u * math.cos(a) + v * math.sin(a)) * r) for a in angles])
+        for ring, nxt in zip(rings, rings[1:], strict=False):
+            for k in range(sides):
+                a, b, c, d = ring[k], ring[(k + 1) % sides], nxt[(k + 1) % sides], nxt[k]
+                self.tri(a, b, c, slot, **floats)
+                self.tri(a, c, d, slot, **floats)
+
+    def leaf_card(self, polygon, centre, tile, base, fwd, side, size, fold, arch, **floats):
+        """A leaf card on `polygon` (leaf coordinates), its petiole's end at `base`, its midrib
+        along `fwd` and `side` to its right, V-folded along the midrib by `fold` and arched by
+        `arch`; its upper face looks along side x fwd."""
+        up = side.cross(fwd)
+
+        def place(x, y):
+            return (
+                base + (side * x + fwd * y + up * (fold * abs(x) - arch * (y - centre) ** 2)) * size
+            )
+
+        hub = self.vertex(place(0.0, centre))
+        ring = [self.vertex(place(x, y)) for x, y in polygon]
+        uv_hub, uv_ring = tile_uv(tile, 0.0, centre), [tile_uv(tile, x, y) for x, y in polygon]
+        for k in range(len(ring)):
+            j = (k + 1) % len(ring)
+            corners = (uv_hub, uv_ring[j], uv_ring[k])
+            self.tri(hub, ring[j], ring[k], 0, corners, self.leaves, **floats)
+        self.leaves += 1
+
+    def flower(self, centre, axis, petals, length, width, slot, cup=0.35, roll=0.0, **floats):
+        """A flower at `centre` opening along `axis`: `petals` rounded, notched petals `length`
+        long and `width` wide, cupped by `cup`."""
+        ref = Vector((0, 0, 1)) if abs(axis.z) < 0.9 else Vector((1, 0, 0))
+        u = axis.cross(ref).normalized()
+        v = axis.cross(u)
+        hub = self.vertex(centre + axis * length * 0.06)
+        outline = ((0.16, -0.18), (0.45, -0.45), (0.8, -0.38), (1.0, -0.14), (0.94, 0.0),
+                   (1.0, 0.14), (0.8, 0.38), (0.45, 0.45), (0.16, 0.18))  # fmt: skip
+        for p in range(petals):
+            a = roll + 2 * math.pi * p / petals
+            out = u * math.cos(a) + v * math.sin(a)
+            across = axis.cross(out)
+            ring = [
+                self.vertex(centre + out * (s * length) + across * (t * width) + axis * cup * s * s * length)
+                for s, t in outline
+            ]  # fmt: skip
+            for k in range(len(ring) - 1):
+                self.tri(hub, ring[k], ring[k + 1], slot, **floats)
+
+    def mesh(self, name, materials):
+        import numpy
+
+        mesh = _numpy_mesh(name, self.verts, self.tris)
+        mesh.uv_layers.new(name="UVMap").data.foreach_set(
+            "uv", numpy.asarray(self.uvs, dtype=numpy.float32).ravel()
+        )
+        for mat in materials:
+            mesh.materials.append(mat)
+        mesh.polygons.foreach_set("material_index", numpy.asarray(self.slots, numpy.int32))
+        mesh.attributes.new("leaf", "INT", "FACE").data.foreach_set(
+            "value", numpy.asarray(self.leaf, numpy.int32)
+        )
+        for domain, columns in (("FACE", self.face_floats), ("POINT", self.point_floats)):
+            for key, values in sorted(columns.items()):
+                mesh.attributes.new(key, "FLOAT", domain).data.foreach_set(
+                    "value", numpy.asarray(values, numpy.float32)
+                )
+        mesh.shade_smooth()
+        mesh["TetragonLeaves"] = self.leaves
+        return mesh
+
+
+def plant_object(name, build, materials):
+    """An object of a shape `build`(PlantShape) makes, outside every scene (Geometry Nodes
+    instances it), once per Blender session."""
+    obj = bpy.data.objects.get(name)
+    if obj is None:
+        shape = PlantShape()
+        build(shape)
+        obj = bpy.data.objects.new(name, shape.mesh(name, materials))
+    return obj
+
+
+def instancing_group(name, shapes):
+    """A Geometry Nodes group putting one of `shapes` (objects) on every point: the point's
+    tg_variant picks it, tg_rot (a quaternion) turns it and tg_scale scales it. The points'
+    other attributes pass to the instances, where materials read them (Attribute node,
+    Instancer)."""
+    group = bpy.data.node_groups.get(name)
+    if group is not None:
+        return group
+    group = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    group.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    group.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    nodes, links = group.nodes, group.links
+    source, result = nodes.new("NodeGroupInput"), nodes.new("NodeGroupOutput")
+    pack = nodes.new("GeometryNodeGeometryToInstance")
+    for shape in reversed(shapes):  # a multi-input socket lists its newest link first
+        info = nodes.new("GeometryNodeObjectInfo")
+        info.inputs["Object"].default_value = shape
+        links.new(info.outputs["Geometry"], pack.inputs["Geometry"])
+    place = nodes.new("GeometryNodeInstanceOnPoints")
+    place.inputs["Pick Instance"].default_value = True
+    links.new(source.outputs[0], place.inputs["Points"])
+    links.new(pack.outputs[0], place.inputs["Instance"])
+    for socket, attribute, kind in (
+        ("Instance Index", "tg_variant", "INT"),
+        ("Rotation", "tg_rot", "QUATERNION"),
+        ("Scale", "tg_scale", "FLOAT_VECTOR"),
+    ):
+        read = nodes.new("GeometryNodeInputNamedAttribute")
+        read.data_type = kind
+        read.inputs["Name"].default_value = attribute
+        links.new(read.outputs["Attribute"], place.inputs[socket])
+    links.new(place.outputs["Instances"], result.inputs[0])
+    return group
+
+
+def point_mesh(name, points, rotations, scales, variants, floats=None):
+    """Points for instancing_group: positions (n, 3), quaternions (n, 4), scales (n, 3) and
+    shape indices (n), with float attributes (name: (n,)) for the materials."""
+    import numpy
+
+    mesh = bpy.data.meshes.new(name)
+    mesh.vertices.add(len(points))
+    mesh.vertices.foreach_set("co", numpy.asarray(points, numpy.float32).ravel())
+    for attribute, kind, key, values in (
+        ("tg_rot", "QUATERNION", "value", rotations),
+        ("tg_scale", "FLOAT_VECTOR", "vector", scales),
+        ("tg_variant", "INT", "value", variants),
+    ):
+        dtype = numpy.int32 if kind == "INT" else numpy.float32
+        mesh.attributes.new(attribute, kind, "POINT").data.foreach_set(
+            key, numpy.asarray(values, dtype).ravel()
+        )
+    for attribute, values in sorted((floats or {}).items()):
+        mesh.attributes.new(attribute, "FLOAT", "POINT").data.foreach_set(
+            "value", numpy.asarray(values, numpy.float32)
+        )
+    return mesh
+
+
+def instancer(name, mesh, collection, group, materials=()):
+    """An object instancing `group`'s shapes on `mesh`'s points. Its modifier is off in the
+    viewport: Blender's scene.ray_cast walks every instance for every ray (some 20 ms a ray
+    over 300,000 sprays), which the crowds' and cut-aways' thousands of rays cannot afford, and
+    so foliage and grass do not block them; renders use the modifier. `materials` (the shapes')
+    sit in its slots so scene-wide passes over materials (contact_shading) reach them."""
+    for mat in materials:
+        if mat.name not in mesh.materials:
+            mesh.materials.append(mat)
+    obj = bpy.data.objects.new(name, mesh)
+    collection.objects.link(obj)
+    modifier = obj.modifiers.new("Tetragon instances", "NODES")
+    modifier.node_group = group
+    modifier.show_viewport = False
+    return obj
+
+
+def _unit(v):
+    import numpy
+
+    return v / numpy.maximum(numpy.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
+
+
+def quaternions(x_axis, z_hint):
+    """Rotations (rows w, x, y, z) turning local +x onto each x_axis row and local +z as near
+    its z_hint row as stays square to it."""
+    import numpy
+
+    x = _unit(numpy.asarray(x_axis, dtype=numpy.float64))
+    hint = numpy.asarray(z_hint, dtype=numpy.float64) * numpy.ones_like(x)
+    z = hint - x * numpy.sum(hint * x, axis=1, keepdims=True)
+    flat = numpy.linalg.norm(z, axis=1) < 1e-6
+    z[flat] = numpy.cross(x[flat], [0.0, 1.0, 0.3])
+    z = _unit(z)
+    m = numpy.stack([x, numpy.cross(z, x), z], axis=2)  # columns: the local axes
+    w = numpy.sqrt(numpy.maximum(0, 1 + m[:, 0, 0] + m[:, 1, 1] + m[:, 2, 2])) / 2
+    qx = numpy.sqrt(numpy.maximum(0, 1 + m[:, 0, 0] - m[:, 1, 1] - m[:, 2, 2])) / 2
+    qy = numpy.sqrt(numpy.maximum(0, 1 - m[:, 0, 0] + m[:, 1, 1] - m[:, 2, 2])) / 2
+    qz = numpy.sqrt(numpy.maximum(0, 1 - m[:, 0, 0] - m[:, 1, 1] + m[:, 2, 2])) / 2
+    qx = numpy.copysign(qx, m[:, 2, 1] - m[:, 1, 2])
+    qy = numpy.copysign(qy, m[:, 0, 2] - m[:, 2, 0])
+    qz = numpy.copysign(qz, m[:, 1, 0] - m[:, 0, 1])
+    return numpy.stack([w, qx, qy, qz], axis=1)
+
+
+class Botany(Weathering):
+    """Weathering's node arithmetic for the vegetation's materials, its nodes named "Tetragon
+    vegetation ..."."""
+
+    def add(self, kind, inputs=(), **settings):
+        node = super().add(kind, inputs, **settings)
+        node.name = "Tetragon vegetation " + kind.removeprefix("ShaderNode")
+        return node
+
+    def attribute(self, name, kind="GEOMETRY"):
+        node = self.add("ShaderNodeAttribute", attribute_type=kind, attribute_name=name)
+        return node.outputs["Fac"]
+
+    def gradient(self, value, stops, interpolation="LINEAR"):
+        """A colour ramp over value through (position, rgb) stops."""
+        node = self.add("ShaderNodeValToRGB", (value,))
+        ramp = node.color_ramp
+        ramp.interpolation = interpolation
+        ramp.elements[0].position, ramp.elements[0].color = stops[0][0], (*stops[0][1], 1)
+        ramp.elements[1].position, ramp.elements[1].color = stops[-1][0], (*stops[-1][1], 1)
+        for position, colour in stops[1:-1]:
+            ramp.elements.new(position).color = (*colour, 1)
+        return node.outputs["Color"]
+
+    def mix(self, factor, a, b, blend="MIX"):
+        a, b = ((*c, 1.0) if isinstance(c, tuple) and len(c) == 3 else c for c in (a, b))
+        return super().mix(factor, a, b, blend)
+
+    def lerp(self, value, low, high):
+        """low + value * (high - low), for a value 0..1."""
+        return self.math("ADD", self.math("MULTIPLY", value, high - low), low)
+
+    def finish(self, surface):
+        out = self.nodes.get("Material Output")
+        self.links.new(surface, out.inputs["Surface"])
+
+
+LEAF_COLOURS = {
+    # Scene-linear: shaded, mid and sunlit greens, young growth at the twig tips, the paler
+    # underside, and the colour a leaf turns as it ages (late summer: a few, see the `age`).
+    "linden": ((0.026, 0.056, 0.011), (0.052, 0.106, 0.019), (0.105, 0.168, 0.030),
+               (0.17, 0.25, 0.045), (0.085, 0.115, 0.045), (0.42, 0.30, 0.035)),
+    "elm": ((0.022, 0.048, 0.011), (0.046, 0.090, 0.018), (0.085, 0.140, 0.026),
+            (0.14, 0.21, 0.04), (0.07, 0.095, 0.04), (0.34, 0.24, 0.04)),
+    "plane": ((0.034, 0.068, 0.014), (0.068, 0.125, 0.024), (0.125, 0.190, 0.036),
+              (0.19, 0.26, 0.05), (0.10, 0.13, 0.06), (0.30, 0.17, 0.045)),
+    "birch": ((0.026, 0.062, 0.011), (0.055, 0.115, 0.019), (0.100, 0.172, 0.030),
+              (0.16, 0.24, 0.045), (0.10, 0.135, 0.055), (0.55, 0.40, 0.05)),
+    "cherry": ((0.040, 0.052, 0.014), (0.075, 0.098, 0.025), (0.12, 0.145, 0.04),
+               (0.20, 0.10, 0.05), (0.09, 0.10, 0.05), (0.45, 0.13, 0.05)),
+    "hedge": ((0.020, 0.048, 0.010), (0.042, 0.090, 0.017), (0.080, 0.140, 0.028),
+              (0.13, 0.21, 0.04), (0.065, 0.09, 0.04), (0.30, 0.18, 0.05)),
+}  # fmt: skip
+
+
+def leaf_card_material(kind):
+    """A species' leaf: its atlas (leaf_atlas) cuts the card to the leaf (alpha) and gives it
+    veins in relief (bump) and a mottle; its green steps from shaded to sunlit with the spray's
+    `tint` and `sun` (instance attributes) and the leaf's own leaf_rand, young leaves at the
+    twig's tip (leaf_pos) lighter, aged ones (`age`) turning at the margin and spots first; the
+    underside paler and rougher; and a third of its light passes through, so it glows against
+    the sun."""
+    name = f"Tetragon leaves {kind}"
+    if (mat := bpy.data.materials.get(name)) is not None:
+        return mat
+    dark, mid, light, young, under, autumn = LEAF_COLOURS[kind]
+    mat = material(name, mid, 0.42)
+    b = Botany(mat)
+    bsdf = b.nodes.get("Principled BSDF")
+    image, _ = leaf_atlas(kind)
+    uv = b.add("ShaderNodeUVMap", uv_map="UVMap").outputs["UV"]
+    tex = b.add("ShaderNodeTexImage", {"Vector": uv}, image=image, interpolation="Linear")
+    channels = b.add("ShaderNodeSeparateColor", (tex.outputs["Color"],)).outputs
+    veins, mottle, edge = channels["Red"], channels["Green"], channels["Blue"]
+    tint, sun, age = (b.attribute(n, "INSTANCER") for n in ("tint", "sun", "age"))
+    rand, pos = b.attribute("leaf_rand"), b.attribute("leaf_pos")
+    key = b.math("ADD", b.math("MULTIPLY", tint, 0.55), b.math("MULTIPLY", rand, 0.45))
+    colour = b.gradient(key, [(0.0, dark), (0.5, mid), (1.0, light)])
+    colour = b.vector("SCALE", colour, b.lerp(sun, 0.72, 1.12))
+    colour = b.mix(b.math("MULTIPLY", b.math("POWER", pos, 2.0), 0.45), colour, young)
+    colour = b.vector("SCALE", colour, b.lerp(mottle, 0.82, 1.18))
+    colour = b.mix(b.math("MULTIPLY", veins, 0.22), colour, tuple(c * 1.25 for c in light))
+    turned = b.math("MULTIPLY", b.ramp(age, 0.80, 0.97), b.lerp(edge, 0.5, 1.0))
+    colour = b.mix(turned, colour, autumn)
+    browned = b.math("MULTIPLY", b.math("POWER", edge, 2.0), b.lerp(age, 0.06, 0.76))
+    colour = b.mix(browned, colour, (0.10, 0.065, 0.025))
+    back = b.add("ShaderNodeNewGeometry").outputs["Backfacing"]
+    colour = b.mix(b.math("MULTIPLY", back, 0.45), colour, under)
+    b.links.new(colour, bsdf.inputs["Base Color"])
+    b.links.new(b.lerp(back, 0.40, 0.62), bsdf.inputs["Roughness"])
+    bsdf.inputs["Specular IOR Level"].default_value = 0.5
+    bump = b.add("ShaderNodeBump", {"Height": veins, "Strength": 0.35, "Distance": 0.0004})
+    bump.invert = True  # the veins sunk into the upper face
+    b.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    glow = b.add(
+        "ShaderNodeBsdfTranslucent", {"Color": b.vector("MULTIPLY", colour, (1.6, 1.75, 0.55))}
+    )
+    leaf = b.add(
+        "ShaderNodeMixShader",
+        (b.lerp(veins, 0.34, 0.18), bsdf.outputs["BSDF"], glow.outputs["BSDF"]),
+    )
+    clear = b.add("ShaderNodeBsdfTransparent")
+    cut = b.add(
+        "ShaderNodeMixShader",
+        (b.ramp(tex.outputs["Alpha"], 0.42, 0.58), clear.outputs["BSDF"], leaf.outputs["Shader"]),
+    )
+    b.finish(cut.outputs["Shader"])
+    return mat
+
+
+def petal_material(name, colour, translucency=0.35):
+    """Petals of `colour` (scene-linear), each a little lighter or darker (leaf_rand), lit
+    through from behind."""
+    if (mat := bpy.data.materials.get(name)) is not None:
+        return mat
+    mat = material(name, colour, 0.5)
+    b = Botany(mat)
+    bsdf = b.nodes.get("Principled BSDF")
+    swatch = b.add("ShaderNodeRGB")
+    swatch.outputs[0].default_value = (*colour, 1)
+    tone = b.vector("SCALE", swatch.outputs[0], b.lerp(b.attribute("leaf_rand"), 0.8, 1.12))
+    b.links.new(tone, bsdf.inputs["Base Color"])
+    glow = b.add("ShaderNodeBsdfTranslucent", {"Color": tone})
+    mix = b.add("ShaderNodeMixShader", (translucency, bsdf.outputs["BSDF"], glow.outputs["BSDF"]))
+    b.finish(mix.outputs["Shader"])
+    return mat
+
+
+SPRAYS = {
+    # A spray of each kind: leaves on its twig (fewest, most), their length (m), the twig's
+    # length (m) and radius at its base, the petiole's length, the leaves' angle off the twig
+    # (degrees), how far the twig droops, the leaves' V-fold and arch, flowers on it.
+    "linden": dict(leaves=(6, 9), size=(0.062, 0.088), twig=(0.26, 0.38), girth=0.0032,
+                   petiole=0.032, angle=62, droop=0.10, fold=0.16, arch=0.22, flowers=(0, 0)),
+    "elm": dict(leaves=(9, 13), size=(0.07, 0.105), twig=(0.30, 0.44), girth=0.0030,
+                petiole=0.008, angle=50, droop=0.06, fold=0.20, arch=0.14, flowers=(0, 0)),
+    "plane": dict(leaves=(3, 5), size=(0.12, 0.165), twig=(0.22, 0.34), girth=0.0045,
+                  petiole=0.06, angle=56, droop=0.14, fold=0.10, arch=0.24, flowers=(0, 0)),
+    "birch": dict(leaves=(6, 9), size=(0.042, 0.060), twig=(0.30, 0.48), girth=0.0022,
+                  petiole=0.022, angle=46, droop=0.04, fold=0.12, arch=0.14, flowers=(0, 0)),
+    "cherry": dict(leaves=(1, 3), size=(0.055, 0.08), twig=(0.18, 0.28), girth=0.0035,
+                   petiole=0.016, angle=45, droop=0.08, fold=0.22, arch=0.16, flowers=(12, 18)),
+    "hedge": dict(leaves=(7, 11), size=(0.034, 0.050), twig=(0.10, 0.16), girth=0.0022,
+                  petiole=0.005, angle=55, droop=0.03, fold=0.18, arch=0.14, flowers=(0, 0)),
+}  # fmt: skip
+
+TWIG_COLOURS = {
+    "linden": (0.10, 0.055, 0.035), "elm": (0.075, 0.055, 0.04), "plane": (0.11, 0.09, 0.06),
+    "birch": (0.065, 0.035, 0.026), "cherry": (0.09, 0.04, 0.03), "hedge": (0.08, 0.065, 0.045),
+}  # fmt: skip
+
+
+def build_spray(shape, kind, rng, flower_colour=None):
+    """One spray of `kind` into `shape`, in its own frame: the twig along +x from the origin,
+    drooping, zig-zagging a little at each leaf as a linden's or an elm's does, the leaves
+    alternating either side on petioles, the largest mid-twig, their upper faces up (+z) with a
+    random roll; a last leaf at the tip. A cherry's carries blossom in clusters of
+    five-petalled flowers; with `flower_colour` (a hedge in bloom) the leaves give way to
+    four-petalled flowers in pairs along the twig, as a forsythia's do."""
+    spec = SPRAYS[kind]
+    leaf_shape = LEAF_SHAPES[kind]
+    _, outlines = leaf_atlas(kind)
+    polygons = [card_polygon(leaf_shape, o, 34 if kind == "plane" else 22) for o in outlines]
+    length = rng.uniform(*spec["twig"])
+    count = rng.randint(*spec["leaves"])
+    if flower_colour is not None:
+        count = rng.randint(0, 2)
+    knots = 6
+    twig = [
+        Vector((length * t, 0.004 * (-1) ** i * (0 < i < knots), -spec["droop"] * length * t * t))
+        for i, t in enumerate(i / knots for i in range(knots + 1))
+    ]
+    girth = spec["girth"]
+    shape.tube(twig, [girth * (1 - 0.6 * i / knots) for i in range(knots + 1)], 1)
+
+    def along(t):
+        index = min(knots - 1, int(t * knots))
+        return twig[index].lerp(twig[index + 1], t * knots - index)
+
+    for i in range(count + 1):
+        terminal = i == count
+        t = 1.0 if terminal else 0.14 + 0.8 * (i + rng.uniform(0.1, 0.9)) / max(count, 1)
+        node = along(t)
+        sway = 1 if i % 2 else -1
+        if terminal:
+            out = Vector((1.0, rng.uniform(-0.15, 0.15), rng.uniform(-0.05, 0.15))).normalized()
+        else:
+            angle = math.radians(spec["angle"] + rng.uniform(-12, 12))
+            out = Vector((math.cos(angle), sway * math.sin(angle), rng.uniform(-0.1, 0.12)))
+            out.normalize()
+        base = node + out * spec["petiole"]
+        if spec["petiole"] > 0.01:
+            shape.tube([node, base], [girth * 0.45, girth * 0.3], 1)
+        fwd = (out + Vector((0, 0, rng.uniform(-0.25, 0.08)))).normalized()
+        up = Vector((0, 0, 1)) - fwd * fwd.z  # square to fwd; rolled about it (Rodrigues)
+        roll = rng.uniform(-0.8, 0.8)
+        up = up * math.cos(roll) + fwd.cross(up) * math.sin(roll)
+        side = fwd.cross(up.normalized())
+        size = rng.uniform(*spec["size"]) * (0.78 + 0.3 * math.sin(math.pi * min(t, 0.95)))
+        tile = rng.randrange(4)
+        shape.leaf_card(
+            polygons[tile],
+            leaf_shape["centre"],
+            tile,
+            base,
+            fwd,
+            side,
+            size,
+            spec["fold"] * rng.uniform(0.6, 1.4),
+            spec["arch"] * rng.uniform(0.6, 1.4),
+            leaf_rand=rng.random(),
+            leaf_pos=t,
+        )
+    blossoms = (
+        (rng.randint(6, 10), 4) if flower_colour is not None else (rng.randint(*spec["flowers"]), 5)
+    )
+    for f in range(blossoms[0]):
+        t = 0.1 + 0.88 * (f + rng.uniform(0.2, 0.8)) / blossoms[0]
+        node = along(t)
+        sway = 1 if f % 2 else -1
+        axis = Vector((rng.uniform(-0.2, 0.6), sway * rng.uniform(0.3, 0.9), rng.uniform(0.1, 0.9)))
+        axis.normalize()
+        stalk = rng.uniform(0.008, 0.03)
+        centre = node + axis * stalk
+        shape.tube([node, centre], [girth * 0.3, girth * 0.25], 1)
+        if blossoms[1] == 4:  # forsythia: narrow petals, bells nodding
+            shape.flower(centre, (axis - Vector((0, 0, 0.6))).normalized(), 4,
+                         rng.uniform(0.011, 0.016), rng.uniform(0.0035, 0.005), 2,
+                         cup=0.5, roll=rng.uniform(0, 6.3), leaf_rand=rng.random())  # fmt: skip
+        else:
+            shape.flower(centre, axis, 5, rng.uniform(0.016, 0.022), rng.uniform(0.012, 0.016), 2,
+                         cup=0.3, roll=rng.uniform(0, 6.3), leaf_rand=rng.random())  # fmt: skip
+
+
+def spray_shapes(kind, variants=4, flower_colour=None):
+    """`variants` sprays of `kind` (build_spray), shared by every plant of the kind; for a hedge
+    in bloom, its flowering sprays in `flower_colour` (sRGB hex)."""
+    leaf = leaf_card_material(kind)
+    twig = material(f"Tetragon twig {kind}", TWIG_COLOURS[kind], 0.72)
+    if flower_colour is not None:
+        petals = petal_material(f"Tetragon flowers {flower_colour}", hex_linear(flower_colour))
+        prefix = f"Tetragon blossom spray {kind} {flower_colour}"
     else:
-        mids = numpy.minimum(n_mats - 1, (sun * (n_mats - 0.01)).astype(int))
-    return verts, tris, numpy.repeat(mids, 4)
+        petals = petal_material("Tetragon cherry blossom", (0.82, 0.52, 0.60), 0.42)
+        prefix = f"Tetragon spray {kind}"
+    shapes = []
+    for v in range(variants):
+        rng = random.Random(zlib.crc32(f"{prefix} {v}".encode()))
+        shapes.append(
+            plant_object(
+                f"{prefix} {v}",
+                lambda shape, rng=rng: build_spray(shape, kind, rng, flower_colour),
+                (leaf, twig, petals),
+            )
+        )
+    return shapes
 
 
-def crown_shell(sprays, count, seed):
-    """Spray-like (tip, direction, cloud radius, height / tree height) entries spread over the
-    outer shell of the crown the sprays span: an ellipsoid round them, lumpy (a few broad
-    waves push its surface in and out by up to a fifth) so the crown reads as masses of
-    foliage with gaps between them, as a linden's or a plane's does, rather than as separate
-    tufts at the twig tips. botanical_foliage puts leaves round them."""
+BARKS = {
+    # A species' bark: its pattern, colours (fissure to plate, or a plane's patches), the
+    # pattern's scale across and along the stem (per metre), its relief (m), its twigs'
+    # colour, and how much moss it takes on its north side and the tops of its limbs.
+    "linden": dict(pattern="ridged", scale=(14.0, 1.6), relief=0.008, moss=0.8,
+                   colours=((0.016, 0.012, 0.010), (0.056, 0.045, 0.035), (0.108, 0.090, 0.070))),
+    "elm": dict(pattern="ridged", scale=(10.0, 1.9), relief=0.014, moss=1.0,
+                colours=((0.010, 0.008, 0.006), (0.042, 0.033, 0.025), (0.085, 0.070, 0.052))),
+    "plane": dict(pattern="patches", scale=(1.7, 0.9), relief=0.003, moss=0.35,
+                  colours=((0.16, 0.15, 0.11), (0.24, 0.22, 0.16), (0.40, 0.38, 0.27),
+                           (0.29, 0.30, 0.21))),
+    "birch": dict(pattern="lenticels", scale=(7.0, 40.0), relief=0.003, moss=0.45,
+                  colours=((0.045, 0.040, 0.036), (0.40, 0.39, 0.36), (0.62, 0.60, 0.55))),
+    "blossom": dict(pattern="cherry", scale=(4.0, 26.0), relief=0.002, moss=0.5,
+                    colours=((0.055, 0.026, 0.020), (0.105, 0.048, 0.034), (0.20, 0.15, 0.12))),
+}  # fmt: skip
+BARKS["deciduous"] = BARKS["linden"]
+
+
+def bark_material(kind, north=(0.0, 1.0)):
+    """A species' bark over the stems' metre UVs (u round, v along): a linden's or an elm's
+    interlacing ridges and fissures, a plane's camouflage of flaking patches, a birch's white
+    with dark lenticels over a black, fissured foot, a cherry's glossy mahogany banded with
+    lenticels; in relief (bump), the twigs (bark_r, the stem's radius) smooth and their own
+    colour; moss low on the side facing `north` (model x, y) and on the tops of big limbs."""
+    name = f"Tetragon bark {kind}"
+    if (mat := bpy.data.materials.get(name)) is not None:
+        return mat
+    spec = BARKS[kind]
+    colours = spec["colours"]
+    mat = material(name, colours[1], 0.86)
+    b = Botany(mat)
+    bsdf = b.nodes.get("Principled BSDF")
+    uv = b.add("ShaderNodeUVMap", uv_map="UVMap").outputs["UV"]
+    z = b.add("ShaderNodeSeparateXYZ", (b.add("ShaderNodeTexCoord").outputs["Object"],))
+    z = z.outputs["Z"]
+    normal = b.add("ShaderNodeNewGeometry").outputs["Normal"]
+    girth = b.attribute("bark_r")
+    coords = b.vector("MULTIPLY", uv, (*spec["scale"], 1.0))
+    wobble = b.add("ShaderNodeTexNoise", {"Vector": coords, "Scale": 0.8})
+    shift = b.vector("SUBTRACT", wobble.outputs["Color"], (0.5, 0.5, 0.5))
+    warped = b.vector("ADD", coords, b.vector("MULTIPLY", shift, (0.35, 0.15, 0.0)))
+    fine = b.noise(b.vector("SCALE", coords, 6.0), 1.0, detail=5.0, roughness=0.6)
+
+    def ridges(at, dark, mid, light):
+        # Long plates up the stem between narrow fissures that part and join in a net: the
+        # edges of Voronoi cells many times taller than wide (the scale stretches them);
+        # 0 in the fissures, 1 on the plates, streaked along them.
+        cells = b.add("ShaderNodeTexVoronoi", {"Vector": at}, feature="DISTANCE_TO_EDGE")
+        plates = b.ramp(cells.outputs["Distance"], 0.0, 0.12)
+        height = b.math("MULTIPLY", plates, b.lerp(fine, 0.6, 1.0))
+        return b.gradient(height, [(0.0, dark), (0.4, mid), (1.0, light)]), height
+
+    pattern = spec["pattern"]
+    if pattern == "ridged":
+        colour, height = ridges(warped, *colours)
+        blotches = b.noise(b.vector("MULTIPLY", uv, (1.2, 0.5, 1.0)), 1.0, detail=3.0)
+        colour = b.vector("SCALE", colour, b.lerp(blotches, 0.72, 1.25))
+        lichen = b.ramp(b.noise(b.vector("SCALE", uv, 1.3), 1.0, detail=4.0), 0.58, 0.7)
+        colour = b.mix(b.math("MULTIPLY", lichen, 0.45), colour, (0.15, 0.16, 0.12))
+    elif pattern == "patches":
+        cells = b.add("ShaderNodeTexVoronoi", {"Vector": warped}, feature="F1")
+        tone = b.add("ShaderNodeSeparateColor", (cells.outputs["Color"],)).outputs["Red"]
+        stops = [(0.0, colours[0]), (0.3, colours[1]), (0.6, colours[2]), (0.85, colours[3])]
+        colour = b.gradient(tone, stops, "CONSTANT")
+        rims = b.add("ShaderNodeTexVoronoi", {"Vector": warped}, feature="DISTANCE_TO_EDGE")
+        rim = b.ramp(rims.outputs["Distance"], 0.0, 0.05)
+        colour = b.vector("SCALE", colour, b.lerp(rim, 0.7, 1.0))
+        height = b.math("ADD", b.math("MULTIPLY", rim, 0.6), b.math("MULTIPLY", fine, 0.4))
+        old = b.ramp(b.math("ADD", z, b.math("MULTIPLY", fine, 0.8)), 0.7, 1.5, 1.0, 0.0)
+        base, base_height = ridges(b.vector("MULTIPLY", uv, (10.0, 1.4, 1.0)),
+                                   (0.02, 0.017, 0.014), (0.05, 0.044, 0.036), (0.10, 0.09, 0.075))  # fmt: skip
+        colour = b.mix(old, colour, base)
+        height = b.math("ADD", height, b.math("MULTIPLY", old, base_height))
+    else:  # birch and cherry: lenticels, horizontal dashes
+        tone = b.noise(b.vector("MULTIPLY", uv, (0.8, 3.0, 1.0)), 1.0, detail=3.0)
+        colour = b.vector("SCALE", colours[2], b.lerp(tone, 0.85, 1.1))
+        dashes = b.add("ShaderNodeTexVoronoi", {"Vector": coords}, feature="F1")
+        dash = b.ramp(dashes.outputs["Distance"], 0.10, 0.22, 1.0, 0.0)
+        dash = b.math("MULTIPLY", dash, b.ramp(b.noise(coords, 0.4, detail=2.0), 0.35, 0.6))
+        if pattern == "lenticels":
+            colour = b.mix(b.math("MULTIPLY", dash, 0.88), colour, colours[0])
+            foot = b.ramp(b.math("ADD", z, b.math("MULTIPLY", fine, 1.0)), 0.55, 1.6, 1.0, 0.0)
+            base, base_height = ridges(b.vector("MULTIPLY", uv, (9.0, 1.6, 1.0)),
+                                       (0.13, 0.125, 0.11), (0.045, 0.04, 0.036), (0.026, 0.023, 0.02))  # fmt: skip
+            colour = b.mix(foot, colour, base)
+            height = b.math(
+                "ADD", b.math("MULTIPLY", dash, 0.3), b.math("MULTIPLY", foot, base_height)
+            )
+        else:
+            colour = b.mix(b.math("MULTIPLY", dash, 0.8), colours[1], colours[2])
+            height = b.math("MULTIPLY", dash, 0.4)
+            bsdf.inputs["Coat Weight"].default_value = 0.25
+    twig = b.ramp(girth, 0.010, 0.045, 1.0, 0.0)
+    colour = b.mix(twig, colour, TWIG_COLOURS.get(
+        {"blossom": "cherry", "deciduous": "linden"}.get(kind, kind), TWIG_COLOURS["linden"]))  # fmt: skip
+    height = b.math("MULTIPLY", height, b.math("SUBTRACT", 1.0, twig))
+    facing = b.vector("DOT_PRODUCT", normal, (north[0], north[1], 0.0))
+    upward = b.add("ShaderNodeSeparateXYZ", (normal,)).outputs["Z"]
+    low = b.math("MULTIPLY", b.ramp(facing, -0.2, 0.8), b.ramp(z, 0.3, 2.4, 1.0, 0.0))
+    limbs = b.math("MULTIPLY", b.ramp(upward, 0.35, 0.9), b.ramp(girth, 0.05, 0.14))
+    patches = b.ramp(b.noise(b.vector("SCALE", uv, 2.2), 1.0, detail=5.0), 0.42, 0.62)
+    moss = b.math("MULTIPLY", b.math("ADD", low, b.math("MULTIPLY", limbs, 0.6)), patches)
+    moss = b.math("MINIMUM", b.math("MULTIPLY", moss, spec["moss"]), 1.0)
+    colour = b.mix(moss, colour, b.vector("SCALE", (0.040, 0.068, 0.012), b.lerp(fine, 0.8, 1.2)))
+    b.links.new(colour, bsdf.inputs["Base Color"])
+    b.links.new(b.lerp(moss, 0.36 if pattern == "cherry" else 0.86, 0.95), bsdf.inputs["Roughness"])
+    height = b.math("ADD", height, b.math("MULTIPLY", moss, b.math("MULTIPLY", fine, 0.4)))
+    bump = b.add("ShaderNodeBump", {"Height": height, "Strength": 0.9, "Distance": spec["relief"]})
+    b.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+
+TREE_HABITS = {
+    # How a species grows: where its crown starts (a fraction of its height) and its shape
+    # (_crown_profile), its scaffold limbs (count, degrees from upright) or the share of the
+    # crown its leader climbs, how strongly its shoots turn up (gravitropism) and out to the
+    # light (phototropism), how far its outer branches sag, how clumped its foliage is (lobes)
+    # and how hollow its crown, its trunk's radius per metre of height, its leaf, the gap
+    # between its sprays (m) along twigs thinner than `leafy` (m) and the fan of sprays at
+    # each twig's tip, and whether its twigs weep.
+    "linden": dict(base=0.30, crown="ovoid", scaffolds=0, spread=0, up=0.16, out=0.05, leader=0.45,
+                   sag=0.030, lobes=15, hollow=0.42, trunk=0.019, leaf="linden", gap=0.08, fan=5,
+                   leafy=0.022, weep=False),
+    "elm": dict(base=0.34, crown="vase", scaffolds=4, spread=30, up=0.30, out=0.04, leader=0.0,
+                sag=0.022, lobes=14, hollow=0.50, trunk=0.020, leaf="elm", gap=0.065, fan=6,
+                leafy=0.022, weep=False),
+    "plane": dict(base=0.27, crown="dome", scaffolds=3, spread=48, up=0.10, out=0.08, leader=0.0,
+                  sag=0.034, lobes=11, hollow=0.45, trunk=0.022, leaf="plane", gap=0.12, fan=4,
+                  leafy=0.026, weep=False),
+    "birch": dict(base=0.22, crown="narrow", scaffolds=0, spread=0, up=0.30, out=0.02, leader=0.75,
+                  sag=0.060, lobes=18, hollow=0.35, trunk=0.014, leaf="birch", gap=0.08, fan=3,
+                  leafy=0.018, weep=True),
+    "blossom": dict(base=0.26, crown="spread", scaffolds=4, spread=50, up=0.14, out=0.06, leader=0.0,
+                    sag=0.030, lobes=12, hollow=0.40, trunk=0.021, leaf="cherry", gap=0.07, fan=5,
+                    leafy=0.022, weep=False),
+}  # fmt: skip
+TREE_HABITS["deciduous"] = TREE_HABITS["linden"]
+
+
+def _crown_profile(crown, t):
+    """The crown's radius as a fraction of its widest at height fraction t (0 at its base, 1 at
+    its top): an ovoid (a linden), a vase (an elm), a dome (a plane), narrow (a birch) or
+    spreading (a cherry)."""
+    import numpy
+
+    peak, below, above = {
+        "ovoid": (0.42, 0.62, 0.58),
+        "vase": (0.70, 0.62, 0.30),
+        "dome": (0.36, 0.52, 0.64),
+        "narrow": (0.36, 0.45, 0.64),
+        "spread": (0.40, 0.50, 0.60),
+    }[crown]
+    t = numpy.clip(t, 0.0, 1.0)
+    d = numpy.where(t < peak, (t - peak) / below, (t - peak) / above)
+    return numpy.sqrt(numpy.clip(1 - d * d, 0.0, 1.0))
+
+
+def grow_tree(habit, h, cr, seed):
+    """A tree's skeleton grown by space colonisation (Runions, Lane and Prusinkiewicz 2007):
+    attraction points fill its crown's shell, clumped into lobes so the foliage gathers in
+    masses with sky between them; from the trunk (leaning a little) and any scaffold limbs,
+    each step every node that is the nearest to some points grows a node towards their mean,
+    turned up and out by the habit's tropisms, and points a node reaches are spent. Branches
+    thicken down the tree by the pipe model (r^2.3 of a branch the sum of its children's), the
+    trunk to the habit's girth, and sag with their reach; a birch's twigs weep. Returns a dict:
+    positions (n, 3; the trunk's foot at the origin), parent (n; -1 at the root), radius (n),
+    trunk (the trunk's node count), pendulous (n, bool), and the crown for placing leaves."""
     import numpy
 
     rng = numpy.random.default_rng(seed)
-    tips = numpy.array([tuple(t[0]) for t in sprays], dtype=numpy.float64)
-    h_top = max(t[0].z / max(t[3], 1e-6) for t in sprays)
-    lo, hi = numpy.percentile(tips, 4, axis=0), numpy.percentile(tips, 96, axis=0)
-    centre = (lo + hi) / 2
-    radii = numpy.maximum((hi - lo) / 2 * numpy.array([1.08, 1.08, 1.12]), 0.6)
-    u = rng.normal(size=(count, 3))
-    u /= numpy.linalg.norm(u, axis=1, keepdims=True)
-    waves = (
-        sum(numpy.sin(u @ rng.normal(size=3) * f + rng.uniform(0, 6.3)) for f in (2.0, 3.0, 5.0))
-        / 3
-    )
-    depth = rng.uniform(0.72, 1.0, count) * (1 + 0.2 * waves)
-    points = centre + u * radii * depth[:, None]
-    keep = points[:, 2] > lo[2] - 0.2 * radii[2]  # no foliage hanging below the lowest limbs
-    radius = float(numpy.mean(radii[:2]) * 0.22)
-    return [
-        (Vector(p), Vector(d), radius, float(p[2] / h_top))
-        for p, d in zip(points[keep], u[keep], strict=True)
+    z0 = h * habit["base"] * rng.uniform(0.88, 1.12)
+    tall = h - z0
+    step = float(numpy.clip(h / 46.0, 0.12, 0.32))
+    lean_a = rng.uniform(0, 2 * math.pi)
+    lean = numpy.array([math.cos(lean_a), math.sin(lean_a), 0.0]) * rng.uniform(0.0, 0.05) * h
+    harmonics = [
+        (k, rng.uniform(0.05, 0.16) / k**0.5, rng.uniform(0, 2 * math.pi)) for k in (1, 2, 3, 5)
     ]
 
+    def axis(z):
+        return lean * (numpy.clip(numpy.asarray(z, float) / h, 0, 1)[..., None] ** 1.5)
 
-def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
-    """Bespoke procedural botanical European urban trees (Linden/Elm/Plane, Silver Birch, Blossom):
-    4-level recursive branching skeletons with root buttresses, deep procedural furrowed/lenticel
-    bark, thousands of sculpted 3D V-folded translucent backlit leaves with crown-height colour
-    variance, cast-iron Copenhagen tree grates inside bevelled granite pits, and kerbside fallen
-    leaves. Distant park/avenue trees share lean GPU-instanced prototypes for fast Metal tracing."""
-    bark_dark = _bark_material("Illustrative tree bark", birch=False, ground=ground)
-    bark_birch = _bark_material("Illustrative birch bark", birch=True, ground=ground)
-    palettes = {
-        "deciduous": [
-            leaf_material(f"Tree leaf {i}", c, 0.34, 0.28, photoreal)
-            for i, c in enumerate(
-                [
-                    (0.016, 0.048, 0.009),  # deep shaded interior forest emerald
-                    (0.028, 0.076, 0.014),  # dark linden canopy green
-                    (0.048, 0.112, 0.020),  # rich midsummer European linden green
-                    (0.075, 0.148, 0.026),  # warm sunlit mid-crown green
-                    (0.115, 0.188, 0.032),  # bright chartreuse crown tips
-                    (0.128, 0.120, 0.024),  # occasional late-summer warm olive-gold leaf
-                ]
+    def reach(t, theta):
+        wobble = 1 + sum(a * numpy.cos(k * theta - p) for k, a, p in harmonics)
+        return cr * _crown_profile(habit["crown"], t) * wobble
+
+    # Attraction points in the crown's shell, clumped round lobes near its surface which bulge
+    # out of it, so the crown's outline is lumpy, masses of foliage with sky between them.
+    want = int(numpy.clip(160 * cr * tall, 1500, 9000))
+    m = want * 8
+    t, theta = rng.random(m), rng.uniform(0, 2 * math.pi, m)
+    f = numpy.sqrt(rng.random(m)) * 1.25
+    z = z0 + t * tall
+    r = f * reach(t, theta)
+    points = axis(z) + numpy.stack([r * numpy.cos(theta), r * numpy.sin(theta), z], axis=1)
+    k = habit["lobes"]
+    lt, lth, lf = (
+        rng.uniform(0.08, 0.95, k),
+        rng.uniform(0, 2 * math.pi, k),
+        rng.uniform(0.75, 1.05, k),
+    )
+    lz, lr = z0 + lt * tall, reach(lt, lth) * lf
+    lobes = axis(lz) + numpy.stack([lr * numpy.cos(lth), lr * numpy.sin(lth), lz], axis=1)
+    sigma = rng.uniform(0.18, 0.32, k) * cr
+    d2 = ((points[:, None, :] - lobes[None]) ** 2).sum(-1)
+    clump = numpy.exp(-d2 / (2 * sigma**2)).max(axis=1)
+    shell = numpy.where(f >= habit["hollow"], 1.0, 0.22)  # a few inside, for inner limbs
+    odds = numpy.where(f <= 1.0, shell * (0.05 + 0.95 * clump), 0.9 * clump**2)
+    attractors = points[rng.random(m) < odds][:want]
+
+    # The trunk, rings close together at its foot for the flare, then the scaffold limbs.
+    cap = 60000
+    pos, parent = numpy.zeros((cap, 3)), numpy.full(cap, -1, dtype=numpy.int64)
+    heights = [-0.12, 0.0, 0.07, 0.16, 0.28, 0.44, 0.65, 0.9]
+    heights = [v for v in heights if v < z0 - 0.3]
+    heights += list(numpy.arange(heights[-1] + step * 1.3, z0, step * 1.3)) + [z0]
+    wob = rng.uniform(0.02, 0.06, 2), rng.uniform(0, 2 * math.pi, 2)
+    n = 0
+    for i, height in enumerate(heights):
+        sway = numpy.array([wob[0][0] * math.sin(height * 0.9 + wob[1][0]),
+                            wob[0][1] * math.sin(height * 0.7 + wob[1][1]), 0.0])  # fmt: skip
+        pos[n] = axis(height) + sway * min(1.0, height / 2) + [0, 0, height]
+        parent[n] = i - 1
+        n += 1
+    trunk = n
+    top = n - 1
+    # A leader up through the crown (a linden's, a birch's), from which limbs leave at every
+    # height, or scaffold limbs from the trunk's top (an elm's vase, a plane's spread).
+    d, prev = numpy.array([0.0, 0.0, 1.0]), top
+    for _ in range(int(tall * habit["leader"] / step)):
+        d = _unit(d + rng.normal(0, 0.05, 3) + [0, 0, 0.08])
+        pos[n], parent[n] = pos[prev] + d * step, prev
+        prev, n = n, n + 1
+    first = rng.uniform(0, 2 * math.pi)
+    for s in range(habit["scaffolds"]):
+        az = first + s * 2 * math.pi / habit["scaffolds"] + rng.normal(0, 0.25)
+        tilt = math.radians(habit["spread"] + rng.normal(0, 7))
+        d = numpy.array(
+            [math.sin(tilt) * math.cos(az), math.sin(tilt) * math.sin(az), math.cos(tilt)]
+        )
+        prev, at = top, pos[top].copy()
+        for _ in range(int(tall * rng.uniform(0.22, 0.34) / step)):
+            d = _unit(d + [0, 0, habit["up"] * 0.15] + rng.normal(0, 0.06, 3))
+            at = at + d * step
+            pos[n], parent[n] = at, prev
+            prev, n = n, n + 1
+
+    # Space colonisation.
+    kill, last = 1.3 * step, numpy.zeros((cap, 3))
+    alive = numpy.ones(len(attractors), dtype=bool)
+    dist = numpy.linalg.norm(attractors[:, None, :] - pos[None, :n], axis=2)
+    nearest, near = dist.argmin(axis=1), dist.min(axis=1)
+    alive &= near > kill
+    lift = numpy.array([0.0, 0.0, habit["up"]])
+    influence = 0.65 * cr + 0.6  # limbs leave the leader at every height, not all at its foot
+    for _ in range(int(4 * (cr + tall) / step)):
+        active = alive & (near < influence)
+        if not active.any():
+            break
+        idx = nearest[active]
+        pull = _unit(attractors[active] - pos[idx])
+        total = numpy.zeros((n, 3))
+        numpy.add.at(total, idx, pull)
+        counts = numpy.bincount(idx, minlength=n)
+        grow = numpy.flatnonzero(counts)
+        mean = total[grow] / counts[grow, None]
+        radial = pos[grow] - axis(pos[grow, 2])
+        radial[:, 2] = 0
+        d = _unit(
+            _unit(mean) + lift + habit["out"] * _unit(radial) + rng.normal(0, 0.18, (len(grow), 3))
+        )
+        keep = (numpy.linalg.norm(mean, axis=1) > 0.12) & (
+            numpy.sum(d * last[grow], axis=1) < 0.985
+        )
+        grow, d = grow[keep], d[keep]
+        if not len(grow) or n + len(grow) > cap:
+            break
+        new = pos[grow] + d * step
+        pos[n : n + len(grow)], parent[n : n + len(grow)], last[grow] = new, grow, d
+        n += len(grow)
+        live = numpy.flatnonzero(alive)
+        a = attractors[live]
+        dd = (a * a).sum(1)[:, None] + (new * new).sum(1)[None, :] - 2 * a @ new.T
+        j = dd.argmin(axis=1)
+        gap = numpy.sqrt(numpy.maximum(dd[numpy.arange(len(live)), j], 0))
+        closer = gap < near[live]
+        nearest[live[closer]], near[live[closer]] = n - len(grow) + j[closer], gap[closer]
+        alive[live[gap < kill]] = False
+
+    # A birch's twigs weep: strands hanging from the tips of its upper crown.
+    pendulous = numpy.zeros(cap, dtype=bool)
+    if habit["weep"]:
+        tips = numpy.setdiff1d(numpy.arange(trunk, n), parent[:n])
+        for tip in tips[pos[tips, 2] > z0 + 0.15 * tall]:
+            d = _unit(pos[tip] - pos[parent[tip]])
+            prev = tip
+            for _ in range(int(rng.uniform(0.4, 1.3) / 0.16)):
+                if n >= cap:
+                    break
+                d = _unit(d * 0.5 + [0, 0, -0.5] + rng.normal(0, 0.08, 3))
+                pos[n], parent[n], pendulous[n] = pos[prev] + d * 0.16, prev, True
+                prev, n = n, n + 1
+    pos, parent, pendulous = pos[:n], parent[:n], pendulous[:n]
+
+    # Pipe model radii, remapped so the twigs stay twigs and the trunk takes the habit's girth.
+    tip_r, power = 0.0055, 2.3
+    flow = numpy.zeros(n)
+    childless = numpy.ones(n, dtype=bool)
+    childless[parent[parent >= 0]] = False
+    flow[childless] = tip_r**power
+    for i, p in zip(range(n - 1, 0, -1), parent[:0:-1].tolist(), strict=True):
+        flow[p] += flow[i]
+    radius = flow ** (1 / power)
+    target = float(numpy.clip(habit["trunk"] * h, 0.05, 0.42))
+    if radius[0] > tip_r * 1.5:
+        radius = tip_r * (radius / tip_r) ** (
+            math.log(target / tip_r) / math.log(radius[0] / tip_r)
+        )
+    radius[:trunk] *= 1 + 0.22 * (1 - numpy.clip(pos[:trunk, 2] / max(z0, 0.1), 0, 1))
+    # Smooth the limbs' kinks (the twigs keep a few: they zig-zag), then sag them by their
+    # reach, children with their parents.
+    main = numpy.full(n, -1)
+    best = numpy.zeros(n)
+    for i, p in enumerate(parent.tolist()):
+        if p >= 0 and radius[i] > best[p]:
+            best[p], main[p] = radius[i], i
+    inner = numpy.flatnonzero((numpy.arange(n) >= trunk) & (main >= 0))
+    for _ in range(3):
+        pos[inner] = 0.5 * pos[inner] + 0.25 * (pos[parent[inner]] + pos[main[inner]])
+    twiggy = numpy.clip(1 - radius[trunk:] / 0.04, 0, 1)[:, None]
+    pos[trunk:] += rng.normal(0, 0.12 * step, (n - trunk, 3)) * twiggy
+    flat = numpy.linalg.norm((pos - axis(pos[:, 2]))[:, :2], axis=1)
+    thin = numpy.clip(1 - radius / (0.35 * radius[0]), 0, 1)
+    drop = numpy.zeros(n)
+    for i, p in enumerate(parent.tolist()):
+        if i >= trunk and p >= 0:
+            run = float(numpy.linalg.norm(pos[i, :2] - pos[p, :2]))
+            drop[i] = drop[p] + habit["sag"] * run * flat[i] ** 0.6 * thin[i]
+    pos[:, 2] -= drop
+    return dict(
+        positions=pos,
+        parent=parent,
+        radius=radius,
+        trunk=trunk,
+        pendulous=pendulous,
+        z0=z0,
+        tall=tall,
+        axis=axis,
+        reach=reach,
+    )
+
+
+def bark_mesh(name, tree, rng):
+    """The skeleton as one mesh of tubes: each branch from where it leaves its parent along
+    its thickest child, sides by girth (3 for twigs to 24 round the trunk), metre UVs (u round,
+    v along) and its radius as `bark_r`. The trunk's foot flares into buttresses over roots
+    that run out under the soil."""
+    import numpy
+
+    pos, parent, radius = tree["positions"], tree["parent"], tree["radius"]
+    n = len(pos)
+    children = [[] for _ in range(n)]
+    for i, p in enumerate(parent.tolist()):
+        if p >= 0:
+            children[p].append(i)
+    chains, stack = [], [(0, None)]
+    while stack:
+        start, joint = stack.pop()
+        chain = [joint] if joint is not None else []
+        node = start
+        while node is not None:
+            chain.append(node)
+            kids = children[node]
+            if not kids:
+                break
+            thickest = max(kids, key=lambda c: radius[c])
+            stack.extend((c, node) for c in kids if c != thickest)
+            node = thickest
+        if len(chain) >= 2:
+            chains.append(chain)
+    roots = int(rng.integers(4, 7))
+    lobe_at = rng.uniform(0, 2 * math.pi) + numpy.arange(roots) * 2 * math.pi / roots
+    lobe_at += rng.normal(0, 0.25, roots)
+    lobe_k = rng.uniform(0.5, 1.0, roots)
+    r0 = float(radius[0])
+    verts, quads, uvs, girths = [], [], [], []
+    count = 0
+
+    def sweep(points, radii, sides, flare=False):
+        nonlocal count
+        k = len(points)
+        tangent = _unit(numpy.gradient(points, axis=0))
+        ref = (
+            numpy.array([0.0, 0.0, 1.0])
+            if abs(tangent[0, 2]) < 0.9
+            else numpy.array([1.0, 0.0, 0.0])
+        )
+        normals = numpy.empty_like(points)
+        normals[0] = _unit(numpy.cross(tangent[0], ref))
+        for j in range(1, k):
+            v = normals[j - 1] - tangent[j] * numpy.dot(tangent[j], normals[j - 1])
+            normals[j] = v / max(numpy.linalg.norm(v), 1e-9)
+        binormals = numpy.cross(tangent, normals)
+        theta = 2 * math.pi * numpy.arange(sides + 1) / sides
+        scale = numpy.ones((k, sides + 1))
+        if flare:
+            height = numpy.clip(points[:, 2], 0, None)[:, None]
+            lobes = sum(
+                c * numpy.maximum(0, numpy.cos(theta - a)) ** 6
+                for a, c in zip(lobe_at, lobe_k, strict=True)
             )
-        ],
-        "birch": [
-            leaf_material(f"Birch leaf {i}", c, 0.32, 0.34, photoreal)
-            for i, c in enumerate(
-                [
-                    (0.030, 0.078, 0.014),
-                    (0.056, 0.128, 0.022),
-                    (0.095, 0.182, 0.032),
-                    (0.145, 0.228, 0.042),
-                ]
+            scale = 1 + 0.9 * numpy.exp(-height / 0.32) * (0.35 + 0.65 * lobes[None, :])
+        ring = points[:, None, :] + (radii[:, None] * scale)[..., None] * (
+            numpy.cos(theta)[None, :, None] * normals[:, None, :]
+            + numpy.sin(theta)[None, :, None] * binormals[:, None, :]
+        )
+        verts.append(ring.reshape(-1, 3))
+        along = numpy.concatenate(
+            [[0.0], numpy.cumsum(numpy.linalg.norm(numpy.diff(points, axis=0), axis=1))]
+        )
+        around = theta / (2 * math.pi) * 2 * math.pi * radii[0]
+        uvs.append(
+            numpy.stack(numpy.broadcast_arrays(around[None, :], along[:, None]), axis=-1).reshape(
+                -1, 2
             )
-        ],
-        "blossom": [
-            leaf_material(f"Blossom petal {i}", c, 0.42, 0.34, photoreal)
-            for i, c in enumerate(
-                [
-                    (0.84, 0.72, 0.74),
-                    (0.88, 0.82, 0.80),
-                    (0.74, 0.54, 0.58),
-                    (0.052, 0.120, 0.020),
-                    (0.095, 0.175, 0.032),
-                ]
-            )
-        ],
-    }
+        )
+        girths.append(numpy.repeat(radii, sides + 1))
+        j, s = numpy.meshgrid(numpy.arange(k - 1), numpy.arange(sides), indexing="ij")
+        a = count + j * (sides + 1) + s
+        quads.append(numpy.stack([a, a + 1, a + sides + 2, a + sides + 1], axis=-1).reshape(-1, 4))
+        count += k * (sides + 1)
+
+    for c, chain in enumerate(chains):
+        points = pos[chain]
+        radii = radius[chain].copy()
+        if c > 0:
+            radii[0] = radii[1]
+        radii[-1] *= 0.4
+        r = radii[0]
+        sides = (
+            24
+            if c == 0
+            else 3
+            if r < 0.006
+            else 4
+            if r < 0.012
+            else 6
+            if r < 0.03
+            else 8
+            if r < 0.07
+            else 12
+            if r < 0.15
+            else 16
+        )
+        sweep(points, radii, sides, flare=c == 0)
+    for a, kk in zip(lobe_at, lobe_k, strict=True):  # roots out under the soil
+        out = numpy.array([math.cos(a), math.sin(a), 0.0])
+        points = numpy.array(
+            [
+                out * r0 * 0.5 + [0, 0, 0.3],
+                out * r0 * 1.4 + [0, 0, 0.04],
+                out * r0 * (2.2 + kk) + [0, 0, -0.08],
+            ]
+        )
+        sweep(points, numpy.array([0.45, 0.32, 0.12]) * r0 * (0.7 + 0.3 * kk), 8)
+    mesh = _numpy_mesh(name, numpy.concatenate(verts), numpy.concatenate(quads))
+    mesh.uv_layers.new(name="UVMap").data.foreach_set(
+        "uv", numpy.concatenate(uvs)[numpy.concatenate(quads).ravel()].astype(numpy.float32).ravel()
+    )
+    mesh.attributes.new("bark_r", "FLOAT", "POINT").data.foreach_set(
+        "value", numpy.concatenate(girths).astype(numpy.float32)
+    )
+    mesh.shade_smooth()
+    mesh["TetragonBranches"] = len(chains)
+    return mesh
+
+
+def spray_points(tree, habit, rng, variants):
+    """Where a tree's sprays grow: along every twig thinner than the habit's `leafy`, one each
+    `gap` metres, either side and mostly sideways, angled out from the twig, and one at each
+    tip carrying it on; fewer deeper in the crown, which sheds its shaded twigs, so the crown is
+    leafy outside and shows its branches within. Their leaves face up and out (a birch's weeping
+    sprays hang). Returns the points' positions, rotations, scales, spray shapes and floats:
+    `sun` (how exposed, outside and high), `tint` and `age`."""
+    import numpy
+
+    pos, parent, radius = tree["positions"], tree["parent"], tree["radius"]
+    n = len(pos)
+    z0, tall = tree["z0"], tree["tall"]
+    centre = tree["axis"](pos[:, 2])
+    radial = pos - centre
+    radial[:, 2] = 0
+    rho = numpy.linalg.norm(radial, axis=1)
+    t = numpy.clip((pos[:, 2] - z0) / tall, 0, 1)
+    depth = numpy.maximum(0, tree["reach"](t, numpy.arctan2(radial[:, 1], radial[:, 0])) - rho)
+    depth = numpy.minimum(depth, numpy.maximum(0, z0 + tall - pos[:, 2]))
+    nodes = numpy.arange(1, n)
+    twigs = nodes[
+        (radius[nodes] < habit["leafy"]) & (pos[nodes, 2] > z0 - 0.4) | tree["pendulous"][nodes]
+    ]
+    seg = pos[twigs] - pos[parent[twigs]]
+    length = numpy.linalg.norm(seg, axis=1)
+    keep = numpy.clip(1.15 - depth[twigs] / 1.6, 0.12, 1.0)
+    per = numpy.floor(length / habit["gap"] * keep + rng.random(len(twigs))).astype(int)
+    on = numpy.repeat(numpy.arange(len(twigs)), per)
+    s = rng.random(len(on))
+    base = pos[parent[twigs]][on] + seg[on] * s[:, None]
+    along = _unit(seg[on])
+    across = _unit(numpy.cross(along, [0.0, 0.0, 1.0]) + 1e-6)
+    lift = numpy.cross(across, along)
+    roll = rng.choice([0.0, math.pi], len(on)) + rng.normal(0, 0.55, len(on))
+    sideways = across * numpy.cos(roll)[:, None] + lift * numpy.sin(roll)[:, None]
+    bend = numpy.radians(rng.uniform(35, 70, len(on)))[:, None]
+    heading = along * numpy.cos(bend) + sideways * numpy.sin(bend) + [0, 0, 0.12]
+    # A fan of sprays at each twig's tip, round the way it grows: the leaves cluster there.
+    tips = numpy.repeat(numpy.setdiff1d(twigs, parent), habit["fan"])
+    ahead = _unit(pos[tips] - pos[parent[tips]])
+    jitter = rng.normal(0, 1, (len(tips), 3))
+    aside = _unit(jitter - ahead * numpy.sum(jitter * ahead, axis=1, keepdims=True))
+    spread = numpy.radians(rng.uniform(8, 65, len(tips)))[:, None]
+    fan = ahead * numpy.cos(spread) + aside * numpy.sin(spread) + [0, 0, 0.1]
+    base = numpy.concatenate([base, pos[tips] - ahead * rng.uniform(0, 0.12, (len(tips), 1))])
+    heading = numpy.concatenate([heading, fan])
+    owner = numpy.concatenate([twigs[on], tips])
+    out = _unit(radial[owner] + 1e-6)
+    up = _unit(numpy.array([0.0, 0.0, 1.0]) + 0.4 * out + rng.normal(0, 0.45, (len(out), 3)))
+    hanging = tree["pendulous"][owner]
+    heading[hanging] = heading[hanging] * 0.4 + [0, 0, -0.6]
+    up[hanging] = out[hanging]
+    sun = numpy.clip(0.25 + 0.75 * (1 - depth[owner] / 1.5), 0, 1) * (0.7 + 0.3 * t[owner])
+    count = len(owner)
+    scale = rng.uniform(0.86, 1.12, count) * (1.06 - 0.12 * sun)
+    return dict(
+        points=base,
+        rotations=quaternions(heading, up),
+        scales=numpy.repeat(scale[:, None], 3, axis=1),
+        variants=rng.integers(0, variants, count),
+        floats=dict(sun=sun, tint=rng.random(count), age=rng.beta(1.3, 7.0, count)),
+    )
+
+
+def build_trees(
+    layout, ground, collection, seed, photoreal=True, lib=None, camera=None, north=(0.0, 1.0)
+):
+    """Procedural European street and park trees (rendering.Tree): linden, elm, plane, birch
+    and blossoming cherry, each grown by space colonisation (grow_tree) to its species' habit,
+    with a flared, buttressed trunk in its species' bark (bark_material) and leaves on sprays
+    (spray_shapes) at its twigs, instanced; in a granite-kerbed pit with a cast-iron grate and
+    a few fallen leaves. The eight trees nearest `camera` (x, y, z; the first eight without
+    one) grow their own skeletons; the rest share five per species, scaled and turned, each with
+    its own tints. Returns the number of leaves."""
+    import numpy
+
     pit_soil_shared = material("Illustrative tree soil", (0.026, 0.020, 0.013), 0.96)
     pit_kerb_shared = material("Illustrative tree kerb", (0.14, 0.14, 0.136), 0.78)
     pit_grate_shared = material("Illustrative tree grate iron", (0.045, 0.048, 0.050), 0.48, 0.72)
@@ -5581,205 +7034,90 @@ def build_trees(layout, ground, collection, seed, photoreal=True, lib=None):
             for poly, mi in zip(fl_obj.data.polygons, fl_m, strict=True):
                 poly.material_index = mi
 
-    def build_botanical_prototype(proto_name, species_key, h, cr, rng_t):
-        """Construct a local-origin (0, 0, 0) 4-level branching botanical European tree mesh pair."""
-        is_birch = species_key == "birch"
-        is_blossom = species_key == "blossom"
-        bark = bark_birch if is_birch else bark_dark
-        leaf_mats = palettes["birch" if is_birch else ("blossom" if is_blossom else "deciduous")]
-        r_base = max(0.10, min(0.32, h * (0.022 if is_birch else 0.032)))
+    # Each species' sprays, shared by all its trees, and the trees' skeletons: the heroes'
+    # their own, the others' five per species, built at the median size of the species' trees.
+    def kind_of(spec):
+        return spec.get("species", "deciduous")
 
-        verts, faces = [], []
-        lean_x, lean_y = rng_t.uniform(-0.22, 0.22), rng_t.uniform(-0.22, 0.22)
-        crown_break = h * (0.42 if is_birch else 0.33)
-        leader_top = h * 0.84
-        # Smooth organic stem from flared root buttress through central crown leader.
-        pts = []
-        n_stem = 10
-        for s in range(n_stem):
-            frac = s / (n_stem - 1)
-            sway = math.sin(frac * math.pi * 1.3) * 0.14
-            px = lean_x * frac + sway * math.cos(rng_t.uniform(0, 0.4) + frac * 1.6)
-            py = lean_y * frac + sway * math.sin(rng_t.uniform(0, 0.4) + frac * 1.6)
-            pz = leader_top * frac
-            flare = 1.52 if s == 0 else (1.16 if s == 1 else 1.0)
-            taper = max(0.10, (1.0 - frac) ** 0.82)
-            pts.append((Vector((px, py, pz)), r_base * flare * taper))
-        for (p0, r0), (p1, r1) in zip(pts, pts[1:], strict=False):
-            _append_tube(verts, faces, p0, p1, r0, r1, segs=10)
-        # Subtle root buttress ribs at ground contact.
-        for ri in range(5):
-            ra = ri * (2 * math.pi / 5) + rng_t.uniform(-0.25, 0.25)
-            p_root_top = Vector((math.cos(ra) * r_base * 0.55, math.sin(ra) * r_base * 0.55, 0.42))
-            p_root_bot = Vector((math.cos(ra) * r_base * 1.85, math.sin(ra) * r_base * 1.85, -0.02))
-            _append_tube(verts, faces, p_root_top, p_root_bot, r_base * 0.42, r_base * 0.22, segs=6)
-
-        leaf_verts, leaf_faces, leaf_mids = [], [], []
-        n_boughs = 8 if is_birch else 9
-        base_az = rng_t.uniform(0, 2 * math.pi)
-        leaf_scale = 0.66 if is_birch else (0.85 if is_blossom else 1.0)
-        twig_sprays = []  # (tip_pos, twig_dir, cluster_radius, height_norm)
-
-        for bi in range(n_boughs):
-            t_b = bi / max(1, n_boughs - 1)
-            z_start = crown_break + (leader_top * 0.95 - crown_break) * t_b
-            # Interpolate exact stem point at z_start
-            s_idx = min(n_stem - 2, max(1, int((z_start / leader_top) * (n_stem - 1))))
-            start_pt, start_r = pts[s_idx]
-            az = base_az + bi * 2.39996 + rng_t.uniform(-0.22, 0.22)
-            # Rounded European linden oval silhouette: widest at lower-mid crown, tapering near apex.
-            env = math.sin(0.28 + t_b * 2.35)
-            reach = cr * max(0.38, env) * rng_t.uniform(0.84, 1.06)
-            rise = h * rng_t.uniform(0.18, 0.34) * (1.0 - 0.35 * t_b)
-            dir_xy = Vector((math.cos(az), math.sin(az), 0.0))
-            p1 = start_pt + dir_xy * (reach * 0.36) + Vector((0, 0, rise * 0.48))
-            p2 = start_pt + dir_xy * (reach * 0.72) + Vector((0, 0, rise * 0.85))
-            p3 = start_pt + dir_xy * reach + Vector((0, 0, rise * (0.72 if is_birch else 1.0)))
-            r_b = max(0.025, start_r * rng_t.uniform(0.50, 0.64))
-            _append_tube(verts, faces, start_pt, p1, r_b, r_b * 0.72, segs=7)
-            _append_tube(verts, faces, p1, p2, r_b * 0.72, r_b * 0.45, segs=6)
-            _append_tube(verts, faces, p2, p3, r_b * 0.45, r_b * 0.18, segs=5)
-            twig_sprays.append((p3, (p3 - p2).normalized(), cr * 0.28, p3.z / h))
-
-            # Level 3: Secondary forked limbs + Level 4: Fine outer twigs.
-            n_sec = 4 if env > 0.75 else 3
-            for si in range(n_sec):
-                side_sgn = -1 if si % 2 == 0 else 1
-                s_az = az + side_sgn * rng_t.uniform(0.45, 0.92)
-                s_frac = 0.25 + 0.65 * (si / max(1, n_sec - 1))
-                s_orig = p1.lerp(p3, s_frac)
-                s_reach = reach * rng_t.uniform(0.32, 0.52)
-                s_rise = h * rng_t.uniform(0.06, 0.18) * (0.45 if is_birch else 1.0)
-                s_mid = s_orig + Vector(
-                    (math.cos(s_az) * s_reach * 0.55, math.sin(s_az) * s_reach * 0.55, s_rise * 0.7)
-                )
-                s_end = s_orig + Vector(
-                    (
-                        math.cos(s_az) * s_reach,
-                        math.sin(s_az) * s_reach,
-                        s_rise * (0.35 if is_birch else 1.0),
-                    )
-                )
-                r_s = max(0.014, r_b * 0.42 * (1.0 - 0.35 * s_frac))
-                _append_tube(verts, faces, s_orig, s_mid, r_s, r_s * 0.55, segs=5)
-                _append_tube(verts, faces, s_mid, s_end, r_s * 0.55, r_s * 0.20, segs=4)
-                twig_sprays.append((s_end, (s_end - s_mid).normalized(), cr * 0.24, s_end.z / h))
-
-                # Level 4: Tertiary drooping/fanning fine twigs at outer shell!
-                for ti in range(3):
-                    t_az = s_az + (ti - 1) * rng_t.uniform(0.50, 0.85)
-                    t_orig = s_mid.lerp(s_end, rng_t.uniform(0.35, 0.95))
-                    t_len = cr * rng_t.uniform(0.16, 0.28)
-                    t_dz = (
-                        -t_len * rng_t.uniform(0.25, 0.55)
-                        if is_birch
-                        else t_len * rng_t.uniform(-0.08, 0.38)
-                    )
-                    t_end = t_orig + Vector((math.cos(t_az) * t_len, math.sin(t_az) * t_len, t_dz))
-                    _append_tube(verts, faces, t_orig, t_end, r_s * 0.26, 0.006, segs=4)
-                    twig_sprays.append(
-                        (t_end, (t_end - t_orig).normalized(), cr * 0.20, t_end.z / h)
-                    )
-
-        # Crown apex branching tuft for natural dome top.
-        apex_base = pts[-1][0]
-        for ai in range(4):
-            a_az = base_az + ai * 1.57 + rng_t.uniform(-0.3, 0.3)
-            a_end = apex_base + Vector(
-                (math.cos(a_az) * cr * 0.32, math.sin(a_az) * cr * 0.32, h - leader_top)
-            )
-            _append_tube(verts, faces, apex_base, a_end, pts[-1][1] * 0.65, 0.008, segs=5)
-            twig_sprays.append((a_end, (a_end - apex_base).normalized(), cr * 0.28, 0.95))
-
-        # Leaves at their real size (a linden's 6-12 cm, a birch's smaller) and in their real
-        # number, tens of thousands, filling each spray's cloud out to the crown's shell, so a
-        # crown reads as foliage, dark inside, rather than as tufts of oversized cards.
-        import numpy
-
-        shell = crown_shell(twig_sprays, 90 if is_birch else 140, rng_t.randrange(2**32))
-        parts = [
-            botanical_foliage(
-                sprays,
-                len(leaf_mats),
-                leaf_scale,
-                0.56 if is_birch else 0.68,
-                is_birch,
-                is_blossom,
-                per,
-                rng_t.randrange(2**32),
-            )
-            for sprays, per in (
-                (twig_sprays, max(120, min(240, int(cr * (55 if is_birch else 48))))),
-                (shell, 220),
-            )
-            if sprays
-        ]
-        offset = numpy.cumsum([0] + [len(v) for v, _, _ in parts[:-1]])
-        leaf_verts = numpy.concatenate([v for v, _, _ in parts])
-        leaf_faces = numpy.concatenate([t + o for (_, t, _), o in zip(parts, offset, strict=True)])
-        leaf_mids = numpy.concatenate([m for _, _, m in parts])
-
-        bark_mesh = bpy.data.meshes.new(f"{proto_name} trunk")
-        bark_mesh.from_pydata(verts, [], faces)
-        bark_mesh.update()
-        bark_mesh.materials.append(bark)
-        for poly in bark_mesh.polygons:
-            poly.use_smooth = True
-
-        fol_mesh = bpy.data.meshes.new(f"{proto_name} foliage")
-        fol_mesh.from_pydata(leaf_verts.tolist(), [], leaf_faces.tolist())
-        fol_mesh.update()
-        for lm in leaf_mats:
-            fol_mesh.materials.append(lm)
-        fol_mesh.polygons.foreach_set("material_index", leaf_mids)
-        fol_mesh.polygons.foreach_set("use_smooth", [True] * len(fol_mesh.polygons))
-        return bark_mesh, fol_mesh, h, cr
-
-    # Prototype cache: foreground/hero trees get unique meshes; distant park/avenue trees share
-    # 5 distinct rich botanical variants per species with varied scale/rotation for lean Metal GPU!
-    proto_cache = {}
+    if camera is not None:
+        order = sorted(
+            range(len(layout)),
+            key=lambda i: math.dist(layout[i]["position_m"], camera[:2]),
+        )
+    else:
+        order = list(range(len(layout)))
+    heroes = set(order[:8])
+    sizes = {}
+    for spec in layout:
+        sizes.setdefault(kind_of(spec), []).append((spec["height_m"], spec["crown_radius_m"]))
+    prototypes, leaves_total = {}, 0
     for idx, spec in enumerate(layout):
         rng = random.Random(seed * 131 + spec.get("seed", 0) * 17 + idx * 97 + 13)
         tx, ty = spec["position_m"]
-        h = spec["height_m"]
-        cr = spec["crown_radius_m"]
-        species = spec.get("species", "deciduous")
-        species_norm = "deciduous" if species in ("linden", "elm", "plane") else species
-        r_base = max(0.09, min(0.28, h * (0.022 if species_norm == "birch" else 0.030)))
+        h, cr = spec["height_m"], spec["crown_radius_m"]
+        species = kind_of(spec)
+        habit = TREE_HABITS[species]
+        r_base = max(0.09, min(0.28, h * (0.022 if species == "birch" else 0.030)))
         add_tree_pit(idx, tx, ty, max(0.95, r_base * 5.2), rng)
-
-        if idx < 8 or not photoreal:
-            # Bespoke one-of-a-kind hero tree!
-            bark_mesh, fol_mesh, bh, bcr = build_botanical_prototype(
-                f"Illustrative tree {idx}", species_norm, h, cr, rng
-            )
-            sx, sz, rz = 1.0, 1.0, 0.0
+        shapes = spray_shapes(habit["leaf"])
+        group = instancing_group(f"Tetragon sprays {habit['leaf']}", shapes)
+        if idx in heroes:
+            key, bh, bcr = ("hero", idx), h, cr
+            grow_seed = rng.randrange(2**32)
         else:
-            # Share 5 diverse rich botanical prototypes per species for distant park/avenue canopy.
             variant = idx % 5
-            key = (species_norm, variant)
-            if key not in proto_cache:
-                # zlib.crc32, not hash(): str hashes change from run to run.
-                species_seed = zlib.crc32(species_norm.encode()) % 997
-                p_rng = random.Random(seed * 257 + variant * 1013 + species_seed)
-                proto_cache[key] = build_botanical_prototype(
-                    f"Illustrative tree proto {species_norm} {variant}",
-                    species_norm,
-                    12.0 if species_norm == "deciduous" else 8.5,
-                    4.2 if species_norm == "deciduous" else 3.0,
-                    p_rng,
-                )
-            bark_mesh, fol_mesh, bh, bcr = proto_cache[key]
+            key = (species, variant)
+            bh, bcr = (float(numpy.median([v[i] for v in sizes[species]])) for i in (0, 1))
+            # zlib.crc32, not hash(): str hashes change from run to run.
+            grow_seed = seed * 257 + variant * 1013 + zlib.crc32(species.encode()) % 997
+        if key not in prototypes:
+            label = (
+                f"Illustrative tree {idx}"
+                if key[0] == "hero"
+                else f"Illustrative tree proto {species} {key[1]}"
+            )
+            tree = grow_tree(habit, bh, bcr, grow_seed)
+            nrng = numpy.random.default_rng(grow_seed + 1)
+            sprays = spray_points(tree, habit, nrng, len(shapes))
+            trunk_mesh = bark_mesh(f"{label} trunk", tree, nrng)
+            trunk_mesh.materials.append(bark_material(species, north))
+            prototypes[key] = (trunk_mesh, sprays, bh, bcr)
+        trunk_mesh, sprays, bh, bcr = prototypes[key]
+        if key[0] == "hero":
+            sz, sx, rz = 1.0, 1.0, 0.0
+        else:
             sz = h / bh
-            sx = cr / bcr
+            sx = min(max(cr / bcr, 0.8 * sz), 1.2 * sz)
             rz = rng.uniform(0, 2 * math.pi)
-
-        for suffix, mesh_data in (("trunk", bark_mesh), ("foliage", fol_mesh)):
-            obj = bpy.data.objects.new(f"Illustrative tree {suffix} {idx}", mesh_data)
-            collection.objects.link(obj)
+        # Each tree its own tints: a little lighter or darker, a little further into summer.
+        floats = dict(sprays["floats"])
+        floats["tint"] = numpy.clip(floats["tint"] + rng.uniform(-0.15, 0.15), 0, 1)
+        floats["age"] = numpy.clip(floats["age"] + rng.uniform(0.0, 0.06), 0, 1)
+        points = point_mesh(
+            f"Illustrative tree foliage {idx}",
+            sprays["points"],
+            sprays["rotations"],
+            sprays["scales"],
+            sprays["variants"],
+            floats,
+        )
+        leaves = int(sum(shapes[v].data["TetragonLeaves"] for v in sprays["variants"].tolist()))
+        leaves_total += leaves
+        trunk = bpy.data.objects.new(f"Illustrative tree trunk {idx}", trunk_mesh)
+        collection.objects.link(trunk)
+        foliage = instancer(
+            f"Illustrative tree foliage {idx}",
+            points,
+            collection,
+            group,
+            materials=shapes[0].data.materials,
+        )
+        foliage["TetragonLeaves"] = leaves
+        for obj in (trunk, foliage):
             obj.location = (tx, ty, ground)
             obj.rotation_euler = (0.0, 0.0, rz)
             obj.scale = (sx, sx, sz)
+    return leaves_total
 
 
 # Passers-by: linear RGB. Muted Copenhagen streetwear with a few accents, five skin tones and
@@ -5889,94 +7227,1999 @@ def _box(part, c, hx, hy, hz):
     )
 
 
-def scale_figure(rng, walking):
-    """One passer-by in local metres, feet at the origin, facing +y: 1.56 to 1.92 m tall, in
-    proportion (hips at 0.53 of the height, shoulders at 0.82), walking with legs and arms in
-    stride or standing. Returns vertices, faces and each face's material slot."""
-    k = rng.uniform(1.56, 1.92) / 1.75
-    verts, faces, slots = [], [], []
+# Passers-by in full: each a hand-built low-poly cage posed on a skeleton and smoothed by a
+# Subdivision Surface at render. The body is in proportion for its sex, age and build; the head
+# has a skull, a jaw, a nose, a brow, eye sockets, ears and a chin; hair comes in several
+# styles; clothes are shells over the body (coats and jackets open or closed, T-shirts,
+# knitwear and shirts, jeans, trousers, skirts and dresses, shoes and trainers), with a bag, a
+# backpack, a scarf, a phone or a coffee now and then. A figure's colours ride on its vertices
+# ("tetragon_colour"), so eight shared materials dress a whole crowd. Linear RGB throughout.
+FIGURE_SKIN = [  # fair to deep; a figure's tone lies between two neighbours
+    (0.57, 0.375, 0.27),
+    (0.5, 0.315, 0.215),
+    (0.42, 0.255, 0.165),
+    (0.32, 0.19, 0.12),
+    (0.2, 0.12, 0.078),
+    (0.1, 0.062, 0.042),
+]
+FIGURE_SKIN_SHARE = (34, 30, 14, 10, 7, 5)
+FIGURE_HAIR = {
+    "black": (0.009, 0.0075, 0.007),
+    "dark": (0.03, 0.019, 0.012),
+    "brown": (0.085, 0.05, 0.028),
+    "ash": (0.2, 0.15, 0.095),
+    "blonde": (0.42, 0.32, 0.18),
+    "auburn": (0.17, 0.055, 0.022),
+    "grey": (0.27, 0.26, 0.25),
+    "white": (0.56, 0.55, 0.53),
+}
+FIGURE_COLOURS = {
+    "black": (0.014, 0.014, 0.016),
+    "charcoal": (0.038, 0.04, 0.044),
+    "navy": (0.012, 0.019, 0.05),
+    "grey": (0.14, 0.14, 0.145),
+    "light grey": (0.34, 0.34, 0.33),
+    "camel": (0.25, 0.145, 0.068),
+    "sand": (0.4, 0.33, 0.23),
+    "olive": (0.065, 0.075, 0.038),
+    "brown": (0.075, 0.042, 0.024),
+    "white": (0.7, 0.7, 0.67),
+    "cream": (0.6, 0.55, 0.45),
+    "sky": (0.3, 0.42, 0.58),
+    "burgundy": (0.11, 0.018, 0.024),
+    "red": (0.34, 0.03, 0.025),
+    "mustard": (0.4, 0.26, 0.03),
+    "forest": (0.022, 0.065, 0.04),
+    "rust": (0.26, 0.08, 0.03),
+    "pink": (0.62, 0.32, 0.3),
+    "cobalt": (0.03, 0.08, 0.32),
+}
+FIGURE_DENIM = {
+    "raw": (0.022, 0.03, 0.062),
+    "mid": (0.065, 0.095, 0.17),
+    "light": (0.17, 0.23, 0.34),
+    "black": (0.03, 0.03, 0.034),
+    "grey": (0.11, 0.11, 0.115),
+}
+FIGURE_LEATHER = {
+    "black": (0.016, 0.015, 0.015),
+    "brown": (0.07, 0.035, 0.018),
+    "cognac": (0.2, 0.08, 0.03),
+    "tan": (0.3, 0.17, 0.08),
+}
+# Copenhagen dresses mostly in black, navy, grey, denim and camel, with rare colour.
+_COATS = (
+    ("black", 30), ("camel", 14), ("charcoal", 14), ("navy", 12), ("sand", 12), ("grey", 8),
+    ("olive", 5), ("brown", 4),
+)  # fmt: skip
+_JACKETS = (
+    ("black", 30), ("navy", 16), ("olive", 10), ("charcoal", 10), ("sand", 8), ("grey", 6),
+    ("forest", 3), ("rust", 2), ("cobalt", 2),
+)  # fmt: skip
+_TOPS = (
+    ("black", 20), ("white", 16), ("grey", 12), ("navy", 12), ("cream", 8), ("light grey", 8),
+    ("sky", 5), ("camel", 4), ("burgundy", 3), ("forest", 3), ("red", 2), ("mustard", 2),
+    ("pink", 2),
+)  # fmt: skip
+_TROUSERS = (
+    ("black", 30), ("charcoal", 12), ("navy", 10), ("sand", 10), ("grey", 10), ("olive", 5),
+    ("camel", 4), ("cream", 3),
+)  # fmt: skip
+_SKIRTS = (
+    ("black", 34), ("navy", 12), ("camel", 8), ("grey", 8), ("olive", 6), ("cream", 6),
+    ("burgundy", 5), ("forest", 3), ("rust", 3),
+)  # fmt: skip
+_KIDS = (
+    ("navy", 10), ("red", 8), ("cobalt", 8), ("mustard", 6), ("forest", 6), ("pink", 6),
+    ("grey", 6), ("black", 4), ("sky", 5), ("rust", 4),
+)  # fmt: skip
 
-    def part(slot, build, *args):
-        before = len(faces)
-        build((verts, faces), *args)
-        slots.extend([slot] * (len(faces) - before))
+# The figures' own material slots, after the 24 above that riders still use: skin, hair, cloth
+# (woven and knit), denim, technical shell, leather, rubber soles and gloss (phones,
+# sunglasses, eyes). See _figure_materials.
+SLOT_BODY, SLOT_LOCKS, SLOT_CLOTH, SLOT_DENIM, SLOT_SHELL, SLOT_LEATHER, SLOT_SOLE, SLOT_GLOSS = (
+    range(SLOT_SHOES + 2, SLOT_SHOES + 10)
+)
 
-    skin = SLOT_SKIN + rng.randrange(5)
-    hair = SLOT_HAIR + rng.randrange(5)
-    # Mostly black, charcoal, navy, denim and grey, as Copenhagen dresses; now and then a coat
-    # in camel or olive, and rarely white, red or mustard.
-    top = (
-        SLOT_CLOTHES
-        + rng.choices(range(len(CROWD_CLOTHES)), (16, 12, 10, 4, 5, 5, 3, 7, 9, 2, 2, 4))[0]
+# The skeleton: pelvis (the root), spine, chest, neck and head; per side (+1 right, at +x;
+# -1 left) clavicle, upper arm, forearm and hand, then thigh, shin, foot and toes.
+_PELVIS, _SPINE, _CHEST, _NECK, _HEAD = range(5)
+_ARM = {1: (5, 6, 7, 8), -1: (9, 10, 11, 12)}
+_LEG = {1: (13, 14, 15, 16), -1: (17, 18, 19, 20)}
+_PARENT = (-1, 0, 1, 2, 3, 2, 5, 6, 7, 2, 9, 10, 11, 0, 13, 14, 15, 0, 17, 18, 19)
+
+# Cross-sections at rest as fractions of the stature: height, half-width, reach in front and
+# behind, centre forward and squareness (2: an ellipse). Male, then female.
+_TORSO = (
+    (
+        (0.468, 0.072, 0.040, 0.050, 0.000, 2.0),  # crotch
+        (0.492, 0.094, 0.052, 0.066, 0.000, 2.0),
+        (0.522, 0.099, 0.056, 0.070, 0.000, 2.2),  # seat
+        (0.565, 0.094, 0.058, 0.060, 0.000, 2.2),  # iliac crest
+        (0.610, 0.088, 0.060, 0.055, 0.000, 2.2),  # waist
+        (0.665, 0.093, 0.064, 0.058, 0.000, 2.2),  # ribs
+        (0.715, 0.098, 0.070, 0.062, 0.000, 2.3),  # chest
+        (0.758, 0.103, 0.066, 0.064, -0.002, 2.4),  # armpits
+        (0.790, 0.112, 0.052, 0.056, -0.004, 2.5),  # shoulders
+        (0.806, 0.094, 0.044, 0.050, -0.005, 2.3),
+        (0.820, 0.064, 0.038, 0.044, -0.006, 2.1),  # trapezius
+        (0.832, 0.037, 0.033, 0.034, -0.004, 2.0),  # neck
+    ),
+    (
+        (0.468, 0.076, 0.040, 0.052, 0.000, 2.0),
+        (0.492, 0.102, 0.054, 0.072, 0.000, 2.0),
+        (0.522, 0.110, 0.057, 0.077, 0.000, 2.2),
+        (0.565, 0.099, 0.054, 0.062, 0.000, 2.2),
+        (0.610, 0.079, 0.050, 0.052, 0.000, 2.2),
+        (0.665, 0.083, 0.058, 0.054, 0.000, 2.2),
+        (0.715, 0.089, 0.080, 0.056, 0.000, 2.3),  # bust
+        (0.758, 0.093, 0.066, 0.058, -0.002, 2.4),
+        (0.790, 0.101, 0.048, 0.052, -0.004, 2.5),
+        (0.806, 0.085, 0.040, 0.046, -0.005, 2.3),
+        (0.820, 0.058, 0.035, 0.040, -0.006, 2.1),
+        (0.832, 0.032, 0.029, 0.030, -0.004, 2.0),
+    ),
+)
+# The bones each torso section follows: bone a, bone b and b's weight.
+_TORSO_BONES = (
+    (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 1, 0.5), (1, 1, 0), (1, 2, 0.5), (2, 2, 0),
+    (2, 2, 0), (2, 2, 0), (2, 2, 0), (2, 3, 0.25), (2, 3, 0.5),
+)  # fmt: skip
+# Arm and leg sections about the limb's line: height, half-width, front, back, forward.
+_ARM_RINGS = (
+    (0.790, 0.026, 0.028, 0.030, 0.000),
+    (0.765, 0.031, 0.031, 0.032, 0.000),  # deltoid
+    (0.730, 0.029, 0.029, 0.031, 0.000),
+    (0.690, 0.026, 0.026, 0.027, 0.000),
+    (0.640, 0.023, 0.022, 0.025, -0.002),  # elbow
+    (0.600, 0.025, 0.024, 0.022, 0.000),
+    (0.545, 0.020, 0.019, 0.018, 0.000),
+    (0.500, 0.012, 0.017, 0.016, 0.000),  # wrist
+)
+_LEG_RINGS = (
+    (0.545, 0.058, 0.055, 0.060, 0.000),
+    (0.495, 0.056, 0.052, 0.058, 0.002),
+    (0.430, 0.050, 0.048, 0.050, 0.004),
+    (0.360, 0.042, 0.043, 0.040, 0.004),
+    (0.310, 0.035, 0.037, 0.032, 0.003),
+    (0.282, 0.032, 0.034, 0.030, 0.002),  # knee
+    (0.250, 0.031, 0.029, 0.034, -0.002),
+    (0.205, 0.034, 0.026, 0.041, -0.004),  # calf
+    (0.150, 0.028, 0.024, 0.031, -0.002),
+    (0.095, 0.021, 0.020, 0.022, 0.000),
+    (0.060, 0.020, 0.021, 0.019, 0.000),  # ankle
+)
+# A child's landmarks (ankle, knee, crotch, hip, waist, shoulders, chin) sit lower in their
+# height than an adult's: the head is a sixth of it, not an eighth.
+_ADULT_MARKS = (0.0, 0.046, 0.285, 0.468, 0.53, 0.61, 0.818, 0.87, 1.0)
+_CHILD_MARKS = (0.0, 0.05, 0.27, 0.44, 0.5, 0.58, 0.785, 0.835, 1.0)
+# The head in head heights from the chin up: height, half-width, and how far its outline
+# reaches forward and back along the middle (the face's line and the back of the skull,
+# without the nose); its columns in degrees from the front towards +x; and the face's
+# features as (ring, column) -> (outwards, forwards).
+_HEAD_RINGS = (
+    (0.00, 0.10, 0.31, 0.12),  # under the chin
+    (0.05, 0.18, 0.335, 0.0),  # chin
+    (0.12, 0.245, 0.315, -0.12),  # jaw
+    (0.20, 0.275, 0.35, -0.22),  # lips
+    (0.26, 0.29, 0.345, -0.3),
+    (0.31, 0.305, 0.33, -0.36),  # nose tip
+    (0.37, 0.32, 0.33, -0.41),  # cheekbones
+    (0.45, 0.33, 0.335, -0.45),  # eyes
+    (0.53, 0.335, 0.35, -0.47),  # brow
+    (0.63, 0.34, 0.345, -0.48),
+    (0.72, 0.335, 0.32, -0.465),
+    (0.82, 0.30, 0.26, -0.42),
+    (0.90, 0.23, 0.18, -0.33),
+    (0.97, 0.11, 0.06, -0.16),
+)
+_HEAD_COLUMNS = (0, 14, 28, 45, 65, 90, 115, 140, 162, 180, -162, -140, -115, -90, -65, -45, -28, -14)  # fmt: skip
+_FACE = {
+    (2, 0): (0, -0.006),  # below the lower lip
+    (3, 0): (0, 0.016),  # lips
+    (3, 14): (0, 0.006),
+    (3, 28): (0, -0.012),  # the mouth's corners
+    (4, 0): (0, 0.012),  # upper lip
+    (4, 45): (0, -0.008),
+    (5, 0): (0, 0.105),  # nose tip
+    (5, 14): (0, 0.04),  # nostrils
+    (5, 45): (0, -0.01),
+    (6, 0): (0, 0.07),
+    (6, 14): (0, 0.01),
+    (6, 45): (0.01, 0.012),  # cheekbones
+    (6, 65): (0.012, 0),
+    (7, 0): (0, 0.025),  # bridge
+    (7, 14): (0, -0.012),
+    (7, 28): (0, -0.045),  # eye sockets
+    (7, 45): (0, -0.01),
+    (8, 14): (0, 0.018),  # brow
+    (8, 28): (0, 0.028),
+    (8, 45): (0, 0.014),
+}
+
+
+class _Cage:
+    """A figure's control cage at rest, built part by part: vertices with a colour (rgba, see
+    _figure_materials) and the bones each follows (bone a, bone b and b's weight, then a third
+    bone c and its weight, a taking the rest), faces with their material slots, creased edges,
+    the closed outlines of the soles and the named parts' vertex ranges (name -> list of
+    (first, end))."""
+
+    def __init__(self):
+        self.co, self.rgba, self.bone, self.faces, self.slots = [], [], [], [], []
+        self.creases, self.soles = [], []
+        self.parts = {}
+        self.n = 0
+
+    def loft(self, rings, slot, rgba, bone, caps=(True, True), name=None):
+        """Rings (R, S, 3), each a closed loop, into a tube: quads between neighbours, each end
+        capped by one face (True), by a strip of quads across a crescent ("strip", see
+        _crescent) or left open (False). rgba broadcasts to (R, S, 4) and bone to (R, S, 3) or
+        (R, S, 5). A `name` records the part's vertices. Returns the vertices' indices,
+        (R, S), in the order given."""
+        import numpy as np
+
+        rings = np.asarray(rings, float)
+        n_rings, n_side = rings.shape[:2]
+        rgba = np.broadcast_to(np.asarray(rgba, float), (n_rings, n_side, 4))
+        bone = np.asarray(bone, float)
+        if bone.shape[-1] == 3:  # no third bone: bone a again, weightless
+            bone = np.concatenate([bone, bone[..., :1], 0 * bone[..., :1]], -1)
+        bone = np.broadcast_to(bone, (n_rings, n_side, 5))
+        # Each loop runs counter-clockwise about the tube's run, so the faces look outwards.
+        first = rings[0] - rings[0].mean(0)
+        winding = np.cross(first, np.roll(first, -1, 0)).sum(0)
+        flip = winding @ (rings[-1].mean(0) - rings[0].mean(0)) < 0
+        if flip:
+            rings, rgba, bone = rings[:, ::-1], rgba[:, ::-1], bone[:, ::-1]
+        idx = self.n + np.arange(n_rings * n_side).reshape(n_rings, n_side)
+        self.co.append(rings.reshape(-1, 3))
+        self.rgba.append(rgba.reshape(-1, 4))
+        self.bone.append(bone.reshape(-1, 5))
+        if name:
+            self.parts.setdefault(name, []).append((self.n, self.n + n_rings * n_side))
+        self.n += n_rings * n_side
+        nxt = np.roll(idx, -1, 1)
+        self.faces.append(np.stack([idx[:-1], nxt[:-1], nxt[1:], idx[1:]], -1).reshape(-1, 4))
+        self.slots.append(np.full((n_rings - 1) * n_side, slot))
+        for end, cap in ((0, caps[0]), (-1, caps[1])):
+            ring = idx[end]
+            if cap == "strip":
+                half = n_side // 2
+                j = np.arange(half - 1)
+                quads = np.stack(
+                    [ring[j], ring[j + 1], ring[n_side - 2 - j], ring[n_side - 1 - j]], -1
+                )
+                self.faces.append(quads[:, ::-1] if end == 0 else quads)
+                self.slots.append(np.full(len(quads), slot))
+            elif cap:
+                self.faces.append((ring[::-1] if end == 0 else ring)[None])
+                self.slots.append(np.full(1, slot))
+        return idx[:, ::-1] if flip else idx
+
+
+def _oval(z, hw, front, back, n, x=0.0, y=0.0, power=2.0):
+    """Closed horizontal cross-sections, (R, n, 3) for R heights: half-width hw across (x),
+    reaching `front` forwards (+y) and `back` behind from the centre (x, y), squarer as
+    `power` grows past 2. Counter-clockwise from +x seen from above."""
+    import numpy as np
+
+    z, hw, front, back, x, y, power = (
+        np.atleast_1d(np.asarray(v, float))[:, None] for v in (z, hw, front, back, x, y, power)
     )
-    legs = SLOT_CLOTHES + rng.choices((0, 1, 2, 7, 8, 3, 5), (20, 10, 8, 16, 6, 2, 3))[0]
-    build = rng.uniform(0.9, 1.15)  # slight to broad, across the shoulders and hips
-    shoes = SLOT_SHOES + (1 if rng.random() < 0.15 else 0)
-    stride = math.radians(rng.uniform(15, 24) if walking else rng.uniform(1, 4))
-    lead = 1 if rng.random() < 0.5 else -1
-    leg = 0.84 * k
-    hip = 0.075 * k + leg * math.cos(stride)
-    shoulder = hip + 0.53 * k
-    for side, sign in ((-1, lead), (1, -lead)):
-        a = Vector((side * 0.085 * k * build, 0, hip))
-        ankle = a + leg * Vector((0, math.sin(sign * stride), -math.cos(sign * stride)))
-        part(legs, _tube, a, ankle, 0.075 * k, 0.045 * k)
-        part(
-            shoes,
-            _box,
-            Vector((ankle.x, ankle.y + 0.05 * k, 0.04 * k)),
-            0.045 * k,
-            0.13 * k,
-            0.04 * k,
-        )
-        hand_dir = Vector((side * 0.08, math.sin(-sign * stride * 0.9), -math.cos(sign * stride)))
-        s = Vector((side * 0.215 * k * build, 0, shoulder - 0.04 * k))
-        hand = s + hand_dir.normalized() * 0.6 * k
-        part(top, _tube, s, hand, 0.045 * k, 0.033 * k)
-        part(skin, _blob, hand, 0.035 * k, 0.03 * k, 0.045 * k, 6, 4)
-    part(
-        top,
-        _tube,
-        Vector((0, 0, hip - 0.02 * k)),
-        Vector((0, 0, shoulder)),
-        0.165 * k * build,
-        0.2 * k * build,
-        0.6,
+    t = 2 * np.pi * np.arange(n) / n
+    c, s = np.cos(t), np.sin(t)
+    e = 2 / power
+    px = x + hw * np.sign(c) * np.abs(c) ** e
+    py = y + np.where(s >= 0, front, back) * np.sign(s) * np.abs(s) ** e
+    return np.stack(np.broadcast_arrays(px, py, z + 0 * px), -1)
+
+
+def _crescent(z, hw, front, back, thick, gap, m, x=0.0, y=0.0, power=2.0):
+    """Cross-sections of a shell `thick` deep open at the front (a coat worn open), `gap`
+    radians either side of +y: the outer arc round the back, then the inner arc back again,
+    (R, 2m, 3)."""
+    import numpy as np
+
+    z, hw, front, back, thick, gap, x, y, power = (
+        np.atleast_1d(np.asarray(v, float))[:, None]
+        for v in (z, hw, front, back, thick, gap, x, y, power)
     )
-    part(top, _blob, Vector((0, 0, shoulder)), 0.2 * k * build, 0.12 * k, 0.05 * k)
-    if rng.random() < 0.4:  # a coat to the knee
-        part(
-            top,
-            _tube,
-            Vector((0, 0, shoulder - 0.08 * k)),
-            Vector((0, 0, 0.5 * k)),
-            0.2 * k * build,
-            0.215 * k * build,
-            0.7,
+    t = np.pi / 2 + gap + (2 * np.pi - 2 * gap) * np.arange(m) / (m - 1)
+    c, s = np.cos(t), np.sin(t)
+    e = 2 / power
+
+    def arc(inset):
+        px = x + (hw - inset) * np.sign(c) * np.abs(c) ** e
+        py = y + np.where(s >= 0, front - inset, back - inset) * np.sign(s) * np.abs(s) ** e
+        return np.stack(np.broadcast_arrays(px, py, z + 0 * px), -1)
+
+    return np.concatenate([arc(0.0), arc(thick)[:, ::-1]], 1)
+
+
+def _rot(flex=0.0, abduct=0.0, twist=0.0):
+    """A joint's rotation in degrees: `twist` about the bone's own (rest) vertical axis, then
+    `abduct` about the forward axis, then `flex` about the axis across the body (positive
+    swings a downward bone forwards and an upward one backwards)."""
+    import numpy as np
+
+    a, b, c = np.radians((flex, abduct, twist))
+    rx = np.array(((1, 0, 0), (0, np.cos(a), -np.sin(a)), (0, np.sin(a), np.cos(a))))
+    ry = np.array(((np.cos(b), 0, np.sin(b)), (0, 1, 0), (-np.sin(b), 0, np.cos(b))))
+    rz = np.array(((np.cos(c), -np.sin(c), 0), (np.sin(c), np.cos(c), 0), (0, 0, 1)))
+    return rx @ ry @ rz
+
+
+def _bump(f, centre, width):
+    """A bump of height 1 at `centre` in a cycle's phase f (0..1), `width` wide."""
+    import math
+
+    d = (f - centre + 0.5) % 1.0 - 0.5
+    return math.exp(-d * d / (2 * width * width))
+
+
+def _foot_pitch(f):
+    """The foot's pitch in degrees (toes up positive) over a gait cycle from heel strike: the
+    heel lands with the toes up, the foot lies flat through stance, the heel rises as the body
+    rolls over the toes, then the foot swings through to reach for the next step."""
+    if f < 0.08:
+        return 14 * (1 - f / 0.08)
+    if f < 0.42:
+        return 0.0
+    if f < 0.62:
+        return -32 * (f - 0.42) / 0.2
+    t = (f - 0.62) / 0.38
+    return -32 + 46 * t * t * (3 - 2 * t)
+
+
+def walk_pose(phase, stride=1.0, swing=(1.0, 1.0), lean=4.0, elbow=14.0):
+    """Joint rotations (see _rot) of a walk at `phase` of its cycle (0: right heel strike):
+    hips flex and extend in turn, knees load at heel strike and fold through the swing, the
+    feet roll from heel to toe (_foot_pitch), the arms counter-swing with the elbows bent,
+    the pelvis turns and drops with the step and the thorax turns against it. `swing` scales
+    the right and left arms' swing (less on the side carrying a bag)."""
+    import math
+
+    pose = {}
+    for side in (1, -1):
+        f = (phase + (0 if side == 1 else 0.5)) % 1.0
+        hip = (8 + 21 * math.cos(2 * math.pi * (f - 0.02))) * stride
+        knee = (5 + 15 * _bump(f, 0.14, 0.06) + 57 * _bump(f, 0.72, 0.1)) * (0.6 + 0.4 * stride)
+        pitch = _foot_pitch(f) * (0.6 + 0.4 * stride)
+        toes = (
+            -pitch
+            if 0.42 <= f < 0.62
+            else (max(0.0, 32 * (1 - (f - 0.62) / 0.1)) if 0.62 <= f < 0.72 else 0.0)
         )
-    head = Vector((0, 0.01 * k, shoulder + 0.18 * k))
-    part(
-        skin,
-        _tube,
-        Vector((0, 0, shoulder)),
-        Vector((0, 0, shoulder + 0.09 * k)),
-        0.05 * k,
-        0.05 * k,
+        thigh, shin, foot, toe = _LEG[side]
+        pose[thigh] = _rot(hip, 0, -side * 3)
+        pose[shin] = _rot(-knee)
+        pose[foot] = ("pitch", pitch)
+        pose[toe] = _rot(toes)
+        clavicle, upper, fore, hand = _ARM[side]
+        arm = -swing[0 if side == 1 else 1] * (hip - 8 * stride) * 0.75
+        pose[upper] = _rot(arm)
+        pose[fore] = _rot(elbow + 0.5 * max(0.0, arm), 0, side * 10)
+        pose[hand] = _rot(6)
+    turn = math.cos(2 * math.pi * phase)
+    drop = math.sin(2 * math.pi * phase)
+    pose[_PELVIS] = _rot(0, -4 * drop, 5 * turn)
+    pose[_SPINE] = _rot(-lean * 0.5, 2 * drop, -3 * turn)
+    pose[_CHEST] = _rot(-lean * 0.5, 1.5 * drop, -5 * turn)
+    pose[_NECK] = _rot(lean * 0.4, 0, 1.5 * turn)
+    pose[_HEAD] = _rot(lean * 0.6 - 2, 0, 1.5 * turn)
+    return pose
+
+
+def stand_pose(rng, weight=1, arms="relaxed", hand=1, look=0.0):
+    """Joint rotations of someone standing with their weight on one leg (`weight`, +1 right):
+    the other knee eases and that foot rests on its ball, the pelvis drops on the free side
+    and the shoulders tilt against it. `arms`: "relaxed", "phone" (in `hand`, the head bowed
+    to it), "talk" (a gesture with `hand`), "coffee" (a cup in `hand`) or "pockets"."""
+    pose = {}
+    free = -weight
+    thigh, shin, foot, toe = _LEG[weight]
+    pose[thigh] = _rot(2, weight * 2, -weight * 6)
+    pose[shin] = _rot(-3)
+    pose[foot] = ("pitch", 0.0)
+    thigh, shin, foot, toe = _LEG[free]
+    pose[thigh] = _rot(rng.uniform(6, 14), -free * rng.uniform(2, 6), -free * rng.uniform(8, 16))
+    pose[shin] = _rot(-rng.uniform(14, 24))
+    pose[foot] = ("pitch", -rng.uniform(4, 9))
+    pose[toe] = _rot(6)
+    tilt = rng.uniform(2.5, 4.5)
+    pose[_PELVIS] = _rot(0, free * tilt, free * rng.uniform(2, 6))
+    pose[_SPINE] = _rot(-1, -free * tilt * 0.6, 0)
+    pose[_CHEST] = _rot(-1, -free * tilt * 0.7, -free * rng.uniform(1, 4))
+    pose[_NECK] = _rot(rng.uniform(-2, 4), weight * rng.uniform(0, 3), look * 0.4)
+    pose[_HEAD] = _rot(rng.uniform(-3, 3), weight * rng.uniform(0, 3), look * 0.6)
+    for side in (1, -1):
+        clavicle, upper, fore, palm = _ARM[side]
+        if arms == "phone" and side == hand:
+            pose[upper] = _rot(rng.uniform(16, 26), side * 14, 0)
+            pose[fore] = _rot(rng.uniform(92, 104), 0, -side * 80)
+            pose[palm] = _rot(8)
+            pose[_NECK] = _rot(-10, 0, look * 0.3)
+            pose[_HEAD] = _rot(-16, 0, 0)
+        elif arms == "talk" and side == hand:
+            pose[upper] = _rot(rng.uniform(12, 22), side * 6, 0)
+            pose[fore] = _rot(rng.uniform(64, 82), 0, -side * 45)
+            pose[palm] = _rot(-12)
+        elif arms == "coffee" and side == hand:
+            pose[upper] = _rot(rng.uniform(6, 14), side * 6, 0)
+            pose[fore] = _rot(rng.uniform(80, 92), 0, 0)
+            pose[palm] = _rot(0)
+        elif arms == "pockets":
+            pose[upper] = _rot(rng.uniform(4, 9), -side * 2, 0)
+            pose[fore] = _rot(rng.uniform(22, 30), 0, side * 10)
+        else:
+            pose[upper] = _rot(rng.uniform(-3, 5), 0, 0)
+            pose[fore] = _rot(rng.uniform(8, 20), 0, side * 12)
+            pose[palm] = _rot(5)
+    return pose
+
+
+def seated_pose(lean=10.0, reach=35.0, knee=88.0):
+    """Joint rotations of someone seated, thighs forward, knees bent `knee` degrees and arms
+    reaching forward `reach` degrees: for a rider on a saddle or a figure on a bench (the
+    caller places the pelvis; see human_figure)."""
+    pose = {"seated": True}
+    for side in (1, -1):
+        thigh, shin, foot, toe = _LEG[side]
+        pose[thigh] = _rot(85, -side * 4, -side * 6)
+        pose[shin] = _rot(-knee)
+        pose[foot] = ("pitch", 0.0)
+        clavicle, upper, fore, hand = _ARM[side]
+        pose[upper] = _rot(reach, side * 6, 0)
+        pose[fore] = _rot(25, 0, -side * 30)
+        pose[hand] = _rot(5)
+    pose[_SPINE] = _rot(-lean * 0.5)
+    pose[_CHEST] = _rot(-lean * 0.5)
+    pose[_HEAD] = _rot(lean * 0.8)
+    return pose
+
+
+def _pick(rng, table):
+    names, weights = zip(*table, strict=True)
+    return rng.choices(names, weights)[0]
+
+
+def _worn(rng, colour, spread=0.12):
+    """`colour` as one garment wears it: up to `spread` lighter or darker, a touch warmer or
+    cooler."""
+    v = rng.uniform(1 - spread, 1 + spread)
+    warm = rng.uniform(-0.04, 0.04)
+    r, g, b = colour
+    return (r * v * (1 + warm), g * v, b * v * (1 - warm))
+
+
+def figure_look(rng, child=False):
+    """Who a passer-by is and what they wear: sex, age, height (m), build, skin and hair
+    colours, hair style, clothes and what they carry, drawn for Copenhagen's street."""
+    import numpy as np
+
+    fem = rng.random() < 0.5
+    age = "child" if child else ("older" if rng.random() < 0.15 else "adult")
+    if child:
+        height = rng.uniform(1.06, 1.42)
+    else:
+        mean = (1.67 if fem else 1.80) - (0.03 if age == "older" else 0.0)
+        height = min(1.93, max(1.56, rng.gauss(mean, 0.065)))
+    bulk = (
+        rng.uniform(0.94, 1.04)
+        if child
+        else rng.choices((0.9, 1.0, 1.1, 1.22), (22, 46, 22, 10))[0]
     )
-    part(skin, _blob, head, 0.075 * k, 0.09 * k, 0.11 * k)
-    part(hair, _blob, head + Vector((0, -0.022 * k, 0.025 * k)), 0.08 * k, 0.088 * k, 0.095 * k)
-    if rng.random() < 0.3:  # long hair
-        part(hair, _blob, head + Vector((0, -0.05 * k, -0.08 * k)), 0.08 * k, 0.05 * k, 0.12 * k)
-    if rng.random() < 0.12:  # a backpack
-        part(
-            SLOT_CLOTHES + rng.choice([0, 1, 2, 5]),
-            _box,
-            Vector((0, -0.16 * k, hip + 0.3 * k)),
-            0.14 * k,
-            0.07 * k,
-            0.19 * k,
+    tone = rng.choices(range(len(FIGURE_SKIN) - 1), FIGURE_SKIN_SHARE[:-1])[0] + rng.random()
+    i = min(int(tone), len(FIGURE_SKIN) - 2)
+    skin = tuple(
+        np.interp(tone - i, (0, 1), (a, b))
+        for a, b in zip(FIGURE_SKIN[i], FIGURE_SKIN[i + 1], strict=True)
+    )
+    if age == "older":
+        hair = rng.choice(("grey", "white", "grey", "ash"))
+    elif tone > 3.2:
+        hair = rng.choice(("black", "black", "dark"))
+    elif child:
+        hair = rng.choice(("blonde", "ash", "brown", "blonde", "dark"))
+    else:
+        hair = _pick(
+            rng,
+            (
+                ("dark", 26),
+                ("brown", 26),
+                ("ash", 16),
+                ("blonde", 14),
+                ("black", 12),
+                ("auburn", 4),
+                ("grey", 2),
+            ),
         )
-    return verts, faces, slots
+    if fem:
+        style = _pick(
+            rng,
+            (
+                ("long", 30),
+                ("shoulder", 20),
+                ("bob", 14),
+                ("bun", 14),
+                ("ponytail", 14),
+                ("short", 8),
+            ),
+        )
+        if age == "older":
+            style = _pick(rng, (("short", 50), ("bob", 35), ("bun", 15)))
+    else:
+        style = _pick(rng, (("short", 64), ("crop", 24), ("shoulder", 4), ("curly", 8)))
+        if age == "older":
+            style = _pick(rng, (("receding", 60), ("short", 40)))
+    look = dict(
+        fem=fem, age=age, height=height, bulk=bulk, skin=_worn(rng, skin, 0.05),
+        hair=_worn(rng, FIGURE_HAIR[hair], 0.15), style=style,
+        beard=(not fem and not child and rng.random() < 0.28),
+    )  # fmt: skip
+    palette = _KIDS if child else None
+    # The outer layer: a coat, a jacket or none.
+    outer = rng.choices(("none", "coat", "jacket"), (40, 30, 30) if not child else (55, 0, 45))[0]
+    if outer == "coat":
+        fabric = rng.choices(("cloth", "shell"), (85, 15))[0]
+        look["outer"] = dict(
+            kind="coat", slot=SLOT_CLOTH if fabric == "cloth" else SLOT_SHELL,
+            colour=_worn(rng, FIGURE_COLOURS[_pick(rng, _COATS)]),
+            hem=rng.uniform(0.27, 0.33) if not fem else rng.choice((rng.uniform(0.22, 0.27), rng.uniform(0.29, 0.33))),
+            open=rng.random() < 0.55, ease=0.024 if fabric == "cloth" else 0.02,
+        )  # fmt: skip
+    elif outer == "jacket":
+        fabric = rng.choices(("cloth", "leather", "denim", "shell"), (42, 18, 10, 30))[0]
+        colour = FIGURE_COLOURS[_pick(rng, palette or _JACKETS)]
+        slot = {
+            "cloth": SLOT_CLOTH,
+            "leather": SLOT_LEATHER,
+            "denim": SLOT_DENIM,
+            "shell": SLOT_SHELL,
+        }[fabric]
+        if fabric == "leather":
+            colour = FIGURE_LEATHER[rng.choice(("black", "black", "brown", "cognac"))]
+        elif fabric == "denim":
+            colour = FIGURE_DENIM[rng.choice(("mid", "light", "raw"))]
+        look["outer"] = dict(
+            kind="jacket", slot=slot, colour=_worn(rng, colour), hem=rng.uniform(0.47, 0.51),
+            open=rng.random() < 0.45, ease=0.026 if fabric == "shell" else 0.018,
+            quilted=fabric == "shell" and rng.random() < 0.5,
+        )  # fmt: skip
+    # The top: a T-shirt, knitwear or a shirt; a dress for some women.
+    dress = fem and not child and outer != "jacket" and rng.random() < 0.2
+    kind = rng.choices(("tee", "knit", "shirt"), (25, 45, 30) if outer != "none" else (55, 20, 25))[
+        0
+    ]
+    look["top"] = dict(
+        kind="dress" if dress else kind, colour=_worn(rng, FIGURE_COLOURS[_pick(rng, palette or (_SKIRTS if dress else _TOPS))]),
+        knit=1.0 if kind == "knit" and not dress else 0.0,
+        sleeve=("long" if kind != "tee" or rng.random() < 0.15 else "short") if not dress else rng.choice(("short", "long", "none")),
+    )  # fmt: skip
+    if dress:
+        look["skirt"] = dict(
+            colour=look["top"]["colour"], hem=rng.uniform(0.27, 0.34), slot=SLOT_CLOTH
+        )
+    elif fem and not child and rng.random() < 0.22:
+        look["skirt"] = dict(
+            colour=_worn(rng, FIGURE_COLOURS[_pick(rng, _SKIRTS)]),
+            hem=rng.uniform(0.27, 0.34),
+            slot=SLOT_CLOTH,
+        )
+    if "skirt" in look:
+        look["legs"] = (0.05, 0.045, 0.045) if rng.random() < 0.55 else None  # dark tights or bare
+    else:
+        jeans = rng.random() < (0.5 if not child else 0.6)
+        look["trousers"] = dict(
+            slot=SLOT_DENIM if jeans else SLOT_CLOTH,
+            colour=_worn(rng, FIGURE_DENIM[_pick(rng, (("raw", 30), ("mid", 30), ("light", 12), ("black", 20), ("grey", 8)))]
+                         if jeans else FIGURE_COLOURS[_pick(rng, palette or _TROUSERS)]),
+            hem=rng.uniform(0.032, 0.045) if rng.random() < 0.85 else rng.uniform(0.07, 0.09),
+            cut=rng.choice((0.026, 0.03, 0.034, 0.03)) if not (fem and rng.random() < 0.35) else rng.uniform(0.042, 0.05),
+            ease=0.006 if jeans else 0.01,
+        )  # fmt: skip
+    shoe = _pick(rng, (("trainer", 52), ("shoe", 26), ("boot", 22)))
+    if shoe == "trainer":
+        upper = rng.choices(
+            ((0.62, 0.62, 0.6), (0.02, 0.02, 0.022), (0.2, 0.2, 0.2), (0.04, 0.05, 0.1)),
+            (60, 22, 10, 8),
+        )[0]
+        look["shoes"] = dict(kind=shoe, slot=SLOT_CLOTH, colour=_worn(rng, upper, 0.06),
+                             sole=(0.7, 0.69, 0.66) if rng.random() < 0.8 else (0.02, 0.02, 0.02))  # fmt: skip
+    else:
+        look["shoes"] = dict(kind=shoe, slot=SLOT_LEATHER, colour=_worn(rng, FIGURE_LEATHER[rng.choice(("black", "black", "brown", "cognac"))], 0.08),
+                             sole=(0.02, 0.018, 0.016))  # fmt: skip
+    if rng.random() < (0.18 if outer == "coat" else 0.06):
+        look["scarf"] = _worn(rng, FIGURE_COLOURS[_pick(rng, _TOPS)])
+    hat = rng.random()
+    if hat < 0.06:
+        look["hat"] = dict(kind="beanie", colour=_worn(rng, FIGURE_COLOURS[_pick(rng, _TOPS)]))
+    elif hat < 0.1 and not fem:
+        look["hat"] = dict(kind="cap", colour=_worn(rng, FIGURE_COLOURS[_pick(rng, _JACKETS)]))
+    carry = rng.random()
+    if child:
+        look["bag"] = "backpack" if carry < 0.4 else None
+    else:
+        look["bag"] = rng.choices(
+            (None, "tote", "backpack", "crossbody"), (55, 16 if fem else 4, 15, 10)
+        )[0]
+    look["bag_colour"] = _worn(
+        rng,
+        FIGURE_COLOURS[
+            _pick(
+                rng,
+                (
+                    ("black", 44),
+                    ("navy", 12),
+                    ("sand", 8),
+                    ("cream", 5),
+                    ("olive", 6),
+                    ("charcoal", 10),
+                    ("camel", 5),
+                ),
+            )
+        ],
+    )
+    look["sunglasses"] = not child and rng.random() < 0.1
+    return look
+
+
+def _sweep(path, half_w, half_t, out, n=6):
+    """Flattened cross-sections along a 3-D `path` (P, 3): `half_w` across and `half_t` deep
+    (scalars or per point), the depth facing `out` (a vector, or one per point): a strap
+    lying on the body, a handle, a scarf's tail, a cup. (P, n, 3)."""
+    import numpy as np
+
+    path = np.asarray(path, float)
+    tangent = np.gradient(path, axis=0)
+    tangent /= np.linalg.norm(tangent, axis=1, keepdims=True)
+    out = np.broadcast_to(np.asarray(out, float), path.shape)
+    out = out - (out * tangent).sum(1, keepdims=True) * tangent
+    out /= np.linalg.norm(out, axis=1, keepdims=True)
+    side = np.cross(tangent, out)
+    t = 2 * np.pi * np.arange(n) / n
+    w = np.broadcast_to(np.asarray(half_w, float), len(path))[:, None, None]
+    d = np.broadcast_to(np.asarray(half_t, float), len(path))[:, None, None]
+    return (
+        path[:, None]
+        + side[:, None] * w * np.cos(t)[None, :, None]
+        + out[:, None] * d * np.sin(t)[None, :, None]
+    )
+
+
+def _head_point(u, theta, out=0.0, wide=1.0):
+    """Points on the bare head in head heights (x across, y forward, up from the chin) at
+    height u and column theta (degrees from the front towards +x), `out` beyond its surface:
+    the skull and jaw of _HEAD_RINGS without the face's features, rounder behind than in
+    front. Arrays broadcast."""
+    import numpy as np
+
+    rings = np.asarray(_HEAD_RINGS, float)
+    u = np.asarray(u, float)
+    hw, front, back = (np.interp(u, rings[:, 0], rings[:, k]) for k in (1, 2, 3))
+    hw = hw * wide
+    yc = 0.5 * (front + back)
+    th = np.radians(theta)
+    s, c = np.sin(th), np.cos(th)
+    ahead = c >= 0
+    e = np.where(ahead, np.where((u > 0.1) & (u < 0.6), 2 / 2.5, 1.0), 2 / 2.4)  # a broad face
+    reach = np.where(ahead, front - yc, yc - back)
+    x = hw * np.sign(s) * np.abs(s) ** e
+    y = yc + reach * np.sign(c) * np.abs(c) ** e
+    normal = np.stack(
+        np.broadcast_arrays(x / hw**2, (y - yc) / reach**2, np.maximum(0.0, u - 0.5) * 9.0), -1
+    )
+    normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+    point = np.stack(np.broadcast_arrays(x, y, u + 0 * x), -1)
+    return point + normal * np.asarray(out, float)[..., None]
+
+
+def _dressed(rng, look):
+    """The control cage (_Cage) of a person in `look` (figure_look) at rest, facing +y, feet
+    on the ground at the origin, arms hanging clear of their clothes: body, head, hair,
+    clothes and what they carry or hold. Returns the cage and the skeleton's joints."""
+    import math
+
+    import numpy as np
+
+    fem, H, bulk = look["fem"], look["height"], look["bulk"]
+    child = look["age"] == "child"
+    cage = _Cage()
+
+    def zmap(f):
+        f = np.asarray(f, float)
+        return np.interp(f, _ADULT_MARKS, _CHILD_MARKS) if child else f
+
+    def rgba(colour, extra=0.0):
+        return (*colour, extra)
+
+    def bones(a, b=None, w=0.0):
+        return np.array((a, a if b is None else b, w), float)
+
+    # The torso's sections in metres, filled out by build.
+    table = np.array(_TORSO[1 if fem and not child else 0], float)
+    girth = np.full(len(table), bulk**0.6)
+    girth[3:6] = bulk**1.1
+    tz = zmap(table[:, 0]) * H
+    thw = table[:, 1] * H * girth * (0.96 if child else 1.0)
+    tfront = table[:, 2] * H * girth
+    tfront[3:6] *= bulk**0.5
+    tback = table[:, 3] * H * girth
+    ty = table[:, 4] * H
+    tpower = table[:, 5]
+    head_h = H * (0.168 if child else rng.uniform(0.132, 0.14))
+    chin = H - head_h
+    head_y = 0.002 * H
+    neck_z = tz[-1]
+
+    # What they wear decides how far the arms hang from the body.
+    outer, top = look.get("outer"), look["top"]
+    top_ease = {"tee": 0.008, "knit": 0.014, "shirt": 0.01, "dress": 0.008}[top["kind"]]
+    body_ease = (outer["ease"] if outer else top_ease) + (
+        0.012 if outer and outer.get("quilted") else 0.0
+    )
+    seat = int(np.argmax(thw[:4]))
+    flare = 0.0
+    if "skirt" in look:
+        flare = 0.02
+    if outer and outer["kind"] == "coat":
+        flare = max(flare, 0.025)
+    sleeve_ease = (
+        (0.55 * outer["ease"] if outer else top_ease) if top["sleeve"] != "none" or outer else 0.0
+    )
+    shoulder_x = (0.083 if fem else 0.092) * H * bulk**0.3
+    wrist_r = 0.014 * H + sleeve_ease + 0.006
+    wrist_x = max(shoulder_x + 0.012 * H, thw[seat] + body_ease + flare + wrist_r + 0.004 * H)
+    elbow_x = 0.5 * (shoulder_x + wrist_x) + 0.004 * H
+    hip_x = (0.054 if fem else 0.05) * H * bulk**0.3
+    joints = np.zeros((21, 3))
+    joints[_PELVIS] = (0, 0, zmap(0.53) * H)
+    joints[_SPINE] = (0, -0.02 * H, zmap(0.6) * H)
+    joints[_CHEST] = (0, -0.02 * H, zmap(0.7) * H)
+    joints[_NECK] = (0, -0.012 * H, neck_z)
+    joints[_HEAD] = (0, head_y - 0.08 * head_h, chin + 0.3 * head_h)
+    ball = 0.084 * H
+    for side in (1, -1):
+        clavicle, upper, fore, hand = _ARM[side]
+        joints[clavicle] = (side * 0.02 * H, 0.005 * H, zmap(0.81) * H)
+        joints[upper] = (side * shoulder_x, -0.004 * H, zmap(0.79) * H)
+        joints[fore] = (side * elbow_x, -0.012 * H, zmap(0.632) * H)
+        joints[hand] = (side * wrist_x, -0.004 * H, zmap(0.497) * H)
+        thigh, shin, foot, toe = _LEG[side]
+        joints[thigh] = (side * hip_x, 0, zmap(0.53) * H)
+        joints[shin] = (side * (hip_x - 0.004 * H), 0.006 * H, zmap(0.284) * H)
+        joints[foot] = (side * (hip_x - 0.008 * H), -0.004 * H, zmap(0.046) * H)
+        joints[toe] = (side * (hip_x - 0.006 * H), ball, 0.012 * H)
+
+    def limb_line(side, zs, kind):
+        """The centre of an arm's or a leg's sections at heights zs (m) at rest."""
+        names = _ARM[side][1:] if kind == "arm" else _LEG[side][:3]
+        line = joints[list(names)]
+        order = np.argsort(line[:, 2])
+        xs = np.interp(zs, line[order, 2], line[order, 0])
+        ys = np.interp(zs, line[order, 2], line[order, 1])
+        return xs, ys
+
+    def limb_bones(side, fractions, kind):
+        """The bones an arm's or a leg's sections follow, by height as a fraction of an
+        adult's stature: (R, 1, 3)."""
+        out = []
+        for f in np.atleast_1d(fractions):
+            if kind == "arm":
+                clavicle, upper, fore, hand = _ARM[side]
+                if f >= 0.785:
+                    out.append(bones(_CHEST, upper, 0.6))
+                elif f > 0.67:
+                    out.append(bones(upper))
+                elif f >= 0.61:
+                    out.append(bones(upper, fore, (0.67 - f) / 0.06))
+                elif f > 0.52:
+                    out.append(bones(fore))
+                else:
+                    out.append(bones(fore, hand, min(1.0, (0.52 - f) / 0.04)))
+            else:
+                thigh, shin, foot, toe = _LEG[side]
+                if f >= 0.5:
+                    out.append(bones(_PELVIS, thigh, min(1.0, 0.35 + (0.545 - f) / 0.06)))
+                elif f > 0.31:
+                    out.append(bones(thigh))
+                elif f >= 0.26:
+                    out.append(bones(thigh, shin, (0.31 - f) / 0.05))
+                elif f > 0.08:
+                    out.append(bones(shin))
+                else:
+                    out.append(bones(shin, foot, min(0.35, (0.08 - f) / 0.06)))
+        return np.array(out)[:, None]
+
+    def limb(
+        side,
+        kind,
+        f0,
+        f1,
+        ease,
+        slot,
+        colour,
+        caps=(True, True),
+        cut=None,
+        lip=False,
+        crease=0.0,
+        name=None,
+    ):
+        """An arm or a leg (or its sleeve or trouser leg, eased out) from f0 down to f1, as
+        fractions of an adult's stature; `cut` straightens it below the knee or elbow to
+        that half-width at its end. `name` names the part (see _Cage)."""
+        rows = np.array(_ARM_RINGS if kind == "arm" else _LEG_RINGS, float)
+        scale = (0.88 if fem else 1.0) * bulk**0.5
+        if kind == "leg" and fem:
+            scale = bulk**0.5
+        fs = np.concatenate([[f0], rows[(rows[:, 0] < f0) & (rows[:, 0] > f1), 0], [f1]])
+        fs = np.unique(fs)[::-1]
+        hw, fr, bk, yy = (np.interp(fs, rows[::-1, 0], rows[::-1, k]) * H for k in (1, 2, 3, 4))
+        hw, fr, bk = hw * scale + ease, fr * scale + ease, bk * scale + ease
+        if cut is not None:
+            joint = 0.64 if kind == "arm" else 0.3
+            t = np.clip((joint - fs) / max(joint - f1, 1e-6), 0, 1)
+            straight = np.interp(
+                t, (0, 1), (np.interp(joint, rows[::-1, 0], rows[::-1, 1]) * H * scale + ease, cut)
+            )
+            below = fs < joint
+            hw = np.where(below, np.maximum(hw, straight), hw)
+            fr = np.where(below, np.maximum(fr, straight), fr)
+            bk = np.where(below, np.maximum(bk, straight), bk)
+        zs = zmap(fs) * H
+        xs, ys = limb_line(side, zs, kind)
+        n = 8
+        rings = _oval(zs, hw, fr, bk, n, xs, ys + yy)
+        if crease:
+            rings[:, n // 4, 1] += crease  # a pressed crease down the front
+        bone = limb_bones(side, fs, kind)
+        if kind == "arm" and caps[0] is True:
+            # The top rounds over into the shoulder, inside it, instead of ending flat on it.
+            dome = _oval(
+                zs[0] + 0.012 * H,
+                0.4 * hw[0],
+                0.4 * fr[0],
+                0.4 * bk[0],
+                n,
+                xs[0] - side * 0.016 * H,
+                ys[0] + yy[0],
+            )
+            rings = np.concatenate([dome, rings])
+            bone = np.concatenate([bone[:1], bone])
+        if lip:  # the hem turned in, so the shell has a thickness
+            inner = _oval(
+                zs[-1] + 0.01,
+                hw[-1] - 0.006,
+                fr[-1] - 0.006,
+                bk[-1] - 0.006,
+                n,
+                xs[-1],
+                ys[-1] + yy[-1],
+            )
+            rings = np.concatenate([rings, inner])
+            bone = np.concatenate([bone, bone[-1:]])
+        return cage.loft(
+            rings, slot, rgba(colour[:3], colour[3] if len(colour) > 3 else 0.0), bone, caps, name
+        )
+
+    def torso_rows(z0, z1, ease, drape=0.0):
+        """The torso's sections between heights z0 and z1 (m), eased outwards; below the
+        chest a garment hangs from it by `drape` (1: straight down, as a coat does, 0: close
+        over the waist and seat), and below the crotch round both legs, flaring a little."""
+        skirt = np.linspace(z0, tz[0], 4)[1:-1] if z0 < tz[0] - 0.05 else []
+        zs = np.concatenate([[z0], skirt, tz[(tz > z0 + 1e-6) & (tz < z1 - 1e-6)], [z1]])
+        cols = [np.interp(zs, tz, col) for col in (thw, tfront, tback, ty, tpower)]
+        below = np.clip(tz[0] - zs, 0, None)
+        hw = np.where(zs < tz[0], thw[seat] * 1.02, cols[0]) + ease + flare * below / 0.3
+        fr = np.where(zs < tz[0], tfront[seat] * 1.05, cols[1]) + ease + flare * below / 0.3
+        bk = np.where(zs < tz[0], tback[seat], cols[2]) + ease + 0.5 * flare * below / 0.3
+        if drape:
+            hang = zs < tz[6]
+            drop = np.clip(tz[6] - zs, 0, None)
+            hw = np.where(hang, np.maximum(hw, drape * (0.97 * thw[6] + ease)), hw)
+            fr = np.where(hang, np.maximum(fr, drape * (tfront[6] + ease) - 0.12 * drop), fr)
+            bk = np.where(hang, np.maximum(bk, drape * (0.98 * tback[6] + ease)), bk)
+        nearest = np.abs(tz[None, :] - zs[:, None]).argmin(1)
+        bone = np.array(_TORSO_BONES, float)[nearest][:, None]
+        return zs, hw, fr, bk, cols[3], cols[4], bone
+
+    def front_at(z, ease):
+        return np.interp(z, tz, ty + tfront) + ease
+
+    def back_at(z, ease):
+        return np.interp(z, tz, ty - tback) - ease
+
+    def surface_y(z, x, ease, ahead=True):
+        """How far forward (or back) the torso's surface, eased out, lies at height z and x
+        across: on its section (see _oval)."""
+        hw = np.interp(z, tz, thw) + ease
+        reach = np.interp(z, tz, tfront if ahead else tback) + ease
+        p = np.interp(z, tz, tpower)
+        r = np.clip(np.abs(x) / hw, 0, 1)
+        return np.interp(z, tz, ty) + (1 if ahead else -1) * reach * (1 - r**p) ** (1 / p)
+
+    def skirt_bones(rings, z_top, z_hem):
+        """Weights (R, S, 5, see _Cage) for a coat's or a skirt's skirt below z_top: led by
+        the pelvis at the top and by the thighs a little way down, each half by its own
+        thigh and the middle by both, so a stride or a weight shift carries it with the
+        legs instead of pushing a leg through it."""
+        z, x = rings[..., 2], rings[..., 0]
+        depth = np.clip((z_top - z) / max(z_top - z_hem, 1e-6), 0, 1)
+        legs = 0.95 * np.clip(depth / 0.22, 0, 1)
+        t = np.clip((x / max(np.abs(x).max(), 1e-6) + 0.15) / 0.3, 0, 1)
+        right = t * t * (3 - 2 * t)
+        pelvis = np.zeros_like(z)
+        return np.stack(
+            [pelvis, pelvis + _LEG[-1][0], legs * (1 - right), pelvis + _LEG[1][0], legs * right],
+            -1,
+        )
+
+    def padded(bone, shape):
+        """Two-bone weights (..., 3) as (shape, 5), with no third bone."""
+        bone = np.concatenate([bone, bone[..., :1], 0 * bone[..., :1]], -1)
+        return np.broadcast_to(bone, shape[:2] + (5,)).copy()
+
+    # The top: a T-shirt, knitwear or a shirt (a collar), or a dress's bodice.
+    bottom_z = zmap(0.585 if "skirt" in look else 0.485 if top["kind"] == "shirt" else 0.5) * H
+    if top["kind"] == "dress":
+        bottom_z = zmap(0.6) * H
+    tucked = "skirt" in look or top["kind"] == "dress"
+    zs, hw, fr, bk, yy, pw, bone = torso_rows(bottom_z, neck_z, top_ease, 0.0 if tucked else 0.85)
+    if top["kind"] == "knit":  # a ribbed hem, drawn in
+        hw[0], fr[0], bk[0] = hw[0] - 0.008, fr[0] - 0.008, bk[0] - 0.008
+    top_colour = rgba(top["colour"], top["knit"])
+    rings = _oval(zs, hw, fr, bk, 16, 0.0, yy, pw)
+    hem_lip = _oval(
+        zs[0] + 0.012, hw[0] - 0.006, fr[0] - 0.006, bk[0] - 0.006, 16, 0.0, yy[0], pw[0]
+    )
+    collar = []
+    if top["kind"] == "shirt":
+        collar = [
+            _oval(
+                neck_z + 0.014 * H,
+                hw[-1] + 0.004,
+                fr[-1] + 0.006,
+                bk[-1] + 0.002,
+                16,
+                0.0,
+                yy[-1] - 0.004,
+                2.0,
+            )
+        ]
+    neck_lip = _oval(
+        neck_z - 0.01 + (0.014 * H if collar else 0),
+        hw[-1] - 0.006,
+        fr[-1] - 0.006,
+        bk[-1] - 0.006,
+        16,
+        0.0,
+        yy[-1],
+        2.0,
+    )
+    rings = np.concatenate([hem_lip, rings, *collar, neck_lip])
+    bone = np.concatenate([bone[:1], bone, *(bone[-1:] for _ in collar), bone[-1:]])
+    cage.loft(rings, SLOT_CLOTH, top_colour, bone, caps=(False, False))
+
+    # The outer layer, worn open or closed: open, its fronts part a little at the hem and wide
+    # at the chest, and its collar stands.
+    if outer:
+        z_hem = zmap(outer["hem"]) * H
+        zs, hw, fr, bk, yy, pw, bone = torso_rows(
+            z_hem, neck_z, outer["ease"] + (0.014 if outer.get("quilted") else 0.0), 1.0
+        )
+        if outer.get("quilted"):  # a puffer's baffles: a swell every 9 cm
+            swell = 0.006 * np.cos(2 * np.pi * (zs - z_hem) / 0.09)
+            hw, fr, bk = hw + swell, fr + swell, bk + swell
+        collar_z = np.array([neck_z + 0.008 * H, neck_z + 0.022 * H])
+        zs = np.concatenate([zs, collar_z])
+        hw = np.concatenate([hw, hw[-1] + np.array([0.004, 0.008])])
+        fr = np.concatenate([fr, fr[-1] + np.array([0.006, 0.012])])
+        bk = np.concatenate([bk, bk[-1] + np.array([0.002, 0.004])])
+        yy = np.concatenate([yy, yy[-1] - np.array([0.004, 0.008])])
+        pw = np.concatenate([pw, [2.0, 2.0]])
+        bone = np.concatenate([bone, bone[-1:], bone[-1:]])
+        bone = np.broadcast_to(bone, (len(zs), 1, 3)).copy()
+        colour = rgba(outer["colour"], 0.0)
+        if outer["open"]:
+            gap = np.radians(
+                np.interp(zs, zmap(np.array([0.3, 0.6, 0.7, 0.8, 0.84])) * H, (12, 16, 24, 40, 58))
+            )
+            rings = _crescent(zs, hw, fr, bk, 0.008, gap, 12, 0.0, yy, pw)
+            caps = ("strip", "strip")
+        else:
+            rings = _oval(zs, hw, fr, bk, 16, 0.0, yy, pw)
+            inner_hem = _oval(
+                zs[0] + 0.012, hw[0] - 0.007, fr[0] - 0.007, bk[0] - 0.007, 16, 0.0, yy[0], pw[0]
+            )
+            inner_top = _oval(
+                zs[-1] - 0.01, hw[-1] - 0.008, fr[-1] - 0.008, bk[-1] - 0.008, 16, 0.0, yy[-1], 2.0
+            )
+            rings = np.concatenate([inner_hem, rings, inner_top])
+            bone = np.concatenate([bone[:1], bone, bone[-1:]])
+            caps = (False, False)
+        weights = padded(bone, rings.shape)
+        if z_hem < tz[0]:
+            # From the seat down it follows the thighs more and more, so a stride or a weight
+            # shift does not push a leg through it.
+            low = rings[..., 2] < tz[2]
+            skirt = skirt_bones(rings, tz[2], z_hem)
+            weights[low] = skirt[low]
+        cage.loft(rings, outer["slot"], colour, weights, caps, "outer")
+
+    # Sleeves and arms. A sleeve ends at the wrist, or above the elbow on a T-shirt; the
+    # outer layer's covers the top's.
+    for side in (1, -1):
+        if outer:
+            # Hands in pockets: the sleeve ends closed, at the pocket.
+            pocket = bool(look.get("pockets"))
+            limb(
+                side,
+                "arm",
+                0.79,
+                0.505,
+                sleeve_ease,
+                outer["slot"],
+                rgba(outer["colour"]),
+                (True, pocket),
+                cut=0.014 * H + sleeve_ease + 0.004,
+                lip=not pocket,
+            )
+        elif top["sleeve"] == "long":
+            limb(
+                side,
+                "arm",
+                0.79,
+                0.505,
+                top_ease,
+                SLOT_CLOTH,
+                top_colour,
+                (True, False),
+                cut=0.012 * H + top_ease + 0.004,
+                lip=True,
+            )
+        elif top["sleeve"] == "short":
+            limb(
+                side,
+                "arm",
+                0.79,
+                0.72,
+                top_ease + 0.003,
+                SLOT_CLOTH,
+                top_colour,
+                (True, False),
+                lip=True,
+            )
+            limb(side, "arm", 0.75, 0.497, 0.0, SLOT_BODY, rgba(look["skin"]))
+        else:
+            limb(side, "arm", 0.785, 0.497, 0.0, SLOT_BODY, rgba(look["skin"]))
+
+    # Hands: a palm and fingers curling a little towards it, and a thumb; none in pockets.
+    hands = set() if look.get("pockets") else {1, -1}
+    for side in hands:
+        wrist = joints[_ARM[side][3]]
+        rows = (
+            np.array(
+                (
+                    (-0.03, 0.011, 0.016, 0.0, 0.0),
+                    (0.0, 0.0095, 0.016, 0.0, 0.0),
+                    (0.018, 0.0095, 0.024, 0.0, 0.002),
+                    (0.05, 0.0085, 0.026, -0.002, 0.002),
+                    (0.075, 0.0075, 0.022, -0.008, 0.0),
+                    (0.095, 0.006, 0.016, -0.016, -0.002),
+                )
+            )
+            * H
+            * (1.0 if not fem else 0.92)
+        )
+        rings = _oval(
+            wrist[2] - rows[:, 0],
+            rows[:, 1],
+            rows[:, 2],
+            rows[:, 2],
+            8,
+            wrist[0] + side * rows[:, 3],
+            wrist[1] + rows[:, 4],
+        )
+        hand_bone = np.array(
+            [bones(_ARM[side][2], _ARM[side][3], 0.3)] + [bones(_ARM[side][3])] * 5
+        )[:, None]
+        cage.loft(rings, SLOT_BODY, rgba(look["skin"]), hand_bone)
+        k = H * (1.0 if not fem else 0.92)
+        thumb = _sweep(
+            wrist + k * np.array(((-side * 0.004, 0.012, -0.012), (-side * 0.009, 0.022, -0.035), (-side * 0.012, 0.026, -0.058))),
+            np.array((0.0075, 0.0065, 0.005)) * k, np.array((0.0065, 0.0055, 0.0045)) * k, (side, 0, 0), 6,
+        )  # fmt: skip
+        cage.loft(thumb, SLOT_BODY, rgba(look["skin"]), bones(_ARM[side][3]))
+
+    # Legs: trousers (a seat and two legs, jeans or pressed trousers with a crease), or a skirt
+    # over bare legs or dark tights.
+    trousers = look.get("trousers")
+    if trousers:
+        ease = trousers["ease"]
+        zs, hw, fr, bk, yy, pw, bone = torso_rows(tz[0], zmap(0.565) * H, ease * 0.6)
+        cage.loft(
+            _oval(zs, hw, fr, bk, 16, 0.0, yy, pw),
+            trousers["slot"],
+            rgba(trousers["colour"]),
+            bone,
+            (True, False),
+        )
+        for side in (1, -1):
+            limb(
+                side, "leg", 0.53, trousers["hem"], ease, trousers["slot"], rgba(trousers["colour"]), (True, False),
+                cut=trousers["cut"] * H, lip=True, crease=0.004 if trousers["slot"] == SLOT_CLOTH else 0.0,
+            )  # fmt: skip
+    else:
+        skirt = look["skirt"]
+        legs = look["legs"]
+        for side in (1, -1):
+            limb(
+                side,
+                "leg",
+                0.5,
+                0.035,
+                0.001 if legs else 0.0,
+                SLOT_CLOTH if legs else SLOT_BODY,
+                rgba(legs or look["skin"], 0.0),
+                name="legs",
+            )
+        z_hem = zmap(skirt["hem"]) * H
+        z_top = zmap(0.615) * H
+        zs, hw, fr, bk, yy, pw, bone = torso_rows(z_hem, z_top, 0.012)
+        room = np.where(zs < tz[3], 0.008, 0.0)  # snug at the waist, room over the hips
+        hw, fr, bk = hw + room, fr + room, bk + room
+        rings = _oval(zs, hw, fr, bk, 16, 0.0, yy, pw)
+        lip_low = _oval(
+            zs[0] + 0.012, hw[0] - 0.006, fr[0] - 0.006, bk[0] - 0.006, 16, 0.0, yy[0], pw[0]
+        )
+        lip_top = _oval(
+            zs[-1] - 0.012, hw[-1] - 0.006, fr[-1] - 0.006, bk[-1] - 0.006, 16, 0.0, yy[-1], pw[-1]
+        )
+        rings = np.concatenate([lip_low, rings, lip_top])
+        weights = padded(np.concatenate([bone[:1], bone, bone[-1:]]), rings.shape)
+        low = rings[..., 2] < tz[2]
+        weights[low] = skirt_bones(rings, tz[2], z_hem)[low]
+        cage.loft(rings, skirt["slot"], rgba(skirt["colour"]), weights, (False, False), "skirt")
+
+    # Shoes: a rubber sole, flat on the ground with creased edges so it stays flat when
+    # smoothed, under an upper; a boot's rises above the ankle.
+    shoes = look["shoes"]
+    sole_t = {"trainer": 0.017, "shoe": 0.009, "boot": 0.013}[shoes["kind"]] * H
+    slim = {"trainer": 1.0, "shoe": 0.9, "boot": 0.95}[shoes["kind"]]
+    profile = np.array(
+        (
+            (-0.031, 0.012, 0.022),
+            (-0.027, 0.020, 0.036),
+            (-0.014, 0.025, 0.046),
+            (0.004, 0.026, 0.050),  # the collar, round the ankle
+            (0.038, 0.027, 0.044),  # the instep
+            (0.074, 0.031, 0.031),  # the ball
+            (0.097, 0.029, 0.025),
+            (0.112, 0.021, 0.019),
+            (0.118, 0.010, 0.014),
+        )
+    )
+    if shoes["kind"] == "boot":
+        profile[1:4, 2] = (0.06, 0.08, 0.08)
+    if shoes["kind"] == "shoe":
+        profile[:, 2] *= 0.9
+    for side in (1, -1):
+        foot, toe = _LEG[side][2], _LEG[side][3]
+        ankle = joints[foot]
+        fy, fw, fh = profile[:, 0] * H, profile[:, 1] * H * slim, profile[:, 2] * H
+        spring = np.interp(fy, (0.095 * H, 0.118 * H), (0.0, 0.004 * H))
+        out = math.radians(-side * 6)
+
+        def place(x, y, z, ankle=ankle, out=out):
+            c, s = math.cos(out), math.sin(out)
+            return np.stack([ankle[0] + x * c - y * s, ankle[1] + x * s + y * c, z], -1)
+
+        foot_bone = np.array(
+            [
+                bones(foot)
+                if y < 0.07 * H
+                else bones(foot, toe, 0.5)
+                if y < 0.09 * H
+                else bones(toe)
+                for y in fy
+            ]
+        )[:, None]
+        sw = fw * 1.06
+        section = np.array(((1, 0), (1, 1), (0, 1.15), (-1, 1), (-1, 0), (0, 0)), float)
+        x = sw[:, None] * section[None, :, 0]
+        z = spring[:, None] + sole_t * section[None, :, 1]
+        idx = cage.loft(
+            place(x, np.broadcast_to(fy[:, None], x.shape), z),
+            SLOT_SOLE,
+            rgba(shoes["sole"]),
+            foot_bone,
+        )
+        # Every bottom edge creased; the outline the ground meets runs round the bottom.
+        one, other, mid = idx[:, 0], idx[:, 4], idx[:, 5]
+        pairs = [np.stack([one[:-1], one[1:]], -1), np.stack([other[:-1], other[1:]], -1)]
+        for r in (0, -1):
+            pairs.append(np.array([[other[r], mid[r]], [mid[r], one[r]]]))
+        cage.creases.append(np.concatenate(pairs))
+        cage.soles.append(np.concatenate([one, [mid[-1]], other[::-1], [mid[0]]]))
+        upper = np.array((1, 0.98, 0.62, 0, -0.62, -0.98, -1, 0))
+        frac = np.array((0, 0.35, 0.94, 1, 0.94, 0.35, 0, 0))
+        base = np.array((0.5, 0, 0, 0, 0, 0, 0.5, 0.4)) * sole_t
+        ux = fw[:, None] * upper[None, :]
+        uz = np.where(frac > 0, sole_t + (fh[:, None] - sole_t) * frac, base) + spring[:, None]
+        cage.loft(
+            place(ux, np.broadcast_to(fy[:, None], ux.shape), uz),
+            shoes["slot"],
+            rgba(shoes["colour"]),
+            foot_bone,
+        )
+
+    # The neck, then the head: skull, jaw, nose, brow, eye sockets, cheekbones, lips and chin,
+    # with the lips and cheeks a little redder and the brows in the hair's colour.
+    skin = np.array(look["skin"])
+    hair = np.array(look["hair"])
+    neck_w = (0.036 if not fem else 0.031) * H * bulk**0.4
+    nz = np.array([zmap(0.8) * H, neck_z, chin + 0.02 * head_h, chin + 0.3 * head_h])
+    ny = np.array([ty[-1] - 0.004 * H, ty[-1], head_y - 0.06 * head_h, head_y - 0.06 * head_h])
+    neck_rings = _oval(
+        nz,
+        neck_w * np.array([1.45, 1.22, 1.06, 1.06]),
+        neck_w * np.array([1.05, 1.0, 0.95, 0.95]),
+        neck_w * np.array([1.2, 1.1, 1.05, 1.05]),
+        10,
+        0.0,
+        ny,
+    )
+    cage.loft(
+        neck_rings,
+        SLOT_BODY,
+        rgba(skin),
+        np.array([bones(_CHEST, _NECK, 0.3), bones(_NECK), bones(_NECK, _HEAD, 0.5), bones(_HEAD)])[
+            :, None
+        ],
+    )
+
+    wide = rng.uniform(0.95, 1.04) * (0.97 if fem else 1.0)
+    nose = rng.uniform(0.8, 1.2) * (0.85 if fem or child else 1.0)
+    jaw = (0.95 if fem else 1.06) * (0.95 if child else 1.0)
+
+    def to_rest(p):
+        return np.stack(
+            [p[..., 0] * head_h, head_y + p[..., 1] * head_h, chin + p[..., 2] * head_h], -1
+        )
+
+    rings = np.asarray(_HEAD_RINGS, float)
+    cols = np.asarray(_HEAD_COLUMNS, float)
+    pts = _head_point(rings[:, 0][:, None], cols[None, :], 0.0, wide)
+    pts[:4, :, 0] *= jaw  # the jaw, wider on a man
+    colour = np.broadcast_to(skin, pts.shape).copy()
+    for (r, col), (out_, fwd) in _FACE.items():
+        for c in {col, -col}:
+            j = int(np.flatnonzero(cols == c)[0])
+            scale = nose if r in (5, 6, 7) and col <= 14 else 1.0
+            pts[r, j, 0] += np.sign(c) * out_
+            pts[r, j, 1] += fwd * scale
+    lips = (0.9, 0.6, 0.58)
+    for c in (0, 14, -14):
+        colour[3, int(np.flatnonzero(cols == c)[0])] = skin * lips
+    for c in (45, -45):
+        colour[6, int(np.flatnonzero(cols == c)[0])] = skin * (1.04, 0.9, 0.88)
+    brow = 0.45 if not child else 0.3
+    for c in (14, 28, 45, -14, -28, -45):
+        colour[8, int(np.flatnonzero(cols == c)[0])] = skin * (1 - brow) + hair * brow
+    for c in (28, -28):
+        colour[7, int(np.flatnonzero(cols == c)[0])] = skin * 0.76
+    if not fem and not child and not look["beard"] and rng.random() < 0.5:  # stubble
+        jawline = (np.abs(cols) <= 115)[None, :] & (rings[:, 0] <= 0.26)[:, None]
+        colour[jawline] = skin * 0.8 + hair * 0.2
+    head_rings = to_rest(pts)
+    cage.loft(
+        head_rings,
+        SLOT_BODY,
+        np.concatenate([colour, np.zeros(colour.shape[:2] + (1,))], -1),
+        bones(_HEAD),
+    )
+    for side in (1, -1):  # ears
+        us = np.array((0.3, 0.35, 0.45, 0.53))
+        surface = _head_point(us, 90 * side, 0.0, wide)
+        ear = _oval(
+            us,
+            (0.012, 0.02, 0.02, 0.014),
+            (0.05, 0.065, 0.065, 0.05),
+            (0.05, 0.07, 0.07, 0.055),
+            6,
+            surface[:, 0] - side * 0.004,
+            surface[:, 1] - 0.045,
+        )
+        ear[:, :, 0] += side * np.array((0.0, 0.01, 0.014, 0.006))[:, None]
+        cage.loft(to_rest(ear), SLOT_BODY, rgba(skin * 0.97), bones(_HEAD))
+        eye = _head_point(0.45, 28 * side, -0.05, wide)[None]
+        orb = _oval(
+            eye[0, 2] + np.array((-0.04, -0.02, 0.02, 0.04)),
+            (0.03, 0.05, 0.05, 0.03),
+            (0.03, 0.05, 0.05, 0.03),
+            (0.03, 0.05, 0.05, 0.03),
+            8,
+            eye[0, 0],
+            eye[0, 1],
+        )
+        eye_colour = np.broadcast_to(
+            np.array((0.1, 0.085, 0.075, 0.0)), orb.shape[:2] + (4,)
+        ).copy()
+        eye_colour[1:3, 1:4] = (0.02, 0.014, 0.01, 0.0)  # iris and pupil, looking ahead
+        cage.loft(to_rest(orb), SLOT_GLOSS, eye_colour, bones(_HEAD))
+
+    # Hair: a shell over the scalp from the hairline up, thicker on top; long styles hang a
+    # sheet behind the shoulders, a bob to the jaw; a bun or a ponytail at the back.
+    style = look["style"]
+    hairline = {
+        "short": (0.76, 0.7, 0.57, 0.2), "crop": (0.77, 0.71, 0.58, 0.22), "curly": (0.76, 0.7, 0.57, 0.22),
+        "receding": (0.88, 0.82, 0.56, 0.22), "long": (0.78, 0.72, 0.56, 0.3), "shoulder": (0.78, 0.72, 0.56, 0.3),
+        "bob": (0.78, 0.72, 0.56, 0.3), "bun": (0.78, 0.72, 0.58, 0.32), "ponytail": (0.78, 0.72, 0.58, 0.32),
+    }[style]  # fmt: skip
+    thick = {
+        "short": 0.05,
+        "crop": 0.018,
+        "curly": 0.1,
+        "receding": 0.02,
+        "long": 0.05,
+        "shoulder": 0.05,
+        "bob": 0.06,
+        "bun": 0.035,
+        "ponytail": 0.03,
+    }[style]
+    line = np.interp(np.abs(cols), (0, 45, 90, 180), hairline)
+    steps = np.array((0.0, 0.18, 0.4, 0.62, 0.82))[:, None]
+    us = line[None, :] + (0.97 - line[None, :]) * steps
+    # Thin at the hairline and over the ears, fullest on top and at the crown.
+    out = thick * np.clip(steps / 0.35, 0.12, 1.0) * (0.75 + 0.25 * steps)
+    out = (
+        out * np.interp(np.abs(cols), (0, 45, 90, 135, 180), (1.0, 0.9, 0.55, 0.8, 0.9))[None, :]
+        + 0.003
+    )
+    if style == "curly":
+        out = out * np.array([[rng.uniform(0.85, 1.15) for _ in cols] for _ in steps])
+    cap = _head_point(us, cols[None, :], out, wide)
+    edge = _head_point(line[None, :] - 0.012, cols[None, :], 0.003, wide)
+    hair_rgba = rgba(hair)
+    fade = np.array((0.5, 0.78, 1, 1, 1, 1))[:, None, None]  # hair thins to skin at the hairline
+    cap_rgba = np.concatenate([fade * hair + (1 - fade) * skin, np.zeros((6, 1, 1))], -1)
+    cage.loft(
+        to_rest(np.concatenate([edge, cap])), SLOT_LOCKS, cap_rgba, bones(_HEAD), (False, True)
+    )
+    if style in ("long", "shoulder", "bob"):
+        if style == "bob":
+            levels = chin + head_h * np.array((0.72, 0.45, 0.25, 0.1))
+            w = head_h * np.array((0.34, 0.38, 0.39, 0.38))
+            yb = head_y - head_h * np.array((0.46, 0.5, 0.47, 0.44))
+            depth = head_h * np.array((0.5, 0.68, 0.7, 0.66))
+        else:
+            end = zmap(0.74 if style == "long" else 0.8) * H
+            low = np.array((min(neck_z, chin - 0.2 * head_h), end))
+            levels = np.concatenate([chin + head_h * np.array((0.72, 0.45, 0.2, -0.05)), low])
+            w = head_h * np.array((0.34, 0.37, 0.36, 0.36, 0.4, 0.44))
+            yb = np.concatenate(
+                [
+                    head_y - head_h * np.array((0.46, 0.5, 0.47, 0.45)),
+                    back_at(low, body_ease + 0.01),
+                ]
+            )
+            yb[3] = min(yb[3], back_at(levels[3], body_ease + 0.01))
+            depth = head_h * np.array((0.42, 0.55, 0.48, 0.36, 0.2, 0.14))
+        s = np.linspace(-1, 1, 11)
+        inner = np.stack(
+            np.broadcast_arrays(
+                w[:, None] * np.sin(s * np.pi / 2),
+                yb[:, None] + depth[:, None] * s**2,
+                levels[:, None],
+            ),
+            -1,
+        )
+        outer_arc = inner + np.array((0, -0.06 * head_h, 0)) + inner * np.array((0.12, 0, 0))
+        mane = np.concatenate([outer_arc, inner[:, ::-1]], 1)
+        weight = np.clip((chin - levels) / max(chin - levels[-1], 1e-6), 0, 1)
+        mane_bone = np.stack(
+            [np.full(len(levels), _HEAD), np.full(len(levels), _CHEST), weight], -1
+        )[:, None]
+        cage.loft(mane, SLOT_LOCKS, hair_rgba, mane_bone, ("strip", "strip"))
+    if style == "bun":
+        centre = to_rest(np.array([0.0, -0.4, 0.86]))
+        bun = _oval(
+            centre[2] + head_h * np.array((-0.11, -0.06, 0.03, 0.1)),
+            head_h * np.array((0.07, 0.13, 0.13, 0.06)),
+            head_h * np.array((0.07, 0.12, 0.12, 0.06)),
+            head_h * np.array((0.07, 0.12, 0.12, 0.06)),
+            8,
+            0.0,
+            centre[1] - 0.06 * head_h,
+        )
+        cage.loft(bun, SLOT_LOCKS, hair_rgba, bones(_HEAD))
+    if style == "ponytail":
+        root = to_rest(np.array([0.0, -0.46, 0.66]))
+        path = root + head_h * np.array(
+            ((0, 0.04, 0), (0, -0.06, -0.1), (0, -0.1, -0.35), (0, -0.1, -0.62))
+        )
+        tail = _sweep(
+            path,
+            head_h * np.array((0.09, 0.08, 0.06, 0.02)),
+            head_h * np.array((0.07, 0.06, 0.045, 0.015)),
+            (0, -1, 0),
+            8,
+        )
+        cage.loft(
+            tail,
+            SLOT_LOCKS,
+            hair_rgba,
+            np.array(
+                [bones(_HEAD), bones(_HEAD), bones(_HEAD, _CHEST, 0.5), bones(_HEAD, _CHEST, 0.8)]
+            )[:, None],
+        )
+    if look["beard"]:
+        # A beard along the jaw and round the mouth, thinning to stubble at its top.
+        theta = np.linspace(-105, 105, 13)[None, :]
+        us_b = np.array((0.0, 0.07, 0.16, 0.24))[:, None]
+        depth = (0.03 if rng.random() < 0.5 else 0.014) * np.array((1.0, 1.0, 0.8, 0.3))[:, None]
+        inner = _head_point(us_b, theta, 0.003, wide * jaw)
+        outer_b = _head_point(us_b, theta, depth + 0.004, wide * jaw)
+        lips = np.where(np.abs(theta) < 30, 0.016, 0.0) * (us_b < 0.22)
+        inner[..., 1] += lips
+        outer_b[..., 1] += lips
+        beard = np.concatenate([outer_b, inner[:, ::-1]], 1)
+        beard[0, :, 2] -= 0.02
+        fade = np.array((1.0, 1.0, 0.85, 0.45))[:, None, None]
+        beard_rgba = np.concatenate([fade * hair + (1 - fade) * skin, np.zeros((4, 1, 1))], -1)
+        cage.loft(to_rest(beard), SLOT_LOCKS, beard_rgba, bones(_HEAD), ("strip", "strip"))
+    # A beanie (knit, its cuff turned up) or a cap with a brim, over the hair.
+    hat = look.get("hat")
+    if hat:
+        beanie = hat["kind"] == "beanie"
+        hat_line = np.interp(
+            np.abs(cols),
+            (0, 45, 90, 180),
+            (0.68, 0.62, 0.52, 0.42) if beanie else (0.66, 0.62, 0.56, 0.5),
+        )
+        steps = np.array((0.0, 0.1, 0.14, 0.4, 0.7, 0.9))[:, None]
+        us = hat_line[None, :] + (0.97 - hat_line[None, :]) * steps
+        lift = thick + 0.02
+        out = (
+            lift
+            + (np.array((0.045, 0.05, 0.03, 0.03, 0.03, 0.025)) if beanie else np.full(6, 0.015))[
+                :, None
+            ]
+        )
+        shell = _head_point(us, cols[None, :], out, wide)
+        edge = _head_point(hat_line[None, :] + 0.03, cols[None, :], thick * 0.5, wide)
+        cage.loft(
+            to_rest(np.concatenate([edge, shell])),
+            SLOT_CLOTH,
+            rgba(hat["colour"], 1.0 if beanie else 0.0),
+            bones(_HEAD),
+            (False, True),
+        )
+        if not beanie:
+            front = _head_point(0.66, 0.0, lift + 0.015, wide)
+            brim = _oval(np.array((0.645, 0.662)), 0.3, 0.42, 0.2, 12, 0.0, front[1] - 0.12, 2.2)
+            cage.loft(to_rest(brim), SLOT_CLOTH, rgba(hat["colour"], 0.0), bones(_HEAD))
+    # Sunglasses: two dark lenses before the eyes on a bridge, their arms back to the ears.
+    if look.get("sunglasses"):
+        lens_y = float(_head_point(0.53, 28.0, 0.0, wide)[1]) + 0.05
+        for side in (1, -1):
+            centre_x = float(_head_point(0.45, 28.0 * side, 0.0, wide)[0])
+            lens = _oval(
+                np.array((0.405, 0.43, 0.48, 0.5)),
+                np.array((0.045, 0.075, 0.075, 0.05)),
+                0.008,
+                0.008,
+                8,
+                centre_x,
+                lens_y,
+            )
+            cage.loft(to_rest(lens), SLOT_GLOSS, rgba((0.01, 0.01, 0.012)), bones(_HEAD))
+            arm = np.array(
+                (
+                    (side * 0.24, lens_y - 0.01, 0.48),
+                    (side * 0.33, lens_y - 0.2, 0.47),
+                    (side * 0.36, -0.1, 0.45),
+                )
+            )
+            cage.loft(
+                to_rest(_sweep(arm, 0.012, 0.008, (side, 0, 0), 4)),
+                SLOT_GLOSS,
+                rgba((0.01, 0.01, 0.012)),
+                bones(_HEAD),
+            )
+        bridge = np.array(
+            ((-0.08, lens_y, 0.47), (0.0, lens_y + 0.012, 0.485), (0.08, lens_y, 0.47))
+        )
+        cage.loft(
+            to_rest(_sweep(bridge, 0.012, 0.008, (0, 1, 0), 4)),
+            SLOT_GLOSS,
+            rgba((0.01, 0.01, 0.012)),
+            bones(_HEAD),
+        )
+
+    # A scarf wrapped round the neck, one end hanging down the chest.
+    if look.get("scarf"):
+        sz = neck_z + np.array((-0.008, 0.002, 0.018, 0.032)) * H
+        reach = neck_w + body_ease + np.array((0.014, 0.024, 0.024, 0.016)) * H
+        wrap = _oval(sz, reach * 1.08, reach, reach, 12, 0.0, ty[-1] - 0.002 * H)
+        cage.loft(wrap, SLOT_CLOTH, rgba(look["scarf"], 1.0), bones(_CHEST, _NECK, 0.4))
+        zt = np.array((neck_z + 0.004 * H, zmap(0.76) * H, zmap(0.7) * H, zmap(0.66) * H))
+        tail = np.stack(
+            [
+                np.full(4, 0.03 * H),
+                front_at(zt, body_ease + 0.012 * H) + np.array((0.03 * H, 0, 0, 0)),
+                zt,
+            ],
+            -1,
+        )
+        cage.loft(
+            _sweep(tail, 0.032 * H, 0.006 * H, (0, 1, 0), 6),
+            SLOT_CLOTH,
+            rgba(look["scarf"], 1.0),
+            bones(_CHEST),
+        )
+    # A backpack on both shoulders, a tote in one hand or a small bag across the body.
+    bag = look.get("bag")
+    carry = look.get("carry", 1)
+    if bag == "backpack":
+        zb = zmap(np.array((0.56, 0.575, 0.66, 0.76, 0.785))) * H
+        depth = (0.05 if not child else 0.04) * H
+        back = back_at(zb, body_ease + 0.004) - depth * 0.5
+        width = np.array((0.05, 0.065, 0.068, 0.066, 0.048)) * H * (0.85 if child else 1.0)
+        half = depth * 0.5 * np.array((0.75, 1, 1, 1, 0.7))
+        cage.loft(
+            _oval(zb, width, half, half, 10, 0.0, back, 3.0),
+            SLOT_SHELL,
+            rgba(look["bag_colour"]),
+            bones(_CHEST),
+        )
+        for side in (1, -1):
+            # Each strap lies on the back, over the shoulder and down the chest, flat on it.
+            zs = zmap(np.array((0.62, 0.74, 0.8, 0.821, 0.8, 0.75, 0.69, 0.65))) * H
+            xs = side * np.array((0.055, 0.058, 0.062, 0.064, 0.068, 0.074, 0.082, 0.098)) * H
+            lie = body_ease + 0.005
+            ys = np.concatenate(
+                [
+                    surface_y(zs[:3], xs[:3], lie, False),
+                    [np.interp(zs[3], tz, ty)],
+                    surface_y(zs[4:7], xs[4:7], lie, True),
+                    [0.0],
+                ]
+            )
+            zs[3] += lie
+            out = np.array(
+                (
+                    (0, -1, 0.15),
+                    (0, -1, 0.15),
+                    (0, -1, 0.7),
+                    (0, 0, 1),
+                    (0, 1, 0.7),
+                    (0.2 * side, 1, 0.1),
+                    (0.35 * side, 1, 0),
+                    (side, 0.2, 0),
+                )
+            )
+            strap = _sweep(np.stack([xs, ys, zs], -1), 0.012 * H, 0.003 * H, out, 6)
+            cage.loft(strap, SLOT_SHELL, rgba(np.array(look["bag_colour"]) * 0.8), bones(_CHEST))
+    elif bag == "tote":
+        wrist = joints[_ARM[carry][3]]
+        top_z = wrist[2] - 0.11 * H
+        zb = top_z - np.array((0.2, 0.19, 0.02, 0.0)) * H
+        rings = _oval(
+            zb,
+            np.array((0.016, 0.022, 0.022, 0.018)) * H,
+            0.1 * H,
+            0.1 * H,
+            10,
+            wrist[0],
+            wrist[1],
+            4.0,
+        )
+        cage.loft(rings, SLOT_CLOTH, rgba(look["bag_colour"]), bones(_ARM[carry][3]))
+        for f in (-1, 1):
+            handle = np.array(
+                ((wrist[0], f * 0.06 * H, top_z - 0.004 * H), (wrist[0] - carry * 0.006 * H, f * 0.035 * H, wrist[2] - 0.07 * H), (wrist[0] - carry * 0.012 * H, f * 0.008 * H, wrist[2] - 0.05 * H))
+            )  # fmt: skip
+            cage.loft(
+                _sweep(handle, 0.006 * H, 0.002 * H, (carry, 0, 0), 4),
+                SLOT_CLOTH,
+                rgba(look["bag_colour"]),
+                bones(_ARM[carry][3]),
+            )
+    elif bag == "crossbody":
+        cz = zmap(0.55) * H
+        cy = front_at(cz, body_ease + 0.014 * H)
+        leather = FIGURE_LEATHER[rng.choice(("black", "brown", "cognac"))]
+        rings = _oval(
+            cz + np.array((-0.04, -0.034, 0.034, 0.04)) * H,
+            np.array((0.05, 0.06, 0.06, 0.05)) * H,
+            0.012 * H,
+            0.012 * H,
+            8,
+            carry * 0.07 * H,
+            cy,
+            3.5,
+        )
+        cage.loft(rings, SLOT_LEATHER, rgba(leather), bones(_PELVIS, _SPINE, 0.5))
+        zs = np.array(
+            (
+                cz + 0.04 * H,
+                zmap(0.7) * H,
+                zmap(0.78) * H,
+                zmap(0.822) * H,
+                zmap(0.72) * H,
+                zmap(0.6) * H,
+            )
+        )
+        path = np.stack(
+            [
+                np.array(
+                    (carry * 0.07, 0.0, -carry * 0.06, -carry * 0.07, -carry * 0.02, carry * 0.06)
+                )
+                * H,
+                np.concatenate(
+                    [
+                        [cy],
+                        surface_y(zs[1:3], np.array((0.0, -carry * 0.06)) * H, body_ease + 0.004),
+                        [-0.012 * H],
+                        surface_y(
+                            zs[4:],
+                            np.array((-carry * 0.02, carry * 0.06)) * H,
+                            body_ease + 0.004,
+                            False,
+                        ),
+                    ]
+                ),
+                zs + np.array((0, 0, 0, body_ease + 0.004, 0, 0)),
+            ],
+            -1,
+        )
+        out = path - np.stack([np.zeros(6), np.interp(zs, tz, ty), zs - 0.04 * H], -1)
+        cage.loft(
+            _sweep(path, 0.008 * H, 0.0022 * H, out, 4),
+            SLOT_LEATHER,
+            rgba(leather),
+            np.array([bones(_PELVIS, _SPINE, 0.5)] + [bones(_CHEST)] * 4 + [bones(_SPINE)])[
+                :, None
+            ],
+        )
+    # A phone on the palm, or a coffee in the fist.
+    holding = look.get("holding")
+    if holding:
+        s = look["hand"]
+        wrist = joints[_ARM[s][3]]
+        k = H * (1.0 if not fem else 0.92)
+        if holding == "phone":
+            pz = wrist[2] - np.array((0.03, 0.033, 0.1, 0.103)) * k
+            rings = _oval(
+                pz,
+                np.array((0.0018, 0.0026, 0.0026, 0.0018)) * k,
+                0.019 * k,
+                0.019 * k,
+                8,
+                wrist[0] - s * 0.0125 * k,
+                wrist[1] + 0.002 * k,
+                6.0,
+            )
+            cage.loft(rings, SLOT_GLOSS, rgba((0.012, 0.012, 0.014)), bones(_ARM[s][3]))
+        else:
+            cx = wrist[0] - s * 0.029 * k
+            path = np.array(
+                [(cx, y * k, wrist[2] - 0.06 * k) for y in (-0.03, -0.028, 0.03, 0.034)]
+            )
+            radius = np.array((0.013, 0.015, 0.0185, 0.02)) * k
+            cage.loft(
+                _sweep(path, radius, radius, (1, 0, 0), 10),
+                SLOT_SOLE,
+                rgba((0.72, 0.71, 0.68)),
+                bones(_ARM[s][3]),
+            )
+    return cage, joints
+
+
+def _posed(joints, pose):
+    """The skeleton posed: each bone's world rotation (21, 3, 3) and joint (21, 3). `pose`
+    maps bones to rotations about their joints in their parent's frame (see _rot), or a foot
+    to ("pitch", degrees) for the ankle to flex until the foot pitches so."""
+    import math
+
+    import numpy as np
+
+    rot = np.zeros((21, 3, 3))
+    pos = np.zeros((21, 3))
+    for b, p in enumerate(_PARENT):
+        local = pose.get(b, np.eye(3))
+        if isinstance(local, tuple):
+            ahead = rot[p] @ np.array((0.0, 1.0, 0.0))
+            now = math.degrees(math.atan2(ahead[2], math.hypot(ahead[0], ahead[1])))
+            local = _rot(local[1] - now)
+        if p < 0:
+            rot[b], pos[b] = local, joints[b]
+        else:
+            rot[b] = rot[p] @ local
+            pos[b] = pos[p] + rot[p] @ (joints[b] - joints[p])
+    return rot, pos
+
+
+def _skinned(co, bone, joints, rot, pos):
+    """Rest vertices (N, 3) moved with the posed skeleton: each among its bones by weight
+    (linear blend skinning; see _Cage)."""
+    import numpy as np
+
+    def moved(k):
+        k = k.astype(int)
+        return pos[k] + np.einsum("nij,nj->ni", rot[k], co - joints[k])
+
+    va, vb, vc = moved(bone[:, 0]), moved(bone[:, 1]), moved(bone[:, 3])
+    return va + (vb - va) * bone[:, 2:3] + (vc - va) * bone[:, 4:5]
+
+
+def human_figure(rng, walking=True, child=False, pose=None, look=None, company=False):
+    """One passer-by in local metres, facing +y: the control cage (_Cage) of a person in
+    proportion for their sex, age and build (figure_look), dressed and posed, smoothed at
+    render. `pose` is a dict from walk_pose, stand_pose or seated_pose, or None: then a walk
+    at a random phase or, standing, a weight shift with the arms relaxed, a phone, a coffee,
+    hands in pockets or, with `company`, a gesture. Walking or standing, the lower sole rests
+    on the ground at the origin; seated, the pelvis keeps its standing height. Returns the
+    posed vertices (N, 3) and the cage."""
+    import numpy as np
+
+    look = dict(look or figure_look(rng, child))
+    hand = 1 if rng.random() < 0.75 else -1
+    look["hand"], look["carry"] = hand, -hand if rng.random() < 0.5 else hand
+    if pose is None:
+        if walking:
+            swing = [rng.uniform(0.75, 1.15)] * 2
+            if look.get("bag") == "tote":
+                swing[0 if look["carry"] == 1 else 1] *= 0.35
+            older = look["age"] == "older"
+            pose = walk_pose(
+                rng.random(),
+                stride=rng.uniform(0.75, 0.9) if older else rng.uniform(0.9, 1.08),
+                swing=tuple(swing),
+                lean=rng.uniform(6, 10) if older else rng.uniform(2, 6),
+                elbow=rng.uniform(10, 24),
+            )
+            if look["bag"] != "tote" and rng.random() < 0.07:
+                look["holding"] = "coffee"
+        else:
+            arms = rng.choices(
+                ("relaxed", "phone", "talk", "coffee", "pockets"),
+                (30, 10, 40, 12, 12) if company else (30, 34, 0, 18, 18),
+            )[0]
+            if arms == "pockets" and not look.get("outer"):
+                arms = "relaxed"
+            if arms in ("phone", "coffee") and look["bag"] == "tote" and look["carry"] == hand:
+                look["carry"] = -hand
+            look["pockets"] = arms == "pockets"
+            look["holding"] = arms if arms in ("phone", "coffee") else None
+            pose = stand_pose(rng, rng.choice((1, -1)), arms, hand, rng.uniform(-12, 12))
+    cage, joints = _dressed(rng, look)
+    rot, pos = _posed(joints, pose)
+    co = _skinned(np.concatenate(cage.co), np.concatenate(cage.bone), joints, rot, pos)
+    if not pose.get("seated"):
+        # A creased outline smooths to (previous + 4 x vertex + next) / 6, a little above the
+        # cage's lowest corner as a heel lands or lifts: that rests on the ground, the corner
+        # no more than 1.5 mm into it.
+        rims = [co[loop, 2] for loop in cage.soles]
+        smoothed = min(((np.roll(z, 1) + 4 * z + np.roll(z, -1)) / 6).min() for z in rims)
+        co[:, 2] -= min(smoothed, min(z.min() for z in rims) + 0.0015)
+    return co, cage
+
+
+def _crowd_object(name, figures, collection, mats):
+    """One mesh for a crowd's figures, each (x, y, z of the feet, heading, posed vertices,
+    cage): their faces, material slots, colours ("tetragon_colour", per vertex), figure
+    numbers ("tetragon_figure") and the soles' creases, smoothed by a Subdivision Surface
+    (one level in the viewport, two at render)."""
+    import numpy as np
+
+    co, rgba, loops, sizes, slots, creases, ids = [], [], [], [], [], [], []
+    offset = 0
+    for index, (x, y, z, heading, verts, cage) in enumerate(figures):
+        turn = heading - math.pi / 2  # local +y onto the heading
+        c, s = math.cos(turn), math.sin(turn)
+        co.append(
+            np.stack(
+                [
+                    x + verts[:, 0] * c - verts[:, 1] * s,
+                    y + verts[:, 0] * s + verts[:, 1] * c,
+                    z + verts[:, 2],
+                ],
+                -1,
+            )
+        )
+        rgba.append(np.concatenate(cage.rgba))
+        for face in cage.faces:
+            loops.append((face + offset).ravel())
+            sizes.append(np.full(len(face), face.shape[1]))
+        slots.append(np.concatenate(cage.slots))
+        if cage.creases:
+            creases.append(np.concatenate(cage.creases) + offset)
+        ids.append(np.full(len(verts), index))
+        offset += len(verts)
+    co, rgba = np.concatenate(co), np.concatenate(rgba)
+    loops, sizes = np.concatenate(loops), np.concatenate(sizes)
+    mesh = bpy.data.meshes.new(name)
+    mesh.vertices.add(len(co))
+    mesh.vertices.foreach_set("co", co.astype(np.float32).ravel())
+    mesh.loops.add(len(loops))
+    mesh.loops.foreach_set("vertex_index", loops.astype(np.int32))
+    mesh.polygons.add(len(sizes))
+    mesh.polygons.foreach_set("loop_start", (np.cumsum(sizes) - sizes).astype(np.int32))
+    mesh.polygons.foreach_set("loop_total", sizes.astype(np.int32))
+    mesh.update(calc_edges=True)
+    mesh.polygons.foreach_set("material_index", np.concatenate(slots).astype(np.int32))
+    mesh.polygons.foreach_set("use_smooth", np.ones(len(sizes), bool))
+    colour = mesh.color_attributes.new("tetragon_colour", "FLOAT_COLOR", "POINT")
+    colour.data.foreach_set("color", rgba.astype(np.float32).ravel())
+    mesh.attributes.new("tetragon_figure", "INT", "POINT").data.foreach_set(
+        "value", np.concatenate(ids).astype(np.int32)
+    )
+    if creases:
+        edges = np.empty(len(mesh.edges) * 2, np.int64)
+        mesh.edges.foreach_get("vertices", edges)
+
+        def key(pairs):
+            pairs = np.sort(np.asarray(pairs, np.int64).reshape(-1, 2), 1)
+            return pairs[:, 0] * len(co) + pairs[:, 1]
+
+        sharp = np.isin(key(edges), key(np.concatenate(creases))).astype(np.float32)
+        mesh.attributes.new("crease_edge", "FLOAT", "EDGE").data.foreach_set("value", sharp)
+    mesh.uv_layers.new(name="Metre coordinates").data.foreach_set("uv", metre_uvs(mesh).ravel())
+    obj = bpy.data.objects.new(name, mesh)
+    collection.objects.link(obj)
+    for mat in mats:
+        obj.data.materials.append(mat)
+    smooth = obj.modifiers.new("Smoothed figures", "SUBSURF")
+    smooth.levels, smooth.render_levels = 1, 2
+    smooth.use_creases = True
+    # Subdivided, not pushed to the limit surface: a tenth of the time for the same look.
+    smooth.use_limit_surface = False
+    return obj
+
+
+def _figure_materials():
+    """The figures' own materials in slot order from SLOT_BODY, each coloured by its
+    vertices' "tetragon_colour": skin (subsurface scattering, a fine mottle and pores), hair
+    (an anisotropic sheen along the strands, which run down), cloth (a soft sheen, folds,
+    a fine weave and, where the colour's alpha says so, a knit's ribs), denim (a twill's slub
+    and folds), a technical shell (a soft gloss), leather, rubber and gloss."""
+
+    def shader(name, roughness, specular=0.5):
+        mat = material(name, (0.5, 0.5, 0.5), roughness)
+        nodes = mat.node_tree.nodes
+        bsdf = nodes.get("Principled BSDF")
+        bsdf.inputs["Specular IOR Level"].default_value = specular
+        attribute = nodes.new("ShaderNodeAttribute")
+        attribute.attribute_name = "tetragon_colour"
+        position = nodes.new("ShaderNodeNewGeometry").outputs["Position"]
+        return mat, bsdf, attribute, position
+
+    def node(mat, kind, inputs=None, **values):
+        """A node in `mat` with its inputs (name or index -> socket or value) and settings."""
+        new = mat.node_tree.nodes.new(kind)
+        for key, value in values.items():
+            setattr(new, key, value)
+        for key, value in (inputs or {}).items():
+            if hasattr(value, "is_output"):
+                mat.node_tree.links.new(value, new.inputs[key])
+            else:
+                new.inputs[key].default_value = value
+        return new
+
+    def noise(mat, position, scale, detail=2.0, stretch=None):
+        if stretch:
+            position = node(
+                mat, "ShaderNodeMapping", {"Vector": position, "Scale": stretch}
+            ).outputs["Vector"]
+        return node(
+            mat, "ShaderNodeTexNoise", {"Vector": position, "Scale": scale, "Detail": detail}
+        ).outputs["Fac"]
+
+    def scaled(mat, colour, fac, low, high):
+        span = node(
+            mat,
+            "ShaderNodeMapRange",
+            {"Value": fac, "From Min": 0.3, "From Max": 0.7, "To Min": low, "To Max": high},
+            clamp=False,
+        )
+        return node(
+            mat,
+            "ShaderNodeVectorMath",
+            {0: colour, "Scale": span.outputs["Result"]},
+            operation="SCALE",
+        ).outputs["Vector"]
+
+    def bump(mat, height, strength, distance, normal=None):
+        inputs = {"Strength": strength, "Distance": distance, "Height": height}
+        if normal is not None:
+            inputs["Normal"] = normal
+        return node(mat, "ShaderNodeBump", inputs).outputs["Normal"]
+
+    mats = []
+    # Skin: subsurface scattering with a fine mottle and pores.
+    mat, bsdf, attr, pos = shader("Illustrative passer-by skin", 0.44, 0.45)
+    links = mat.node_tree.links
+    links.new(
+        scaled(mat, attr.outputs["Color"], noise(mat, pos, 45, 3), 0.92, 1.06),
+        bsdf.inputs["Base Color"],
+    )
+    bsdf.subsurface_method = "RANDOM_WALK_SKIN"
+    bsdf.inputs["Subsurface Weight"].default_value = 1.0
+    bsdf.inputs["Subsurface Radius"].default_value = (1.0, 0.4, 0.22)
+    bsdf.inputs["Subsurface Scale"].default_value = 0.0045
+    bsdf.inputs["IOR"].default_value = 1.4
+    links.new(bump(mat, noise(mat, pos, 380, 3), 0.2, 0.0003), bsdf.inputs["Normal"])
+    mats.append(mat)
+    # Hair: strands running down, an anisotropic sheen along them.
+    mat, bsdf, attr, pos = shader("Illustrative passer-by hair", 0.36, 0.55)
+    links = mat.node_tree.links
+    strands = noise(mat, pos, 260, 4, stretch=(1, 1, 0.08))
+    clumps = noise(mat, pos, 40, 2, stretch=(1, 1, 0.15))
+    tone = scaled(mat, attr.outputs["Color"], strands, 0.55, 1.4)
+    links.new(scaled(mat, tone, clumps, 0.75, 1.2), bsdf.inputs["Base Color"])
+    bsdf.inputs["Anisotropic"].default_value = 0.75
+    links.new(
+        node(mat, "ShaderNodeCombineXYZ", {"Z": 1.0}).outputs["Vector"], bsdf.inputs["Tangent"]
+    )
+    bsdf.inputs["Sheen Weight"].default_value = 0.3
+    bsdf.inputs["Sheen Roughness"].default_value = 0.4
+    locks = bump(mat, clumps, 0.6, 0.006)
+    links.new(bump(mat, strands, 0.5, 0.002, locks), bsdf.inputs["Normal"])
+    mats.append(mat)
+    # Cloth: sheen, horizontal folds, a fine weave, and a knit's ribs by the colour's alpha.
+    mat, bsdf, attr, pos = shader("Illustrative passer-by cloth", 0.86, 0.3)
+    links = mat.node_tree.links
+    weave = noise(mat, pos, 420, 1)
+    links.new(scaled(mat, attr.outputs["Color"], weave, 0.93, 1.07), bsdf.inputs["Base Color"])
+    knit = attr.outputs["Alpha"]
+    sheen = node(mat, "ShaderNodeMath", {0: knit, 1: 0.25, 2: 0.18}, operation="MULTIPLY_ADD")
+    links.new(sheen.outputs[0], bsdf.inputs["Sheen Weight"])
+    bsdf.inputs["Sheen Roughness"].default_value = 0.6
+    ribs = node(mat, "ShaderNodeMath", {0: knit, 1: 0.45}, operation="MULTIPLY").outputs[0]
+    folds = bump(mat, noise(mat, pos, 7, 3, stretch=(1, 1, 2.6)), 0.8, 0.012)
+    fine = bump(mat, weave, 0.12, 0.0004, folds)
+    links.new(
+        bump(mat, noise(mat, pos, 520, 1, stretch=(1, 1, 0.15)), ribs, 0.001, fine),
+        bsdf.inputs["Normal"],
+    )
+    mats.append(mat)
+    # Denim: a lighter weft showing through as slub along the warp, and folds.
+    mat, bsdf, attr, pos = shader("Illustrative passer-by denim", 0.8, 0.3)
+    links = mat.node_tree.links
+    slub = noise(mat, pos, 300, 2, stretch=(1, 1, 0.12))
+    links.new(scaled(mat, attr.outputs["Color"], slub, 0.75, 1.4), bsdf.inputs["Base Color"])
+    bsdf.inputs["Sheen Weight"].default_value = 0.12
+    bsdf.inputs["Sheen Roughness"].default_value = 0.6
+    folds = bump(mat, noise(mat, pos, 8, 3, stretch=(1, 1, 3.0)), 0.85, 0.012)
+    links.new(bump(mat, slub, 0.15, 0.0004, folds), bsdf.inputs["Normal"])
+    mats.append(mat)
+    # A technical shell: a soft gloss over broad folds.
+    mat, bsdf, attr, pos = shader("Illustrative passer-by shell", 0.34, 0.55)
+    links = mat.node_tree.links
+    links.new(attr.outputs["Color"], bsdf.inputs["Base Color"])
+    bsdf.inputs["Sheen Weight"].default_value = 0.1
+    links.new(
+        bump(mat, noise(mat, pos, 7, 2, stretch=(1, 1, 1.6)), 0.5, 0.008), bsdf.inputs["Normal"]
+    )
+    mats.append(mat)
+    # Leather: a waxy gloss and fine creases.
+    mat, bsdf, attr, pos = shader("Illustrative passer-by leather", 0.4, 0.5)
+    links = mat.node_tree.links
+    grain = noise(mat, pos, 55, 3)
+    links.new(scaled(mat, attr.outputs["Color"], grain, 0.88, 1.12), bsdf.inputs["Base Color"])
+    bsdf.inputs["Coat Weight"].default_value = 0.25
+    bsdf.inputs["Coat Roughness"].default_value = 0.3
+    links.new(bump(mat, grain, 0.2, 0.0008), bsdf.inputs["Normal"])
+    mats.append(mat)
+    for name, roughness, specular, coat in (("rubber", 0.55, 0.4, 0.0), ("gloss", 0.08, 0.6, 1.0)):
+        mat, bsdf, attr, pos = shader(f"Illustrative passer-by {name}", roughness, specular)
+        mat.node_tree.links.new(attr.outputs["Color"], bsdf.inputs["Base Color"])
+        bsdf.inputs["Coat Weight"].default_value = coat
+        mats.append(mat)
+    return mats
 
 
 def _open_floor(scene, depsgraph, x, y, ground, blockers):
@@ -6007,9 +9250,10 @@ def _open_floor(scene, depsgraph, x, y, ground, blockers):
 def build_crowds(layout, ground, collection, seed, blockers=(), camera=None):
     """Illustrative passers-by (rendering.Crowd): for each crowd, about per_100_m2 figures per
     100 m2 of its polygon (at most 400), at least 0.8 m apart, each on open, level ground (see
-    _open_floor), walking or standing, one mesh per crowd. `blockers` names the building's
-    objects. None stands within 20 m of `camera` (x, y, z): nearer, a procedural figure fills
-    enough of the frame to read as a dummy. Returns the number placed."""
+    _open_floor), walking or standing, one mesh per crowd: each a human_figure, a companion now
+    and then a child. `blockers` names the building's objects. None stands within 20 m of
+    `camera` (x, y, z): nearer, a procedural figure fills enough of the frame to show its
+    simplified face and hands. Returns the number placed."""
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     scene = bpy.context.scene
@@ -6048,8 +9292,9 @@ def build_crowds(layout, ground, collection, seed, blockers=(), camera=None):
                 heading = math.radians(crowd["heading_deg"]) + way + rng.uniform(-0.12, 0.12)
             else:
                 heading = rng.uniform(0, 2 * math.pi)
-            spots.append((x, y, z, heading, walking))
+            spots.append((x, y, z, heading, walking, None))
             taken.append((x, y))
+            lead = len(spots) - 1
             # People come in twos and threes: walkers side by side, those standing face to face.
             company = rng.choices((0, 1, 2), (0.55, 0.33, 0.12))[0]
             for n in range(1, company + 1):
@@ -6067,25 +9312,19 @@ def build_crowds(layout, ground, collection, seed, blockers=(), camera=None):
                     their = turn_to
                 cz = free(x + ox, y + oy, 0.55)
                 if cz is not None:
-                    spots.append((x + ox, y + oy, cz, their, walking))
+                    spots.append((x + ox, y + oy, cz, their, walking, lead))
                     taken.append((x + ox, y + oy))
         if not spots:
             continue
-        verts, faces, slots, figures = [], [], [], []
-        for x, y, z, heading, walking in spots:
-            turn = heading - math.pi / 2  # local +y onto the heading
-            c, s = math.cos(turn), math.sin(turn)
-            fv, ff, fs = scale_figure(rng, walking)
-            start = len(verts)
-            verts.extend((x + v.x * c - v.y * s, y + v.x * s + v.y * c, z + v.z) for v in fv)
-            faces.extend(tuple(start + i for i in f) for f in ff)
-            slots.extend(fs)
-            figures += [x, y, z, max(v.z for v in fv)]
-        obj = mesh_object(f"Illustrative passers-by {index + 1}", verts, faces, mats[0], collection)
-        for mat in mats[1:]:
-            obj.data.materials.append(mat)
-        obj.data.polygons.foreach_set("material_index", slots)
-        obj.data.polygons.foreach_set("use_smooth", [True] * len(faces))
+        # Some walk with a child; those standing in company talk.
+        led = {spot[5] for spot in spots if spot[5] is not None}
+        bodies, figures = [], []
+        for n, (x, y, z, heading, walking, leader) in enumerate(spots):
+            child = leader is not None and rng.random() < (0.2 if walking else 0.08)
+            verts, cage = human_figure(rng, walking, child, company=leader is not None or n in led)
+            bodies.append((x, y, z, heading, verts, cage))
+            figures += [x, y, z, float(verts[:, 2].max())]
+        obj = _crowd_object(f"Illustrative passers-by {index + 1}", bodies, collection, mats)
         obj["TetragonPeople"] = len(spots)
         obj["TetragonFigures"] = figures  # x, y, z of the feet and the height, per figure
         total += len(spots)
@@ -6093,7 +9332,8 @@ def build_crowds(layout, ground, collection, seed, blockers=(), camera=None):
 
 
 def _crowd_materials():
-    """The passers-by's materials in slot order: skin, hair, clothes, shoes (see SLOT_*)."""
+    """The passers-by's materials in slot order: skin, hair, clothes and shoes as riders wear
+    them (see SLOT_*), then the figures' own (see _figure_materials)."""
     return (
         [material(f"Illustrative passer-by skin {i}", c, 0.5) for i, c in enumerate(CROWD_SKIN)]
         + [material(f"Illustrative passer-by hair {i}", c, 0.55) for i, c in enumerate(CROWD_HAIR)]
@@ -6105,28 +9345,39 @@ def _crowd_materials():
             material("Illustrative passer-by shoes", (0.02, 0.02, 0.022), 0.45),
             material("Illustrative passer-by trainers", (0.62, 0.62, 0.6), 0.6),
         ]
+        + _figure_materials()
     )
 
 
-# Traffic: car paints (linear RGB) as Copenhagen's streets show them, and city-bike frames.
+# Traffic. Car paints in linear RGB as Copenhagen's streets show them, mostly black, white,
+# silver, grey and dark blue, each with its metallic share: the flake under the clear coat.
 CAR_PAINTS = [
-    (0.012, 0.012, 0.014),  # black
-    (0.62, 0.62, 0.60),  # white
-    (0.30, 0.31, 0.32),  # silver
-    (0.10, 0.105, 0.11),  # graphite
-    (0.02, 0.035, 0.08),  # dark blue
-    (0.18, 0.02, 0.02),  # red
-    (0.16, 0.15, 0.13),  # champagne grey
-    (0.03, 0.06, 0.05),  # dark green
+    (0.010, 0.010, 0.011),  # black
+    (0.68, 0.68, 0.66),  # white
+    (0.42, 0.43, 0.44),  # silver
+    (0.075, 0.08, 0.085),  # graphite
+    (0.010, 0.018, 0.050),  # dark blue
+    (0.16, 0.165, 0.17),  # grey
+    (0.55, 0.54, 0.50),  # pearl white
+    (0.20, 0.012, 0.012),  # red
+    (0.14, 0.13, 0.11),  # champagne
+    (0.02, 0.045, 0.035),  # dark green
 ]
+CAR_PAINT_METAL = (0.0, 0.0, 0.9, 0.75, 0.6, 0.0, 0.3, 0.25, 0.7, 0.5)
+CAR_PAINT_SHARE = (15, 12, 10, 9, 7, 5, 3, 2, 2, 2)
 BIKE_FRAMES = [
-    (0.022, 0.024, 0.026),
-    (0.028, 0.082, 0.048),
-    (0.025, 0.048, 0.095),
-    (0.58, 0.54, 0.45),
+    (0.022, 0.024, 0.026),  # black
+    (0.028, 0.082, 0.048),  # forest green
+    (0.025, 0.048, 0.095),  # navy
+    (0.58, 0.54, 0.45),  # cream
+    (0.16, 0.032, 0.042),  # burgundy
+    (0.20, 0.36, 0.40),  # mint
+    (0.50, 0.50, 0.48),  # white
 ]
-# Slots after the crowd's 24: paints, glass, tyre, rim, head- and tail-lights, frames, saddle.
-SLOT_PAINT = 24
+BIKE_FRAME_SHARE = (10, 3, 3, 2, 2, 1, 2)
+# Slots after the crowd's (riders', then the figures' own): paints, glass, tyre, rim, head-
+# and tail-lights, frames, saddle, then the trim the cars, vans, buses and bikes share.
+SLOT_PAINT = SLOT_GLOSS + 1
 SLOT_GLASS = SLOT_PAINT + len(CAR_PAINTS)
 SLOT_TYRE, SLOT_RIM, SLOT_HEAD, SLOT_TAIL = (
     SLOT_GLASS + 1,
@@ -6136,321 +9387,1742 @@ SLOT_TYRE, SLOT_RIM, SLOT_HEAD, SLOT_TAIL = (
 )
 SLOT_FRAME = SLOT_GLASS + 5
 SLOT_SADDLE = SLOT_FRAME + len(BIKE_FRAMES)
+(
+    SLOT_TRIM,  # gloss black: window surrounds, pillars, grilles
+    SLOT_PLASTIC,  # grained black: bumpers' lower edges, arches, wheel wells
+    SLOT_CHROME,
+    SLOT_PLATE,
+    SLOT_PLATE_BORDER,
+    SLOT_CABIN,  # seats, dashboard, steering wheel
+    SLOT_DISC,
+    SLOT_RIM_DARK,
+    SLOT_PRIVACY,  # the rear windows' darker glass
+    SLOT_BUS,
+    SLOT_WICKER,
+    SLOT_TIMBER,
+    SLOT_AMBER,
+    SLOT_DRL,  # daytime running lights, lit by day as Danish law has it
+) = range(SLOT_SADDLE + 1, SLOT_SADDLE + 15)
+PAINT = -1  # in a vehicle's template: the vehicle's own paint
+VEHICLE_BODIES = ("hatch", "saloon", "estate", "crossover", "van", "bus")
+
+
+def _car_shell(mat):
+    """A body panel's inside, seen through the windows, is the cabin's dark lining."""
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    lining = nodes.new("ShaderNodeBsdfDiffuse")
+    lining.inputs["Color"].default_value = (0.018, 0.018, 0.02, 1)
+    facing = nodes.new("ShaderNodeNewGeometry")
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(facing.outputs["Backfacing"], mix.inputs[0])
+    links.new(nodes.get("Principled BSDF").outputs[0], mix.inputs[1])
+    links.new(lining.outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], nodes.get("Material Output").inputs["Surface"])
+    return mat
+
+
+def _car_paint(name, color, metal):
+    """Paint under a clear coat; a metallic paint's flake sparkles where the sun catches it."""
+    mat = material(name, color, 0.42 if metal else 0.3, metal)
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
+    bsdf.inputs["Coat Weight"].default_value = 1.0
+    bsdf.inputs["Coat Roughness"].default_value = 0.035
+    if metal:
+        coord = nodes.new("ShaderNodeTexCoord")
+        flake = nodes.new("ShaderNodeTexNoise")
+        flake.inputs["Scale"].default_value = 2600.0
+        flake.inputs["Detail"].default_value = 0.0
+        links.new(coord.outputs["Object"], flake.inputs["Vector"])
+        bump = nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.4 * metal
+        bump.inputs["Distance"].default_value = 0.0003
+        links.new(flake.outputs[0], bump.inputs["Height"])
+        links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    return _car_shell(mat)
+
+
+def _car_glass(name, tint):
+    """Thin tinted glass: the sky's reflection at a glancing angle, the cabin face on."""
+    mat = material(name, tint, 0.0)
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    nodes.remove(nodes.get("Principled BSDF"))
+    fresnel = nodes.new("ShaderNodeLayerWeight")
+    fresnel.inputs["Blend"].default_value = 0.14
+    clear = nodes.new("ShaderNodeBsdfTransparent")
+    clear.inputs["Color"].default_value = (*tint, 1)
+    gloss = nodes.new("ShaderNodeBsdfGlossy")
+    gloss.inputs["Roughness"].default_value = 0.0
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(fresnel.outputs["Fresnel"], mix.inputs[0])
+    links.new(clear.outputs[0], mix.inputs[1])
+    links.new(gloss.outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], nodes.get("Material Output").inputs["Surface"])
+    return mat
+
+
+def _bus_paint():
+    """A city bus's yellow livery under a thinner coat, so it stays yellow in the sun."""
+    mat = _car_paint("Illustrative bus paint", (0.9, 0.42, 0.0), 0.0)
+    mat.node_tree.nodes.get("Principled BSDF").inputs["Coat Weight"].default_value = 0.35
+    return mat
 
 
 def _traffic_materials(lights_on=0.0):
-    """Cars' and bikes' materials in slot order after the crowd's. At dusk (lights_on > 0) the
-    head-lights glow warm white and the tail-lights red."""
-    mats = []
-    for i, c in enumerate(CAR_PAINTS):
-        paint = material(f"Illustrative car paint {i}", c, 0.22, 0.55)
-        paint.node_tree.nodes.get("Principled BSDF").inputs["Coat Weight"].default_value = 1.0
-        mats.append(paint)
-    glass = material("Illustrative car glass", (0.01, 0.012, 0.014), 0.04)
-    mats.append(glass)
-    mats.append(material("Illustrative car tyre", (0.02, 0.02, 0.021), 0.8))
-    mats.append(material("Illustrative car rim", (0.45, 0.46, 0.47), 0.3, 0.9))
-    for name, color, glow in (
-        ("head", (0.9, 0.88, 0.8), (1.0, 0.92, 0.78)),
-        ("tail", (0.25, 0.01, 0.01), (1.0, 0.05, 0.02)),
-    ):
-        lamp = material(f"Illustrative car {name}-light", color, 0.15)
-        if lights_on > 0:
-            bsdf = lamp.node_tree.nodes.get("Principled BSDF")
-            bsdf.inputs["Emission Color"].default_value = (*glow, 1)
-            bsdf.inputs["Emission Strength"].default_value = 40.0 if name == "head" else 12.0
-        mats.append(lamp)
-    mats += [
-        material(f"Illustrative bike frame {i}", c, 0.3, 0.35) for i, c in enumerate(BIKE_FRAMES)
+    """Cars', vans', buses' and bikes' materials in slot order after the crowd's (see SLOT_*).
+    At dusk (lights_on > 0) the head-lights glow warm white, the tail-lights red and a bus's
+    destination sign amber."""
+    mats = [
+        _car_paint(f"Illustrative car paint {i}", c, CAR_PAINT_METAL[i])
+        for i, c in enumerate(CAR_PAINTS)
     ]
+    mats.append(_car_glass("Illustrative car glass", (0.34, 0.38, 0.37)))
+    mats.append(material("Illustrative car tyre", (0.022, 0.022, 0.024), 0.78))
+    mats.append(material("Illustrative car rim", (0.62, 0.63, 0.64), 0.2, 1.0))
+    head = material("Illustrative car head-light", (0.16, 0.165, 0.17), 0.04, 1.0)
+    tail = material("Illustrative car tail-light", (0.30, 0.006, 0.008), 0.08)
+    amber = material("Illustrative vehicle sign", (0.03, 0.025, 0.02), 0.2)
+    for lamp, glow, strength in (
+        (head, (1.0, 0.92, 0.8), 25.0),
+        (tail, (1.0, 0.04, 0.02), 10.0),
+        (amber, (1.0, 0.45, 0.05), 4.0),
+    ):
+        bsdf = lamp.node_tree.nodes.get("Principled BSDF")
+        bsdf.inputs["Coat Weight"].default_value = 1.0
+        if lights_on > 0:
+            bsdf.inputs["Emission Color"].default_value = (*glow, 1)
+            bsdf.inputs["Emission Strength"].default_value = strength
+    mats += [head, tail]
+    running = material("Illustrative car running light", (0.8, 0.8, 0.78), 0.1)
+    glow = running.node_tree.nodes.get("Principled BSDF")
+    glow.inputs["Emission Color"].default_value = (1.0, 0.97, 0.92, 1)
+    glow.inputs["Emission Strength"].default_value = 30.0 if lights_on > 0 else 4.0
+    for i, c in enumerate(BIKE_FRAMES):
+        frame = material(f"Illustrative bike frame {i}", c, 0.28, 0.35)
+        frame.node_tree.nodes.get("Principled BSDF").inputs["Coat Weight"].default_value = 0.6
+        mats.append(frame)
     mats.append(material("Illustrative bike saddle", (0.03, 0.022, 0.018), 0.5))
+    trim = material("Illustrative car trim", (0.006, 0.006, 0.007), 0.1)
+    trim.node_tree.nodes.get("Principled BSDF").inputs["Coat Weight"].default_value = 0.6
+    mats += [
+        _car_shell(trim),
+        _car_shell(material("Illustrative car plastic", (0.014, 0.014, 0.015), 0.62)),
+        material("Illustrative car chrome", (0.85, 0.86, 0.87), 0.06, 1.0),
+        material("Illustrative number plate", (0.78, 0.78, 0.75), 0.35),
+        material("Illustrative number plate border", (0.42, 0.01, 0.012), 0.4),
+        material("Illustrative car cabin", (0.028, 0.028, 0.03), 0.75),
+        material("Illustrative brake disc", (0.3, 0.3, 0.3), 0.38, 0.9),
+        material("Illustrative dark rim", (0.05, 0.052, 0.055), 0.28, 0.7),
+        _car_glass("Illustrative car privacy glass", (0.1, 0.11, 0.11)),
+        _bus_paint(),
+        material("Illustrative bike basket", (0.20, 0.12, 0.05), 0.8),
+        material("Illustrative cargo bike box", (0.26, 0.15, 0.07), 0.55),
+        amber,
+        running,
+    ]
     return mats
 
 
-def _prism(part, profile, x0, x1):
-    """A closed profile in (forward, up) extruded across x from x0 to x1 into `part`."""
-    verts, faces = part
-    n, start = len(profile), len(verts)
-    for x in (x0, x1):
-        verts.extend(Vector((x, f, z)) for f, z in profile)
-    faces.append(tuple(start + i for i in reversed(range(n))))
-    faces.append(tuple(start + n + i for i in range(n)))
-    faces.extend(
-        (start + i, start + (i + 1) % n, start + n + (i + 1) % n, start + n + i) for i in range(n)
-    )
+def _quads(rows, cols, closed_cols=False, closed_rows=False):
+    """The quads of a rows x cols grid of vertices, row by row: (rows - 1) x (cols - 1) of them,
+    or one more each way where the grid closes on itself."""
+    import numpy as np
+
+    r = np.arange(rows if closed_rows else rows - 1)[:, None]
+    c = np.arange(cols if closed_cols else cols - 1)[None, :]
+    r1, c1 = (r + 1) % rows, (c + 1) % cols
+    return np.stack(
+        np.broadcast_arrays(r * cols + c, r * cols + c1, r1 * cols + c1, r1 * cols + c), -1
+    ).reshape(-1, 4)
 
 
-def _loft(part, profile, half):
-    """A closed profile in (forward, up), extruded symmetrically across x to `half(up)` on each
-    side: a car's body swelling at its waist, or its glasshouse leaning in to the roof."""
-    verts, faces = part
-    n, start = len(profile), len(verts)
-    for sign in (-1, 1):
-        verts.extend(Vector((sign * half(z), f, z)) for f, z in profile)
-    faces.append(tuple(start + i for i in reversed(range(n))))
-    faces.append(tuple(start + n + i for i in range(n)))
-    faces.extend(
-        (start + i, start + (i + 1) % n, start + n + (i + 1) % n, start + n + i) for i in range(n)
-    )
+def _revolve(profile, seg, closed=False, phase=0.0):
+    """A profile of (radius, x) points turned round the x axis. Walking the profile, the
+    surface faces to its left in (x, radius): out of a tread walked toward +x."""
+    import numpy as np
+
+    p = np.asarray(profile, dtype=float)
+    t = phase + 2 * np.pi * np.arange(seg) / seg
+    verts = np.stack(
+        np.broadcast_arrays(p[:, 1:2], p[:, 0:1] * np.cos(t), p[:, 0:1] * np.sin(t)), -1
+    ).reshape(-1, 3)
+    return verts, _quads(len(p), seg, closed_cols=True, closed_rows=closed)
 
 
-def _skin(part, profile, half, depth=0.03, proud=0.006):
-    """A strip `depth` thick on each side of a shell whose half-width at height z is half(z),
-    standing `proud` of it: a car's pillars, following its glasshouse as it leans in."""
-    verts, faces = part
-    n = len(profile)
-    for sign in (-1, 1):
-        start = len(verts)
-        for offset in (proud, proud - depth):
-            verts.extend(Vector((sign * (half(z) + offset), f, z)) for f, z in profile)
-        faces.append(tuple(start + i for i in range(n)))
-        faces.append(tuple(start + n + i for i in reversed(range(n))))
-        faces.extend(
-            (start + i, start + n + i, start + n + (i + 1) % n, start + (i + 1) % n)
-            for i in range(n)
-        )
+def _obox(c, ax, ay, az):
+    """A box centred on c with half-axes ax, ay, az (a right-handed set)."""
+    import numpy as np
+
+    c, ax, ay, az = (np.asarray(v, dtype=float) for v in (c, ax, ay, az))
+    verts = [c + x * ax + y * ay + z * az for z in (-1, 1) for y in (-1, 1) for x in (-1, 1)]
+    faces = ((0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5))
+    return np.array(verts), np.array(faces)
 
 
-def _ring(part, c, r, t, seg=18, sides=5):
-    """A torus in the plane across x (a wheel's tyre), centred on c."""
-    verts, faces = part
-    start = len(verts)
-    for i in range(seg):
-        u = 2 * math.pi * i / seg
-        for j in range(sides):
-            v = 2 * math.pi * j / sides
-            rr = r + t * math.cos(v)
-            verts.append(c + Vector((t * math.sin(v), rr * math.cos(u), rr * math.sin(u))))
-    faces.extend(
-        (
-            start + i * sides + j,
-            start + i * sides + (j + 1) % sides,
-            start + ((i + 1) % seg) * sides + (j + 1) % sides,
-            start + ((i + 1) % seg) * sides + j,
-        )
+def _vtube(a, b, r0, r1, seg=8, depth=1.0, caps=True):
+    """A tapered tube from a to b, elliptical (its depth `depth` times its width), capped."""
+    import numpy as np
+
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    d = b - a
+    d /= max(np.linalg.norm(d), 1e-9)
+    across = np.array([1.0, 0, 0]) if abs(d[0]) < 0.95 else np.array([0, 1.0, 0])
+    u = across - d * across.dot(d)
+    u /= np.linalg.norm(u)
+    v = np.cross(d, u)
+    t = 2 * np.pi * np.arange(seg) / seg
+    ring = np.cos(t)[:, None] * u + depth * np.sin(t)[:, None] * v
+    verts = np.concatenate([a + r0 * ring, b + r1 * ring])
+    i = np.arange(seg)
+    faces = [tuple(f) for f in np.stack([i, (i + 1) % seg, seg + (i + 1) % seg, seg + i], 1)]
+    if caps:
+        faces += [tuple(reversed(range(seg))), tuple(range(seg, 2 * seg))]
+    return verts, faces
+
+
+def _vpath(points, r, seg=8, depth=1.0):
+    """A tube along a polyline, its joints mitred, its ends capped."""
+    import numpy as np
+
+    pts = np.asarray(points, dtype=float)
+    n = len(pts)
+    tangents = np.gradient(pts, axis=0)
+    tangents /= np.linalg.norm(tangents, axis=1)[:, None]
+    radii = np.broadcast_to(np.asarray(r, dtype=float), (n,))
+    ref = np.array([1.0, 0, 0]) if abs(tangents[0][0]) < 0.9 else np.array([0, 0, 1.0])
+    t = 2 * np.pi * np.arange(seg) / seg
+    verts = []
+    for p, d, rad in zip(pts, tangents, radii, strict=True):
+        u = ref - d * ref.dot(d)
+        u /= np.linalg.norm(u)
+        v = np.cross(d, u)
+        ref = u
+        verts.append(p + rad * (np.cos(t)[:, None] * u + depth * np.sin(t)[:, None] * v))
+    faces = [tuple(f) for f in _quads(n, seg, closed_cols=True)]
+    faces += [tuple(reversed(range(seg))), tuple(range((n - 1) * seg, n * seg))]
+    return np.concatenate(verts), faces
+
+
+def _vblob(c, rx, ry, rz, seg=10, rings=7):
+    """An ellipsoid centred on c."""
+    import numpy as np
+
+    phi = np.pi * np.arange(1, rings) / rings
+    t = 2 * np.pi * np.arange(seg) / seg
+    ring = np.stack(
+        np.broadcast_arrays(
+            rx * np.sin(phi)[:, None] * np.cos(t),
+            ry * np.sin(phi)[:, None] * np.sin(t),
+            rz * np.cos(phi)[:, None],
+        ),
+        -1,
+    ).reshape(-1, 3)
+    verts = np.concatenate([[[0, 0, rz]], ring, [[0, 0, -rz]]]) + np.asarray(c, dtype=float)
+    last = len(verts) - 1
+
+    def at(j, i):
+        return 1 + (j - 1) * seg + i % seg
+
+    faces = [(0, at(1, i), at(1, i + 1)) for i in range(seg)]
+    faces += [
+        (at(j, i), at(j + 1, i), at(j + 1, i + 1), at(j, i + 1))
+        for j in range(1, rings - 1)
         for i in range(seg)
-        for j in range(sides)
-    )
-
-
-def car_body(rng):
-    """One car in local metres, centred on the origin, wheels on the ground, facing +y: a
-    hatchback, a saloon or an estate, 3.9 to 4.8 m long, in one of CAR_PAINTS, with tinted
-    glass, tyres and rims, and head- and tail-lights. Returns vertices, faces, slots and its
-    length."""
-    verts, faces, slots = [], [], []
-
-    def part(slot, build, *args):
-        before = len(faces)
-        build((verts, faces), *args)
-        slots.extend([slot] * (len(faces) - before))
-
-    kind = rng.choices(("hatch", "saloon", "estate"), (4, 3, 3))[0]
-    length = {
-        "hatch": rng.uniform(3.9, 4.3),
-        "saloon": rng.uniform(4.5, 4.8),
-        "estate": rng.uniform(4.4, 4.75),
-    }[kind]
-    width = rng.uniform(1.76, 1.86)
-    belt = rng.uniform(0.92, 1.0) + (0.06 if kind == "estate" else 0.0)
-    roof = belt + rng.uniform(0.44, 0.52)
-    paint = SLOT_PAINT + rng.choices(range(len(CAR_PAINTS)), (14, 9, 10, 8, 6, 2, 3, 2))[0]
-    half, lo = length / 2, 0.26
-    body = [
-        (-half, lo),
-        (-half, belt - 0.12),
-        (-half + 0.18, belt),
-        (half - 1.0, belt - 0.02),
-        (half - 0.18, belt - 0.2),
-        (half, 0.62),
-        (half, lo),
     ]
-    waist = width / 2
+    faces += [(last, at(rings - 1, i + 1), at(rings - 1, i)) for i in range(seg)]
+    return verts, faces
 
-    def swell(z):  # the body's side: 6 cm in at the sill, full width at the waist
-        return waist - 0.06 + 0.06 * min(1.0, max(0.0, (z - lo) / 0.38))
 
-    part(paint, _loft, body, swell)
-    rear = {"hatch": -half + 0.12, "saloon": -half + 0.75, "estate": -half + 0.1}[kind]
-    front = half - 1.25
-    rise = roof - belt
+class _Shape:
+    """A vehicle's mesh in local metres, facing +y, its wheels on the ground: vertices, faces,
+    each face's material slot (PAINT: the vehicle's own) and the creases its subdivision
+    surface keeps, per vertex (a part creased all over) and per edge (a body's panel lines)."""
 
-    def tumble(z):  # the glasshouse leans in by 22 cm to the roof
-        return waist - 0.09 - 0.22 * min(1.0, max(0.0, (z - belt) / rise))
+    def __init__(self):
+        self.verts, self.loops, self.sizes, self.slots, self.soft = [], [], [], [], []
+        self.edges = []
+        self.count = 0
 
-    back = 0.12 if kind != "saloon" else 0.45
-    cabin = [(rear, belt - 0.01), (rear + back, roof), (front - 0.55, roof), (front, belt - 0.01)]
-    part(SLOT_GLASS, _loft, cabin, tumble)
-    # Pillars in the body's colour, on the glass: the A along the windscreen, a B mid-way and
-    # a C at the back, so the glasshouse reads as windows in a body, not one dark block.
-    w_front, w_back = front, rear + back
-    a_pillar = [
-        (w_front - 0.02, belt),
-        (w_front - 0.57, roof),
-        (w_front - 0.67, roof),
-        (w_front - 0.14, belt),
+    def add(self, verts, faces, slot, crease=0.0, flip=False):
+        import numpy as np
+
+        verts = np.asarray(verts, dtype=float).reshape(-1, 3)
+        if isinstance(faces, np.ndarray):
+            faces = faces[:, ::-1] if flip else faces
+            loops, sizes = faces.ravel(), np.full(len(faces), faces.shape[1])
+        else:
+            faces = [tuple(f)[::-1] for f in faces] if flip else faces
+            loops = np.fromiter((i for f in faces for i in f), dtype=np.int64)
+            sizes = np.fromiter((len(f) for f in faces), dtype=np.int64)
+        base = self.count
+        self.verts.append(verts)
+        self.loops.append(loops.astype(np.int64) + base)
+        self.sizes.append(sizes.astype(np.int64))
+        self.slots.append(np.broadcast_to(np.asarray(slot, dtype=np.int64), sizes.shape).copy())
+        self.soft.append(np.full(len(verts), float(crease)))
+        self.count += len(verts)
+        return base
+
+    def mirrored(self, verts, faces, slot, crease=0.0):
+        """Add a part on the right (+x) and its mirror image on the left."""
+        import numpy as np
+
+        verts = np.asarray(verts, dtype=float).reshape(-1, 3)
+        self.add(verts, faces, slot, crease)
+        self.add(verts * (-1, 1, 1), faces, slot, crease, flip=True)
+
+    def crease(self, a, b, weight):
+        import numpy as np
+
+        a = np.asarray(a, dtype=np.int64).ravel()
+        b = np.asarray(b, dtype=np.int64).ravel()
+        self.edges.append((a, b, np.broadcast_to(np.asarray(weight, dtype=float), a.shape)))
+
+    def done(self, **info):
+        import numpy as np
+
+        edges = self.edges or [(np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0))]
+        out = {
+            "verts": np.concatenate(self.verts),
+            "loops": np.concatenate(self.loops),
+            "sizes": np.concatenate(self.sizes),
+            "slots": np.concatenate(self.slots),
+            "soft": np.concatenate(self.soft),
+            "ea": np.concatenate([e[0] for e in edges]),
+            "eb": np.concatenate([e[1] for e in edges]),
+            "ew": np.concatenate([e[2] for e in edges]),
+        }
+        out.update(info)
+        return out
+
+
+def _profile(points, ys):
+    """A side profile through (y, z) points, sampled at stations ys."""
+    import numpy as np
+
+    pts = sorted(points)
+    return np.interp(ys, [p[0] for p in pts], [p[1] for p in pts])
+
+
+def _bonnet(f, bonnet, nose, belt):
+    """A bonnet's centre line from its leading edge back to the windscreen, rounded over the
+    front."""
+    import numpy as np
+
+    t = np.array([0.0, 0.25, 0.55, 1.0])
+    ys = f - 0.07 - (bonnet - 0.07) * t
+    return list(zip(ys, nose + (belt + 0.01 - nose) * (1 - (1 - t) ** 1.3), strict=True))
+
+
+def _body_spec(kind, rng):
+    """One model of a car body type, in local metres facing +y: its proportions (length,
+    wheelbase, overhangs, wheels, belt and roof heights, the windscreen's rake), its side
+    profiles and where its glass, pillars, lamps and doors fall."""
+    u = rng.uniform
+    if kind == "hatch":
+        L, W, H = u(3.98, 4.35), u(1.75, 1.81), u(1.43, 1.48)
+        fo, ro, R, rim = u(0.8, 0.88), u(0.64, 0.72), 0.325, rng.choice((0.203, 0.216))
+        zb, belt, nose, bonnet, rake = 0.16, u(0.94, 0.98), u(0.77, 0.81), u(1.05, 1.16), u(26, 29)
+    elif kind == "saloon":
+        L, W, H = u(4.62, 4.88), u(1.79, 1.85), u(1.42, 1.47)
+        fo, ro, R, rim = u(0.86, 0.93), u(0.98, 1.06), 0.33, rng.choice((0.216, 0.229))
+        zb, belt, nose, bonnet, rake = 0.15, u(0.93, 0.97), u(0.74, 0.78), u(1.24, 1.34), u(24, 27)
+    elif kind == "estate":
+        L, W, H = u(4.58, 4.85), u(1.79, 1.85), u(1.46, 1.5)
+        fo, ro, R, rim = u(0.86, 0.93), u(1.0, 1.08), 0.33, rng.choice((0.203, 0.216, 0.229))
+        zb, belt, nose, bonnet, rake = 0.15, u(0.94, 0.98), u(0.75, 0.79), u(1.2, 1.3), u(25, 28)
+    else:  # a compact SUV or crossover
+        L, W, H = u(4.3, 4.55), u(1.82, 1.87), u(1.56, 1.59)
+        fo, ro, R, rim = u(0.86, 0.92), u(0.8, 0.88), 0.355, rng.choice((0.216, 0.229))
+        zb, belt, nose, bonnet, rake = 0.21, u(1.04, 1.08), u(0.9, 0.94), u(1.12, 1.24), u(29, 32)
+    f, r = L / 2, -L / 2
+    fa, ra = f - fo, r + ro
+    arch = R + (0.05 if kind == "crossover" else 0.036)
+    wedge = 0.05
+    tail_belt = belt + wedge
+    yc = f - bonnet
+    yrf = yc - (H - 0.012 - belt - 0.01) / math.tan(math.radians(rake))
+    top = [(f, nose - 0.025), *_bonnet(f, bonnet, nose, belt), (yrf, H - 0.012)]
+    top.append((yrf - 0.3, H - 0.002))
+    if kind == "hatch":
+        yrr = ra + u(0.0, 0.1)
+        rw = r + 0.15
+        top += [(yrr + 0.3, H - 0.012), (yrr, H - 0.04), (yrr - 0.06, H - 0.055)]
+        top += [(rw, tail_belt + 0.1), (r + 0.07, tail_belt + 0.03), (r, tail_belt - 0.15)]
+        back, side_end = (rw + 0.02, yrr - 0.07), yrr - 0.16
+    elif kind == "saloon":
+        yrr = ra + u(0.32, 0.4)
+        deck = ra - 0.22
+        top += [(yrr + 0.3, H - 0.015), (yrr, H - 0.05), (deck, tail_belt + 0.07)]
+        top += [(r + 0.12, tail_belt + 0.045), (r + 0.035, tail_belt), (r, tail_belt - 0.12)]
+        back, side_end = (deck + 0.03, yrr - 0.03), yrr - 0.24
+    elif kind == "estate":
+        yrr = r + u(0.26, 0.3)
+        top += [(yrr + 0.5, H - 0.02), (yrr, H - 0.04), (yrr - 0.03, H - 0.06)]
+        top += [(r + 0.1, tail_belt + 0.08), (r + 0.03, tail_belt - 0.02), (r, tail_belt - 0.14)]
+        back, side_end = (r + 0.11, yrr - 0.05), yrr - 0.1
+    else:
+        yrr = ra - u(0.02, 0.1)
+        rw = r + 0.17
+        top += [(yrr + 0.3, H - 0.012), (yrr, H - 0.035), (yrr - 0.05, H - 0.05)]
+        top += [(rw, tail_belt + 0.12), (r + 0.08, tail_belt + 0.04), (r, tail_belt - 0.15)]
+        back, side_end = (rw + 0.02, yrr - 0.07), yrr - 0.12
+    shoulder = [
+        (f, nose - 0.06),
+        (f - 0.12, nose - 0.035),
+        (yc + 0.15, belt - 0.015),
+        (yc, belt),
+        (ra, belt + 0.85 * wedge),
+        (r + 0.25, tail_belt),
+        (r + 0.06, tail_belt - 0.04),
+        (r, tail_belt - 0.12),
     ]
-    mid = (w_back + w_front - 0.55) / 2
-    b_pillar = [(mid - 0.06, belt), (mid - 0.06, roof), (mid + 0.06, roof), (mid + 0.06, belt)]
-    c_pillar = [
-        (rear + 0.02, belt),
-        (w_back + 0.02, roof),
-        (w_back + 0.16, roof),
-        (rear + 0.18, belt),
+    bottom = [
+        (f, zb + 0.1),
+        (f - 0.05, zb + 0.065),
+        (f - 0.25, zb + 0.03),
+        (fa - arch - 0.1, zb),
+        (ra + arch + 0.1, zb),
+        (r + 0.3, zb + 0.07),
+        (r + 0.06, zb + 0.14),
+        (r, zb + 0.23),
     ]
-    for pillar in (a_pillar, b_pillar, c_pillar):
-        part(paint, _skin, pillar, tumble)
-    for side in (-1, 1):  # door mirrors, in the body's colour
-        part(
-            paint,
-            _box,
-            Vector((side * (waist + 0.09), front - 0.08, belt + 0.06)),
-            0.08,
-            0.05,
+    side_front = yc - 0.13
+    pillar_b = side_front - 0.52 * (side_front - side_end)
+    pillars = [pillar_b]
+    if kind == "estate":
+        pillars.append(ra + arch + 0.18)
+    door_cuts = [min(fa - arch - 0.05, side_front + 0.05), pillar_b, ra + arch + 0.1]
+    plastic = (-1, 0, 1, 2) if kind == "crossover" else (-1, 0, 1)
+    tail = [((0, 1), "all", SLOT_PLASTIC), ((5, 6, 7), "outer", SLOT_TAIL)]
+    if rng.random() < 0.3:  # a light bar across the tail
+        tail.append(((7,), "all", SLOT_TAIL))
+    s = {
+        "kind": kind,
+        "length": L,
+        "width": W,
+        "height": H,
+        "axles": (fa, ra),
+        "wheel": R,
+        "rim": rim,
+        "tyre_width": 0.225 if kind == "crossover" else u(0.2, 0.225),
+        "hub": R - 0.006,
+        "arch": arch,
+        "belt": belt,
+        "floor": zb,
+        "cowl": yc,
+        "top": top,
+        "shoulder": shoulder,
+        "bottom": bottom,
+        "crown": 0.03 if kind == "crossover" else 0.035,
+        "tumble": {"hatch": 0.19, "saloon": 0.19, "estate": 0.18}.get(kind, 0.17),
+        "hips": 0.012,
+        "nose_round": (0.42, 0.24),
+        "tail_round": (0.34, 0.2),
+        "nose_lean": (0.13, 0.11, 0.075, 0.035, 0.008, 0, 0.004, 0.014, 0.028, *[0.038] * 7),
+        "tail_lean": (0.09, 0.07, 0.045, 0.02, 0.005, 0, 0, 0.005, 0.012, *[0.02] * 7),
+        "bow": (0.035, 0.02),
+        "screen": (yrf, yc),
+        "wrap": (yrf, yc, 0.06),
+        "roof_span": (yrr, yrf),
+        "back": back,
+        "side_glass": (side_end, side_front),
+        "pillars": pillars,
+        "door_cuts": door_cuts,
+        "head": (0.3, (5, 6, 7)),
+        "tail": (0.24, (5, 6, 7)),
+        "plastic": plastic,
+        "arch_plastic": (1, 2, 3) if kind == "crossover" else (1,),
+        "belt_slot": SLOT_CHROME if rng.random() < 0.25 else SLOT_TRIM,
+        "roof_slot": SLOT_TRIM if rng.random() < (0.35 if kind == "crossover" else 0.15) else PAINT,
+        "privacy": kind != "saloon",
+        "front_cap": [
+            ((0, 1), "all", SLOT_PLASTIC),
+            ((5, 6, 7), "outer", SLOT_HEAD),
+            ((7,), "outer", SLOT_DRL),
+            ((5,), "inner", SLOT_PLASTIC),
+            ((6, 7), "inner", SLOT_TRIM),
+            ((1, 2, 3), "inner", SLOT_PLASTIC),
+            ((2, 3), "outer", SLOT_PLASTIC),
+        ],
+        "tail_cap": [*tail, ((0, 1, 2), "inner", SLOT_PLASTIC)],
+        "plates": ((4, 5), (5, 8)),
+    }
+    s["breaks"] = _breaks(s, [yc + 0.02, yc - 0.04, yrf, yrf - 0.04, yrr, yrr + 0.04, *back])
+    return s
+
+
+def _breaks(s, extra):
+    """Stations at the edges of the glass, pillars, doors and door glass, so their lines stay
+    crisp."""
+    side_end, side_front = s["side_glass"]
+    ys = [*extra, side_front, side_front + 0.03, side_end, side_end - 0.03]
+    half = s.get("pillar_w", 0.07)
+    for y in s["pillars"]:
+        ys += [y - half, y - 0.04, y + 0.04, y + half]
+    for y in s.get("door_cuts", ()):
+        ys += [y - 0.005, y, y + 0.005]
+    for y0, y1 in s.get("doors", ()):
+        mid = (y0 + y1) / 2
+        ys += [y0, y0 + 0.04, mid - 0.015, mid + 0.015, y1 - 0.04, y1]
+    return ys
+
+
+def _van_spec(rng):
+    """A panel van, 4.95 to 5.3 m long, with a low (about 1.95 m) or a high roof (2.45 m):
+    a short sloping bonnet, glass in the cab doors only, a sliding side door and two rear
+    doors, black bumpers and tall lamps at the corners."""
+    u = rng.uniform
+    high = rng.random() < 0.5
+    L, W = u(4.95, 5.3), u(1.94, 2.0)
+    H = u(2.42, 2.52) if high else u(1.93, 2.0)
+    fo, ro, R = u(0.92, 0.98), u(0.95, 1.05), 0.335
+    zb, belt, nose, bonnet, rake = 0.24, u(1.1, 1.15), u(1.0, 1.05), u(0.62, 0.72), u(37, 41)
+    f, r = L / 2, -L / 2
+    fa, ra = f - fo, r + ro
+    arch = R + 0.05
+    yc = f - bonnet
+    cab = min(H, 2.0) - 0.04
+    yrf = yc - (cab - belt - 0.01) / math.tan(math.radians(rake))
+    top = [(f, nose - 0.03), *_bonnet(f, bonnet, nose, belt), (yrf, cab)]
+    if high:
+        top += [(yrf - 0.2, cab + 0.08), (yrf - 0.7, H - 0.01), (yrf - 1.0, H)]
+    else:
+        top += [(yrf - 0.3, H)]
+    top += [(r + 0.12, H - 0.005), (r + 0.03, H - 0.04), (r, H - 0.1)]
+    side_front, side_end = yc - 0.12, yc - 0.86
+    windows = rng.random() < 0.5
+    s = {
+        "kind": "van",
+        "length": L,
+        "width": W,
+        "height": H,
+        "axles": (fa, ra),
+        "wheel": R,
+        "rim": 0.203,
+        "tyre_width": 0.215,
+        "hub": R - 0.007,
+        "arch": arch,
+        "belt": belt,
+        "floor": zb,
+        "cowl": yc,
+        "top": top,
+        "shoulder": [
+            (f, nose - 0.05),
+            (f - 0.12, nose - 0.02),
+            (yc + 0.12, belt - 0.01),
+            (yc, belt),
+            (r + 0.06, belt + 0.01),
+            (r, belt - 0.03),
+        ],
+        "bottom": [
+            (f, zb + 0.13),
+            (f - 0.05, zb + 0.08),
+            (f - 0.25, zb + 0.03),
+            (fa - arch - 0.1, zb),
+            (ra + arch + 0.1, zb),
+            (r + 0.25, zb + 0.04),
+            (r + 0.04, zb + 0.12),
+            (r, zb + 0.2),
+        ],
+        "crown": 0.05,
+        "tumble": 0.07,
+        "hips": 0.01,
+        "step": 0.15,
+        "nose_round": (0.38, 0.2),
+        "tail_round": (0.12, 0.06),
+        "nose_lean": (0.08, 0.065, 0.045, 0.022, 0.006, 0, 0.004, 0.014, 0.028, *[0.038] * 7),
+        "tail_lean": (0.04, 0.03, 0.02, 0.01, *[0.0] * 12),
+        "bow": (0.03, 0.0),
+        "screen": (yrf, yc),
+        "wrap": (yrf, yc, 0.05),
+        "roof_span": (r + 0.01, yrf),
+        "back": None,
+        "side_glass": (side_end, side_front),
+        "pillars": [],
+        "door_cuts": [min(fa - arch - 0.04, side_front + 0.04), side_end - 0.06, side_end - 1.3],
+        "head": (0.25, (5, 6, 7)),
+        "tail": (0.1, (4, 5, 6, 7)),
+        "plastic": (-1, 0, 1, 2),
+        "arch_plastic": (1, 2, 3),
+        "belt_slot": SLOT_TRIM,
+        "roof_slot": PAINT,
+        "privacy": True,
+        "front_cap": [
+            ((0, 1, 2, 3, 4), "all", SLOT_PLASTIC),
+            ((5, 6, 7), "outer", SLOT_HEAD),
+            ((7,), "outer", SLOT_DRL),
+            ((5, 6), "inner", SLOT_PLASTIC),
+            ((7,), "inner", SLOT_TRIM),
+        ],
+        "tail_cap": [
+            ((0, 1, 2), "all", SLOT_PLASTIC),
+            ((4, 5, 6, 7), "outer", SLOT_TAIL),
+            *([((9, 10), "inner", SLOT_PRIVACY)] if windows else []),
+        ],
+        "split_tail": True,
+        "plates": ((2, 4), (1, 3)),
+    }
+    s["breaks"] = _breaks(s, [yc + 0.02, yc - 0.04, yrf, yrf - 0.04])
+    return s
+
+
+def _bus_spec(rng):
+    """A 12 m low-floor city bus: a raked windscreen wrapping round the front corners under a
+    destination sign, a band of glass down each side, double doors on the kerb side (front,
+    middle and, on some, behind the rear axle), a livery under a white roof."""
+    import numpy as np
+
+    u = rng.uniform
+    L, W, H = u(11.9, 12.1), 2.55, u(3.0, 3.06)
+    fo, ro, R = 2.7, 3.4, 0.48
+    zb, belt = 0.33, u(1.0, 1.05)
+    f, r = L / 2, -L / 2
+    fa, ra = f - fo, r + ro
+    arch = R + 0.07
+    mid = (fa + ra) / 2 + 0.6
+    doors = [(f - 1.45, f - 0.3), (mid - 0.62, mid + 0.62)]
+    if rng.random() < 0.5:
+        doors.append((ra - arch - 1.35, ra - arch - 0.12))
+    pillars = [
+        y
+        for y in np.arange(r + 1.0, f - 1.5, 1.3)
+        if all(not y0 - 0.15 < y < y1 + 0.15 for y0, y1 in doors)
+    ]
+    s = {
+        "kind": "bus",
+        "length": L,
+        "width": W,
+        "height": H,
+        "axles": (fa, ra),
+        "wheel": R,
+        "rim": 0.29,
+        "tyre_width": 0.28,
+        "hub": R - 0.01,
+        "arch": arch,
+        "belt": belt,
+        "floor": zb,
+        "cowl": f - 0.3,
+        "top": [
+            (f, H - 0.1),
+            (f - 0.12, H - 0.02),
+            (f - 0.4, H),
+            (r + 0.3, H),
+            (r + 0.08, H - 0.02),
+            (r, H - 0.12),
+        ],
+        "shoulder": [
+            (f, 0.9),
+            (f - 0.3, belt - 0.02),
+            (f - 0.6, belt),
+            (r + 0.3, belt + 0.04),
+            (r, belt + 0.04),
+        ],
+        "bottom": [
+            (f, zb + 0.06),
+            (f - 0.08, zb + 0.02),
+            (f - 0.3, zb),
+            (r + 0.3, zb + 0.02),
+            (r + 0.05, zb + 0.08),
+            (r, zb + 0.12),
+        ],
+        "crown": 0.17,
+        "roof_x": (0.05, 0.9, 0.5),
+        "roof_z": (0.5, 0.85, 0.97),
+        "tumble": 0.045,
+        "belt_step": 0.018,
+        "hips": 0.0,
+        "step": 0.25,
+        "nose_round": (0.3, 0.1),
+        "tail_round": (0.25, 0.08),
+        "nose_lean": (
+            0.02,
+            0.02,
+            0.015,
+            0.01,
+            0.005,
+            *[0.0] * 4,
+            0.03,
             0.06,
+            0.09,
+            0.11,
+            0.12,
+            0.13,
+            0.13,
+        ),
+        "tail_lean": (0.02, 0.015, 0.01, 0.005, *[0.0] * 5, 0.01, 0.02, 0.03, *[0.04] * 4),
+        "bow": (0.06, 0.03),
+        "screen": None,
+        "wrap": None,
+        "roof_span": (r - 1, f + 1),
+        "back": None,
+        "side_glass": (r + 0.45, f - 0.05),
+        "pillars": pillars,
+        "pillar_w": 0.05,
+        "doors": doors,
+        "front_glass": (0.3, (9, 10)),
+        "head": (0.18, (4, 5, 6)),
+        "tail": (0.14, (3, 4, 5, 6, 7)),
+        "plastic": (-1, 0, 1),
+        "arch_plastic": (1,),
+        "body_slot": SLOT_BUS,
+        "belt_slot": SLOT_TRIM,
+        "roof_slot": PAINT,
+        "privacy": False,
+        "front_cap": [
+            ((0, 1, 2, 3), "all", SLOT_PLASTIC),
+            ((4, 5), "outer", SLOT_HEAD),
+            ((6,), "outer", SLOT_DRL),
+            ((7,), "all", SLOT_TRIM),
+            ((8, 9, 10), "all", SLOT_GLASS),
+            ((11,), "outer", SLOT_TRIM),
+            ((11,), "inner", SLOT_AMBER),
+        ],
+        "tail_cap": [
+            ((0, 1, 2), "all", SLOT_PLASTIC),
+            ((3, 4, 5, 6, 7), "outer", SLOT_TAIL),
+            ((8, 11), "inner", SLOT_TRIM),
+            ((9, 10), "inner", SLOT_PRIVACY),
+        ],
+        "plates": ((3, 5), (2, 4)),
+    }
+    s["breaks"] = _breaks(s, [f - 0.3, r + 0.3])
+    return s
+
+
+def _stations(s):
+    """Where the body's cross-sections stand along its length: every 13 cm or so, closer
+    round the nose and tail, round the wheel arches and at every window, pillar and door
+    edge, so subdivision keeps those lines crisp."""
+    import numpy as np
+
+    f, r = s["length"] / 2, -s["length"] / 2
+    arch = s["arch"]
+    ys = [*np.arange(r + 0.06, f - 0.06, s.get("step", 0.13)), *s["breaks"]]
+    ys += [f - d for d in (0.012, 0.04, 0.085, 0.15, 0.23, 0.33, 0.45)]
+    ys += [r + d for d in (0.012, 0.04, 0.085, 0.15, 0.23, 0.33, 0.45)]
+    ys = [y for y in ys if all(not arch - 0.025 < abs(y - w) < arch + 0.07 for w in s["axles"])]
+    for w in s["axles"]:
+        ys += [*(w + arch * np.cos(np.linspace(0, np.pi, 13))), w - arch - 0.02, w + arch + 0.02]
+    ys = sorted(y for y in ys if r < y < f)
+    out = [r]
+    for y in ys:
+        if y - out[-1] >= 0.004 and f - y >= 0.004:
+            out.append(y)
+    return np.array([*out, f])
+
+
+def _body(shape, s):
+    """A vehicle body's shell as one closed surface: cross-sections round the body at
+    stations along it, each 16 points a side from the floor up the sill, the door, the
+    shoulder, the window and the roof's edge to its crown, across the roof and back down the
+    other side, and the nose and tail closed by grids across them. The wheel arches are cut by
+    lifting the lower points over each wheel. Faces take the paint, glass, black trim, lamps
+    or plastic by where they fall, and their edges are creased so the panels stay crisp."""
+    import numpy as np
+
+    C = 5
+    N = 32 + 2 * C
+    W = s["width"]
+    f, r = s["length"] / 2, -s["length"] / 2
+    ys = _stations(s)
+    S = len(ys)
+    top = _profile(s["top"], ys)
+    zs = _profile(s["shoulder"], ys)
+    zb = _profile(s["bottom"], ys)
+    crown = np.minimum(s["crown"], 0.5 * np.maximum(top - zs, 0.0))
+    edge = top - crown
+    if s.get("wrap"):
+        y0, y1, amount = s["wrap"]
+        ramp = np.clip((ys - y0 + 0.15) / 0.15, 0, 1) * np.clip((y1 + 0.15 - ys) / 0.15, 0, 1)
+        edge = np.minimum(edge, _profile(s["top"], ys + amount * ramp) - crown)
+    edge = np.maximum(edge, zs + 0.012)
+    top = np.maximum(top, edge + 0.004)
+    crown = top - edge
+    g = edge - zs
+    half = np.full(S, W / 2)
+    for end, (zone, taper) in ((f, s["nose_round"]), (r, s["tail_round"])):
+        t = np.clip((zone - np.abs(ys - end)) / zone, 0, 1)
+        half -= taper * (1 - np.sqrt(1 - t**2))
+    for w in s["axles"]:
+        half += s["hips"] * np.exp(-(((ys - w) / 0.6) ** 2))
+    tall = np.clip(g / 0.3, 0, 1)
+    wr = half - 0.10 - (s["tumble"] - 0.10) * tall
+    d = zs - zb
+    f11 = 0.93
+    if s.get("screen"):
+        f11 = 0.93 - 0.13 * np.clip((ys - s["screen"][0] + 0.12) / 0.2, 0, 1)
+    step = s.get("belt_step", 0.062)
+    x9, x11 = half - step - 0.016, wr + 0.014
+    dx13, f14, f15 = s.get("roof_x", (0.075, 0.62, 0.3))
+    z13, z14, z15 = s.get("roof_z", (0.3, 0.75, 0.95))
+    X = np.stack(
+        [
+            half - 0.30,
+            half - 0.07,
+            half - 0.03,
+            half - 0.02,
+            half - 0.011,
+            half - 0.002,
+            half + 0.004,
+            half - 0.024,
+            half - step,
+            x9,
+            (x9 + x11) / 2 + 0.012 * tall,
+            x11,
+            wr - 0.012,
+            wr - dx13,
+            f14 * wr,
+            f15 * wr,
+        ],
+        1,
+    )
+    Z = np.stack(
+        [
+            zb,
+            zb,
+            zb + 0.03,
+            zb + 0.10,
+            zb + 0.32 * d,
+            zb + 0.6 * d,
+            zb + 0.84 * d,
+            zs - 0.032,
+            zs,
+            zs + 0.045 * g,
+            zs + 0.5 * g,
+            zs + f11 * g,
+            edge,
+            edge + z13 * crown,
+            edge + z14 * crown,
+            edge + z15 * crown,
+        ],
+        1,
+    )
+    inside = np.zeros(S, dtype=bool)
+    for w in s["axles"]:
+        dy = ys - w
+        arch = np.abs(dy) <= s["arch"] + 1e-6
+        za = s["hub"] + np.sqrt(np.maximum(s["arch"] ** 2 - dy**2, 0.0))
+        for k, off in enumerate((0.0, 0.0, 0.02, 0.05, 0.09, 0.14, 0.18, 0.21)):
+            Z[arch, k] = np.maximum(Z[arch, k], za[arch] + off)
+        inside |= arch
+    for k in range(1, 16):
+        Z[:, k] = np.maximum(Z[:, k], Z[:, k - 1] + (0.002 if k < 13 else 0.0))
+    Y = np.repeat(ys[:, None], 16, 1)
+    zone = 0.5
+    lean = np.asarray(s["nose_lean"])
+    m = ys > f - zone
+    Y[m] = (f - lean) - (f - ys[m, None]) * ((f - lean) - (f - zone)) / zone
+    lean = np.asarray(s["tail_lean"])
+    m = ys < r + zone
+    Y[m] = (r + lean) + (ys[m, None] - r) * ((r + zone) - (r + lean)) / zone
+    across = 1 - 2 * np.arange(1, C + 1) / (C + 1)
+    dome = 1 - across**2
+    P = np.empty((S, N, 3))
+    P[:, :16] = np.stack([X, Y, Z], -1)
+    P[:, 16 : 16 + C] = np.stack(
+        np.broadcast_arrays(
+            X[:, 15:16] * across,
+            Y[:, 15:16],
+            Z[:, 15:16] + (top - Z[:, 15])[:, None] * dome,
+        ),
+        -1,
+    )
+    P[:, 16 + C : 32 + C] = np.stack([-X[:, ::-1], Y[:, ::-1], Z[:, ::-1]], -1)
+    P[:, 32 + C :] = np.stack(
+        np.broadcast_arrays(X[:, 0:1] * across[::-1], Y[:, 0:1], zb[:, None]), -1
+    )
+    bow_front, bow_tail = s["bow"]
+    P[-1, 16 : 16 + C, 1] += bow_front * dome
+    P[-1, 32 + C :, 1] += bow_front * 0.5 * dome[::-1]
+    P[0, 16 : 16 + C, 1] -= bow_tail * dome
+    P[0, 32 + C :, 1] -= bow_tail * 0.5 * dome[::-1]
+    # Each ring segment's band (0-14 up the side, 15 across the roof, -1 the floor) and side.
+    band = np.array([*range(15), *[15] * (C + 1), *range(14, -1, -1), *[-1] * (C + 1)])
+    side = np.array([*[1] * 15, *[0] * (C + 1), *[-1] * 15, *[0] * (C + 1)])
+    F = _body_slots(s, ys, band, side, inside)
+    # Inward normals, to set glass and lamps into their frames and to groove the doors.
+    di = np.roll(P, -1, axis=1) - np.roll(P, 1, axis=1)
+    ds = np.empty_like(P)
+    ds[1:-1] = P[2:] - P[:-2]
+    ds[0], ds[-1] = P[1] - P[0], P[-1] - P[-2]
+    n = np.cross(di, ds)
+    n /= np.maximum(np.linalg.norm(n, axis=-1), 1e-9)[..., None]
+    lamps = (SLOT_HEAD, SLOT_TAIL, SLOT_DRL)
+    for slots, depth in (((SLOT_GLASS, SLOT_PRIVACY), 0.008), (lamps, 0.012)):
+        hit = np.zeros((S + 1, N), dtype=bool)
+        hit[1:-1] = np.isin(F, slots)
+        full = hit[:-1] & hit[1:]
+        full &= np.roll(full, 1, axis=1)
+        P[full] += n[full] * depth
+    rows = np.r_[2:9]
+    sides = np.r_[rows, 31 + C - rows]
+    for y in s.get("door_cuts", ()):
+        k = int(np.argmin(np.abs(ys - y)))
+        P[k, sides] += n[k, sides] * 0.004
+    if s.get("screen"):  # the bonnet's shut line, along its edge
+        k = np.ix_(np.nonzero((ys > s["screen"][1] + 0.04) & (ys < f - 0.12))[0], [10, 21 + C])
+        P[k] += n[k] * 0.004
+    # The nose and tail: a grid of 16 rows by C + 2 columns across each end.
+    caps = []
+    for e, sign, bow, end in ((S - 1, 1, bow_front, "front_cap"), (0, -1, bow_tail, "tail_cap")):
+        grid = np.empty((16, C + 2), dtype=np.int64)
+        grid[:, 0] = e * N + np.arange(16)
+        grid[:, C + 1] = e * N + 31 + C - np.arange(16)
+        grid[15, 1 : C + 1] = e * N + 16 + np.arange(C)
+        grid[0, 1 : C + 1] = e * N + 31 + 2 * C - np.arange(C)
+        inner = np.stack(
+            np.broadcast_arrays(
+                X[e, 1:15, None] * across,
+                Y[e, 1:15, None] + sign * bow * dome,
+                Z[e, 1:15, None],
+            ),
+            -1,
         )
-    part(SLOT_TYRE, _box, Vector((0, half - 0.01, belt - 0.33)), waist - 0.38, 0.02, 0.07)  # grille
-    top = [
-        (rear + back + 0.04, roof - 0.03),
-        (rear + back + 0.06, roof + 0.012),
-        (front - 0.6, roof + 0.012),
-        (front - 0.58, roof - 0.03),
+        cs = _cap_slots(s, s[end], C)
+        # Set the grilles and intakes back behind the bumper's face; split a van's rear doors.
+        hit = np.zeros((17, C + 3), dtype=bool)
+        hit[1:-1, 1:-1] = cs == SLOT_PLASTIC
+        full = hit[:-1, :-1] & hit[1:, :-1] & hit[:-1, 1:] & hit[1:, 1:]
+        inner[..., 1] -= sign * 0.03 * full[1:15, 1 : C + 1]
+        if sign < 0 and s.get("split_tail"):
+            inner[5:, C // 2, 1] += 0.005
+        caps.append((sign, grid, inner, cs))
+    base = shape.count
+    verts = [P.reshape(-1, 3)]
+    count = S * N
+    faces = [_quads(S, N, closed_cols=True)]
+    slots = [F.ravel()]
+    for sign, grid, inner, cs in caps:
+        grid[1:15, 1 : C + 1] = count + np.arange(14 * C).reshape(14, C)
+        count += 14 * C
+        verts.append(inner.reshape(-1, 3))
+        cap = grid.ravel()[_quads(16, C + 2)]
+        faces.append(cap if sign > 0 else cap[:, ::-1])
+        slots.append(cs.ravel())
+    faces = np.concatenate(faces)
+    verts = np.concatenate(verts)
+    # The ring's faces: wind them out of the body (the right side's normals point to +x).
+    probe = faces[: (S - 1) * N].reshape(S - 1, N, 4)[S // 2, 5]
+    a, b, c = verts[probe[0]], verts[probe[1]], verts[probe[3]]
+    if np.cross(b - a, c - a)[0] < 0:
+        faces[: (S - 1) * N] = faces[: (S - 1) * N, ::-1]
+    shape.add(verts, faces, np.concatenate(slots))
+    # Creases: where the slot changes (glass in its frame, a lamp in the body, trim on paint),
+    # along the character, belt and roof lines, and round each arch's lip.
+    idx = np.arange(S * N).reshape(S, N) + base
+    differ = F != np.roll(F, 1, axis=1)  # edges along the body, between faces i - 1 and i
+    shape.crease(idx[:-1][differ], idx[1:][differ], 0.75)
+    differ = F[1:] != F[:-1]  # edges round a station, between faces s - 1 and s
+    shape.crease(idx[1:-1][differ], np.roll(idx, -1, axis=1)[1:-1][differ], 0.75)
+    for i, weight in ((6, 0.35), (8, 0.5), (12, 0.4)):
+        for j in (i, 31 + C - i):
+            shape.crease(idx[:-1, j], idx[1:, j], weight)
+    lip = inside[:-1] & inside[1:]
+    for j in (2, 29 + C):
+        shape.crease(idx[:-1, j][lip], idx[1:, j][lip], 0.7)
+    for _sign, grid, _inner, cs in caps:
+        g = grid + base
+        differ = cs[:, 1:] != cs[:, :-1]  # edges up the grid, between columns j - 1 and j
+        shape.crease(g[:-1, 1:-1][differ], g[1:, 1:-1][differ], 0.75)
+        differ = cs[1:] != cs[:-1]  # edges across it, between rows k - 1 and k
+        shape.crease(g[1:-1, :-1][differ], g[1:-1, 1:][differ], 0.75)
+        shape.crease(g[8, :-1], g[8, 1:], 0.5)  # the bonnet's or boot's edge
+    return {"ys": ys, "half": half, "edge": edge, "top": top, "zs": zs, "P": P, "C": C}
+
+
+def _body_slots(s, ys, band, side, inside):
+    """Each face's slot round the body: paint, the glass, black frames and pillars, the roof,
+    doors' glass, lamps at the corners and black plastic underneath and round the arches."""
+    import numpy as np
+
+    ym = ((ys[1:] + ys[:-1]) / 2)[:, None]
+    b = band[None, :]
+    right = (side > 0)[None, :]
+    F = np.full((len(ym), len(band)), s.get("body_slot", PAINT))
+    F[:] = np.where(np.isin(b, s["plastic"]), SLOT_PLASTIC, F)
+    arch = (inside[1:] & inside[:-1])[:, None]
+    F[:] = np.where(arch & np.isin(b, s["arch_plastic"]), SLOT_PLASTIC, F)
+    step = (inside[1:] != inside[:-1])[:, None]
+    F[:] = np.where(step & (b <= 5), SLOT_PLASTIC, F)
+    y0, y1 = s["side_glass"]
+    frame = (ym > y0 - 0.03) & (ym < y1 + 0.03)
+    glass = (ym > y0) & (ym < y1)
+    pillar_w = s.get("pillar_w", 0.07)
+    for p in s["pillars"]:
+        glass &= np.abs(ym - p) > 0.04
+    yrr, yrf = s["roof_span"]
+    F[:] = np.where(frame & (b == 8), s["belt_slot"], F)
+    F[:] = np.where(frame & ((b == 9) | (b == 10)), SLOT_TRIM, F)
+    F[:] = np.where(frame & (b == 11) & (ym < yrf - 0.03), SLOT_TRIM, F)
+    for p in s["pillars"]:
+        F[:] = np.where((np.abs(ym - p) < pillar_w) & (b >= 8) & (b <= 11), SLOT_TRIM, F)
+    F[:] = np.where(glass & ((b == 9) | (b == 10)), SLOT_GLASS, F)
+    if s.get("screen"):
+        sr, sc = s["screen"]
+        sail = (ym > y1) & (ym < sc) & (b >= 8) & (b <= 10)
+        F[:] = np.where(sail, SLOT_TRIM, F)
+        F[:] = np.where((ym > sr) & (ym < sc - 0.04) & (b == 12), SLOT_TRIM, F)
+        F[:] = np.where((ym > sr) & (ym < sc - 0.04) & (b >= 13), SLOT_GLASS, F)
+        F[:] = np.where((ym >= sc - 0.04) & (ym < sc + 0.02) & (b >= 9), SLOT_TRIM, F)
+    F[:] = np.where((ym > yrr) & (ym < yrf) & (b >= 12), s["roof_slot"], F)
+    if s.get("back"):
+        b0, b1 = s["back"]
+        window = (ym > b0) & (ym < b1)
+        F[:] = np.where(window & (b == 12), SLOT_TRIM, F)
+        F[:] = np.where(window & (b >= 13), SLOT_PRIVACY if s["privacy"] else SLOT_GLASS, F)
+    for d0, d1 in s.get("doors", ()):  # a bus's double doors, on the kerb side
+        door = right & (ym > d0) & (ym < d1) & (b >= 2) & (b <= 11)
+        F[:] = np.where(door, SLOT_TRIM, F)
+        pane = (ym > d0 + 0.04) & (ym < d1 - 0.04) & (np.abs(ym - (d0 + d1) / 2) > 0.015)
+        F[:] = np.where(door & pane & (b >= 3) & (b <= 10), SLOT_GLASS, F)
+    f, r = s["length"] / 2, -s["length"] / 2
+    if s.get("front_glass"):  # a bus's windscreen, round the corners
+        depth, bands = s["front_glass"]
+        F[:] = np.where((ym > f - depth) & np.isin(b, bands), SLOT_GLASS, F)
+    depth, bands = s["head"]
+    F[:] = np.where((ym > f - depth) & np.isin(b, bands), SLOT_HEAD, F)
+    F[:] = np.where((ym > f - depth) & (b == bands[-1]), SLOT_DRL, F)
+    depth, bands = s["tail"]
+    F[:] = np.where((ym < r + depth) & np.isin(b, bands), SLOT_TAIL, F)
+    return F
+
+
+def _cap_slots(s, layout, C):
+    """The slots of the grid across the nose or the tail, from its layout: (bands, columns,
+    slot) in order, the columns "all", "outer" (where the lamps go) or "inner"."""
+    import numpy as np
+
+    k = np.arange(15)[:, None]
+    j = np.arange(C + 1)[None, :]
+    outer = (j == 0) | (j == C)
+    cols = {"all": np.ones_like(outer), "outer": outer, "inner": ~outer}
+    F = np.full((15, C + 1), s.get("body_slot", PAINT))
+    for bands, where, slot in layout:
+        F[:] = np.where(np.isin(k, bands) & cols[where], slot, F)
+    return F
+
+
+def _spoke(phi, rho0, rho1, w0, w1, x0, x1, depth):
+    """One spoke of a rim from radius rho0 (its face at x0) out to rho1 (x1): a face and two
+    sides, w0 to w1 wide and `depth` deep."""
+    import numpy as np
+
+    u = np.array([0.0, math.cos(phi), math.sin(phi)])
+    t = np.array([0.0, -math.sin(phi), math.cos(phi)])
+    verts = []
+    for a in (0.0, 0.5, 1.0):
+        rho, w, x = rho0 + (rho1 - rho0) * a, (w0 + (w1 - w0) * a) / 2, x0 + (x1 - x0) * a
+        for back, side in ((depth, 1), (0.0, 1), (0.0, -1), (depth, -1)):
+            verts.append(np.array([x - back, 0.0, 0.0]) + rho * u + side * w * t)
+    return np.array(verts), _quads(3, 4)
+
+
+def _wheel_parts(R, tw, rim, style, finish, seg=28):
+    """One wheel in local metres, centred on its hub, its outer face toward +x: the tyre with
+    its sidewalls' bulge and tread grooves, the rim's lip and barrel, its spokes (alloy) or its
+    dished disc (steel), the hub, and the brake disc and caliper behind. Returns (verts, faces,
+    slot, crease) parts."""
+    import numpy as np
+
+    h = tw / 2
+    parts = []
+    tyre = [
+        (rim + 0.012, -h + 0.016),
+        (rim + 0.035, -h - 0.003),
+        (R - 0.07, -h - 0.008),
+        (R - 0.028, -h + 0.004),
+        (R - 0.007, -h + 0.02),
+        (R, -h + 0.042),
+        (R, -0.03),
+        (R - 0.009, -0.024),
+        (R - 0.009, -0.012),
+        (R, -0.006),
+        (R, h - 0.042),
+        (R - 0.007, h - 0.02),
+        (R - 0.028, h - 0.004),
+        (R - 0.07, h + 0.008),
+        (rim + 0.035, h + 0.003),
+        (rim + 0.012, h - 0.016),
     ]
-    part(paint, _loft, top, lambda z: waist - 0.29)
-    for f in (-half + 0.78, half - 0.86):
-        for side in (-1, 1):
-            outer = side * (waist + 0.012)  # the tyre stands proud of the body
-            inner = side * (waist - 0.22)
-            arch = Vector((side * (waist + 0.002), f, 0.4))  # the arch's shade above the tyre
-            part(SLOT_TYRE, _tube, arch, arch + Vector((side * 0.004, 0, 0)), 0.38, 0.38, 1.0, 16)
-            hub_in, hub_out = Vector((inner, f, 0.32)), Vector((outer, f, 0.32))
-            part(SLOT_TYRE, _tube, hub_in, hub_out, 0.32, 0.32, 1.0, 16)
-            rim = hub_out + Vector((side * 0.006, 0, 0))
-            part(SLOT_RIM, _tube, hub_out, rim, 0.21, 0.21, 1.0, 12)
-    for side in (-1, 1):
-        lamp = Vector((side * (waist - 0.3), half - 0.03, belt - 0.24))
-        part(SLOT_HEAD, _box, lamp, 0.17, 0.04, 0.05)
-        lamp = Vector((side * (waist - 0.22), -half + 0.02, belt - 0.14))
-        part(SLOT_TAIL, _box, lamp, 0.2, 0.03, 0.05)
-    return verts, faces, slots, length
+    parts.append((*_revolve(tyre, seg), SLOT_TYRE, 0.0))
+    face = SLOT_RIM_DARK if finish == "dark" else SLOT_RIM
+    side = SLOT_RIM_DARK if finish in ("dark", "machined") else SLOT_RIM
+    lip = [
+        (rim + 0.011, h - 0.012),
+        (rim - 0.006, h - 0.006),
+        (rim - 0.016, h - 0.016),
+        (rim - 0.02, h - 0.045),
+        (rim - 0.024, -h + 0.03),
+    ]
+    lip_v, lip_q = _revolve(lip, seg)
+    parts.append((lip_v, lip_q, np.repeat([face, side, SLOT_RIM_DARK, SLOT_RIM_DARK], seg), 0.0))
+    hub_x = h - 0.055
+    if style in ("steel", "bus"):
+        holes = 8 if style == "steel" else 10
+        dish = [
+            (rim - 0.02, h - 0.03),
+            (rim - 0.045, h - 0.05),
+            (0.16, h - 0.056),
+            (0.13, h - 0.04),
+            (0.07, h - 0.034),
+        ]
+        verts, quads = _revolve(dish, seg)
+        faces = [tuple(q) for q in quads] + [tuple(range(4 * seg, 5 * seg))]
+        parts.append((verts, faces, SLOT_RIM, 0.0))
+        ring = (rim - 0.045 + 0.16) / 2
+        for i in range(holes):
+            phi = 2 * math.pi * i / holes
+            u = np.array([0.0, math.cos(phi), math.sin(phi)])
+            t = np.array([0.0, -math.sin(phi), math.cos(phi)])
+            c = np.array([h - 0.052, 0, 0]) + ring * u
+            parts.append((*_obox(c, (0.004, 0, 0), u * 0.012, t * 0.03), SLOT_PLASTIC, 1.0))
+    else:
+        spokes, twin, w0, w1 = {
+            "five": (5, False, 0.034, 0.05),
+            "twin": (5, True, 0.018, 0.026),
+            "ten": (10, False, 0.018, 0.024),
+            "multi": (15, False, 0.011, 0.016),
+        }[style]
+        for i in range(spokes):
+            phi = 2 * math.pi * i / spokes + math.pi / 2
+            for p in (phi - 0.11, phi + 0.11) if twin else (phi,):
+                verts, quads = _spoke(p, 0.07, rim - 0.014, w0, w1, hub_x + 0.004, h - 0.016, 0.03)
+                parts.append((verts, quads, np.tile([side, face, side], 2), 0.45))
+        hub = [(0.085, hub_x - 0.03), (0.085, hub_x), (0.045, hub_x + 0.008)]
+        verts, quads = _revolve(hub, 16)
+        faces = [tuple(q) for q in quads] + [tuple(range(32, 48))]
+        parts.append((verts, faces, face, 0.0))
+    outer = rim - 0.05
+    disc = [(outer, 0.001), (0.09, 0.001), (0.09, -0.021), (outer, -0.021)]
+    parts.append((*_revolve(disc, 24, closed=True), SLOT_DISC, 0.5))
+    phi = math.radians(108)
+    u = np.array([0.0, math.cos(phi), math.sin(phi)])
+    t = np.array([0.0, -math.sin(phi), math.cos(phi)])
+    caliper = _obox(np.array([0.002, 0, 0]) + (outer - 0.03) * u, (0.032, 0, 0), u * 0.03, t * 0.06)
+    parts.append((*caliper, SLOT_PLASTIC, 0.6))
+    return parts
+
+
+def _wheels(shape, s, body, rng, style=None, finish=None):
+    """Four wheels in the arches, their tyres' contact patches flat on the ground."""
+    import numpy as np
+
+    style = style or rng.choice(("five", "twin", "ten", "multi"))
+    finish = finish or rng.choices(("silver", "machined", "dark"), (5, 3, 2))[0]
+    tw = s["tyre_width"]
+    parts = _wheel_parts(s["wheel"], tw, s["rim"], style, finish)
+    for y in s["axles"]:
+        x = float(np.interp(y, body["ys"], body["half"])) - 0.014 - tw / 2
+        for verts, faces, slot, crease in parts:
+            for sign in (1, -1):
+                v = verts * (sign, 1, 1) + (sign * x, y, s["hub"])
+                v[:, 2] = np.maximum(v[:, 2], 0.0)
+                shape.add(v, faces, slot, crease, flip=sign < 0)
+
+
+def _number_plate(shape, y, z, facing):
+    """A blank Danish plate, white in a thin red border, its face toward `facing` (+1 or -1)."""
+    border = _obox((0, y, z), (0.254, 0, 0), (0, 0.005, 0), (0, 0, 0.059))
+    shape.add(*border, SLOT_PLATE_BORDER, 1.0)
+    face = _obox((0, y + facing * 0.003, z), (0.246, 0, 0), (0, 0.005, 0), (0, 0, 0.051))
+    shape.add(*face, SLOT_PLATE, 1.0)
+
+
+def _mirror(shape, x0, y, z, size, slot):
+    """Door mirrors either side: a head on an arm out from the body, its glass behind."""
+    hx, hy, hz = size
+    head = _obox((x0 + 0.07 + hx, y - 0.02, z + 0.02), (hx, 0, 0), (0, hy, 0), (0, 0, hz))
+    shape.mirrored(*head, slot, 0.3)
+    arm = _obox((x0 + 0.05, y, z - 0.015), (0.06, 0, 0), (0, 0.035, 0), (0, 0, 0.018))
+    shape.mirrored(*arm, SLOT_TRIM, 0.5)
+    c = (x0 + 0.07 + hx, y - 0.021 - hy, z + 0.02)
+    glass = _obox(c, (hx - 0.013, 0, 0), (0, 0.004, 0), (0, 0, hz - 0.012))
+    shape.mirrored(*glass, SLOT_CHROME, 1.0)
+
+
+def _vehicle_details(shape, s, body, rng):
+    """Number plates front and back, and by kind: door mirrors, door handles, projector
+    lenses in the head-lamps, slats across the intake, wipers, a roof antenna, roof rails on
+    some estates and crossovers, a van's sliding-door rail, a bus's mirrors and roof pods."""
+    import numpy as np
+
+    ys, P = body["ys"], body["P"]
+    kind = s["kind"]
+
+    def hw(y):
+        return float(np.interp(y, ys, body["half"]))
+
+    def belt(y):
+        return float(np.interp(y, ys, body["zs"]))
+
+    bow_front, bow_tail = s["bow"]
+    (fa, fb), (ta, tb) = s["plates"]
+    z = (P[-1, fa, 2] + P[-1, fb, 2]) / 2
+    _number_plate(shape, (P[-1, fa, 1] + P[-1, fb, 1]) / 2 + bow_front + 0.006, z, 1)
+    z = (P[0, ta, 2] + P[0, tb, 2]) / 2
+    _number_plate(shape, (P[0, ta, 1] + P[0, tb, 1]) / 2 - bow_tail - 0.006, z, -1)
+    if kind == "bus":
+        _bus_details(shape, s)
+        return
+    yc = s["cowl"]
+    side_end, side_front = s["side_glass"]
+    ym = (side_front + yc) / 2 + 0.01
+    size = (0.12, 0.06, 0.13) if kind == "van" else (0.095, 0.05, 0.058)
+    slot = SLOT_TRIM if kind == "van" or rng.random() < 0.3 else PAINT
+    _mirror(shape, hw(ym) - 0.06, ym, belt(ym) + 0.075 + (0.05 if kind == "van" else 0), size, slot)
+    slot = rng.choice((PAINT, PAINT, SLOT_CHROME, SLOT_TRIM)) if kind != "van" else SLOT_PLASTIC
+    if kind == "van":
+        handles = (side_end + 0.1, s["door_cuts"][2] + 0.15)
+    else:
+        handles = (s["pillars"][0] + 0.12, s["door_cuts"][2] + 0.12)
+    for y in handles:
+        handle = _obox(
+            (hw(y) + 0.004, y, belt(y) - 0.075), (0.012, 0, 0), (0, 0.085, 0), (0, 0, 0.014)
+        )
+        shape.mirrored(*handle, slot, 0.6)
+    # Projector lenses in the head-lamps: chrome rings either side.
+    across = 1 - 2 * np.arange(1, 6) / 6
+    lens = _revolve([(0.03, 0.004), (0.017, 0.004), (0.017, -0.004), (0.03, -0.004)], 16, True)
+    k0, k1 = s["head"][1][0], s["head"][1][-1]
+    centre = (
+        P[-1, k0, 0] * (1 + across[0]) / 2,
+        P[-1, k0, 1] + 0.004,
+        (P[-1, k0, 2] + P[-1, k1, 2]) / 2,
+    )
+    shape.mirrored(lens[0][:, [1, 0, 2]] + centre, lens[1][:, ::-1], SLOT_CHROME, 0.0)
+    if kind != "van":  # slats across the lower intake, set back in it
+        slot = SLOT_CHROME if rng.random() < 0.3 else SLOT_TRIM
+        for k in (1.6, 2.4):
+            lo = int(k)
+            z = P[-1, lo, 2] + (P[-1, lo + 1, 2] - P[-1, lo, 2]) * (k - lo)
+            y = P[-1, lo, 1] + bow_front - 0.012
+            slat = _obox((0, y, z), (P[-1, lo, 0] * 0.6, 0, 0), (0, 0.01, 0), (0, 0, 0.006))
+            shape.add(*slat, slot, 0.8)
+    ztop = float(np.interp(yc - 0.07, ys, body["top"]))
+    for x in (-0.3, 0.22):
+        wiper = _obox((x, yc - 0.07, ztop + 0.008), (0.26, 0, 0), (0, 0.012, 0), (0, 0, 0.007))
+        shape.add(*wiper, SLOT_TRIM, 0.6)
+    yrr, yrf = s["roof_span"]
+    if kind in ("hatch", "saloon", "crossover"):
+        y = yrr + 0.12
+        z = float(np.interp(y, ys, body["top"])) + 0.014
+        shape.add(*_obox((0, y, z), (0.02, 0, 0), (0, 0.07, 0), (0, 0, 0.024)), PAINT, 0.25)
+    if kind in ("estate", "crossover") and rng.random() < 0.6:
+        slot = SLOT_CHROME if rng.random() < 0.4 else SLOT_TRIM
+        rail = np.linspace(yrr + 0.06, yrf - 0.12, 5)
+        edge = np.interp(rail, ys, body["edge"])
+        x = np.interp(rail, ys, body["half"]) - s["tumble"] - 0.03
+        shape.mirrored(*_vpath(np.stack([x, rail, edge + 0.028], 1), 0.013, 8), slot, 0.0)
+    if kind == "van" and any(slot == SLOT_PRIVACY for *_, slot in s["tail_cap"]):
+        z0, z1 = P[0, 9, 2], P[0, 11, 2]  # the rear doors' meeting stile between their windows
+        stile = _obox(
+            (0, P[0, 9, 1] - 0.004, (z0 + z1) / 2),
+            (0.025, 0, 0),
+            (0, 0.006, 0),
+            (0, 0, (z1 - z0) / 2),
+        )
+        shape.add(*stile, SLOT_TRIM, 0.8)
+    if kind == "van":  # the sliding door's rail, on the kerb side
+        y0, y1 = -s["length"] / 2 + 0.25, s["door_cuts"][2] - 0.05
+        y = (y0 + y1) / 2
+        rail = _obox(
+            (hw(y) + 0.006, y, belt(y) + 0.3), (0.008, 0, 0), (0, (y1 - y0) / 2, 0), (0, 0, 0.014)
+        )
+        shape.add(*rail, SLOT_TRIM, 0.6)
+
+
+def _bus_details(shape, s):
+    """A bus's mirrors on arms from the roof's front corners, the air-conditioning and
+    battery pods on its roof, and the seats seen through its windows."""
+    import numpy as np
+
+    f, r, W, H = s["length"] / 2, -s["length"] / 2, s["width"], s["height"]
+    for sign in (1, -1):
+        arm = [
+            (sign * (W / 2 - 0.1), f - 0.35, H - 0.2),
+            (sign * (W / 2 + 0.08), f - 0.1, H - 0.35),
+            (sign * (W / 2 + 0.12), f + 0.12, H - 0.8),
+        ]
+        shape.add(*_vpath(arm, 0.018, 6), SLOT_TRIM, 0.0)
+        head = _obox(
+            (sign * (W / 2 + 0.12), f + 0.14, H - 0.95), (0.09, 0, 0), (0, 0.05, 0), (0, 0, 0.18)
+        )
+        shape.add(*head, SLOT_TRIM, 0.4)
+    shape.add(*_obox((0, f - 3.2, H + 0.11), (0.85, 0, 0), (0, 1.0, 0), (0, 0, 0.11)), PAINT, 0.5)
+    shape.add(*_obox((0, -1.8, H + 0.1), (0.8, 0, 0), (0, 1.8, 0), (0, 0, 0.1)), PAINT, 0.5)
+    for y in np.arange(r + 1.3, f - 2.0, 0.8):
+        if any(d0 - 0.3 < y < d1 + 0.3 for d0, d1 in s["doors"]):
+            continue
+        for x in (W / 2 - 0.5, 0.5 - W / 2):
+            seat = _obox((x, y, 0.98), (0.42, 0, 0), (0, 0.04, 0), (0, 0, 0.26))
+            shape.add(*seat, SLOT_CABIN, 0.5)
+
+
+def _car_cabin(shape, s, body, rear_seats=True):
+    """What shows through the glass: a dashboard, the steering wheel (on the left), the front
+    seats with their headrests and a rear bench, or a van's bulkhead behind its seats. Each
+    row sits low enough for its headrests to clear the roof above them."""
+    import numpy as np
+
+    yc, belt = s["cowl"], s["belt"]
+    lift = s["floor"] - 0.16 + (0.1 if s["kind"] == "van" else 0.0)
+    W = s["width"]
+    r = -s["length"] / 2
+    dash = _obox((0, yc - 0.32, belt - 0.1), (W / 2 - 0.16, 0, 0), (0, 0.26, 0), (0, 0, 0.1))
+    shape.add(*dash, SLOT_CABIN, 0.5)
+    a = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+    ring = np.stack([0.175 + 0.016 * np.cos(a), 0.016 * np.sin(a)], 1)
+    verts, quads = _revolve(ring, 20, closed=True)
+    n = np.array([0.0, -0.82, 0.57])
+    e1 = np.array([1.0, 0, 0])
+    wheel = verts[:, :1] * n + verts[:, 1:2] * e1 + verts[:, 2:3] * np.cross(n, e1)
+    shape.add(wheel + (-0.37, yc - 0.64, belt - 0.02), quads, SLOT_CABIN, 0.0)
+    lean = math.radians(14)
+    up = np.array([0.0, -math.sin(lean), math.cos(lean)])
+    thick = np.array([0.0, math.cos(lean), math.sin(lean)])
+    rows = [(yc - 1.1, ((-0.37, 0.25), (0.37, 0.25)), (-0.37, 0.37))]
+    if rear_seats:
+        rows.append((max(yc - 1.95, r + 0.82), ((0.0, W / 2 - 0.2),), (-0.45, 0.45)))
+    for y, seats, heads in rows:
+        back = np.array([0.0, y - 0.26 - 0.3 * math.sin(lean), 0.53 + lift + 0.3 * math.cos(lean)])
+        crown = back + up * 0.42
+        roof = float(np.interp(crown[1], body["ys"], body["edge"]))
+        back[2] -= max(0.0, crown[2] + 0.09 - (roof - 0.06))
+        for x, width in seats:
+            cushion = _obox((x, y, 0.46 + lift), (width, 0, 0), (0, 0.25, 0), (0, 0, 0.07))
+            shape.add(*cushion, SLOT_CABIN, 0.45)
+            rest = _obox(back + (x, 0, 0), (width, 0, 0), thick * 0.06, up * 0.3)
+            shape.add(*rest, SLOT_CABIN, 0.45)
+        for x in heads:
+            head = _obox(back + up * 0.42 + (x, -0.01, 0), (0.13, 0, 0), (0, 0.05, 0), (0, 0, 0.09))
+            shape.add(*head, SLOT_CABIN, 0.5)
+    if not rear_seats:
+        z0, z1 = s["floor"], s["height"] - 0.12
+        wall = _obox(
+            (0, yc - 1.55, (z0 + z1) / 2), (W / 2 - 0.1, 0, 0), (0, 0.02, 0), (0, 0, (z1 - z0) / 2)
+        )
+        shape.add(*wall, SLOT_CABIN, 0.5)
+
+
+def _car_template(kind, rng):
+    """One car model of a body type (see _body_spec): body, wheels, details and cabin."""
+    s = _body_spec(kind, rng)
+    shape = _Shape()
+    body = _body(shape, s)
+    _wheels(shape, s, body, rng)
+    _vehicle_details(shape, s, body, rng)
+    _car_cabin(shape, s, body)
+    return shape.done(length=s["length"], body=kind)
+
+
+def _van_template(rng):
+    """One panel van model (see _van_spec), on steel wheels under covers or on alloys."""
+    s = _van_spec(rng)
+    shape = _Shape()
+    body = _body(shape, s)
+    if rng.random() < 0.6:
+        _wheels(shape, s, body, rng, "steel", "silver")
+    else:
+        _wheels(shape, s, body, rng, rng.choice(("five", "ten")))
+    _vehicle_details(shape, s, body, rng)
+    _car_cabin(shape, s, body, rear_seats=False)
+    return shape.done(length=s["length"], body="van")
+
+
+def _bus_template(rng):
+    """One city bus model (see _bus_spec)."""
+    s = _bus_spec(rng)
+    shape = _Shape()
+    body = _body(shape, s)
+    _wheels(shape, s, body, rng, "bus", "silver")
+    _vehicle_details(shape, s, body, rng)
+    return shape.done(length=s["length"], body="bus")
+
+
+def _bike_wheel(shape, hub, R, slot_rim=None):
+    """A bike's wheel standing on the ground: a balloon tyre, a box-section rim, 16 spokes
+    and the hub."""
+    import numpy as np
+
+    hub = np.asarray(hub, dtype=float)
+    a = np.linspace(0, 2 * np.pi, 6, endpoint=False)
+    tyre = np.stack([R - 0.022 + 0.022 * np.cos(a), 0.022 * np.sin(a)], 1)
+    verts, quads = _revolve(tyre, 32, closed=True)
+    verts = verts + hub
+    verts[:, 2] = np.maximum(verts[:, 2], 0.0)
+    shape.add(verts, quads, SLOT_TYRE, 0.0)
+    rim = [(R - 0.035, 0.011), (R - 0.052, 0.009), (R - 0.052, -0.009), (R - 0.035, -0.011)]
+    verts, quads = _revolve(rim, 32, closed=True)
+    shape.add(verts + hub, quads, slot_rim or SLOT_RIM, 0.5)
+    for i in range(16):
+        t = 2 * np.pi * (i + 0.5 * (i % 2)) / 16
+        side = 0.032 if i % 2 else -0.032
+        outer = hub + (0, (R - 0.05) * math.cos(t), (R - 0.05) * math.sin(t))
+        inner = hub + (side, 0.022 * math.cos(t + 0.4), 0.022 * math.sin(t + 0.4))
+        shape.add(*_vtube(inner, outer, 0.0014, 0.0014, 3), SLOT_RIM, 1.0)
+    shape.add(*_vtube(hub - (0.045, 0, 0), hub + (0.045, 0, 0), 0.022, 0.022, 10), SLOT_RIM, 0.4)
+
+
+def _mudguard(shape, hub, radius, start, end, slot):
+    """A mudguard over a wheel, from angle `start` to `end` (degrees from the front, up)."""
+    import numpy as np
+
+    t = np.radians(np.linspace(start, end, 14))[:, None]
+    across = np.array([-0.028, 0.0, 0.028])[None, :]
+    lift = np.array([0.0, 0.008, 0.0])[None, :]
+    rho = radius + lift
+    verts = np.stack(np.broadcast_arrays(across, rho * np.cos(t), rho * np.sin(t)), -1)
+    shape.add(verts.reshape(-1, 3) + hub, _quads(14, 3), slot, 0.3)
+
+
+def _open_box(shape, c, hx, hy, hz, slot):
+    """A box open at the top: a basket or a cargo bike's box."""
+    verts, faces = _obox(c, (hx, 0, 0), (0, hy, 0), (0, 0, hz))
+    shape.add(verts, [f for i, f in enumerate(faces) if i != 1], slot, 0.6)
+
+
+def _limb(a, b, length_1, length_2, pole):
+    """Where a knee or elbow bends: between a and b, the two bones' lengths given, bowed
+    toward `pole`."""
+    import numpy as np
+
+    a, b, pole = (np.asarray(v, dtype=float) for v in (a, b, pole))
+    reach = b - a
+    d = min(np.linalg.norm(reach), (length_1 + length_2) * 0.999)
+    direction = reach / max(np.linalg.norm(reach), 1e-9)
+    along = (d**2 + length_1**2 - length_2**2) / (2 * d)
+    lift = math.sqrt(max(length_1**2 - along**2, 0.0))
+    bow = pole - direction * pole.dot(direction)
+    bow /= max(np.linalg.norm(bow), 1e-9)
+    return a + direction * along + bow * lift
 
 
 def cyclist(rng):
-    """A rider on an upright city bike in local metres, wheels on the ground, facing +y: the
-    frame in one of BIKE_FRAMES, wheels 0.68 m across, the rider seated with the pedals and
-    legs in step and the hands on the bar, leaning 10 to 20 degrees. Returns vertices, faces
-    and slots."""
-    verts, faces, slots = [], [], []
+    """A rider on a Danish city bike in local metres, wheels on the ground, facing +y: a
+    step-through or a diamond frame in one of BIKE_FRAMES, 28-inch wheels with balloon tyres
+    and spokes, mudguards, a chain guard, a rear carrier with its lamp, a front lamp, a
+    kickstand, upright swept-back bars, a sprung saddle, a basket on some, and now and then a
+    long-john cargo bike with a box in front. The rider sits upright, leaning 6 to 16 degrees,
+    pedals and legs in step and hands on the grips; some wear a helmet or carry a backpack.
+    Returns its template (see _Shape)."""
+    import numpy as np
 
-    def part(slot, build, *args):
-        before = len(faces)
-        build((verts, faces), *args)
-        slots.extend([slot] * (len(faces) - before))
+    shape = _Shape()
 
-    frame = SLOT_FRAME + rng.choices(range(len(BIKE_FRAMES)), (6, 2, 2, 2))[0]
-    rear, front = Vector((0, -0.55, 0.34)), Vector((0, 0.55, 0.34))
-    crank, seat, head = Vector((0, -0.05, 0.3)), Vector((0, -0.24, 0.9)), Vector((0, 0.42, 0.86))
-    for hub in (rear, front):
-        part(SLOT_TYRE, _ring, hub, 0.32, 0.022)
-        part(SLOT_RIM, _ring, hub, 0.29, 0.008, 14, 4)
-    for a, b in ((crank, seat), (head, crank), (crank, rear), (seat, rear), (head, front)):
-        part(frame, _tube, a, b, 0.017, 0.017, 1.0, 6)
-    bar = Vector((0, 0.36, 1.06))
-    part(frame, _tube, head, bar, 0.014, 0.014, 1.0, 6)
-    part(
-        frame,
-        _tube,
-        bar + Vector((-0.28, -0.06, 0)),
-        bar + Vector((0.28, -0.06, 0)),
-        0.012,
-        0.012,
-        1.0,
-        6,
-    )
-    part(SLOT_SADDLE, _box, seat + Vector((0, 0.02, 0.03)), 0.08, 0.13, 0.03)
-    # The rider.
+    def tube(a, b, r0, r1, slot, seg=8, crease=0.0, depth=1.0):
+        # Its end rings creased, so subdivision rounds the tube but keeps its length.
+        base = shape.add(*_vtube(a, b, r0, r1, seg, depth), slot, crease)
+        ring = np.arange(seg)
+        for start in (base, base + seg):
+            shape.crease(start + ring, start + (ring + 1) % seg, 1.0)
+
+    def path(points, r, slot, seg=8):
+        shape.add(*_vpath(points, r, seg), slot, 0.0)
+
+    frame = SLOT_FRAME + rng.choices(range(len(BIKE_FRAMES)), BIKE_FRAME_SHARE)[0]
+    cargo = rng.random() < 0.08
+    step = rng.random() < 0.55
+    R = 0.35
+    rear = np.array([0.0, -0.56, R - 0.003])
+    front = np.array([0.0, 1.4, 0.247]) if cargo else np.array([0.0, 0.56, R - 0.003])
+    bb = np.array([0.0, -0.07, 0.29])
     k = rng.uniform(0.94, 1.06)
-    skin = SLOT_SKIN + rng.randrange(5)
-    hair = SLOT_HAIR + rng.randrange(5)
-    top = (
-        SLOT_CLOTHES
-        + rng.choices(range(len(CROWD_CLOTHES)), (16, 12, 10, 4, 5, 5, 3, 7, 9, 2, 2, 4))[0]
+    seat = np.array([0.0, -0.25, 0.8])
+    saddle = np.array([0.0, -0.275, 0.95 + 0.35 * (k - 1)])
+    head_top, head_bottom = np.array([0.0, 0.4, 0.86]), np.array([0.0, 0.44, 0.66])
+    guard = rng.choices((frame, SLOT_TRIM, SLOT_CHROME), (5, 3, 2))[0]
+    _bike_wheel(shape, rear, R)
+    _bike_wheel(shape, front, 0.25 if cargo else R)
+    # The frame.
+    tube(head_bottom, head_top, 0.019, 0.019, frame, 10)
+    tube(bb, seat, 0.017, 0.016, frame)
+    if step:
+        path([head_bottom + (0, -0.01, 0.06), (0, 0.3, 0.5), (0, 0.12, 0.34), bb], 0.019, frame)
+        if rng.random() < 0.5:
+            path([head_bottom + (0, -0.03, 0.17), (0, 0.27, 0.6), (0, 0.06, 0.4), bb], 0.013, frame)
+    else:
+        tube(head_top - (0, 0.005, 0.03), seat + (0, 0.01, 0.0), 0.016, 0.016, frame)
+        tube(head_bottom + (0, -0.005, 0.03), bb, 0.019, 0.018, frame)
+    for side in (-1, 1):
+        tube(bb + (side * 0.03, 0, 0), rear + (side * 0.062, 0, 0), 0.011, 0.009, frame, 6)
+        tube(seat + (side * 0.02, 0, -0.02), rear + (side * 0.062, 0, 0), 0.01, 0.008, frame, 6)
+    if cargo:
+        path([bb, (0, 0.4, 0.24), (0, 1.15, 0.26), front + (0, -0.12, 0.08)], 0.022, frame)
+        tube(head_bottom, (0, 0.42, 0.25), 0.017, 0.017, frame)
+        for side in (-1, 1):
+            tube((side * 0.05, 1.27, 0.5), front + (side * 0.045, 0, 0), 0.012, 0.01, frame, 6)
+        tube((0, 1.25, 0.56), (0, 1.29, 0.44), 0.02, 0.02, frame)
+        tube((0.0, 0.42, 0.62), (0, 1.25, 0.5), 0.006, 0.006, SLOT_RIM, 6)
+        box = rng.choice((SLOT_TIMBER, SLOT_TIMBER, frame))
+        _open_box(shape, (0, 0.8, 0.5), 0.28, 0.33, 0.2, box)
+    else:
+        for side in (-1, 1):
+            path(
+                [
+                    head_bottom + (side * 0.03, 0.005, 0),
+                    head_bottom + (side * 0.045, 0.06, -0.18),
+                    front + (side * 0.048, 0, 0),
+                ],
+                0.011,
+                frame,
+                6,
+            )
+    # Bars, stem, grips, saddle and seatpost.
+    stem_top = head_top + (0, -0.03, 0.16)
+    tube(head_top, stem_top, 0.014, 0.014, SLOT_CHROME)
+    bar = [
+        (-0.27, 0.2, 1.0),
+        (-0.22, 0.31, 1.02),
+        (-0.08, 0.37, 1.02),
+        (0.08, 0.37, 1.02),
+        (0.22, 0.31, 1.02),
+        (0.27, 0.2, 1.0),
+    ]
+    bar = np.asarray(bar) + (0, 0, stem_top[2] - 1.02)
+    path(bar, 0.011, SLOT_CHROME, 6)
+    for end, inward in ((bar[0], bar[1]), (bar[-1], bar[-2])):
+        tube(end + (inward - end) * 0.02, end + (inward - end) * 0.9, 0.016, 0.016, SLOT_SADDLE, 8)
+    tube(seat, saddle - (0, 0, 0.03), 0.013, 0.013, SLOT_CHROME)
+    shape.add(*_vblob(saddle, 0.085, 0.13, 0.032, 10, 6), SLOT_SADDLE, 0.0)
+    for side in (-1, 1):
+        tube(
+            saddle + (side * 0.05, -0.08, -0.02),
+            saddle + (side * 0.05, -0.08, -0.07),
+            0.012,
+            0.012,
+            SLOT_CHROME,
+            6,
+        )
+    # Mudguards, chain guard, carrier, lamps, kickstand and cranks.
+    _mudguard(shape, rear, R + 0.018, 40, 205, guard)
+    if not cargo:
+        _mudguard(shape, front, R + 0.018, -25, 140, guard)
+    shape.add(*_vtube((0.07, 0.06, 0.3), (0.07, -0.56, 0.34), 0.012, 0.01, 8, 6.0), guard, 0.3)
+    for side in (-1, 1):
+        path(
+            [
+                (side * 0.07, -0.3, 0.79),
+                (side * 0.07, -0.86, 0.79),
+                (side * 0.065, -0.84, 0.6),
+                rear + (side * 0.065, 0, 0),
+            ],
+            0.006,
+            SLOT_TRIM,
+            6,
+        )
+    for y in (-0.42, -0.62, -0.82):
+        tube((-0.07, y, 0.79), (0.07, y, 0.79), 0.005, 0.005, SLOT_TRIM, 6)
+    shape.add(
+        *_obox((0, -0.875, 0.74), (0.035, 0, 0), (0, 0.012, 0), (0, 0, 0.022)), SLOT_TAIL, 0.5
     )
+    lamp = (0, 1.27, 0.62) if cargo else head_bottom + (0, 0.1, 0.06)
+    tube(lamp, np.asarray(lamp) + (0, 0.06, 0), 0.026, 0.03, SLOT_HEAD, 10)
+    tube((-0.05, -0.12, 0.28), (-0.06, -0.44, 0.2), 0.008, 0.007, SLOT_RIM, 6)
+    if not cargo and rng.random() < 0.4:
+        _open_box(
+            shape, front + (0, 0.1, 0.52), 0.17, 0.14, 0.11, rng.choice((SLOT_WICKER, SLOT_TRIM))
+        )
+        for side in (-1, 1):
+            tube(
+                front + (side * 0.12, 0.1, 0.41),
+                front + (side * 0.05, 0, 0),
+                0.005,
+                0.005,
+                SLOT_TRIM,
+                6,
+            )
+    phase = rng.uniform(0, 2 * np.pi)
+    pedals = []
+    for side, turn in ((-1, 0.0), (1, np.pi)):
+        a = phase + turn
+        pedal = bb + (side * 0.11, 0.17 * math.cos(a), 0.17 * math.sin(a))
+        tube(bb + (side * 0.07, 0, 0), pedal, 0.011, 0.01, SLOT_RIM, 6)
+        shape.add(
+            *_obox(pedal + (side * 0.04, 0, 0), (0.045, 0, 0), (0, 0.04, 0), (0, 0, 0.01)),
+            SLOT_TRIM,
+            0.5,
+        )
+        pedals.append(pedal)
+    # The rider: pelvis, legs to the pedals, torso, arms to the grips, neck and head, the
+    # joints rounded over.
+    skin = SLOT_SKIN + rng.randrange(len(CROWD_SKIN))
+    hair = SLOT_HAIR + rng.randrange(len(CROWD_HAIR))
+    shares = (16, 12, 10, 4, 5, 5, 3, 7, 9, 2, 2, 4)
+    top = SLOT_CLOTHES + rng.choices(range(len(CROWD_CLOTHES)), shares)[0]
     legs = SLOT_CLOTHES + rng.choices((0, 1, 2, 7, 8, 3, 5), (20, 10, 8, 16, 6, 2, 3))[0]
     shoes = SLOT_SHOES + (1 if rng.random() < 0.15 else 0)
-    hip = seat + Vector((0, 0, 0.07))
-    phase = rng.uniform(0, 2 * math.pi)
-    for side, turn in ((-1, 0.0), (1, math.pi)):
-        a = phase + turn
-        pedal = crank + Vector((side * 0.11, 0.17 * math.cos(a), 0.17 * math.sin(a)))
-        h = hip + Vector((side * 0.09 * k, 0, 0))
-        reach = pedal - h
-        d = min(reach.length, 0.88 * k)
-        thigh = 0.45 * k
-        lift = math.sqrt(max(0.0, thigh**2 - (d / 2) ** 2))
-        forward = Vector((0, -reach.z, reach.y)).normalized()
-        if forward.y < 0:
-            forward = -forward
-        knee = h + reach * 0.5 + forward * lift
-        part(legs, _tube, h, knee, 0.07 * k, 0.055 * k)
-        part(legs, _tube, knee, pedal, 0.055 * k, 0.042 * k)
-        part(shoes, _box, pedal + Vector((0, 0.04, 0.03)), 0.045, 0.12, 0.04)
-    lean = math.radians(rng.uniform(10, 20))
-    shoulder = hip + 0.5 * k * Vector((0, math.sin(lean), math.cos(lean)))
-    part(top, _tube, hip, shoulder, 0.17 * k, 0.2 * k, 0.6)
-    part(top, _blob, shoulder, 0.2 * k, 0.12 * k, 0.05 * k)
-    if rng.random() < 0.35:
-        part(
-            top,
-            _tube,
-            shoulder - Vector((0, 0, 0.06)),
-            hip - Vector((0, 0.05, 0.25 * k)),
-            0.2 * k,
-            0.21 * k,
-            0.75,
+    hip = saddle + (0, 0.02, 0.075)
+    lean = math.radians(rng.uniform(6, 16))
+    up = np.array([0.0, math.sin(lean), math.cos(lean)])
+    fwd = np.array([0.0, math.cos(lean), -math.sin(lean)])
+    tube(hip + (-0.15 * k, 0, 0), hip + (0.15 * k, 0, 0), 0.1 * k, 0.1 * k, legs, 10, 0.0, 1.2)
+    for side, pedal in zip((-1, 1), pedals, strict=True):
+        h = hip + (side * 0.09 * k, 0.03, -0.01)
+        ankle = pedal + (side * 0.04, -0.01, 0.07)
+        knee = _limb(h, ankle, 0.45 * k, 0.44 * k, (0, 1, 0.3))
+        tube(h, knee, 0.078 * k, 0.056 * k, legs, 10)
+        tube(knee, ankle, 0.053 * k, 0.038 * k, legs, 10)
+        shape.add(*_vblob(knee, 0.057 * k, 0.057 * k, 0.057 * k, 8, 5), legs, 0.0)
+        shoe = _obox(
+            pedal + (side * 0.04, 0.03, 0.035), (0.045, 0, 0), (0, 0.125, 0), (0, 0, 0.035)
         )
-    neck_top = shoulder + Vector((0, 0.03, 0.09 * k))
-    part(skin, _tube, shoulder, neck_top, 0.05 * k, 0.05 * k)
-    face = neck_top + Vector((0, 0.02, 0.1 * k))
-    part(skin, _blob, face, 0.075 * k, 0.09 * k, 0.11 * k)
-    part(hair, _blob, face + Vector((0, -0.022 * k, 0.025 * k)), 0.08 * k, 0.088 * k, 0.095 * k)
-    for side in (-1, 1):
-        s = shoulder + Vector((side * 0.2 * k, 0, -0.04 * k))
-        hand = bar + Vector((side * 0.26, -0.06, 0.02))
-        part(top, _tube, s, hand, 0.045 * k, 0.034 * k)
-        part(skin, _blob, hand, 0.035, 0.04, 0.03, 6, 4)
-    return verts, faces, slots
+        shape.add(*shoe, shoes, 0.45)
+    shoulder = hip + up * 0.5 * k
+    tube(hip + up * 0.02, shoulder - up * 0.05, 0.15 * k, 0.178 * k, top, 12, 0.0, 0.74)
+    shape.add(*_vblob(shoulder - up * 0.05, 0.19 * k, 0.11 * k, 0.075 * k, 12, 6), top, 0.0)
+    if rng.random() < 0.35:  # a jacket's skirt over the hips
+        tube(shoulder - up * 0.25, hip - up * 0.05, 0.172 * k, 0.19 * k, top, 12, 0.0, 0.7)
+    neck = shoulder + up * 0.01 + (0, 0.015, 0.05 * k)
+    tube(shoulder - up * 0.04, neck, 0.054 * k, 0.05 * k, skin, 8)
+    face = neck + (0, 0.025, 0.1 * k)
+    shape.add(*_vblob(face, 0.074 * k, 0.092 * k, 0.108 * k, 10, 7), skin, 0.0)
+    if rng.random() < 0.25:  # a helmet
+        helmet = SLOT_CLOTHES + rng.choice((0, 1, 2, 6, 8))
+        cap = _vblob(face + (0, -0.012, 0.045 * k), 0.094 * k, 0.118 * k, 0.088 * k, 10, 6)
+        shape.add(*cap, helmet, 0.0)
+    else:
+        cap = _vblob(face + (0, -0.024 * k, 0.03 * k), 0.08 * k, 0.09 * k, 0.095 * k, 10, 7)
+        shape.add(*cap, hair, 0.0)
+        if rng.random() < 0.3:  # long hair down the back
+            tail = _vblob(face + (0, -0.07 * k, -0.07 * k), 0.07 * k, 0.04 * k, 0.11 * k, 8, 6)
+            shape.add(*tail, hair, 0.0)
+    if rng.random() < 0.2:  # a backpack
+        pack = _obox(
+            hip + up * 0.3 * k - fwd * 0.17 * k, (0.14 * k, 0, 0), fwd * 0.07, up * 0.2 * k
+        )
+        shape.add(*pack, SLOT_CLOTHES + rng.choice((0, 1, 2, 5)), 0.6)
+    for side, grip in (
+        (-1, bar[0] + (bar[1] - bar[0]) * 0.4),
+        (1, bar[-1] + (bar[-2] - bar[-1]) * 0.4),
+    ):
+        s = shoulder + (side * 0.17 * k, 0.0, -0.06 * k)
+        elbow = _limb(s, grip, 0.3 * k, 0.29 * k, (side * 0.6, -0.4, -0.7))
+        shape.add(*_vblob(s, 0.055 * k, 0.055 * k, 0.055 * k, 8, 5), top, 0.0)
+        tube(s, elbow, 0.056 * k, 0.046 * k, top, 8)
+        shape.add(*_vblob(elbow, 0.046 * k, 0.046 * k, 0.046 * k, 8, 5), top, 0.0)
+        tube(elbow, grip, 0.044 * k, 0.033 * k, top, 8)
+        shape.add(*_vblob(grip + (0, 0.0, 0.012), 0.032, 0.045, 0.03, 8, 5), skin, 0.0)
+    return shape.done(body="cargo" if cargo else "bike")
+
+
+def _vehicle_template(kind, rng):
+    """One model of a body type (VEHICLE_BODIES) in local metres facing +y."""
+    if kind == "van":
+        return _van_template(rng)
+    if kind == "bus":
+        return _bus_template(rng)
+    return _car_template(kind, rng)
+
+
+def _traffic_object(name, placed, mats, collection):
+    """One mesh for a lane's vehicles, each (template, x, y, z, heading, paint slot), its edges
+    creased as the templates say, under a Subdivision Surface modifier that smooths it at
+    render. Vertices, faces and creases go in as arrays: 40 cars are 400 000 numbers."""
+    import numpy as np
+
+    verts, loops, sizes, slots, soft, ea, eb, ew = ([] for _ in range(8))
+    base = 0
+    for shp, x, y, z, heading, paint in placed:
+        turn = heading - math.pi / 2
+        c, s = math.cos(turn), math.sin(turn)
+        v = shp["verts"]
+        w = np.empty_like(v)
+        w[:, 0] = x + v[:, 0] * c - v[:, 1] * s
+        w[:, 1] = y + v[:, 0] * s + v[:, 1] * c
+        w[:, 2] = z + v[:, 2]
+        verts.append(w)
+        loops.append(shp["loops"] + base)
+        sizes.append(shp["sizes"])
+        slots.append(np.where(shp["slots"] == PAINT, paint, shp["slots"]))
+        soft.append(shp["soft"])
+        ea.append(shp["ea"] + base)
+        eb.append(shp["eb"] + base)
+        ew.append(shp["ew"])
+        base += len(v)
+    verts, loops, sizes = np.concatenate(verts), np.concatenate(loops), np.concatenate(sizes)
+    starts = np.zeros(len(sizes), dtype=np.int32)
+    starts[1:] = np.cumsum(sizes)[:-1]
+    mesh = bpy.data.meshes.new(name)
+    mesh.vertices.add(len(verts))
+    mesh.vertices.foreach_set("co", verts.astype(np.float32).ravel())
+    mesh.loops.add(len(loops))
+    mesh.loops.foreach_set("vertex_index", loops.astype(np.int32))
+    mesh.polygons.add(len(sizes))
+    mesh.polygons.foreach_set("loop_start", starts)
+    mesh.polygons.foreach_set("loop_total", sizes.astype(np.int32))
+    mesh.update(calc_edges=True)
+    obj = bpy.data.objects.new(name, mesh)
+    collection.objects.link(obj)
+    for mat in mats:
+        mesh.materials.append(mat)
+    mesh.polygons.foreach_set("material_index", np.concatenate(slots).astype(np.int32))
+    mesh.polygons.foreach_set("use_smooth", np.ones(len(sizes), dtype=bool))
+    edges = np.empty(len(mesh.edges) * 2, dtype=np.int32)
+    mesh.edges.foreach_get("vertices", edges)
+    edges = edges.reshape(-1, 2).astype(np.int64)
+    soft = np.concatenate(soft)
+    crease = np.minimum(soft[edges[:, 0]], soft[edges[:, 1]])
+    ea, eb, ew = np.concatenate(ea), np.concatenate(eb), np.concatenate(ew)
+    if len(ea):
+        n = len(verts)
+        keys = edges.min(1) * n + edges.max(1)
+        order = np.argsort(keys)
+        wanted = np.minimum(ea, eb) * n + np.maximum(ea, eb)
+        at = np.clip(np.searchsorted(keys[order], wanted), 0, len(keys) - 1)
+        hit = keys[order][at] == wanted
+        np.maximum.at(crease, order[at[hit]], ew[hit])
+    mesh.attributes.new("crease_edge", "FLOAT", "EDGE").data.foreach_set(
+        "value", crease.astype(np.float32)
+    )
+    mesh.attributes.new("sharp_edge", "BOOLEAN", "EDGE").data.foreach_set("value", crease >= 0.99)
+    smooth = obj.modifiers.new("Subdivision", "SUBSURF")
+    smooth.levels, smooth.render_levels, smooth.use_creases = 0, 1, True
+    return obj
 
 
 def build_traffic(layout, ground, collection, seed, lights_on=0.0, blockers=(), camera=None):
-    """Illustrative traffic (rendering.TrafficLane): for each lane, cars or cyclists along its
-    centre line, heading from its first point to its last, about per_100_m of them every 100 m
-    (at most 200), a car at least 8 m from the next and a bike 3 m, each a little off the line
-    and on open, level road (see _open_floor), none within 25 m of `camera` (x, y, z). One mesh
-    per lane. Returns how many cars and bikes were placed."""
+    """Illustrative traffic (rendering.TrafficLane): for each lane, vehicles along its centre
+    line, heading from its first point to its last, about per_100_m of them every 100 m (at
+    most 200), a car at least 8 m from the next and a bike 3 m, each a little off the line and
+    on open, level road (see _open_floor), none within 25 m of `camera` (x, y, z). A "car"
+    lane has hatchbacks, saloons, estates and crossovers; a "mixed" lane cars and vans and, if
+    it is 80 m or more, one city bus 11 m clear of the rest; a "bike" lane cyclists. Each car
+    and van model is built once and shared; one mesh per lane. Returns how many cars, bikes,
+    vans and buses were placed."""
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     scene = bpy.context.scene
     blockers = set(blockers)
     mats = _crowd_materials() + _traffic_materials(lights_on)
-    counts = {"car": 0, "bike": 0}
+    counts = {"car": 0, "bike": 0, "van": 0, "bus": 0}
+    models = {}
+
+    def model(body, variant):
+        if (body, variant) not in models:
+            rng = random.Random(seed * 1009 + VEHICLE_BODIES.index(body) * 101 + variant * 7 + 5)
+            models[body, variant] = _vehicle_template(body, rng)
+        return models[body, variant]
+
     for index, lane in enumerate(layout):
         rng = random.Random(seed * 89 + lane.get("seed", 0) * 151 + index * 13 + 3)
         points = [Vector((x, y, 0.0)) for x, y in lane["points_m"]]
         legs = [(a, b, (b - a).length) for a, b in zip(points, points[1:], strict=False)]
         total = sum(length for *_, length in legs)
         kind = lane["kind"]
-        gap = 8.0 if kind == "car" else 3.0
+        gap = 3.0 if kind == "bike" else 8.0
         want = min(200, round(total * lane.get("per_100_m", 2.0) / 100))
         stations = []
+        if kind == "mixed" and total >= 80.0 and want:
+            stations.append((rng.uniform(6.0, total - 6.0), "bus"))
         for _ in range(want * 30):
             if len(stations) >= want:
                 break
             t = rng.uniform(0, total)
-            if all(abs(t - u) >= gap for u in stations):
-                stations.append(t)
-        verts, faces, slots, placed, spots = [], [], [], 0, []
-        for t in sorted(stations):
+            if all(abs(t - u) >= (11.0 if what == "bus" else gap) for u, what in stations):
+                stations.append((t, None))
+        placed, spots, bodies = [], [], []
+        for t, what in sorted(stations):
             leg = 0
             while leg < len(legs) - 1 and t > legs[leg][2]:
                 t -= legs[leg][2]
@@ -6468,37 +11140,91 @@ def build_traffic(layout, ground, collection, seed, lights_on=0.0, blockers=(), 
             if z is None:
                 continue
             heading = math.atan2(direction.y, direction.x) + rng.uniform(-0.02, 0.02)
-            turn = heading - math.pi / 2
-            c, s = math.cos(turn), math.sin(turn)
-            if kind == "car":
-                fv, ff, fs, _length = car_body(rng)
+            if kind == "bike":
+                shp, paint = cyclist(rng), 0
             else:
-                fv, ff, fs = cyclist(rng)
-            start = len(verts)
-            verts.extend(
-                (spot.x + v.x * c - v.y * s, spot.y + v.x * s + v.y * c, z + v.z) for v in fv
-            )
-            faces.extend(tuple(start + i for i in f) for f in ff)
-            slots.extend(fs)
-            placed += 1
+                body = what or (
+                    "van"
+                    if kind == "mixed" and rng.random() < 0.18
+                    else rng.choices(VEHICLE_BODIES[:4], (30, 18, 20, 32))[0]
+                )
+                shp = model(body, rng.randrange(2 if body == "van" else 1 if body == "bus" else 3))
+                share = (1, 30, 4, 3, 2, 2, 1, 1, 0, 0) if body == "van" else CAR_PAINT_SHARE
+                paint = SLOT_PAINT + rng.choices(range(len(CAR_PAINTS)), share)[0]
+                if body == "bus":  # a white roof over the livery
+                    paint = SLOT_PAINT + 1
+            placed.append((shp, spot.x, spot.y, z, heading, paint))
             spots += [spot.x, spot.y, z, heading]
+            bodies.append(shp.get("body", "bike"))
         if not placed:
             continue
-        name = "cars" if kind == "car" else "cyclists"
-        obj = mesh_object(f"Illustrative {name} {index + 1}", verts, faces, mats[0], collection)
-        for mat in mats[1:]:
-            obj.data.materials.append(mat)
-        obj.data.polygons.foreach_set("material_index", slots)
-        # Bodies, glass and lamps keep their hard edges; tyres, frames and riders are round.
-        flat = set(range(SLOT_PAINT, SLOT_GLASS + 1)) | {SLOT_HEAD, SLOT_TAIL, SLOT_SADDLE}
-        obj.data.polygons.foreach_set("use_smooth", [slot not in flat for slot in slots])
-        bevel = obj.modifiers.new("Rounded edges", "BEVEL")
-        bevel.width, bevel.segments, bevel.limit_method = 0.025, 2, "ANGLE"
-        bevel.harden_normals = False
-        obj["TetragonVehicles"] = placed
+        name = {"car": "cars", "bike": "cyclists", "mixed": "traffic"}[kind]
+        obj = _traffic_object(f"Illustrative {name} {index + 1}", placed, mats, collection)
+        obj["TetragonVehicles"] = len(placed)
         obj["TetragonVehicleSpots"] = spots  # x, y, z and heading (radians) of each
-        counts[kind] += placed
+        obj["TetragonVehicleBodies"] = " ".join(bodies)
+        for body in bodies:
+            counts["bike" if kind == "bike" else body if body in ("van", "bus") else "car"] += 1
     return counts
+
+
+STATUE_FINISHES = {
+    # Linear RGB, roughness, metallic.
+    "gilt": ((1.0, 0.71, 0.29), 0.26, 1.0),
+    "bronze": ((0.16, 0.12, 0.075), 0.42, 1.0),
+    "stone": ((0.58, 0.56, 0.51), 0.82, 0.0),
+}
+
+
+def statue_figure(prop, ground, collection, seed):
+    """A statue (rendering.CourtyardProp, kind "statue"): a standing human_figure, a man in a
+    long coat, his weight on one leg and his arms relaxed, scaled to `height_m`, facing `rotation_deg` (0 along +x) on a
+    base `elevation_m` over the ground, cast whole in its `finish`. Bronze darkens to verdigris
+    in its folds; gilt keeps a polished sheen with a little tarnish. Returns the object."""
+    import numpy as np
+
+    rng = random.Random(seed)
+    # A statue's subject is a man in a long coat, the nearest the figures come to a robe:
+    # drawn until one is, without a hat, a bag or anything in his hands.
+    look = figure_look(rng)
+    for _ in range(200):
+        if (
+            not look["fem"]
+            and look["age"] != "child"
+            and look.get("outer", {}).get("kind") == "coat"
+        ):
+            break
+        look = figure_look(rng)
+    for key in ("bag", "hat", "holding", "phone"):
+        look.pop(key, None)
+    pose = stand_pose(rng, arms="relaxed")
+    verts, cage = human_figure(rng, walking=False, pose=pose, look=look)
+    verts = np.asarray(verts, dtype=np.float64)
+    verts *= prop.get("height_m", 2.5) / max(float(verts[:, 2].max()), 1e-6)
+    x, y = prop["position_m"]
+    heading = math.radians(prop.get("rotation_deg", 0.0))
+    z = ground + prop.get("elevation_m", 0.0)
+    rgb, rough, metal = STATUE_FINISHES[prop.get("finish", "bronze")]
+    cast = material(f"Illustrative statue {prop.get('finish', 'bronze')}", rgb, rough, metal)
+    nodes, links = cast.node_tree.nodes, cast.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
+    occlusion = nodes.new("ShaderNodeAmbientOcclusion")
+    occlusion.inputs["Distance"].default_value = 0.08
+    weathered = nodes.new("ShaderNodeMix")
+    weathered.data_type = "RGBA"
+    # In its folds: bronze turns to verdigris, gilt to a dull brown, stone to grime.
+    folds = {"bronze": (0.08, 0.17, 0.13), "gilt": (0.32, 0.22, 0.09), "stone": (0.22, 0.21, 0.19)}
+    links.new(occlusion.outputs["AO"], weathered.inputs[0])
+    weathered.inputs[6].default_value = (*folds[prop.get("finish", "bronze")], 1.0)
+    weathered.inputs[7].default_value = (*rgb, 1.0)
+    links.new(weathered.outputs[2], bsdf.inputs["Base Color"])
+    obj = _crowd_object(
+        "Illustrative statue", [(x, y, z, heading, verts.astype(np.float32), cage)], collection, []
+    )
+    obj.data.materials.append(cast)
+    obj.data.polygons.foreach_set("material_index", np.zeros(len(obj.data.polygons), np.int32))
+    obj["TetragonStatue"] = prop.get("finish", "bronze")
+    return obj
 
 
 def build_courtyard_props(
@@ -6709,6 +11435,9 @@ def build_courtyard_props(
                     dark_steel,
                     tilt_x=-0.18,
                 )
+
+        elif kind == "statue":
+            statue_figure(prop, ground, collection, seed * 101 + idx)
 
         elif kind == "street_lamp":
             if lib is not None:
@@ -7653,6 +12382,8 @@ def main(directory):
                 photoreal and lib is not None and role == "plaster"
             ):
                 grain(mats[role], **settings)
+    if options.get("zinc_finish") == "patinated":
+        standing_seams(mats["zinc"])  # after the grain, so the seams sit on its mottle
     # Weathering keeps a texture's detail and some of its hue under a swatch (the swatch is
     # still its mean): as much hue as weathering.
     keep = dict(keep_texture=detail or bool(weathering), chroma=min(1.0, weathering))
@@ -7919,15 +12650,19 @@ def main(directory):
             mats,
             photoreal=photoreal,
             lib=lib,
+            camera=options.get("camera_location_m"),
         )
     if options.get("tree_layout"):
-        build_trees(
+        north = math.radians(options.get("north_angle_deg") or 0)
+        scene["TetragonLeaves"] = build_trees(
             options["tree_layout"],
             ground,
             context,
             options["seed"],
             photoreal=photoreal,
             lib=lib,
+            camera=options.get("camera_location_m"),
+            north=(math.sin(north), math.cos(north)),
         )
     if options.get("courtyard_prop_layout"):
         build_courtyard_props(
@@ -7963,7 +12698,7 @@ def main(directory):
             camera=options.get("camera_location_m"),
         )
         if options.get("traffic")
-        else {"car": 0, "bike": 0}
+        else {"car": 0, "bike": 0, "van": 0, "bus": 0}
     )
     paving = {
         obj.active_material
@@ -8279,7 +13014,12 @@ def main(directory):
                 "framing": framing,
                 "timings_s": {k: round(v, 1) for k, v in timings.items()},
                 "people": scene.get("TetragonPeople", 0),
-                "traffic": {"cars": traffic["car"], "bikes": traffic["bike"]},
+                "traffic": {
+                    "cars": traffic["car"],
+                    "bikes": traffic["bike"],
+                    "vans": traffic["van"],
+                    "buses": traffic["bus"],
+                },
                 "night": {
                     key: scene.get("Tetragon" + key.title().replace("_", ""), 0)
                     for key in (

@@ -61,6 +61,31 @@ def drawing(svg, sheet, out):
     )  # fmt: skip
 
 
+def detail(svg, sheet, out, box, pixels_per_mm=20):
+    """Part of a sheet's drawing at full resolution, so its line weights, poché and lettering
+    can be read: the drawing at `pixels_per_mm`, trimmed to its ink, then cropped to `box`,
+    (left, top, right, bottom) as shares of the trimmed drawing."""
+    head, body = content(svg, sheet)
+    width, height = PAPER[sheet.get("paper", "A3")]
+    w, h = width * pixels_per_mm, height * pixels_per_mm
+    screenshot(
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
+        f'viewBox="0 0 {width} {height}">{head}{body}</svg>',
+        w,
+        h,
+        out,
+    )
+    subprocess.run(["magick", str(out), "-fuzz", "2%", "-trim", "+repage", str(out)], check=True)
+    size = subprocess.run(
+        ["magick", "identify", "-format", "%w %h", str(out)], check=True, capture_output=True,
+        text=True,
+    ).stdout.split()  # fmt: skip
+    tw, th = int(size[0]), int(size[1])
+    left, top, right, bottom = box
+    crop = f"{round((right - left) * tw)}x{round((bottom - top) * th)}+{round(left * tw)}+{round(top * th)}"
+    subprocess.run(["magick", str(out), "-crop", crop, "+repage", str(out)], check=True)
+
+
 def elevation_over_render(svg, sheet, report, out):
     """The street elevation drawn where the straight-on render shows the facade: the render's
     camera looks square at the facade from far off with a long lens, so a model metre on the
@@ -94,6 +119,9 @@ def main():
     sheets = {d["id"]: d for d in project["drawings"]}
     for id, name in DRAWINGS.items():
         drawing((build / f"{id}.svg").read_text(), sheets[id], out / f"{name}.png")
+    # The first floor plan at full resolution round the stair and the left flat's kitchen.
+    detail((build / "first.svg").read_text(), sheets["first"], out / "plan-detail.png",
+           (0.27, 0.12, 0.66, 0.6))  # fmt: skip
     elevation_over_render(
         (build / "south.svg").read_text(),
         sheets["south"],

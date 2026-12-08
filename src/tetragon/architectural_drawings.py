@@ -1178,7 +1178,12 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         x, y = paper(middle)
         angle = 0
         if plan:
-            inside = host["thickness_mm"] / 2 + 5 * scale
+            # Beside the wall, on the side the door doesn't swing into, so the mark stays
+            # clear of the swing's arc; a window's mark on the inside.
+            side = 1
+            if spec["kind"] == "door" and spec.get("door_type") != "opening":
+                side = -1 if spec.get("swing", "in") == "in" else 1
+            inside = side * (host["thickness_mm"] / 2 + 5 * scale)
             x, y = paper(
                 (
                     host["start"][0] + ux * along - uy * inside,

@@ -378,7 +378,10 @@ def test_photoreal_trees_have_real_leaves_in_real_numbers_in_blender(tmp_path):
     they were), in their tens of thousands, so its crown reads as foliage; and the trees that
     share a prototype (all but the first eight) come out the same from run to run, where the
     prototype's seed took Python's hash() of the species, which changes with each process.
-    Runs build_trees twice, in two Blender processes: skipped without Blender."""
+    The leaves sit on sprays instanced over the foliage object's points (its modifier is off in
+    the viewport, as renders do not need it on): the probe turns it on and counts the leaves
+    (the `leaf` attribute's distinct values) on every instanced spray, and measures the first
+    leaf. Runs build_trees twice, in two Blender processes: skipped without Blender."""
     blender = find_blender()
     if not blender:
         pytest.skip("Blender not installed")
@@ -397,13 +400,26 @@ spec.loader.exec_module(w)
 collection = bpy.data.collections.new("trees")
 bpy.context.scene.collection.children.link(collection)
 w.build_trees({json.dumps(layout)}, 0.0, collection, 7, photoreal=True)
-foliage = {{o.name: o.data for o in collection.objects if "foliage" in o.name}}
+foliage = {{o.name: o for o in collection.objects if "foliage" in o.name}}
 hero, shared = foliage["Illustrative tree foliage 0"], foliage["Illustrative tree foliage 9"]
-leaves = len(hero.polygons) // 4
-# One leaf: its five vertices' extent.
-first = [hero.vertices[i].co for i in range(5)]
-size = max((a - b).length for a in first for b in first)
-digest = hashlib.sha256(b"".join(v.co.to_tuple(4).__repr__().encode() for v in shared.vertices)).hexdigest()
+hero.modifiers[0].show_viewport = True
+depsgraph = bpy.context.evaluated_depsgraph_get()
+leaves, size, known = 0, None, {{}}
+for instance in depsgraph.object_instances:
+    if not instance.is_instance or getattr(instance.parent, "name", None) != hero.name:
+        continue
+    spray = instance.object.data
+    if spray.name not in known:
+        ids = [0] * len(spray.polygons)
+        spray.attributes["leaf"].data.foreach_get("value", ids)
+        known[spray.name] = ids
+    ids = known[spray.name]
+    leaves += len({{i for i in ids if i >= 0}})
+    if size is None:  # One leaf: its card's extent, as the spray is placed.
+        first = {{v for p, i in zip(spray.polygons, ids) if i == 0 for v in p.vertices}}
+        points = [instance.matrix_world @ spray.vertices[v].co for v in first]
+        size = max((a - b).length for a in points for b in points)
+digest = hashlib.sha256(b"".join(v.co.to_tuple(4).__repr__().encode() for v in shared.data.vertices)).hexdigest()
 print("RESULT" + json.dumps(dict(leaves=leaves, size=size, digest=digest)))
 """
     )
@@ -612,7 +628,7 @@ print("RESULT" + json.dumps(out))
 
 def test_patinated_zinc_is_matte_and_opt_in_in_blender(tmp_path):
     """Old zinc under its carbonate patina is rough and mostly diffuse, so dormer cheeks in shade
-    read grey instead of mirroring the sky. The default keeps the earlier weathered zinc. Runs the
+    read grey instead of mirroring the sky, and it has standing seams every 0.5 m. The default keeps the earlier weathered zinc. Runs the
     worker's main() on two zinc boxes, one in a display colour, weathered: skipped without
     Blender."""
     blender = find_blender()
@@ -670,10 +686,13 @@ for case in ("default", "patinated"):
         bsdf = bpy.data.objects[part + " / zinc"].active_material.node_tree.nodes["Principled BSDF"]
         rough = bsdf.inputs["Roughness"]
         feed = rough.links[0].from_node if rough.links else None
+        mat = bpy.data.objects[part + " / zinc"].active_material
+        waves = [n.inputs["Scale"].default_value for n in mat.node_tree.nodes if n.type == "TEX_WAVE"]
         out[case][part] = dict(
             metallic=bsdf.inputs["Metallic"].default_value,
             roughness=[feed.inputs["To Min"].default_value, feed.inputs["To Max"].default_value]
             if feed is not None and feed.type == "MAP_RANGE" else [rough.default_value] * 2,
+            seams=mat.get("TetragonStandingSeams"), waves=waves,
         )
     for collection in (bpy.data.objects, bpy.data.materials, bpy.data.lights, bpy.data.worlds,
                        bpy.data.images):
@@ -692,6 +711,9 @@ print("RESULT" + json.dumps(out))
         patinated = out["patinated"][part]
         assert patinated["metallic"] <= 0.3, part
         assert min(patinated["roughness"]) >= 0.6, (part, patinated)
+        # Standing seams every 0.5 m: Blender's banded wave repeats every 2 pi / (20 x scale).
+        assert patinated["seams"] == pytest.approx(0.5), (part, patinated)
+        assert any(2 * math.pi / (20 * w) == pytest.approx(0.5) for w in patinated["waves"])
 
 
 # ---- Context massing (GeoDanmark neighbours) --------------------------------------------------

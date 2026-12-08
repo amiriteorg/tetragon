@@ -11,12 +11,55 @@ versions.
 - **Labels mask what runs under them**: room names carry a white halo on every sheet, not only
   on presentation sheets, so ceiling grids, hatches and stair arrows don't run through them.
   Window and door tags' halos are wider (1.2 mm), clearing string courses and frame lines.
+- **Door marks keep off their swings**: in plan a door's mark stands beside its wall on the side
+  its leaf doesn't swing into, clear of the arc; a window's stays on the inside.
 
 ### Rendering
 
-- **Cars read as cars**: body-coloured A, B and C pillars follow the glasshouse, so the
-  windows read as windows in a body. Door mirrors and a grille, and a bevel on every vehicle,
-  so bodies catch a highlight instead of a hard crease.
+- **Statues**: a `statue` courtyard prop is a standing figure, a man in a long coat, scaled
+  to `height_m`, facing `rotation_deg`, on a base `elevation_m` over the ground (a niche's or a
+  pedestal's top), cast whole in `finish`: gilt, bronze (verdigris in the folds) or stone.
+- **Passers-by are people, not mannequins**: each is modelled by Tetragon: a body in
+  proportion for its sex, age and build, from 1.56 to 1.93 m tall, with now and then a child
+  beside an adult. The head has a jaw, a nose, a brow, eye sockets and ears, under hair in nine
+  styles, some with a beard, a beanie or a cap. Clothes are worn in layers: a coat or a jacket,
+  open or closed, over a T-shirt, knitwear or a shirt; jeans, pressed trousers, a skirt or a
+  dress; trainers, shoes or boots. Some carry a backpack, a tote, a bag across the body, a
+  phone or a coffee. Walkers are caught at real phases of a step, arms counter-swinging, and
+  those standing rest on one leg, talk in pairs or look at their phones. Each is a low-poly
+  cage smoothed by a Subdivision Surface at render. Skin scatters light, hair shines along its
+  strands, cloth has sheen and folds, and denim and leather have their own finish. Where they
+  stand is unchanged. A crowd of 150 builds in about a second.
+- **Trees grow like trees**: each species grows by space colonisation to its own habit (a
+  linden's ovoid round a leader, an elm's vase, a plane's dome, a birch's weeping twigs, a
+  cherry in full bloom), branches tapering by the pipe model from a buttressed foot to
+  centimetre twigs, the crown lumpy with sky between its masses. Leaves sit on sprays, cut to
+  species silhouettes drawn in numpy and packed into the `.blend`, with veins in relief, a
+  paler underside and light through them against the sun. Bark follows the species, moss on
+  the north side. All procedural: no downloaded models or textures.
+- **Lawns of grass blades, hedges of leaves**: lawns carry instanced tufts of real blades,
+  densest near an explicit camera, with clover, daisies, mown tips and mowing stripes; hedges
+  are sprays of small leaves and, in bloom, clusters of four-petalled flowers.
+- **Lighter scenes**: leaves, flowers and grass are shared meshes instanced with Geometry
+  Nodes. In our 54-tree benchmark with hedges and lawns, the scene takes 15 s of CPU to build
+  instead of 81 s, and its render peaks at 3.8 GB instead of 12.9 GB. The instancing is off in
+  Blender's viewport, so foliage and grass no longer block the report's `visibility` rays;
+  trunks, limbs and hedge cores still do.
+- **Traffic you could photograph**: cars are modelled, not boxed. Hatchbacks, saloons,
+  estates and compact crossovers each have a smooth body with crisp panel lines: shoulder,
+  sloped bonnet, raked windscreen, arches cut round the tyres, shut lines, handles and
+  mirrors. Their glass sits in black surrounds over a dim cabin. Head-lamps have projector
+  lenses and running lights, lit by day; tail-lamps wrap the corners. Blank Danish plates are
+  white in a red border. Multi-spoke alloys sit over brake discs, and metallic paints sparkle
+  under a clear coat. A new lane kind, `"mixed"`, adds panel vans and, on a lane of 80 m or
+  more, one city bus; the report counts `vans` and `buses`. Cyclists ride Danish city bikes:
+  step-through or diamond frames, mudguards, chain guard, carrier, lamps, kickstand, some
+  with a basket, now and then a cargo bike, the riders upright. Each model is built once and
+  shared and each lane is subdivided at render, so 40 cars and 40 bikes build in about a
+  second.
+- **Copper and zinc roofs show their standing seams**: a seam every 0.5 m, 30 mm in bump with
+  a dark line beside it, on the patinated finish too, which had none. The weathered finish's
+  seams were every 18 cm and 8 mm, too fine for the denoiser to keep.
 - **More room round the lens**: with an explicit camera, no passer-by stands within 20 m of it
   (was 12 m) and no vehicle within 25 m (was 18 m). Nearer, procedural figures and cars read
   as models.

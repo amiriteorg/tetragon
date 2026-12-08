@@ -110,19 +110,37 @@ More opt-in finishing options, all off by default:
 
 `street_fronts` (opt-in, with `context: "street"`, up to 8) lays a street along each listed facade instead, so a corner building gets both its streets. Each front gives its facade line in model metres, `line_m: [[x, y], [x, y]]` (the pavement starts there), and `side`, `"left"` or `"right"` of the line walking from its first point to its second, where the street lies. Its cross-section runs outward from the facade: `pavement_m` (default 3.5) of 600 × 600 concrete slabs whose last `setts_m` (0.3) are granite setts by the kerb; an optional `cycle_track_m` of asphalt at kerb height behind a flush granite kerb; a 300 mm granite kerb 120 mm over the asphalt; then the asphalt: an optional `parking_m` lane each side, marked by a line, and `carriageway_m` (7) with a dashed centre line. `symmetric` (default true) repeats the near side beyond the carriageway; false ends it with a kerb. The street runs `extend_m` (50) past the line's ends. The pavement lies at `terrain_elevation_m`, the asphalt a kerb below it, the paving round the streets as before. Where two fronts meet they join at the mitre through the facade corner and the corner of their pavements: no overlapping surfaces or gaps, and the slab courses turn the corner. A cycle track and the kerbs before the asphalt end on the crossing street's kerb line, the asphalt running on into the junction, and markings stop 2 m short of the crossing street's asphalt (the junction is drawn as the two streets meeting, not as a through street). Fronts on one street line, for a cycle track that starts part way, join half way between their ends. Nothing stands above the pavement: no trees, cars, people or street furniture. A scanned `paving` stays on the ground round the streets; the `paving` swatch tints it and the slabs. Illustrative, not surveyed.
 
-`crowds` (opt-in, up to 20) puts passers-by on open ground. Each crowd gives a polygon in model metres, `points_m` (a plaza, a pavement), `per_100_m2` (default 1, at most 12; at most 400 figures a crowd), `standing_share` (0.25) and a `seed`. `heading_deg` sends the walkers both ways along one direction, as on a pavement; left out, they cross in any direction, as on a plaza. About half come alone, the rest in twos and threes: walking side by side, or standing facing each other. The figures are 1.56 to 1.92 m tall and in proportion. Most wear black, charcoal, navy, denim or grey, some camel or olive, a few white, red or mustard, and their skin tones and hair vary.
+`crowds` (opt-in, up to 20) puts passers-by on open ground. Each crowd gives a polygon in model metres, `points_m` (a plaza, a pavement), `per_100_m2` (default 1, at most 12; at most 400 figures a crowd), `standing_share` (0.25) and a `seed`. `heading_deg` sends the walkers both ways along one direction, as on a pavement; left out, they cross in any direction, as on a plaza. About half come alone, the rest in twos and threes: walking side by side, or standing facing each other.
+
+The figures are modelled people, built by Tetragon itself:
+- **Bodies**: men and women 1.56 to 1.93 m tall, some older, slight to heavy in build, in proportion for each. Now and then a companion is a child, 1.06 to 1.42 m tall.
+- **Heads**: a skull and a jaw, a nose, a brow, eye sockets, ears and a chin. Hair comes in nine styles (short, cropped, curly, receding, long, shoulder-length, a bob, a bun, a ponytail), some with a beard, a beanie or a cap.
+- **Clothes**, worn in layers: a coat or a jacket, open or closed, with a collar, over a T-shirt, knitwear or a shirt; jeans, pressed trousers, a skirt or a dress over bare legs or dark tights; trainers, shoes or boots. Some carry a backpack, a tote or a small bag across the body, or wear a scarf or sunglasses.
+- **Poses**: walkers are caught at different phases of a step, from heel strike to push-off, their arms counter-swinging. Those standing rest their weight on one leg; in company they talk, alone they look at a phone, hold a coffee or keep their hands in their pockets.
+- **Colours**: most wear black, charcoal, navy, denim or grey, some camel, sand or olive, a few a colour. Skin tones and hair vary.
+
+Each figure is a low-poly cage that a Subdivision Surface smooths at render (one level in the viewport, two at render), about 28,000 faces a figure. Skin scatters light beneath its surface, and hair has a sheen along its strands. Cloth has a soft sheen, folds and, on knitwear, ribs; denim has a twill's slub, and leather a waxy gloss. A crowd of 150 builds in about a second.
 
 Each figure stands only on open, level ground. Rays down at the figure and 0.45 m round it must land on level surfaces within 4 cm of each other and within 1.2 m of the street's level, so nobody stands on a bench, a table, a kerb's edge or a low roof. Nothing of the building may stand above a figure, so nobody stands inside the building, on its floors or under its eaves. Figures stand at least 0.8 m apart, companions 0.55 m.
 
-The report gives `people`, the number placed. The figures are meant for the middle distance and beyond: from about 20 m they read as people, nearer as scale figures. With an explicit `camera_location_m`, none stands within 20 m of the camera: nearer, a procedural figure reads as a dummy. Illustrative, not surveyed.
+The report gives `people`, the number placed. The figures are made to read as people from about 10 m; nearer, their faces and hands are simplified. With an explicit `camera_location_m`, none stands within 20 m of the camera. Illustrative, not surveyed.
 
-`traffic` (opt-in, up to 40 lanes) puts cars and cyclists on the streets. Each lane gives:
-- `kind`, `"car"` or `"bike"`;
+
+A `courtyard_props` entry of kind `statue` is a standing figure made the way passers-by are, a man in a long coat, `height_m` tall, facing `rotation_deg` (0 along +x), its feet on a base `elevation_m` over the ground, cast whole in `finish`: `gilt`, `bronze` (darkening to verdigris in its folds) or `stone`. Illustrative: a figure where a statue stands, not a likeness.
+
+`traffic` (opt-in, up to 40 lanes) puts cars, vans, buses and cyclists on the streets. Each lane gives:
+- `kind`: `"car"`, `"mixed"` (cars, vans and a bus) or `"bike"`;
 - its centre line in model metres, `points_m`, which the vehicles drive along from the first point to the last. Lay one lane per direction, on the side your country drives on.
 - `per_100_m` (default 2, at most 30; at most 200 vehicles a lane);
 - a `seed`.
 
-The cars are hatchbacks, saloons and estates, 3.9 to 4.8 m long, mostly in black, white, silver, graphite or dark blue. Their glasshouses lean in to the roof and their wheels stand proud of the body. At dusk (`lights_on`) their head-lights glow white and their tail-lights red. The cyclists ride upright city bikes, their legs and pedals in step. Cars stand at least 8 m apart and bikes 3 m, each a little off the line, on open, level road (see `crowds`). None stands under the building, nor within 25 m of an explicit camera. The report gives `traffic`, the cars and bikes placed. Like the passers-by they are meant for the middle distance. Illustrative, not surveyed.
+The cars are modelled, not boxed: hatchbacks, saloons, estates and compact crossovers, 4 to 4.9 m long, each a smooth body with crisp panel lines. A body has a shoulder line, a bonnet sloping to the nose, a raked windscreen and a roof that tapers to the rear, with wheel arches cut round the tyres, bumpers, door shut lines and handles, and mirrors. The glass sits in black surrounds over a dim cabin: seats, dashboard and a steering wheel on the left. The head-lamps have projector lenses and running lights, lit by day as Danish law has it. The tail-lamps wrap round the corners, on some joined by a light bar. Front and back are blank Danish number plates, white in a thin red border. The rims are multi-spoke alloys over brake discs, in tyres with bulging sidewalls and tread grooves. Metallic paints sparkle under their clear coat, mostly black, white, silver, grey or dark blue.
+
+A `"mixed"` lane adds panel vans (about one in six), low- or high-roofed, on steel or alloy wheels. A mixed lane of 80 m or more also has one 12 m city bus, in a yellow livery under a white roof, its windscreen wrapping round the corners and its double doors on the kerb side. At dusk (`lights_on`) the head-lights glow white, the tail-lights red and a bus's destination sign amber.
+
+The cyclists ride Danish city bikes, step-through or diamond-framed. Each has mudguards, a chain guard, a rear carrier with its lamp, a front lamp, a kickstand and swept-back bars; some have a basket, and now and then one is a long-john cargo bike. The riders sit upright, legs and pedals in step, some in a helmet or with a backpack.
+
+Cars and vans stand at least 8 m apart, a bus 11 m from the rest and bikes 3 m, each a little off the line, on open, level road (see `crowds`). None stands under the building, nor within 25 m of an explicit camera. Each car and van model is built once and shared, and each lane is one mesh, smoothed by subdivision at render, so 40 cars and 40 bikes build in about a second. The report gives `traffic`: the cars, bikes, vans and buses placed. Like the passers-by they are meant for the middle distance. Illustrative, not surveyed.
 
 Framed views (`frame_building` or `frame_element_ids`) take three more opt-in camera options. All three are off by default, so earlier renders reproduce unchanged:
 
@@ -136,6 +154,49 @@ all off by default. Floor lines are clipped to supplied room polygons (180 mm bo
 300 mm grid for rooms named “Bad”); finishes remain illustrative. Scale bars use model
 millimetres divided by the declared sheet scale; they are omitted on axonometric views.
 PDF sheets retain their declared paper size. Print at 100%, without fit-to-page scaling.
+
+## Trees, hedges and lawns
+
+`trees` (opt-in, up to 60; street, courtyard or garden context) plants illustrative trees, each
+at `position_m` with `height_m`, `crown_radius_m`, `species` and `seed`. `plantings` (opt-in;
+street or courtyard) lays clipped hedges along polylines and lawns inside polygons. All of it is
+Tetragon's own procedural geometry and textures: no bought or downloaded models or textures,
+and no render pack is needed (a pack's scanned grass, if staged, still lies under the lawns).
+
+- **Trees** grow by space colonisation to their species' habit: `linden` an ovoid crown round a
+  leader, limbs leaving it at every height; `elm` a vase of ascending scaffold limbs; `plane` a
+  broad dome on spreading limbs; `birch` narrow, its twigs weeping; `blossom` a spreading cherry
+  in full flower; `deciduous` grows as a linden. Branches taper by the pipe model from a flared,
+  buttressed foot over surface roots to twigs about a centimetre thick, and sag with their
+  reach; each tree leans and spreads its own way. The crown is lumpy, masses of foliage with sky
+  between them, leafy outside and showing its limbs within.
+- **Leaves** are cards on sprays (a twig and its leaves, clustered at the twig tips), cut to
+  silhouettes drawn per species in numpy into an image packed into the `.blend`: a linden's heart
+  shape, an elm's lopsided, doubly toothed leaf, a plane's lobes, a birch's diamond. Veins are in
+  relief; a mottle, young leaves lighter at the tips, the oldest browning at the margin, a paler
+  underside, and light through them against the sun. Each tree takes its own tints. A 12 m
+  linden carries about 96,000 leaves, a 14 m elm about 200,000.
+- **Bark** follows the species: a linden's or an elm's long plates between fissures, a plane's
+  camouflage patches over a darker, ridged foot, a birch's white with dark lenticels over a
+  black, fissured foot, a cherry's banded mahogany. Moss grows low on the north side (see
+  `north_angle_deg`) and on the tops of big limbs.
+- **Hedges** are sprays of small leaves, some 650 a square metre, rooted inside the clipped,
+  billowing profile over a dark core and sparser at its foot. In bloom (`flower_color`,
+  `flower_share`) that share of the sprays are twigs of four-petalled flowers in its colour.
+- **Lawns** carry tufts of real grass blades, clumped, with clover patches, the odd daisy and
+  dandelion, mown tips and mowing stripes (1.15 m bands the blades lean along). With an
+  explicit `camera_location_m` there are about 900 tufts a square metre within 8 m of the camera,
+  thinning with distance, none past 60 m where the lawn's texture carries it; without one, they
+  are spread evenly, at most 400,000 a lawn.
+
+Leaves, flowers and grass are small shared meshes that Geometry Nodes instances by the
+thousand. The eight trees nearest an explicit camera (the first eight without one) grow their
+own skeletons; the others share five per species, scaled and turned, each with its own tints.
+On the development Mac, 54 trees with hedges and lawns take about 15 s of CPU to build, and
+their render peaks at about 3.8 GB. The instancing modifiers are off in Blender's viewport: renders always show the foliage,
+but the worker's ray casts do not see it, so foliage and grass never block the report's
+`visibility` (trunks, limbs and hedge cores do). To see the foliage in an opened `scene.blend`,
+turn on the "Tetragon instances" modifier's viewport toggle.
 
 ## HDRI lighting and scanned materials
 
