@@ -92,8 +92,8 @@ def warp_ortho_to_model(
     """Warp a north-up EPSG:25832 orthophoto into model coordinates `(x0, y0, x1, y1)` so X runs
     right and Y runs up (standard Blender UV orientation), using Pillow's C affine resampler."""
     x0, y0, x1, y1 = extent_m
-    w_px = max(64, min(2048, int(round((x1 - x0) * px_per_m))))
-    h_px = max(64, min(2048, int(round((y1 - y0) * px_per_m))))
+    w_px = max(64, min(GROUND_MAX_PX, int(round((x1 - x0) * px_per_m))))
+    h_px = max(64, min(GROUND_MAX_PX, int(round((y1 - y0) * px_per_m))))
     src = Image.open(ortho_path).convert("RGB")
     sw, sh = src.size
     min_e, min_n, max_e, max_n = bbox_epsg25832
@@ -451,6 +451,9 @@ def fetch_outlines_tiled(provider, bbox, tile_m=250.0, limit=500, depth=0):
     return list(found.values())
 
 
+GROUND_MAX_PX = 2048  # the ground photo's longest side, so a wide one stays a usable texture
+
+
 def build_site_reference(
     project_json_path: Path,
     site_dir: Path,
@@ -467,8 +470,9 @@ def build_site_reference(
 
     `context_radius_m` widens the neighbours to that distance from the building (30-600 m, so
     an aerial or a long street view doesn't run out of city at the frame's edge): their outlines
-    are fetched live in tiles and their roofs coloured from an orthophoto of the same width.
-    Without it the neighbours stop 130 m out, from the cached site or one request.
+    are fetched live in tiles and their roofs coloured from an orthophoto of the same width,
+    which the ground photo is cut from too, as far out (at most GROUND_MAX_PX a side). Without
+    it the neighbours stop 130 m out and the ground 55 m, from the cached site or one request.
     """
     if context_radius_m is not None and not 30.0 <= context_radius_m <= 600.0:
         raise ValueError("context_radius_m must be between 30 and 600 m")
@@ -529,16 +533,6 @@ def build_site_reference(
                     if fid is not None:
                         seen.add(fid)
 
-    # Warp georeferenced orthophoto into a generous model-space square around the subject building.
-    bx0, by0, bx1, by1 = subject_bounds
-    pad_m = 55.0
-    extent_m = (bx0 - pad_m, by0 - pad_m, bx1 + pad_m, by1 + pad_m)
-    warped = warp_ortho_to_model(
-        ortho_path, bbox, site, extent_m, out_dir / "ortho_ground.jpg", px_per_m=8.0
-    )
-    greens = extract_courtyard_greens(
-        Path(warped["image"]), warped["extent_m"], building_polys, subject_bounds
-    )
     roofs_ortho, roofs_bbox, radius = ortho_path, bbox, 130.0
     if context_radius_m is not None:
         radius = context_radius_m
@@ -555,6 +549,20 @@ def build_site_reference(
         roofs_ortho.write_bytes(
             data().map_image(roofs_bbox, width=side, height=side, layer="ortho")
         )
+    # Warp georeferenced orthophoto into a generous model-space square around the subject
+    # building: 55 m about it, or as far as the neighbours reach (from the wide photo), so an
+    # aerial's ground runs as far as its city does. At most GROUND_MAX_PX a side.
+    bx0, by0, bx1, by1 = subject_bounds
+    pad_m = 55.0 if context_radius_m is None else max(55.0, context_radius_m)
+    extent_m = (bx0 - pad_m, by0 - pad_m, bx1 + pad_m, by1 + pad_m)
+    side_m = max(extent_m[2] - extent_m[0], extent_m[3] - extent_m[1])
+    warped = warp_ortho_to_model(
+        roofs_ortho, roofs_bbox, site, extent_m, out_dir / "ortho_ground.jpg",
+        px_per_m=min(8.0, GROUND_MAX_PX / side_m),
+    )  # fmt: skip
+    greens = extract_courtyard_greens(
+        Path(warped["image"]), warped["extent_m"], building_polys, subject_bounds
+    )
     neighbours = extract_context_buildings(
         site, outlines_raw, subject_bounds, building_polys, radius_m=radius
     )

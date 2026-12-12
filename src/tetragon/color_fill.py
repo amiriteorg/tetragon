@@ -14,6 +14,7 @@ PALETTE = (
     "#e9d9f0", "#f1e6c2", "#d9e6cf", "#ecd0c8", "#d0d8e0", "#e6dccc",
 )  # fmt: skip
 SCHEMES = {"name": "Name", "department": "Department"}
+TITLES = {"name": "Room use", "department": "Department"}
 NONE = "(none)"  # a room without a department, as Revit's "(none)"
 
 
@@ -59,7 +60,7 @@ def legend_svg(rows, scheme, x, y):
         return ""
     out = [
         f'<g class="color-fill-legend"><text x="{x:.3f}" y="{y:.3f}" font-size="2.8" '
-        f'font-weight="700">Color scheme: {SCHEMES[scheme]}</text>'
+        f'font-weight="700">{TITLES[scheme]}</text>'
     ]
     for i, (text, color, area) in enumerate(rows):
         top = y + 2 + 4.5 * i
@@ -67,6 +68,6 @@ def legend_svg(rows, scheme, x, y):
             f'<rect x="{x:.3f}" y="{top:.3f}" width="6" height="3.5" fill="{color}" '
             f'stroke="#24343b" stroke-width=".13"/>'
             f'<text x="{x + 8:.3f}" y="{top + 2.8:.3f}" font-size="2.5">'
-            f"{html.escape(text)}  ≈ {area:.1f} m²</text>"
+            f"{html.escape(text)}  {area:.1f} m²</text>"
         )
     return "".join(out) + "</g>"

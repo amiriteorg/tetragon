@@ -606,16 +606,17 @@ def placing(session, doc, dock):
     import tetragon_views
 
     ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
-    tabs = [ribbon.tabs.tabText(i) for i in range(ribbon.tabs.count())]
+    tabs = [ribbon.tabs.tabText(i).replace("&&", "&") for i in range(ribbon.tabs.count())]
     check("the ribbon shows Revit's tabs", ribbon.isVisible()
-          and tabs == ["Architecture", "Annotate", "View", "Modify", "Manage"], {"tabs": tabs})
+          and tabs == ["Architecture", "Annotate", "Massing & Site", "View", "Modify", "Manage"],
+          {"tabs": tabs})  # fmt: skip
     path = OUTPUT / "ribbon.png"
     ribbon.grab().save(str(path))
     result["screenshots"].append(path.name)
     for index, tab in enumerate(tabs):  # every tab's panels, as they look
         ribbon.tabs.setCurrentIndex(index)
         settle(150)
-        path = OUTPUT / f"ribbon-{tab.lower()}.png"
+        path = OUTPUT / f"ribbon-{tab.lower().replace(' & ', '-').replace(' ', '-')}.png"
         ribbon.grab().save(str(path))
         result["screenshots"].append(path.name)
     ribbon.tabs.setCurrentIndex(0)

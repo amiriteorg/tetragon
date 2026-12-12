@@ -164,3 +164,26 @@ def test_every_tool_handles_the_events_its_view_sends():
     assert len(tools) > 30
     missing = {name: {"move", "click"} - methods(name) for name in tools}
     assert not {k: v for k, v in missing.items() if v}, missing
+
+
+def test_the_workbench_leaves_freecads_standard_toolbars_out():
+    """FreeCAD's Python workbench starts with a copy of its standard toolbars (File, Edit with
+    the document's Undo, Workbench, View…); Tetragon's leaves them all out, and offers its own
+    switcher in the ribbon when FreeCAD's was a toolbar."""
+
+    class Bench:
+        def __init__(self, names):
+            self.names = list(names)
+
+        def listToolbars(self):
+            return list(self.names)
+
+        def removeToolbar(self, name):
+            self.names.remove(name)
+
+    standard = ["File", "Edit", "Clipboard", "Workbench", "Macro", "View", "Structure", "Help"]
+    bench = Bench(standard)
+    assert workbench.bare_toolbars(bench) == standard
+    assert bench.names == [] and workbench._layout["switcher"] is True
+    assert workbench.bare_toolbars(Bench(["File", "View"])) == ["File", "View"]
+    assert workbench._layout["switcher"] is False  # FreeCAD's switcher is in its menu bar

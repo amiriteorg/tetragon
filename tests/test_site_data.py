@@ -828,6 +828,8 @@ def test_context_radius_widens_the_neighbours_and_colours_their_roofs_wide(tmp_p
         project, tmp_path / "none", tmp_path / "a", fetch_live=True, provider=Stub()
     )
     assert {b["id"] for b in plain["context_buildings"]} == {"near"}
+    # Its ground photo: 55 m about the 12 x 10 m building.
+    assert plain["ortho_ground"]["extent_m"] == [-55.0, -55.0, 67.0, 65.0]
 
     stub = Stub()
     wide = build_site_reference(
@@ -837,6 +839,11 @@ def test_context_radius_widens_the_neighbours_and_colours_their_roofs_wide(tmp_p
     (e0, n0, e1, n1), width = stub.maps[-1]
     assert e1 - e0 >= 600.0 and n1 - n0 >= 600.0 and width >= 2400
     assert (tmp_path / "b" / "wide_ortho.jpg").is_file()
+    # The ground photo runs as far as the neighbours, cut from the wide photo, its longest side
+    # at most 2048 px (612 m at 3.3 px/m, not 8).
+    ground = wide["ortho_ground"]
+    assert ground["extent_m"] == [-300.0, -300.0, 312.0, 310.0]
+    assert max(ground["width_px"], ground["height_px"]) <= 2048 and ground["px_per_m"] < 4
     with pytest.raises(ValueError, match="context_radius_m"):
         build_site_reference(project, tmp_path / "none", tmp_path / "c", context_radius_m=5000.0)
 

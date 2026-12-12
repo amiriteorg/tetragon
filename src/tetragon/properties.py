@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 
 from tetragon.element_fields import IDENTITY, INSTANCE_FIELDS, norm
+from tetragon.fixture_types import FIXTURE_NAMES
 from tetragon.live import CATEGORIES
 from tetragon.view_tools import all_instances
 
@@ -35,12 +36,15 @@ NAMES = {
         "display_color": ("Graphics", "Color"),
         "phase_created": ("Phasing", "Phase Created"),
         "phase_demolished": ("Phasing", "Phase Demolished"),
+        "keynote": ("Identity Data", "Keynote"),
     },
     "wall": {
         "start": ("Constraints", "Start Point"),
         "end": ("Constraints", "End Point"),
         "base_mm": ("Constraints", "Base Offset"),
         "height_mm": ("Constraints", "Unconnected Height"),
+        "top_storey": ("Constraints", "Top Constraint"),
+        "top_offset_mm": ("Constraints", "Top Offset"),
         "cap_by": ("Constraints", "Top is Attached to"),
         "trim_by": ("Constraints", "Cut by"),
         "start_join": ("Constraints", "Start Join"),
@@ -89,6 +93,9 @@ NAMES = {
         "width_mm": ("Dimensions", "Width"),
         "depth_mm": ("Dimensions", "Depth"),
         "railing_height_mm": ("Dimensions", "Railing Height"),
+        # A balcony of any shape: its sketched boundary and the edges against walls.
+        "outline": ("Constraints", "Boundary"),
+        "wall_edges": ("Constraints", "Edges Against Walls"),
     },
     # Revit's architectural column: its type's b and h, its own place and height.
     "column": {
@@ -99,6 +106,16 @@ NAMES = {
         "profile": ("Construction", "Profile"),
         "width_mm": ("Dimensions", "Width"),
         "depth_mm": ("Dimensions", "Depth"),
+    },
+    # Revit's casework and plumbing fixtures: their type's size, their own place and mounting.
+    "fixture": {
+        "position": ("Constraints", "Location"),
+        "rotation_deg": ("Constraints", "Rotation"),
+        "base_mm": ("Constraints", "Elevation from Level"),
+        "fixture_type": ("Construction", "Fixture Type"),
+        "width_mm": ("Dimensions", "Width"),
+        "depth_mm": ("Dimensions", "Depth"),
+        "height_mm": ("Dimensions", "Height"),
     },
     # Revit's ceiling: its boundary and height its own, its thickness its type's.
     "ceiling": {
@@ -154,6 +171,7 @@ PHASE_FILTER_LABELS = {
     "none": "None",
 }
 
+
 # Values the palette works out; they aren't fields of the record.
 HEAD_HEIGHT = "head_height"
 LEVEL = "storey"
@@ -173,6 +191,16 @@ def category(elements):
     kinds = {e["kind"] for e in elements}
     label = CATEGORIES[next(iter(kinds))] if len(kinds) == 1 else "Common"
     return f"{label} ({len(elements)})"
+
+
+def category_choices(elements):
+    """Revit's Properties drop-down for a selection of several categories: Common, then each
+    category with its count, as (label, kind or None for Common)."""
+    counts = {}
+    for element in elements:
+        counts[element["kind"]] = counts.get(element["kind"], 0) + 1
+    choices = [(f"Common ({len(elements)})", None)]
+    return choices + [(f"{name} ({counts[k]})", k) for k, name in CATEGORIES.items() if k in counts]
 
 
 def type_name(element):
@@ -197,6 +225,9 @@ def type_name(element):
         return f"{element.get('material') or 'Ceiling'} - {norm(element['thickness_mm']):g} mm"
     if kind == "railing":  # as Revit's "Railing: 1100mm"
         return f"Railing - {norm(element['height_mm']):g} mm"
+    if kind == "fixture":  # as Revit's "Sink Kitchen-Single: 600 x 500mm"
+        label = FIXTURE_NAMES[element["fixture_type"]]
+        return f"{label} - {norm(element['width_mm']):g} x {norm(element['depth_mm']):g} mm"
     if kind == "column":  # as Revit's "Rectangular Column: 457 x 610mm"
         if element.get("profile") == "round":
             return f"Round Column - {norm(element['width_mm']):g} mm"
@@ -299,12 +330,35 @@ def palette(elements, schemas, levels, metrics=None):
             if "volume_m3" in metric:
                 spec = {"type": "number", "unit": "m³"}
                 add("Dimensions", "volume", "Volume", metric["volume_m3"], False, spec, False)
+    if kind == "wall":
+        # Revit's Top Constraint: Unconnected, or a level above the wall's; while a wall has
+        # one, its height follows it and Unconnected Height can't be typed.
+        own = {e["storey"] for e in elements}
+        lowest = min((s["elevation_mm"] for s in levels if s["id"] in own), default=None)
+        above = [s for s in levels if lowest is None or s["elevation_mm"] > lowest]
+        for row in groups["Constraints"]:
+            if row["key"] == "top_storey":
+                row["value"] = row["value"] or ""
+                row["spec"] = {"type": "enum", "values": ["", *(s["id"] for s in above)],
+                               "labels": ["Unconnected", *(s["name"] for s in above)]}  # fmt: skip
+                row["editable"] = True
+            if row["key"] == "height_mm" and any(e.get("top_storey") for e in elements):
+                row["editable"] = False
     mark, mixed = _value(elements, "name")
     add("Identity Data", "name", "Mark", mark, mixed, {"type": "string"}, True)
+    pins = {bool(e.get("pinned")) for e in elements}
+    if True in pins:  # set by Pin (PN); unticked here, as Unpin (UP)
+        add("Identity Data", "pinned", "Pinned", True if pins == {True} else None, len(pins) > 1,
+            {"type": "bool", "label": "Pinned"}, True)  # fmt: skip
     if any(e.get("design_option") for e in elements):  # set by Add to Set, as in Revit
         option, mixed = _value(elements, "design_option")
         add("Identity Data", "design_option", "Design Option", option or "Main Model", mixed,
             None, False)  # fmt: skip
+    if any(e.get("group") for e in elements):  # set by Create Group and Place Model Group
+        names = {(e.get("group") or {}).get("name", "") for e in elements}
+        instances = {(e.get("group") or {}).get("instance", "") for e in elements}
+        shown = f"{next(iter(names))} ({next(iter(instances))})" if len(instances) == 1 else ""
+        add("Identity Data", "group", "Model Group", shown, len(instances) > 1, None, False)
     if len(elements) == 1:
         element = elements[0]
         add("Identity Data", "id", "Element ID", element["id"], False, None, False)
@@ -334,6 +388,13 @@ def edited(elements, key, value, every=None):
         record = dict(element)
         if key == HEAD_HEIGHT:
             record["sill_mm"] = value - record["height_mm"]
+        elif key == "top_storey":
+            # Unconnected keeps the wall's height; a level sets it on save (models.Project).
+            if value:
+                record["top_storey"] = value
+            else:
+                record.pop("top_storey", None)
+                record.pop("top_offset_mm", None)
         else:
             record[key] = value
         out.append(record)
@@ -518,8 +579,8 @@ DETAIL_LEVELS = (("outline", "Coarse"), ("architectural", "Fine"))
 def view_palette(drawing, project):
     """Revit's Properties of a view with nothing selected: [(group, [row])], rows as palette()
     makes them. View Scale, Detail Level, Crop View, Crop Region Visible, a floor plan's Cut
-    Plane Offset (its View Range), Phase Filter, Phase and View Name are editable
-    (view_edited)."""
+    Plane Offset and View Depth (its View Range), Rotation on Sheet and Underlay, Phase Filter,
+    Phase and View Name are editable (view_edited)."""
     from tetragon.placing import plan_level
 
     def row(key, label, value, spec=None, editable=False):
@@ -556,7 +617,7 @@ def view_palette(drawing, project):
                 row("area_scheme", "Area Scheme", drawing.get("area_scheme") or "none",
                     area_schemes, drawing.get("detail") == "architectural")
             )  # fmt: skip
-    extents = []
+    extents, last = [], []
     if drawing["kind"] != "axonometric":
         crop = {"type": "bool", "description": "Clip the view to its crop region"}
         shown = {"type": "bool", "description": "Show the crop region's boundary; drag its "
@@ -571,6 +632,18 @@ def view_palette(drawing, project):
                 True,
             ),  # fmt: skip
         ]
+        # Revit's Scope Box (the box it is cropped to) and Dependency, last in Extents.
+        if not drawing.get("angle_deg"):
+            boxes = project.get("scope_boxes", [])
+            scope = {"type": "enum", "values": ["", *(b["id"] for b in boxes)],
+                     "labels": ["None", *(b["name"] for b in boxes)]}  # fmt: skip
+            last.append(row("scope_box", "Scope Box", drawing.get("scope_box") or "", scope,
+                            True))  # fmt: skip
+        if drawing.get("dependent_of"):
+            parent = next((d for d in project.get("drawings", [])
+                           if d["id"] == drawing["dependent_of"]), None)  # fmt: skip
+            last.append(row("dependent_of", "Dependency",
+                            f"Dependent on {parent['title'] if parent else '?'}"))  # fmt: skip
     if drawing["kind"] == "plan":
         level = plan_level(project["storeys"], drawing.get("position_mm", 0))
         offset = drawing.get("position_mm", 0) - (level["elevation_mm"] if level else 0)
@@ -592,11 +665,47 @@ def view_palette(drawing, project):
                         },
                         True,
                     ),  # fmt: skip
+                    row(
+                        "view_depth",
+                        "View Depth",
+                        drawing.get("view_depth_mm") or 0,
+                        {
+                            "type": "number",
+                            "unit": "mm",
+                            "max": 0,
+                            "description": "View Range: how far below the associated level the "
+                            "plan sees (0 at the level)",
+                        },
+                        True,
+                    ),  # fmt: skip
+                    row(
+                        "rotation",
+                        "Rotation on Sheet",
+                        drawing.get("rotation_deg") or 0,
+                        {
+                            "type": "number",
+                            "unit": "°",
+                            "description": "Turn the plan on its sheet: 90 turns the model a "
+                            "quarter clockwise, so a street along its y axis runs along the "
+                            "sheet's bottom. Sheets only; the live view stays as it lies",
+                        },
+                        True,
+                    ),  # fmt: skip
                 ],
             )
         )
+        below = [s for s in project["storeys"]
+                 if level is not None and s["elevation_mm"] < level["elevation_mm"]]  # fmt: skip
+        underlay = {"type": "enum", "values": ["", *(s["id"] for s in below)],
+                    "labels": ["None", *(s["name"] for s in below)]}  # fmt: skip
+        groups[0][1].append(
+            row("underlay", "Underlay", drawing.get("underlay") or "", underlay, True)
+        )
     elif extents:
         groups.append(("Extents", extents))
+    for name, rows in groups:
+        if name == "Extents":
+            rows.extend(last)
     groups.append(
         (
             "Identity Data",
@@ -657,6 +766,43 @@ def view_edited(project, drawing_id, key, value, extent=None):
         return record
     if key == "title":
         return view_renamed(project, drawing_id, str(value))
+    if key == "scope_box":
+        from tetragon.scope_boxes import box_assigned
+
+        return box_assigned(project, [drawing_id], str(value) if value else None)[0]
+    if key == "rotation":
+        if drawing["kind"] not in ("plan", "site"):
+            raise ValueError("Only plans turn on their sheet")
+        new = (float(value or 0) + 180) % 360 - 180
+        if new == -180:
+            new = 180.0
+        old = float(drawing.get("rotation_deg") or 0)
+        record = {k: v for k, v in drawing.items() if k != "rotation_deg"}
+        if new:
+            record["rotation_deg"] = round(new, 6)
+        crop = drawing.get("crop_region_mm")
+        if crop and new != old:
+            # The crop region is measured in the turned frame: the box round its corners
+            # turned into the new one, so nothing it showed is lost.
+            from tetragon.oblique import turn_point
+
+            corners = [turn_point(turn_point((x, y), old), -new)
+                       for x in (crop[0], crop[2]) for y in (crop[1], crop[3])]  # fmt: skip
+            xs, ys = [c[0] for c in corners], [c[1] for c in corners]
+            record["crop_region_mm"] = [min(xs), min(ys), max(xs), max(ys)]
+        return record
+    if key in ("view_depth", "underlay"):
+        if drawing["kind"] != "plan":
+            raise ValueError("View depth and underlay are a plan's")
+        record = dict(drawing)
+        field = "view_depth_mm" if key == "view_depth" else "underlay"
+        if key == "view_depth" and float(value) > 0:
+            raise ValueError("A view depth is at or below the plan's level: 0 or less")
+        if value in ("", None, 0, 0.0):
+            record.pop(field, None)
+        else:
+            record[field] = float(value) if key == "view_depth" else str(value)
+        return record
     if key == "phase":
         if value not in ("existing", "new"):
             raise ValueError("A view's phase is Existing or New Construction")
@@ -719,7 +865,7 @@ def view_edited(project, drawing_id, key, value, extent=None):
 # ---------------------------------------------------------------- annotations
 
 
-def annotation_palette(annotation, drawing):
+def annotation_palette(annotation, drawing, project=None):
     """Revit's Properties of an annotation selected in a view: [(group, [row])], rows as
     palette() makes them. A filled region's Fill Pattern and Color, a region's Line Style and
     a note's Text and Size are editable (annotation_edited); a region shows its Area, a
@@ -803,6 +949,52 @@ def annotation_palette(annotation, drawing):
         if len(lengths) > 1:  # a string: its overall value, then each segment's
             shown.append(row("segments", "Segments", " · ".join(f"{v:.0f}" for v in lengths)))
         groups.append(("Other", shown))
+    elif kind == "legend":
+        rows = " · ".join(e["label"] for e in annotation["entries"])
+        groups.append(("Text", [
+            row("text", "Title", annotation.get("text", ""), {"type": "string"}, True),
+            row("entries", "Rows", rows),
+        ]))  # fmt: skip
+    elif kind in ("detail_component", "repeating_detail"):
+        from tetragon.detail_components import COMPONENTS, family_map, size_of
+
+        families = family_map(project)
+        along, across = size_of(annotation, families)
+        names = {key: label for key, (label, *_) in COMPONENTS.items()}
+        names.update({key: family["name"] for key, family in families.items()})
+        length = {"type": "number", "unit": "mm"}
+        groups.append(("Graphics", [
+            row("component", "Component", annotation["component"], choices(names), True),
+        ]))  # fmt: skip
+        dimensions = [
+            row("size_along", "Length", round(along, 1), length, True),
+            row("size_across", "Width", round(across, 1), length, True),
+        ]
+        if kind == "detail_component":
+            dimensions.append(row("rotation_deg", "Rotation", annotation.get("rotation_deg", 0),
+                                  {"type": "number", "unit": "°"}, True))  # fmt: skip
+        else:
+            spacing = annotation.get("spacing_mm")
+            dimensions.append(row("spacing_mm", "Spacing", round(spacing, 1) if spacing else 0,
+                                  {**length, "description": "0: the component's length"}, True))  # fmt: skip
+        groups.append(("Dimensions", dimensions))
+    elif kind == "keynote":
+        # Revit's Keynote: its Key Value and Keynote Text from the table (an Element keynote's
+        # from its element's Keynote), and whether it shows its key or its text.
+        from tetragon.keynotes import MISSING, key_of, texts
+
+        project = project or {}
+        key = key_of(annotation, {e["id"]: e for e in project.get("elements", [])})
+        user = annotation.get("keynote_key") is not None
+        groups.append(("Text", [
+            row("keynote_key", "Key Value", key or MISSING,
+                {"type": "string", "description": "A key of the keynote table"}, user),
+            row("keynote_text", "Keynote Text", texts(project).get(key, MISSING)),
+            row("keynote_display", "Display", annotation.get("keynote_display", "key"),
+                choices({"key": "Keynote Number - Boxed", "text": "Keynote Text"}), True),
+        ]))  # fmt: skip
+        if not user:
+            groups.append(("Other", [row("element_id", "Keynoted", annotation["element_id"])]))
     elif kind == "angular_dimension":
         to2d = view_frame(drawing)[0]
         degrees = angular([to2d(p) for p in annotation["points"]])["degrees"]
@@ -811,7 +1003,7 @@ def annotation_palette(annotation, drawing):
     return groups
 
 
-def annotation_edited(drawing, annotation_id, key, value):
+def annotation_edited(drawing, annotation_id, key, value, families=None):
     """A view's drawing with one of annotation_palette()'s values changed, or ValueError."""
     import re
 
@@ -833,6 +1025,17 @@ def annotation_edited(drawing, annotation_id, key, value):
     elif key == "line_style" and kind in ("filled_region", "masking_region", "detail_line"):
         if value not in LINE_STYLES or (kind == "detail_line" and value == "invisible"):
             raise ValueError(f"No line style {value} for this")
+    elif key == "text" and kind == "legend":
+        value = str(value).strip()[:160]
+    elif key == "keynote_display" and kind == "keynote":
+        if value not in ("key", "text"):
+            raise ValueError("A keynote shows its key or its text")
+    elif key == "keynote_key" and kind == "keynote" and annotation.get("keynote_key"):
+        from tetragon.keynotes import KEY
+
+        value = str(value).strip()
+        if not KEY.match(value):
+            raise ValueError(f"{value!r} isn't a keynote key")
     elif key == "text" and kind in TEXT_KINDS:
         value = "\n".join(line.rstrip() for line in str(value).strip().splitlines())
         if not value:
@@ -847,6 +1050,38 @@ def annotation_edited(drawing, annotation_id, key, value):
                    "background": ("opaque", "transparent"), "arrowhead": ("arrow", "dot")}[key]  # fmt: skip
         if value not in allowed:
             raise ValueError(f"{key} is one of {', '.join(map(str, allowed))}")
+    elif kind in ("detail_component", "repeating_detail") and key in (
+        "component", "size_along", "size_across", "rotation_deg", "spacing_mm",
+    ):  # fmt: skip
+        from tetragon.detail_components import COMPONENTS, size_of
+
+        if key == "component":
+            if value not in COMPONENTS and value not in (families or {}):
+                raise ValueError(f"No detail component {value}")
+            # A new component takes its own type's size.
+            return with_annotation(
+                drawing, {**{k: v for k, v in annotation.items() if k != "size_mm"},
+                          "component": value},
+            )  # fmt: skip
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError(f"{key} must be a number")
+        if key in ("size_along", "size_across"):
+            if not 0 < value <= 10000:
+                raise ValueError("A component's size is above 0 and at most 10000 mm")
+            along, across = size_of(annotation, families)
+            size = [value, across] if key == "size_along" else [along, value]
+            return with_annotation(drawing, {**annotation, "size_mm": size})
+        if key == "rotation_deg" and kind == "detail_component":
+            return with_annotation(
+                drawing, {**annotation, "rotation_deg": ((value + 360) % 720) - 360}
+            )
+        if key == "spacing_mm" and kind == "repeating_detail":
+            if not 0 <= value <= 10000:
+                raise ValueError("Spacing is 0 (the component's length) to 10000 mm")
+            kept = {k: v for k, v in annotation.items() if k != "spacing_mm"}
+            return with_annotation(drawing, {**kept, **({"spacing_mm": value} if value else {})})
+        raise ValueError(f"This annotation has no {key} to set")
     else:
         raise ValueError(f"This annotation has no {key} to set")
     return with_annotation(drawing, {**annotation, key: value})

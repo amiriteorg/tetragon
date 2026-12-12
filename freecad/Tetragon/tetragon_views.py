@@ -24,12 +24,19 @@ STYLE_INDEX = {"Wireframe": 2, "Hidden Line": 3, "Consistent Colors": 4, "Shaded
 WHITE = (1.0, 1.0, 1.0)
 CUT_FILL = (0.24, 0.24, 0.24)
 CUT_LINE = (0.0, 0.0, 0.0)
+# Revit's halftone: halfway to white (tetragon.architectural_drawings.halftone).
+HALFTONE_FILL = (0.42, 0.42, 0.42)  # lit, it shows about 0.65
+HALFTONE_LINE = (0.45, 0.45, 0.45)
 
 
 def mdi():
+    """The main window's MDI area, or None where FreeCAD runs without its main window (its
+    console, or tests driving the workbench headless)."""
     import FreeCADGui as Gui
 
-    return Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    main = getattr(Gui, "getMainWindow", None)
+    window = main() if main is not None else None
+    return window.findChild(QtGui.QMdiArea) if window is not None else None
 
 
 def open_view(doc, spec):
@@ -63,6 +70,13 @@ def register(doc, spec, view, window):
     style(record)
     control_bar(record)
     cut(record)
+    try:
+        import tetragon_select
+
+        # First, so it sees a press last: the filters installed after it take theirs first.
+        tetragon_select.watch(record)  # Revit's selection box, Tab, Select Previous
+    except (ImportError, AttributeError):
+        pass
     try:
         import tetragon_grid_bubbles
 
@@ -98,6 +112,13 @@ def register(doc, spec, view, window):
 
         tetragon_view.apply_navigation(doc)
     except ImportError:
+        pass
+    try:
+        import tetragon_graphics
+
+        tetragon_graphics.watch()  # each view shows its own Visibility/Graphics
+        tetragon_graphics.later()
+    except (ImportError, AttributeError):
         pass
     return record
 
@@ -159,11 +180,16 @@ def style(record):
     # switch to Revit's navigation as it opens stopped the animation part-way: a plan stayed
     # tilted wherever FreeCAD's own navigation setting isn't Revit's.
     direction = tuple(spec["direction"])
-    rotation = view_tools.STANDARD_VIEWS.get(direction)
+    rotation = view_tools.STANDARD_VIEWS.get(tuple(spec.get("axis_direction") or direction))
     if rotation is not None:
         from pivy import coin
 
-        view.getCameraNode().orientation.setValue(coin.SbRotation(*rotation))
+        turn = coin.SbRotation(*rotation)
+        if spec.get("angle_deg"):  # an oblique view: its axis view's camera turned about z
+            import math
+
+            turn = turn * coin.SbRotation(coin.SbVec3f(0, 0, 1), math.radians(spec["angle_deg"]))
+        view.getCameraNode().orientation.setValue(turn)
     else:
         view.setViewDirection(direction)
     visual_style(record, spec["style"])
@@ -255,7 +281,7 @@ def cut(record):
         if fill is not None:
             overlay.addChild(fill)
             record["nodes"].append(fill)
-    cropped = [symbols_node(record), annotation_node(record)]
+    cropped = [symbols_node(record), annotation_node(record), model_lines_node(record)]
     if crop:  # the cut fill, symbols and annotations, as the model; datums and markers not
         for node in [record["fill"], *cropped]:
             if node is not None:
@@ -389,8 +415,21 @@ def section_box(record, box):
     cut(record)
 
 
+def graphics_of(record):
+    """(hidden, halftone) element ids of the view's Visibility/Graphics
+    (tetragon.view_graphics.live_ids); empty for a view of no drawing."""
+    from tetragon.view_graphics import live_ids
+
+    try:
+        drawing = drawing_of(record)
+    except Exception:
+        return set(), set()
+    return live_ids(drawing, project_of(record) or {}) if drawing else (set(), set())
+
+
 def cut_fill(record):
-    """Solid fill and outline of everything the view's cut plane cuts (Revit's poché)."""
+    """Solid fill and outline of everything the view's cut plane cuts (Revit's poché): what
+    the view hides left out, its halftone categories halfway to white."""
     import FreeCAD as App
     from pivy import coin
 
@@ -419,10 +458,33 @@ def cut_fill(record):
     lines.addChild(width)
     group.addChild(fills)
     group.addChild(lines)
+    hidden, halftone = graphics_of(record)
+    try:
+        import tetragon_graphics
+
+        # Hidden for another view's Visibility/Graphics, not by the user: this view's own.
+        borrowed = tetragon_graphics.hidden_by_views(doc.Name)
+    except ImportError:
+        borrowed = set()
+    faint = {}
+    if halftone:
+        for name, colour in (("fills", HALFTONE_FILL), ("lines", HALFTONE_LINE)):
+            node = coin.SoSeparator()
+            faded = coin.SoMaterial()
+            faded.diffuseColor = colour
+            faded.emissiveColor = colour
+            node.addChild(faded)
+            if name == "lines":
+                node.addChild(width)
+            group.addChild(node)
+            faint[name] = node
     for obj in doc.Objects:
         if not hasattr(obj, "TetragonId") or not hasattr(obj, "Specification"):
             continue
         if obj.ViewObject is not None and not obj.ViewObject.Visibility:
+            if obj.TetragonId not in borrowed:
+                continue
+        if obj.TetragonId in hidden:
             continue
         if tuple(normal) == (0, 0, -1) and json.loads(obj.Specification)["kind"] == "stair":
             continue  # a plan draws a stair as Revit does (symbols_node), not as a cut
@@ -436,9 +498,10 @@ def cut_fill(record):
         if not wires:
             continue
         kind = json.loads(obj.Specification)["kind"]
+        faded = obj.TetragonId in halftone
         if kind in view_tools.CUT_FILLS:
-            add_faces(fills, wires, lift)
-        add_lines(lines, wires, lift)
+            add_faces(faint["fills"] if faded else fills, wires, lift)
+        add_lines(faint["lines"] if faded else lines, wires, lift)
     return group
 
 
@@ -469,10 +532,21 @@ def drawing_of(record):
     return next((d for d in (project or {}).get("drawings", []) if d["id"] == drawing_id), None)
 
 
+def arrow_lines(tail, head, size=150.0):
+    """A plan arrow from tail to head: its shaft and the two strokes of its head."""
+    dx, dy = head[0] - tail[0], head[1] - tail[1]
+    length = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / length, dy / length
+    return [[tail, head],
+            [head, (head[0] - ux * size - uy * size * 0.5, head[1] - uy * size + ux * size * 0.5)],
+            [head, (head[0] - ux * size + uy * size * 0.5, head[1] - uy * size - ux * size * 0.5)]]  # fmt: skip
+
+
 def symbols_node(record):
     """A floor plan's symbols, as Revit draws them over the cut: its level's door swings, its
     stairs (treads below the cut, a break, dashes above, the walk line and UP), and the stairs
-    from the level below (their part above that level's cut, the break, the walk line and DN)."""
+    from the level below (their part above that level's cut, the break, the walk line and DN);
+    on the ground floor, the site's planting."""
     from pivy import coin
 
     from tetragon.opening_layout import door_swings
@@ -485,7 +559,45 @@ def symbols_node(record):
     walls = {e["id"]: e for e in project["elements"] if e["kind"] == "wall"}
     z = -spec["cut"][1] - 0.5
     lines = []
+    hidden, _ = graphics_of(record)  # what the view's Visibility/Graphics hides draws no symbol
+    from tetragon.floor_slope import arrow as floor_arrow
+    from tetragon.geometry2d import inside as within
+    from tetragon.stair_details import stair_footprints
+
+    slope_labels = []
+    stairs_here = [e for e in project["elements"] if e["kind"] == "stair"
+                   and (e["storey"] == spec["level"] or e in stairs_arriving(project, spec["level"]))]  # fmt: skip
+    # Each stair footprint's corners and middle: a corner may lie on the stairwell's edge.
+    stair_points = [p for stair in stairs_here for ring in stair_footprints(stair, math.inf)
+                    for p in [*ring, (sum(q[0] for q in ring) / len(ring),
+                                      sum(q[1] for q in ring) / len(ring))]]  # fmt: skip
     for element in project["elements"]:
+        if element["id"] in hidden:
+            continue
+        if element["kind"] == "slab" and element["storey"] == spec["level"]:
+            # Revit's shaft symbol: each opening in the level's floor, outlined and crossed;
+            # one a stair comes up through is its stairwell, outlined only.
+            for hole in element.get("openings", []):
+                ring = [tuple(p[:2]) for p in hole]
+                lines.append([*ring, ring[0]])
+                stairwell = any(within(point, ring) for point in stair_points)
+                if len(ring) == 4 and not stairwell:
+                    lines += [[ring[0], ring[2]], [ring[1], ring[3]]]
+            # Revit's floor laid to falls: its split lines to the drain and the drain.
+            if element.get("drain") or element.get("drains"):
+                from tetragon import floor_falls
+
+                drains = floor_falls.drains_of(element)
+                lines += floor_falls.fall_lines(element["outline"], drains)
+                for point, _ in drains:
+                    lines += floor_falls.symbol(point)
+            # Revit's slope arrow on a sloped floor, its fall or rise in per cent.
+            drawn = floor_arrow(element)
+            if drawn is not None:
+                (tail, head), label, at = drawn
+                lines += arrow_lines(tail, head)
+                slope_labels.append((at, label))
+            continue
         if element["kind"] == "door" and element["storey"] == spec["level"]:
             host = walls.get(element.get("host"))
             if host is None:
@@ -493,8 +605,24 @@ def symbols_node(record):
             for arc, hinge in door_swings(element, host):
                 lines.append(arc)
                 lines.append([hinge, arc[-1]])
+        if (element["kind"] == "wall" and element["storey"] == spec["level"]
+                and (element.get("curtain") or {}).get("doors")):  # fmt: skip
+            # Revit's curtain wall door panels swing as doors do (tetragon.curtain).
+            from tetragon.curtain import door_specs
+
+            for door in door_specs(element):
+                for arc, hinge in door_swings(door, element):
+                    lines.append(arc)
+                    lines.append([hinge, arc[-1]])
+    lowest = min(project["storeys"], key=lambda s: s["elevation_mm"])
+    if spec["level"] == lowest["id"]:
+        # The site's trees, hedges and lawns (tetragon.landscape), as the ground floor's
+        # sheets draw them.
+        from tetragon.landscape import plan_lines
+
+        lines += plan_lines(project)
     elevation = next((s["elevation_mm"] for s in project["storeys"] if s["id"] == spec["level"]), 0)
-    labels = []
+    labels = list(slope_labels)
 
     def walk_line(walk, label):
         """The walk line, its arrow at the end and `label` before its start."""
@@ -513,6 +641,8 @@ def symbols_node(record):
     height = -spec["cut"][1] - elevation
     for element in project["elements"]:
         if element["kind"] != "stair" or element["storey"] != spec["level"]:
+            continue
+        if element["id"] in hidden:
             continue
         symbol = stair_plan(element, height)
         lines += symbol["below"] + symbol["breaks"]
@@ -558,10 +688,22 @@ def annotation_node(record):
     from pivy import coin
 
     from tetragon.areas import area_plan
+    from tetragon.dimension_refs import resolve_drawing
 
-    drawing = drawing_of(record)
+    drawing = resolve_drawing(drawing_of(record), project_of(record) or {})
     shown_areas = area_plan(project_of(record) or {}, drawing) if drawing else None
-    if not drawing or (not drawing.get("annotations") and shown_areas is None):
+    # Revit's scope boxes show in plans: each a dashed rectangle with its name.
+    boxes = (project_of(record) or {}).get("scope_boxes", [])
+    boxes = boxes if drawing and drawing.get("kind") == "plan" else []
+    # Revit's model lines this view shows (tetragon.model_lines).
+    from tetragon.model_lines import shown as model_lines_shown
+
+    # A 3D view's are drawn in the model, clipped by its section box (model_lines_node).
+    in_3d = drawing is not None and drawing["kind"] == "axonometric"
+    lines = model_lines_shown(project_of(record) or {}, drawing) if drawing and not in_3d else []
+    if not drawing or (
+        not drawing.get("annotations") and shown_areas is None and not boxes and not lines
+    ):
         return None
     normal, distance = record["spec"]["cut"] or ((0, 0, 1), 0)
     group = coin.SoSeparator()
@@ -583,7 +725,10 @@ def annotation_node(record):
         group.addChild(toward)
     import tetragon_detailing
 
-    regions = tetragon_detailing.regions_node(drawing, -distance if plan else None)
+    from tetragon.detail_components import family_map
+
+    families = family_map(project_of(record))
+    regions = tetragon_detailing.regions_node(drawing, -distance if plan else None, families)
     if regions is not None:
         group.addChild(regions)
 
@@ -594,6 +739,20 @@ def annotation_node(record):
 
     if shown_areas is not None and plan:
         group.addChild(area_plan_node(shown_areas, at))
+    if boxes and plan:
+        group.addChild(scope_box_node(boxes, at, drawing.get("scale", 100)))
+    for line, points in lines:
+        from tetragon.detailing import LINE_STYLES, dashes, depth_of, view_frame
+
+        _, _, dash, pixels = LINE_STYLES[line.get("line_style", "thin")]
+        if dash:  # dashed as its sheet prints it, at the view's scale
+            to2d, to3d = view_frame(drawing)
+            depth, scale = depth_of(drawing, points[0]), drawing.get("scale", 100)
+            pieces = dashes([to2d(p) for p in points], dash[0] * scale, dash[1] * scale)
+            polylines = [[at(to3d(a, depth)), at(to3d(b, depth))] for a, b in pieces]
+        else:
+            polylines = [[at(p) for p in points]]
+        tetragon_detailing.add_lines(group, polylines, "#000000", pixels)
     for annotation in drawing["annotations"]:
         points = [at(p) for p in annotation["points"]]
         if annotation["kind"] == "dimension" and len(points) >= 2:
@@ -636,11 +795,93 @@ def annotation_node(record):
                 "?",
             )  # fmt: skip
             group.addChild(text_node(points[0], number))
+        elif annotation["kind"] == "matchline":
+            # Revit's matchline: its heavy dash-dot line, as its sheet prints it at the view's
+            # scale, MATCH LINE at its middle.
+            from tetragon.matchlines import DASH_MM
+
+            ends = [at(p) for p in annotation["points"]]
+            length = math.dist(ends[0], ends[1]) or 1.0
+            pattern = [v * drawing.get("scale", 100) for v in DASH_MM]
+            pieces, run, k = [], 0.0, 0
+            while run < length:
+                step = pattern[k % len(pattern)]
+                if k % 2 == 0:  # a dash or a dot; the odd steps are gaps
+                    t0, t1 = run / length, min(run + step, length) / length
+                    pieces.append([tuple(ends[0][i] + (ends[1][i] - ends[0][i]) * t
+                                         for i in range(3)) for t in (t0, t1)])  # fmt: skip
+                run += step
+                k += 1
+            tetragon_detailing.add_lines(group, pieces, "#000000", 4)
+            middle = [(ends[0][i] + ends[1][i]) / 2 for i in range(3)]
+            group.addChild(text_node(middle, "MATCH LINE", 16))
+        elif annotation["kind"] == "legend":
+            legend = tetragon_detailing.legend_node(
+                annotation, drawing, points[0][2] if plan else None
+            )
+            group.addChild(legend)
         elif annotation["kind"] == "note" and points:
             # At its size on paper, as its sheet prints it (tetragon_detailing).
             note = tetragon_detailing.note_node(annotation, drawing, points[0][2] if plan else None)
             group.addChild(note)
     return group
+
+
+def model_lines_node(record):
+    """Revit's model lines in a 3D view ({3D} or a 3D drawing's): every one, where it lies in
+    the model, in its line style (dashed at the view's scale), clipped by the view's section
+    box as the model is; None in other views or without any."""
+    import tetragon_detailing
+    from pivy import coin
+
+    from tetragon.detailing import LINE_STYLES
+    from tetragon.model_lines import absolute
+
+    drawing = drawing_of(record)
+    if record["spec"].get("drawing") and (drawing is None or drawing["kind"] != "axonometric"):
+        return None
+    project = project_of(record) or {}
+    if not project.get("model_lines"):
+        return None
+    group = coin.SoSeparator()
+    pick = coin.SoPickStyle()
+    pick.style = coin.SoPickStyle.UNPICKABLE
+    group.addChild(pick)
+    # Clip planes inside the node's own separator: they clip its lines and nothing after it.
+    for normal, distance in view_tools.section_box_planes(record["spec"].get("section_box")):
+        clip = coin.SoClipPlane()
+        clip.plane.setValue(coin.SbPlane(coin.SbVec3f(*normal), distance))
+        group.addChild(clip)
+    scale = record["spec"].get("scale", 100)
+    for line in project["model_lines"]:
+        _, _, dash, pixels = LINE_STYLES[line.get("line_style", "thin")]
+        points = absolute(project, line)
+        if dash:  # its sheet's dash and gap, at the view's scale
+            ends = [q for a, b in zip(points, points[1:], strict=False)
+                    for q in dashes(a, b, dash[0] * scale, dash[1] * scale)]  # fmt: skip
+            polylines = [ends[i : i + 2] for i in range(0, len(ends), 2)]
+        else:
+            polylines = [points]
+        tetragon_detailing.add_lines(group, polylines, "#000000", pixels)
+    return group
+
+
+def scope_box_node(boxes, at, scale):
+    """Revit's scope boxes in a plan: each its plan extent, dashed, its name at its top left
+    corner (tetragon.scope_boxes)."""
+    import tetragon_detailing
+    from pivy import coin
+
+    from tetragon.detailing import dashes
+
+    node = coin.SoSeparator()
+    for box in boxes:
+        (x0, y0), (x1, y1) = box["min_mm"], box["max_mm"]
+        ring = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        pieces = dashes(ring, 4 * scale, 2 * scale, closed=True)
+        tetragon_detailing.add_lines(node, [[at(a), at(b)] for a, b in pieces], "#2b6fb5", 2)
+        node.addChild(text_node(at((x0, y1 + 3 * scale)), box["name"], 18))
+    return node
 
 
 def area_plan_node(shown, at):
@@ -1005,8 +1246,8 @@ def marker_node(record):
             node.addChild(coords)
             node.addChild(face)
             group.addChild(node)
-        x, y = marker["label_at"]
-        group.addChild(text_node((x, y, z), marker["label"], 18, marker["justify"]))
+        for x, y in marker.get("labels_at", [marker["label_at"]]):
+            group.addChild(text_node((x, y, z), marker["label"], 18, marker["justify"]))
         heads = [(hx, hy, z) for hx, hy in marker["heads"]]
         record["view_markers"].append((marker["drawings"][0], heads, size))
     return group
@@ -1115,8 +1356,34 @@ def control_bar(record):
             menu.addAction(label, lambda command=command: run(record, command))
     hide.setMenu(menu)
     bar.addWidget(hide)
+    bar.addSeparator()
+    # Revit's Reveal Hidden Elements light bulb: on, the hidden elements show in magenta.
+    reveal = QtGui.QToolButton()
+    reveal.setText("Reveal Hidden")
+    reveal.setToolTip("Reveal Hidden Elements (RH): the hidden elements in magenta")
+    reveal.setAccessibleName("Reveal Hidden Elements")
+    reveal.setCheckable(True)
+    reveal.setStyleSheet(
+        "QToolButton:checked { background: #bf0099; color: white; font-weight: bold; }"
+    )
+    reveal.clicked.connect(lambda _=False: run(record, "Tetragon_RevealHidden"))
+    bar.addWidget(reveal)
+    record["reveal_button"] = reveal
     window.addToolBar(Qt.BottomToolBarArea, bar)
     record["bar"] = bar
+
+
+def revealing(doc_name, on):
+    """Every view of the model shows whether Reveal Hidden Elements is on: its View Control
+    Bar's button checked, in magenta."""
+    for record in list(_views.values()):
+        button = record.get("reveal_button")
+        if record["doc"] != doc_name or button is None:
+            continue
+        try:
+            button.setChecked(on)
+        except RuntimeError:  # the view closed
+            pass
 
 
 def set_scale(record, scale):
@@ -1184,6 +1451,12 @@ def model_changed(doc_name):
                 background(record)
             except RuntimeError:  # the view closed
                 _views.pop(id(record["window"].widget()), None)
+    try:
+        import tetragon_graphics
+
+        tetragon_graphics.later()  # the view in front's Visibility/Graphics, as now saved
+    except ImportError:
+        pass
 
 
 def open_drawing(doc, drawing, project):
@@ -1262,9 +1535,99 @@ class NewFloorPlan(QtGui.QDialog):
         return [item.data(Qt.UserRole) for item in self.levels.selectedItems()]
 
 
-def duplicate_view(session=None, drawing_id=None, detailing=False):
-    """Revit's Duplicate View (or Duplicate with Detailing): a copy of the view in front, or
-    of `drawing_id`, saved to the project; the copy opens."""
+class TagAll(QtGui.QDialog):
+    """Revit's Tag All Not Tagged: the categories to tag (doors and windows ticked) and what
+    the tags show."""
+
+    NAMES = {"window": "Window Tags", "door": "Door Tags", "wall": "Wall Tags",
+             "column": "Column Tags", "fixture": "Fixture Tags", "stair": "Stair Tags",
+             "slab": "Floor Tags", "roof": "Roof Tags", "ceiling": "Ceiling Tags"}  # fmt: skip
+    LABELS = (("mark", "Mark"), ("name", "Name"), ("width_height", "Width × Height"))
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from tetragon.dimension_refs import TAGGABLE
+
+        self.setWindowTitle("Tag All Not Tagged")
+        layout = QtGui.QVBoxLayout(self)
+        layout.addWidget(QtGui.QLabel("Categories to tag in this view:"))
+        self.categories = QtGui.QListWidget()
+        self.categories.setAccessibleName("Categories")
+        for kind in TAGGABLE:
+            item = QtGui.QListWidgetItem(self.NAMES.get(kind, kind))
+            item.setData(Qt.UserRole, kind)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if kind in ("door", "window") else Qt.Unchecked)
+            self.categories.addItem(item)
+        layout.addWidget(self.categories)
+        row = QtGui.QHBoxLayout()
+        row.addWidget(QtGui.QLabel("Tags show:"))
+        self.label = QtGui.QComboBox()
+        self.label.setAccessibleName("Tags show")
+        for value, name in self.LABELS:
+            self.label.addItem(name, value)
+        row.addWidget(self.label)
+        layout.addLayout(row)
+        buttons = QtGui.QDialogButtonBox(QtGui.QDialogButtonBox.Ok | QtGui.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def chosen(self):
+        items = (self.categories.item(i) for i in range(self.categories.count()))
+        return [item.data(Qt.UserRole) for item in items if item.checkState() == Qt.Checked]
+
+    def chosen_label(self):
+        return self.label.currentData()
+
+
+def tag_all(session=None, drawing_id=None, kinds=None, label="mark", dialog=None):
+    """Revit's Tag All Not Tagged (Annotate › Tag): a live tag (placing.tag) on every element
+    of the chosen categories on the plan in front, or `drawing_id`, that it doesn't tag yet,
+    in one edit. With no `kinds`, TagAll asks which."""
+    import FreeCAD as App
+    import tetragon_place
+
+    from tetragon import placing
+    from tetragon.dimension_refs import tag_all as untagged
+
+    session = session or tetragon_place.session_for(App.ActiveDocument)
+    if session is None or not session.can_edit():
+        tetragon_place.message("Open a project live to tag its views.", error=True)
+        return None
+    if drawing_id is None:
+        drawing_id = (active_record() or {}).get("spec", {}).get("drawing")
+    drawing = next((d for d in session.project["drawings"] if d["id"] == drawing_id), None)
+    if drawing is None or drawing.get("kind") != "plan":
+        tetragon_place.message("Open a floor plan to tag what's on it.", error=True)
+        return None
+    reason = placing.annotatable(drawing)
+    if reason:
+        tetragon_place.message(reason, error=True)
+        return None
+    if kinds is None:
+        dialog = dialog or TagAll()
+        if dialog.exec_() != QtGui.QDialog.Accepted or not dialog.chosen():
+            return None
+        kinds, label = dialog.chosen(), dialog.chosen_label()
+    tags = untagged(session.project, drawing, kinds, label)
+    if not tags:
+        tetragon_place.message(f"Everything of those categories on {drawing['title']} is "
+                               "tagged already.")  # fmt: skip
+        return []
+    drawing = {**drawing, "annotations": [*drawing.get("annotations", []), *tags]}
+
+    def done(ok, text):
+        tetragon_place.message(text, error=not ok)
+
+    session.edit((), (), f"Tag All: {len(tags)} on {drawing['title']}", done, drawings=[drawing])
+    return tags
+
+
+def duplicate_view(session=None, drawing_id=None, detailing=False, dependent=False):
+    """Revit's Duplicate View (or Duplicate with Detailing, or as Dependent: a view showing
+    the original with its own crop and sheet, tetragon.scope_boxes): a copy of the view in
+    front, or of `drawing_id`, saved to the project; the copy opens."""
     import FreeCAD as App
     import tetragon_place
 
@@ -1283,7 +1646,12 @@ def duplicate_view(session=None, drawing_id=None, detailing=False):
         )
         return None
     try:
-        copy = placing.view_duplicated(session.project, drawing_id, detailing)
+        if dependent:
+            from tetragon.scope_boxes import dependent_duplicated
+
+            copy = dependent_duplicated(session.project, drawing_id)
+        else:
+            copy = placing.view_duplicated(session.project, drawing_id, detailing)
     except ValueError as exc:
         tetragon_place.message(f"{exc}.", error=True)
         return None

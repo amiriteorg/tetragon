@@ -40,7 +40,14 @@ def test_the_legend_lists_the_views_values_with_their_areas():
     ]
     svg = color_fill.legend_svg(rows, "name", 16, 18)
     assert re.findall(r">([^<]*)</text>", svg) == [
-        "Color scheme: Name", "Kitchen  ≈ 24.0 m²", "living room  ≈ 12.0 m²",
+        "Room use", "Kitchen  24.0 m²", "living room  12.0 m²",
+    ]  # fmt: skip
+    dept_palette = color_fill.colors({"rooms": ROOMS}, "department")
+    dept_svg = color_fill.legend_svg(
+        color_fill.legend(ROOMS[:3], "department", dept_palette), "department", 16, 18
+    )
+    assert re.findall(r">([^<]*)</text>", dept_svg) == [
+        "Department", "Flat A  24.0 m²", "Flat B  12.0 m²",
     ]  # fmt: skip
     assert svg.count("<rect") == 2 and color_fill.legend_svg([], "name", 16, 18) == ""
 

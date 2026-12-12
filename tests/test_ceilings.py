@@ -123,3 +123,15 @@ def test_a_reflected_ceiling_plan_is_its_levels_plan_cut_2300_up_listed_apart():
     assert groups["Floor Plans"] == ["Ground"] and groups["Ceiling Plans"] == ["Ground"]
     create = dict(dict(ribbon.RIBBON)["View"])["Create"]
     assert ("Tetragon_CeilingPlan", "Ceiling\nPlan", "ribbon-ceiling-plan") in create
+
+
+def test_edit_boundary_takes_a_ceilings_outline_as_a_floors():
+    ceiling = placing.ceiling([], "g", [(0, 0), (4000, 0), (4000, 3000), (0, 3000)])
+    points, edges = placing.boundary(ceiling)
+    assert points == [(0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0), (0.0, 3000.0)]
+    points, edges = placing.vertex_inserted(points, edges, 1, (4000, 1500))
+    points[2] = (3500.0, 1500.0)
+    edited = placing.boundary_edited(ceiling, points, edges)
+    assert edited["outline"][2] == [3500.0, 1500.0] and edited["kind"] == "ceiling"
+    with pytest.raises(ValueError, match="a floor, a ceiling or a roof"):
+        placing.boundary({"kind": "wall"})

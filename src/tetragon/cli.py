@@ -200,6 +200,33 @@ def parser():
     c.add_argument("--address", default="")
     c = sub.add_parser("inspect")
     c.add_argument("id")
+    c = sub.add_parser("lint", help="Fast pure-Python pre-build health check (MCP lint_project)")
+    c.add_argument("id")
+    c.add_argument(
+        "--check",
+        dest="checks",
+        action="append",
+        help="Run only named checks (layout, evidence, openings, families, sheets, build, audit)",
+    )
+    c = sub.add_parser(
+        "elements", help="Element records matching filters, a page at a time (MCP get_elements)"
+    )
+    c.add_argument("id")
+    c.add_argument("--ids", nargs="+")
+    c.add_argument("--kind", dest="kinds", action="append")
+    c.add_argument("--storey")
+    c.add_argument("--host")
+    c.add_argument("--family")
+    c.add_argument("--phase", choices=["existing", "new", "demolished"])
+    c.add_argument("--design-option", help='An option id, or "" for the main model')
+    c.add_argument("--same-type-as")
+    c.add_argument(
+        "--within", type=float, nargs=4, metavar=("MIN_X", "MIN_Y", "MAX_X", "MAX_Y"),
+        help="Plan box in local mm",
+    )  # fmt: skip
+    c.add_argument("--fields", nargs="+")
+    c.add_argument("--cursor")
+    c.add_argument("--limit", type=int, default=100)
     c = sub.add_parser(
         "project", help="Print a validated project exactly as the FreeCAD worker receives it"
     )
@@ -223,6 +250,21 @@ def parser():
     c.add_argument("catalogue_reference_id")
     c.add_argument("item_id")
     c.add_argument("--revision", type=int, required=True)
+    c = sub.add_parser("schedules", help="The schedules a project has (MCP list_schedules)")
+    c.add_argument("id")
+    c.add_argument("--phase", choices=["new", "existing"], default="new")
+    c.add_argument("--option", action="append", default=[], metavar="SET=OPTION")
+    c = sub.add_parser(
+        "schedule", help="One schedule as a table, or CSV with --csv (MCP get_schedule)"
+    )
+    c.add_argument("id")
+    c.add_argument("kind")
+    c.add_argument("--types", action="store_true", help="A row per type (Itemize off)")
+    c.add_argument("--csv", action="store_true", help="Print the CSV itself")
+    c.add_argument("--phase", choices=["new", "existing"], default="new")
+    c.add_argument("--option", action="append", default=[], metavar="SET=OPTION")
+    c.add_argument("--cursor")
+    c.add_argument("--limit", type=int, default=1000)
     c = sub.add_parser("validate")
     c.add_argument("file", type=Path)
     c = sub.add_parser("load", help="Import a project JSON; updating requires --revision")
@@ -261,6 +303,17 @@ def parser():
     c.add_argument("id")
     c.add_argument("from_revision", type=int)
     c.add_argument("--revision", type=int, required=True, help="The project's current revision")
+    c = sub.add_parser("revisions", help="A project's revisions, newest first (MCP list_revisions)")
+    c.add_argument("id")
+    c.add_argument("--cursor")
+    c.add_argument("--limit", type=int, default=20)
+    c = sub.add_parser(
+        "diff", help="What changed between two revisions; TO defaults to the current one"
+    )
+    c.add_argument("id")
+    c.add_argument("from_revision", type=int)
+    c.add_argument("to_revision", type=int, nargs="?")
+    c.add_argument("--records", action="store_true", help="Each changed field before and after")
     c = sub.add_parser(
         "rainwater",
         help="A roof's gutter runs, outlets and downpipes to the ground (add_roof_rainwater)",
@@ -315,6 +368,11 @@ def parser():
     c.add_argument("--terrain-elevation-m", type=float)
     c.add_argument("--balcony-staging", action="store_true")
     c.add_argument("--photoreal", action="store_true")
+    c.add_argument(
+        "--site-reference",
+        action="store_true",
+        help="Orthophoto ground and neighbours from prepare_site_reference's bundle",
+    )
     c.add_argument("--film-grain", type=float, default=0.0)
     c.add_argument("--aerial-haze", type=float, default=0.0)
     c.add_argument("--white-balance-kelvin", type=float)
@@ -350,6 +408,70 @@ def parser():
         "--context-radius", type=float, metavar="M",
         help="neighbours out to this many metres (30-600), fetched live in tiles; default 130",
     )  # fmt: skip
+    sub.add_parser("looks", help="List the named render looks (render option look)")
+    c = sub.add_parser(
+        "shots", help="Plan facade camera shots, solved sun and cover recommendation"
+    )
+    c.add_argument("id")
+    c.add_argument("--build", dest="build_id", help="Plan against this build's snapshot and mesh")
+    c.add_argument("--look", default="summer-golden", help="Named look to solve the sun for")
+    c.add_argument("--facade", help="Wall ID of the facade to frame")
+    c.add_argument(
+        "--shot",
+        dest="shots",
+        action="append",
+        choices=["street_eye", "elevation", "aerial_oblique"],
+        help="Shot(s) to solve (default: all three)",
+    )
+    c = sub.add_parser(
+        "render-look", help="Render a mesh build with a named look, solved shot and quality preset"
+    )
+    c.add_argument("id")
+    c.add_argument("build_id")
+    c.add_argument("--look", required=True, help="Named look (e.g. summer-golden, blue-hour)")
+    c.add_argument(
+        "--shot",
+        choices=["street_eye", "elevation", "aerial_oblique"],
+        default="street_eye",
+    )
+    c.add_argument("--facade", help="Wall ID of the facade to frame")
+    c.add_argument("--quality", choices=["preview", "final", "hero"], default="preview")
+    c.add_argument(
+        "--site-reference",
+        action="store_true",
+        help="Orthophoto ground and neighbours from prepare_site_reference's bundle",
+    )
+    c.add_argument("--gates", choices=["report", "off"], default="report")
+    c.add_argument("--overrides", type=Path, help="Optional JSON file of RenderOptions overrides")
+    c = sub.add_parser("render-series", help="Render several shots of one scene in one Blender run")
+    c.add_argument("id")
+    c.add_argument("build_id")
+    c.add_argument("--options", type=Path, help="RenderOptions JSON file: the scene")
+    c.add_argument(
+        "--shots", type=Path, required=True,
+        help="JSON list of shots: each the camera, light and tone options it changes",
+    )  # fmt: skip
+    c.add_argument("--exposure-lock", choices=["none", "series"], default="none")
+    c.add_argument("--video-fps", type=int)
+    c = sub.add_parser(
+        "render-timelapse", help="Render a timelapse of the sun from one camera, with its video"
+    )
+    c.add_argument("id")
+    c.add_argument("build_id")
+    c.add_argument("--options", type=Path, help="RenderOptions JSON file: scene and camera")
+    c.add_argument("--from", dest="start", required=True, help="ISO time with its UTC offset")
+    c.add_argument("--to", dest="end", required=True, help="ISO time with its UTC offset")
+    c.add_argument("--step", type=int, default=10, help="minutes between frames")
+    c.add_argument("--fps", type=int, default=12)
+    c = sub.add_parser(
+        "render-gates", help="Check a render's measured look against a look-gate profile"
+    )
+    c.add_argument("id")
+    c.add_argument("render_id")
+    c.add_argument(
+        "--profile",
+        choices=["daylight_street", "aerial_oblique", "overcast", "blue_hour", "interior"],
+    )
     c = sub.add_parser("import-render-assets", help="Import an immutable local HDRI/PBR asset pack")
     c.add_argument("file", type=Path, help="AssetPack JSON; source files must be in allowed roots")
     c = sub.add_parser("reference")
@@ -454,7 +576,77 @@ def parser():
     c.add_argument("provider", choices=["datafordeler", "dataforsyningen", "google_maps"])
     c.add_argument("--from-file", type=Path)
     c = sub.add_parser("mcp-config", help="Print a client configuration without keys")
+    c = sub.add_parser("tools", help="The MCP tools by toolset; run any of them with call")
+    c.add_argument("--toolset", help="Only this toolset's tools")
+    c = sub.add_parser(
+        "call", help="Run any MCP tool: call TOOL '{\"argument\": value}' (- reads stdin)"
+    )
+    c.add_argument("tool")
+    c.add_argument("arguments", nargs="?", default="{}", help="A JSON object, or - for stdin")
     return p
+
+
+# Tools that start a background job: from the CLI, `call` waits for it (tetragon.jobs).
+JOB_TOOLS = ("start_job", "run_address_to_package")
+JOB_POLL_S = 0.5
+
+
+class ToolCallError(Exception):
+    """A tool call that failed, with the error the MCP server gives: {code, message, hint,
+    details}."""
+
+    def __init__(self, info: dict):
+        super().__init__(info.get("message", "The tool failed"))
+        self.info = info
+
+
+def call_tool(service, tool: str, text: str):
+    """Any MCP tool, run in this process through the MCP server itself (every toolset loaded),
+    so the CLI has every tool the server has, with the same validation and errors. Returns the
+    tool's result: its JSON, its text, or its content blocks (an image's are base64)."""
+    import asyncio
+
+    from mcp.types import CallToolResult, TextContent
+
+    from tetragon.server import create_server
+
+    arguments = json.loads(sys.stdin.read() if text == "-" else text)
+    if not isinstance(arguments, dict):
+        raise ValueError("A tool's arguments are a JSON object")
+    server = create_server(service, toolsets="all")
+
+    def value(result):
+        if isinstance(result, CallToolResult):
+            if result.isError:
+                raise ToolCallError(result.structuredContent or {"message": result.content[0].text})
+            content = result.content
+        else:
+            content = result[0] if isinstance(result, tuple) else result
+        content = list(content)
+        if len(content) == 1 and isinstance(content[0], TextContent):
+            try:
+                return json.loads(content[0].text)
+            except ValueError:
+                return content[0].text
+        return [block.model_dump(mode="json", exclude_none=True) for block in content]
+
+    async def run():
+        result = value(await server.call_tool(tool, arguments))
+        if tool not in JOB_TOOLS or not isinstance(result, dict) or "job_id" not in result:
+            return result
+        # A job runs in this process, which ends when the command does: wait for it, saying
+        # each stage on stderr as it starts, and give its finished record.
+        said = 0
+        while True:
+            record = value(await server.call_tool("get_job", {"job_id": result["job_id"]}))
+            for stage in record["stages"][said:]:
+                print(f"{record['kind']}: {stage}", file=sys.stderr, flush=True)
+            said = len(record["stages"])
+            if record["status"] not in ("queued", "running"):
+                return record
+            await asyncio.sleep(JOB_POLL_S)
+
+    return asyncio.run(run())
 
 
 def design_choice(options):
@@ -470,11 +662,24 @@ def design_choice(options):
 
 def apply_batch(service, project_id, revision, batch):
     """The CLI form of MCP apply_building_changes, limited to elements, storeys, drawings,
-    rooms, sheets, grids, room separators and notes, and removals of elements, drawings,
-    sheets, grids, room separators and rooms."""
+    rooms, sheets, grids, room separators, site trees and plantings and notes, and removals of
+    elements, drawings, sheets, grids, room separators, rooms, trees and plantings."""
     from pydantic import TypeAdapter
 
-    from tetragon.models import Drawing, Element, Grid, Room, RoomSeparator, Sheet, Storey
+    from tetragon.models import (
+        Drawing,
+        Element,
+        Grid,
+        ModelLine,
+        Room,
+        RoomSeparator,
+        ScopeBox,
+        Sheet,
+        SitePlanting,
+        SiteTree,
+        Storey,
+        ViewFilter,
+    )
 
     if not isinstance(batch, dict):
         raise ValueError("A batch must be a JSON object")
@@ -492,6 +697,16 @@ def apply_batch(service, project_id, revision, batch):
         "remove_grids",
         "remove_room_separators",
         "remove_rooms",
+        "trees",
+        "plantings",
+        "view_filters",
+        "scope_boxes",
+        "remove_scope_boxes",
+        "model_lines",
+        "remove_model_lines",
+        "detail_families",
+        "remove_trees",
+        "remove_plantings",
     }
     unknown = set(batch) - known - {"notes"}
     if unknown:
@@ -558,6 +773,42 @@ def apply_batch(service, project_id, revision, batch):
         isinstance(remove, list) and all(isinstance(i, str) for i in remove)
     ):
         raise ValueError("remove_elements must be a list of element IDs")
+    site = {}
+    if batch.get("view_filters") is not None:
+        site["view_filters"] = [f.model_dump(mode="json") for f in
+                                TypeAdapter(list[ViewFilter]).validate_python(batch["view_filters"])]  # fmt: skip
+    if batch.get("model_lines") is not None:
+        site["model_lines"] = [m.model_dump(mode="json") for m in
+                               TypeAdapter(list[ModelLine]).validate_python(batch["model_lines"])]  # fmt: skip
+    removed = batch.get("remove_model_lines")
+    if removed is not None:
+        if not (isinstance(removed, list) and all(isinstance(i, str) for i in removed)):
+            raise ValueError("remove_model_lines must be a list of model line IDs")
+        site["remove_model_lines"] = removed
+    if batch.get("detail_families") is not None:
+        from tetragon.models import DetailFamily
+
+        site["detail_families"] = [
+            f.model_dump(mode="json")
+            for f in TypeAdapter(list[DetailFamily]).validate_python(batch["detail_families"])
+        ]
+    if batch.get("scope_boxes") is not None:
+        site["scope_boxes"] = [b.model_dump(mode="json") for b in
+                               TypeAdapter(list[ScopeBox]).validate_python(batch["scope_boxes"])]  # fmt: skip
+    removed = batch.get("remove_scope_boxes")
+    if removed is not None:
+        if not (isinstance(removed, list) and all(isinstance(i, str) for i in removed)):
+            raise ValueError("remove_scope_boxes must be a list of scope box IDs")
+        site["remove_scope_boxes"] = removed
+    for name, model in (("trees", SiteTree), ("plantings", SitePlanting)):
+        if batch.get(name) is not None:
+            site[name] = [r.model_dump(mode="json")
+                          for r in TypeAdapter(list[model]).validate_python(batch[name])]  # fmt: skip
+        removed = batch.get("remove_" + name)
+        if removed is not None:
+            if not (isinstance(removed, list) and all(isinstance(i, str) for i in removed)):
+                raise ValueError(f"remove_{name} must be a list of {name[:-1]} IDs")
+            site["remove_" + name] = removed
     notes = batch.get("notes")
     if notes is not None and not isinstance(notes, str):
         raise ValueError("notes must be a string")
@@ -578,6 +829,7 @@ def apply_batch(service, project_id, revision, batch):
         remove_room_separators=remove_separators,
         remove_rooms=remove_rooms,
         notes=notes,
+        **site,
     ).model_dump(mode="json")
 
 
@@ -598,6 +850,20 @@ def main():
             return 0
         if command == "doctor":
             result = settings.status()
+        elif command == "tools":
+            from tetragon.server import TOOLS, TOOLSETS
+
+            if args.toolset and args.toolset not in TOOLSETS:
+                raise ValueError(f"Unknown toolset {args.toolset!r}; one of {', '.join(TOOLSETS)}")
+            effects = {"R": "read", "W": "write", "D": "destructive"}
+            result = {
+                name: [{"name": t, "title": TOOLS[t][0], "effect": effects[TOOLS[t][1]]}
+                       for t in tools]
+                for name, tools in TOOLSETS.items()
+                if args.toolset in (None, name)
+            }  # fmt: skip
+        elif command == "call":
+            result = call_tool(service, args.tool, args.arguments)
         elif command == "schema":
             result = Project.model_json_schema()
         elif command == "families":
@@ -781,10 +1047,39 @@ def main():
             result = service.create(args.id, args.name, args.address).model_dump(mode="json")
         elif command == "inspect":
             result = service.inspect(args.id)
+        elif command == "lint":
+            from tetragon.lint import lint_project
+
+            result = lint_project(service.workspace, args.id, checks=args.checks)
+        elif command == "elements":
+            from tetragon.query import elements
+
+            result = elements(
+                service.workspace.load(args.id).model_dump(mode="json"),
+                ids=args.ids, kinds=args.kinds, storey=args.storey, host=args.host,
+                family=args.family, phase=args.phase, design_option=args.design_option,
+                same_type_as=args.same_type_as, within_bbox_mm=args.within, fields=args.fields,
+                cursor=args.cursor, limit=args.limit,
+            )  # fmt: skip
         elif command == "project":
             # As engine.build hands it to the worker, so a live model matches a build.
             project = service.workspace.load(args.id)
             result = Project.model_validate(project.model_dump()).model_dump(mode="json")
+        elif command in ("schedules", "schedule"):
+            from tetragon import schedules
+
+            data = service.workspace.load(args.id).model_dump(mode="json")
+            design = design_choice(args.option)
+            if command == "schedules":
+                result = schedules.listed(data, args.phase, design)
+            else:
+                result = schedules.page(
+                    data, args.kind, not args.types, args.phase, design, args.cursor,
+                    args.limit, csv_text=args.csv,
+                )  # fmt: skip
+                if args.csv:
+                    print(result["csv"], end="")
+                    return 0
         elif command == "sources":
             result = service.inspect_sources(args.id)
         elif command == "measure-reference":
@@ -809,6 +1104,16 @@ def main():
             result = service.restore(args.id, args.from_revision, args.revision).model_dump(
                 mode="json"
             )
+        elif command == "revisions":
+            from tetragon.history import revision_list
+
+            result = revision_list(service.workspace, args.id, args.cursor, args.limit)
+        elif command == "diff":
+            from tetragon.history import revision_diff
+
+            result = revision_diff(
+                service.workspace, args.id, args.from_revision, args.to_revision, args.records
+            )
         elif command == "build":
             result = service.build(args.id, args.formats, design_choice(args.option))
         elif command == "render":
@@ -831,6 +1136,7 @@ def main():
                         "terrain_elevation_m",
                         "balcony_staging",
                         "photoreal",
+                        "site_reference",
                         "film_grain",
                         "aerial_haze",
                         "white_balance_kelvin",
@@ -861,6 +1167,60 @@ def main():
             result = service.prepare_site_reference(
                 args.id, fetch_live=args.fetch_live, context_radius_m=args.context_radius
             )
+        elif command in ("render-series", "render-timelapse"):
+            from tetragon.rendering import render_series, render_timelapse
+
+            options = json.loads(args.options.read_text()) if args.options else {}
+            if command == "render-series":
+                result = render_series(
+                    service.workspace,
+                    args.id,
+                    args.build_id,
+                    options,
+                    json.loads(args.shots.read_text()),
+                    exposure_lock=args.exposure_lock,
+                    video_fps=args.video_fps,
+                )
+            else:
+                result = render_timelapse(
+                    service.workspace, args.id, args.build_id, options, args.start, args.end,
+                    step_minutes=args.step, fps=args.fps,
+                )  # fmt: skip
+        elif command == "looks":
+            from tetragon.looks import list_looks
+
+            result = list_looks()
+        elif command == "shots":
+            from tetragon.render_tools import plan_shots
+
+            result = plan_shots(
+                service.workspace,
+                args.id,
+                build_id=args.build_id,
+                look=args.look,
+                shots=args.shots,
+                facade=args.facade,
+            )
+        elif command == "render-look":
+            from tetragon.render_tools import render_with_preset
+
+            overrides = json.loads(args.overrides.read_text()) if args.overrides else None
+            result = render_with_preset(
+                service.workspace,
+                args.id,
+                args.build_id,
+                look=args.look,
+                shot=args.shot,
+                facade=args.facade,
+                quality=args.quality,
+                site_reference=args.site_reference,
+                overrides=overrides,
+                gates=args.gates,
+            )
+        elif command == "render-gates":
+            from tetragon.look_gates import recheck
+
+            result = recheck(service.workspace, args.id, args.render_id, args.profile)
         elif command == "import-render-assets":
             from tetragon.render_assets import import_pack
 
@@ -971,10 +1331,10 @@ def main():
         print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
         return 0
     except Exception as exc:
-        print(
-            json.dumps({"error": str(exc), "type": type(exc).__name__}, ensure_ascii=False),
-            file=sys.stderr,
-        )
+        failure = {"error": str(exc), "type": type(exc).__name__}
+        if isinstance(exc, ToolCallError):  # the server's {code, message, hint, details}
+            failure.update({k: v for k, v in exc.info.items() if k != "message"})
+        print(json.dumps(failure, ensure_ascii=False), file=sys.stderr)
         return 1
 
 

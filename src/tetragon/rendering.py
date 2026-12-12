@@ -8,7 +8,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -30,6 +30,27 @@ class SunAt(Model):
 
 
 Metres = Annotated[float, Field(ge=-5000, le=5000)]
+# The weathering a photoreal render takes when neither it nor its look sets one: the looks'
+# own (tetragon/data/looks), within looks.GUARDRAILS' 0.5. New balconies stay clean.
+PHOTOREAL_WEATHERING = 0.3
+
+
+class ContextHints(Model):
+    """What a case knows about a neighbour, for a photoreal render's real-building dressing
+    (RenderOptions.context_style "real"); anything left out is chosen from the neighbour's id,
+    the same every render. `material`: its facade (red or yellow brick, light or dark render;
+    tetragon.context_massing.facade_from_bbr maps BBR's ydervæg code onto it). `color`: its
+    facade colour (#rrggbb, sRGB), over wall_color. `storeys`: above ground, the ground floor
+    included. `shop_ground_floor`: shopfronts along its street faces, or a house's ground floor
+    with entrance doors. `bays`: karnapper (canted bays) on its street faces, or none. `roof`:
+    clay tile or slate."""
+
+    material: Literal["red_brick", "yellow_brick", "light_render", "dark_render"] | None = None
+    color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
+    storeys: Annotated[int, Field(ge=1, le=40)] | None = None
+    shop_ground_floor: bool | None = None
+    bays: bool | None = None
+    roof: Literal["tile", "slate"] | None = None
 
 
 class ContextBuilding(Model):
@@ -38,7 +59,8 @@ class ContextBuilding(Model):
     a roof from `roof` (a simpler outline at the eave) up to `cap` at ridge_m (the same points,
     inset; `roof` itself for a flat roof). `party` flags each ring edge (ring[i] to ring[i + 1])
     on a party wall: a blank gable. `roof_color` and `wall_color` (#rrggbb, sRGB), where known
-    (site_reference reads roofs from the orthophoto), replace the seeded context palette."""
+    (site_reference reads roofs from the orthophoto), replace the seeded context palette.
+    `hints` steer a photoreal render's real-building dressing (ContextHints)."""
 
     id: Annotated[str, Field(pattern=r"^[A-Za-z0-9-]{1,64}$")]
     ring: Annotated[list[tuple[Metres, Metres]], Field(min_length=3, max_length=400)]
@@ -49,6 +71,7 @@ class ContextBuilding(Model):
     ridge_m: Annotated[float, Field(ge=-100, le=520)]
     roof_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
     wall_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
+    hints: ContextHints | None = None
 
     @model_validator(mode="after")
     def _matching(self):
@@ -299,16 +322,40 @@ class TrafficLane(Model):
     per direction, on the side the country drives), about `per_100_m` of them every 100 m,
     seeded. "mixed" is cars with about one van in six and, on a lane of 80 m or more, one city
     bus. Each stands on the level road found under it, a car or van at least 8 m from the next,
-    a bus 11 m and a bike 3 m; at dusk (lights_on) their lights glow."""
+    a bus 11 m and a bike 3 m; at dusk (lights_on) their lights glow. A `parked` lane is a
+    parking lane instead: cars (on a "mixed" lane about one van in six, and no bus) parked nose
+    to tail along it, 0.6-1.4 m apart, in bays of about 5.8 m of which about per_100_m in 100 m
+    are taken, the empty ones seeded; each heading along the lane, within 0.1 m of it, unlit at
+    dusk, and none within 12 m of an explicit camera."""
 
     kind: Literal["car", "bike", "mixed"]
     points_m: Annotated[list[tuple[Metres, Metres]], Field(min_length=2, max_length=200)]
     per_100_m: Annotated[float, Field(gt=0, le=30)] = 2.0
     seed: Annotated[int, Field(ge=0, le=1_000_000)] = 0
+    parked: bool = False
+
+    @model_validator(mode="after")
+    def _parked_cars(self):
+        if self.parked and self.kind == "bike":
+            raise ValueError("A parked lane parks cars and vans; bikes stand in bike racks")
+        return self
 
 
 class RenderOptions(Model):
+    # A named look (tetragon.looks), "id" for its latest version or "id@version": its values
+    # under the options given here, its profile as gate_profile and its sun solved for the
+    # site. The report's `look` gives where each value came from.
+    look: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}(@[1-9][0-9]{0,3})?$")] | None = (
+        None
+    )
     view: Literal["garden", "street", "detail", "axonometric"] = "garden"
+    # A camera solved from the model's facades (tetragon.shots) instead of placed by hand:
+    # "street_eye" (a pedestrian's corner view on the sun's side), "elevation" (straight on,
+    # 100 mm) or "aerial_oblique" (from above, side-lit, the horizon out of frame), of the
+    # hero facade or of the facade holding wall `facade`. Its walls become the framed
+    # elements. Not with an explicit camera; the report's `shot` gives the choice.
+    shot: Literal["street_eye", "elevation", "aerial_oblique"] | None = None
+    facade: ID | None = None
     # "courtyard" is paved ground only: no road or kerb, for balconies facing a courtyard.
     context: Literal["studio", "garden", "street", "courtyard"] = "studio"
     # The courtyard's ground (context "courtyard"): the pack's paving slabs, or asphalt for an
@@ -327,7 +374,12 @@ class RenderOptions(Model):
     asset_pack: ID | None = None
     environment_rotation_deg: Annotated[float, Field(ge=-360, le=360)] = 0
     environment_strength: Annotated[float, Field(gt=0, le=10)] = 1
-    exposure: Annotated[float, Field(ge=-8, le=8)] | None = None
+    # The view transform's exposure in EV: a number; None for the default (0 with an HDRI,
+    # -2.3 without); or "auto", metered on a low-resolution probe render in the same Blender
+    # run (see look_gates.METERING): the EV whose weighted median luma of sky, model and
+    # context reads exposure_target, or the metering profile's. The report gives `exposure`.
+    exposure: Annotated[float, Field(ge=-8, le=8)] | Literal["auto"] | None = None
+    exposure_target: Annotated[float, Field(ge=0.15, le=0.75)] | None = None
     tone_mapping: Literal["agx", "neutral"] = "agx"
     terrain_elevation_m: Annotated[float, Field(ge=-1000, le=10000)] | None = None
     balcony_staging: bool = False
@@ -348,6 +400,9 @@ class RenderOptions(Model):
     # Framed views: a lens override (the default is 48 mm, detail 45 mm) and converging
     # verticals, which tilt the camera instead of shifting the frame.
     camera_lens_mm: Annotated[float, Field(ge=12, le=200)] | None = None
+    # The sensor's width (mm; 36 when unset): narrower, the same lens sees a narrower angle, as
+    # a photo-matched oblique (tetragon.photo_match) does from a kilometre or two away.
+    camera_sensor_mm: Annotated[float, Field(ge=1, le=36)] | None = None
     vertical_lines: Literal["parallel", "converging"] = "parallel"
     # Fit factor for framed views: 1.18 leaves the earlier breathing room; lower is tighter.
     frame_margin: Annotated[float, Field(ge=1.0, le=2.0)] = 1.18
@@ -363,6 +418,21 @@ class RenderOptions(Model):
     # "reflective" glazing reads as double glazing: twice a single pane's reflection over a
     # darker interior. "clear" is the earlier glass.
     glazing: Literal["clear", "reflective"] = "clear"
+    # Opt-in photoreal glass (needs photoreal), whatever the weathering: "double_low_e" is
+    # modern double glazing, "clear_single" historic single float glass (lightly green, wavy),
+    # "reflective" solar-control office glazing. Each pane (a connected piece of a window's
+    # glass) is tilted at random by up to pane_tilt_deg and bowed by pillow_mm at its centre,
+    # so neighbouring panes mirror different slices of the street, as real panes do; None takes
+    # the preset's. None keeps the earlier glass.
+    glass_preset: Literal["clear_single", "double_low_e", "reflective"] | None = None
+    pane_tilt_deg: Annotated[float, Field(ge=0, le=3)] | None = None
+    pillow_mm: Annotated[float, Field(ge=0, le=6)] | None = None
+    # The daylight in the rooms behind the windows (photoreal), as a multiple of the earlier:
+    # about 2-3 lets rooms read through the glass by day. Lit rooms (lights_on) keep theirs.
+    room_brightness: Annotated[float, Field(gt=0, le=4)] = 1
+    # Windows (element ids) whose room behind is a stair or a hall: its box drawn plain, with no
+    # art, lamps or plants, as a stairwell seen through its landing windows.
+    plain_interior_ids: Annotated[list[str], Field(max_length=2000)] = Field(default_factory=list)
     # Compositor finish, in scene light before the view transform: a vignette darkening the
     # frame's sides and corners by about this fraction, and bloom over bright highlights.
     vignette: Annotated[float, Field(ge=0, le=0.5)] = 0
@@ -374,9 +444,23 @@ class RenderOptions(Model):
     # sun is clamped out of the sky, which turns to put its glow there, and a sun lamp carries
     # that measured energy, for crisp shadows; the sky texture's sun moves there otherwise.
     sun: SunAt | None = None
-    # A look for the AgX view transform (tone_mapping "agx"); None is AgX's base look.
+    # The sky: "auto" is the asset pack's HDRI by day and the physical sky without one or at
+    # twilight, as before; "physical" the physical sky even with a pack (its materials stay);
+    # "overcast" a CIE standard overcast sky, its zenith three times as bright as its horizon,
+    # with no sun.
+    sky: Literal["auto", "physical", "overcast"] = "auto"
+    # The physical sky's air, dust and ozone (Blender's Sky Texture densities: dust about 1
+    # clear, 2-3 a city's haze, 5 a city). None keeps Blender's.
+    sky_air: Annotated[float, Field(ge=0, le=10)] | None = None
+    sky_dust: Annotated[float, Field(ge=0, le=10)] | None = None
+    sky_ozone: Annotated[float, Field(ge=0, le=10)] | None = None
+    # A look for the AgX view transform (tone_mapping "agx"); None is AgX's base look. "auto"
+    # chooses on exposure "auto"'s probe the least contrast of AUTO_CONTRAST_LOOKS that gives
+    # the frame the tonal range photographs of its kind have (look_gates.PROFILES' range floor,
+    # calibrated on photographs, plus AUTO_CONTRAST_MARGIN) without clipping its highlights.
     agx_look: (
         Literal[
+            "auto",
             "punchy",
             "very_high_contrast",
             "high_contrast",
@@ -392,16 +476,29 @@ class RenderOptions(Model):
     # corners, rain streaks below ledges, a splash zone at the foot of walls, tone variation and
     # patchiness in textured surfaces (the swatch keeps the mean colour), lichen on slates
     # facing north, zinc patina, grime along walls and joints in the paving, and varied rooms
-    # behind the glass. Balcony steel, decks and screens stay clean. 0 is the earlier look.
+    # behind the glass. Balcony steel, decks and screens stay clean. 0 is the earlier look; a
+    # photoreal render that leaves it (and its look) unset weathers at PHOTOREAL_WEATHERING.
     weathering: Annotated[float, Field(ge=0, le=1)] = 0
     # Opt-in context massing: neighbouring buildings as plain volumes in a muted render grey,
     # with darker roofs, so the subject no longer stands alone on the paving. With
     # context_windows their non-party walls carry a faint window rhythm. Massing that holds the
     # camera or stands between it and the balconies or framed elements is cut away (listed in
     # the report's context_cut_away). Illustrative only. Up to 2000, for a city's worth round
-    # a civic building (prepare_site_reference's context_radius_m); those past 125 m are plain.
+    # a civic building (prepare_site_reference's context_radius_m); in a photoreal render
+    # those past context_detail_m stay massing (context_style).
     context_buildings: Annotated[list[ContextBuilding], Field(max_length=2000)] | None = None
     context_windows: bool = False
+    # Photoreal renders dress the neighbours within context_detail_m of the subject (plan
+    # metres) as real buildings ("real", the default): brick in a block bond or render, per
+    # building and weathered; shopfronts or entrance doors on street faces over a dark plinth;
+    # holed windows with reveals, sills and lintels; belt courses and a corbelled or moulded
+    # eave cornice; seeded karnapper and balconies on some facades (never on party walls);
+    # zinc gutters and downpipes; tile or slate roofs with dormers, skylights and chimneys.
+    # Those further out stay massing with painted windows. "plain" keeps every neighbour
+    # massing (context_windows still paints windows). Illustrative, not surveyed; ContextHints
+    # steer each building.
+    context_style: Literal["real", "plain"] = "real"
+    context_detail_m: Annotated[float, Field(ge=0, le=500)] = 90.0
     # The share of its roof_color (the orthophoto's colour, photographed in sun) a neighbour's
     # roof reflects: the photo already holds the light, so about 0.55 keeps a city's roofs from
     # going white in a sunlit aerial. 1 takes the colour as it is.
@@ -481,15 +578,60 @@ class RenderOptions(Model):
     crowds: Annotated[list[Crowd], Field(min_length=1, max_length=20)] | None = None
     # Opt-in traffic (see TrafficLane): illustrative cars and cyclists along their lanes.
     traffic: Annotated[list[TrafficLane], Field(min_length=1, max_length=40)] | None = None
+    # Street life (tetragon.street_life), on by default for photoreal renders: along each of
+    # the street_fronts, parked cars and vans, sparse moving cars and cyclists, passers-by,
+    # street trees in kerbed bulb-outs, lamp posts, bins, bike racks and corner bollards; in a
+    # courtyard, bikes in racks, bins, planters and a tree. None stands between the camera and a
+    # balcony or a framed element, in the camera's near field, or in the building; the report's
+    # street_life gives what was laid, what was left out for the view and the balconies'
+    # visibility with and without it. It comes on top of the case's own trees, crowds, traffic
+    # and props. "fixtures", the default, lays the trees, furniture and courtyard props only:
+    # no cars, cyclists or passers-by (user, 2026-12-11: the generated people and cars let a
+    # sales render down). "auto" adds them; "off" leaves the street as before.
+    street_life: Literal["auto", "fixtures", "off"] = "fixtures"
     # Physics-based camera & atmospheric finishing (opt-in): subtle full-frame sensor micro-grain,
     # Cycles atmospheric mist haze over distance, and physical aperture iris blade count.
     film_grain: Annotated[float, Field(ge=0, le=0.1)] = 0
     aerial_haze: Annotated[float, Field(ge=0, le=0.2)] = 0
+    # Koschmieder meteorological optical range in km (0.5..80): physically based exponential
+    # transmittance T = exp(-3.912 * Z / (visibility_km * 1000)) blended toward sky-matched
+    # horizon airlight in the compositor (including twilight). When set, replaces aerial_haze.
+    visibility_km: Annotated[float, Field(ge=0.5, le=80)] | None = None
+    # Keep the render's Blender scene (scene.blend, ~1 GB for a city scene) beside its image.
+    # False skips it: the image and report are published without a scene file or its hash, for
+    # frames, previews and pipelines that only need the picture.
+    keep_scene: bool = True
+    # Look gates (see tetragon.look_gates): "report" measures the final image (luma, clipping,
+    # contrast, colourfulness, the pale share; through an object index pass, the model and its
+    # glass) and records it against draft bands in the report's look_gates. It never blocks,
+    # and the image is unchanged. "off" skips it. gate_profile picks the bands; None infers
+    # them from the sun and camera (see look_gates.infer_profile).
+    gates: Literal["report", "off"] = "report"
+    # Guardrails (looks.GUARDRAILS), the photographic ranges: a sun over 1.5x, weathering over
+    # 0.5, or wider than f/4 on architecture. "warn" renders past them and says so in the
+    # look's warnings, as before; "refuse" refuses a render set past them unless
+    # override_reason says why, which the report keeps.
+    guardrails: Literal["warn", "refuse"] = "warn"
+    override_reason: Annotated[str, Field(min_length=3, max_length=300)] | None = None
+    gate_profile: (
+        Literal["daylight_street", "aerial_oblique", "overcast", "blue_hour", "interior"] | None
+    ) = None
     aperture_blades: Annotated[int, Field(ge=0, le=16)] = 0
     # Optional model-aligned georeferenced orthophoto ground plane (from site_reference.py)
     # placed seamlessly around the building for realistic distant street/garden surroundings.
     ortho_ground_image: str | None = None
     ortho_ground_extent_m: tuple[Metres, Metres, Metres, Metres] | None = None
+    # De-lighting the orthophoto: it was taken in sun, and the render lights it again, so its
+    # sunlit paving reads near white and its baked shadows near black. At strength s its albedo
+    # is 0.4^s * photo^(1 - s/2) (linear), its saturation raised by 0.3 s: at 1, sunlit paving
+    # (0.5) becomes 0.28 and shade (0.04) 0.08, nearer real asphalt and stone. 0 keeps the
+    # photo as it was.
+    ortho_ground_delight: Annotated[float, Field(ge=0, le=1)] = 0.0
+    # Read the project's prepared site reference (prepare_site_reference writes
+    # site-reference/site_reference.json): its orthophoto ground and GeoDanmark neighbours fill
+    # ortho_ground_image, ortho_ground_extent_m and context_buildings where they aren't given,
+    # so they needn't be pasted in (with_site_reference).
+    site_reference: bool = False
 
     @model_validator(mode="after")
     def _ortho_pair(self):
@@ -520,6 +662,18 @@ class RenderOptions(Model):
         return self
 
     @model_validator(mode="after")
+    def _glass(self):
+        if self.glass_preset is None:
+            if self.pane_tilt_deg is not None or self.pillow_mm is not None:
+                raise ValueError("pane_tilt_deg and pillow_mm need a glass_preset")
+            return self
+        if not self.photoreal:
+            raise ValueError("glass_preset needs photoreal")
+        if self.glazing != "clear":
+            raise ValueError("glass_preset replaces glazing 'reflective'; give one of them")
+        return self
+
+    @model_validator(mode="after")
     def _camera_pair(self):
         if (self.camera_location_m is None) != (self.camera_target_m is None):
             raise ValueError("camera_location_m and camera_target_m go together")
@@ -533,9 +687,55 @@ class RenderOptions(Model):
         return {k.lower(): v.lower() for k, v in value.items()}
 
     @model_validator(mode="after")
+    def _shot(self):
+        if self.facade is not None and self.shot is None:
+            raise ValueError("facade needs a shot")
+        if self.shot is not None:
+            placed = [
+                name
+                for name in (
+                    "camera_location_m",
+                    "camera_target_m",
+                    "camera_lens_mm",
+                    "camera_sensor_mm",
+                    "camera_azimuth_deg",
+                    "camera_height_m",
+                    "frame_element_ids",
+                )
+                if getattr(self, name) is not None
+            ]
+            if placed:
+                raise ValueError(f"A shot places the camera; leave out {', '.join(placed)}")
+        return self
+
+    @model_validator(mode="after")
+    def _sky(self):
+        if self.sky == "overcast" and self.sun is not None:
+            raise ValueError("An overcast sky has no sun; leave sun out")
+        if self.sky == "overcast" and any(
+            v is not None for v in (self.sky_air, self.sky_dust, self.sky_ozone)
+        ):
+            raise ValueError("sky_air, sky_dust and sky_ozone are the physical sky's")
+        return self
+
+    @model_validator(mode="after")
+    def _metering(self):
+        # With a look named and exposure left to it, the look supplies exposure: the merged
+        # options are checked again once it is resolved (looks.resolve).
+        left_to_look = self.look is not None and "exposure" not in self.model_fields_set
+        if self.exposure_target is not None and self.exposure != "auto" and not left_to_look:
+            raise ValueError("exposure_target needs exposure 'auto'")
+        return self
+
+    @model_validator(mode="after")
     def _look_needs_agx(self):
-        if self.agx_look and self.tone_mapping != "agx":
+        # With a look named, what the caller left unset is the look's to give: these are
+        # checked again once it is resolved (looks.resolve validates the merged options).
+        unset = set() if self.look is None else {"tone_mapping", "exposure"} - self.model_fields_set
+        if self.agx_look and self.tone_mapping != "agx" and "tone_mapping" not in unset:
             raise ValueError("agx_look needs tone_mapping 'agx'")
+        if self.agx_look == "auto" and self.exposure != "auto" and "exposure" not in unset:
+            raise ValueError("agx_look 'auto' is chosen on exposure 'auto''s probe")
         return self
 
 
@@ -901,11 +1101,101 @@ def _front_pieces(index, fronts, keep, sections):
     return pieces
 
 
-def render(workspace, project_id, build_id, options=None):
-    options = RenderOptions.model_validate(options or {})
-    executable = find_blender()
-    if not executable:
-        raise RuntimeError("Blender missing; set TETRAGON_BLENDER to its executable")
+# AgX looks agx_look "auto" tries, from the least contrast up, and how far past the profile's
+# range floor it aims the final render. The probe (at most 480 px, 16 samples, denoised)
+# reads a narrower range than the final render: by 0.035 and 0.037 on the Rådhus hero plaza
+# (high and very high contrast, 2026-12-10), so the probe aims that much lower.
+AUTO_CONTRAST_LOOKS = ("medium_high_contrast", "high_contrast", "very_high_contrast")
+AUTO_CONTRAST_MARGIN = 0.02
+AUTO_CONTRAST_PROBE_BIAS = 0.035
+
+
+def exposure_meter(options, sun_position=None):
+    """How the worker meters exposure "auto": the profile (gate_profile, else inferred), its
+    target luma (exposure_target, else the profile's) and class weights; with agx_look "auto",
+    the looks to try and the probe's tonal range and highlight clipping to choose one by (the
+    profile's range floor plus AUTO_CONTRAST_MARGIN, less AUTO_CONTRAST_PROBE_BIAS; its
+    clip_high ceiling). None otherwise."""
+    if options.exposure != "auto":
+        return None
+    from tetragon.look_gates import METERING, PROFILES, infer_profile
+
+    profile = options.gate_profile or infer_profile(options.model_dump(mode="json"), sun_position)
+    target, weights = METERING[profile]
+    meter = {
+        "profile": profile,
+        "target": options.exposure_target or target,
+        "weights": weights,
+    }
+    if options.agx_look == "auto":
+        bands = PROFILES[profile]
+        meter["contrast"] = {
+            "looks": list(AUTO_CONTRAST_LOOKS),
+            "range": round(bands["range"][0] + AUTO_CONTRAST_MARGIN - AUTO_CONTRAST_PROBE_BIAS, 3),
+            "clip_high": bands.get("clip_high", (None, 0.005))[1],
+        }
+    return meter
+
+
+def with_site_planting(options: RenderOptions, project) -> RenderOptions:
+    """The options with the project's own trees, hedges and lawns (models.SiteTree,
+    SitePlanting) where they name none and their context takes them: the site the plans draw
+    (tetragon.landscape) is the site the render shows."""
+    changes = {}
+    if (
+        options.trees is None
+        and project.get("trees")
+        and options.context in ("street", "courtyard", "garden")
+    ):
+        changes["trees"] = [
+            Tree(position_m=(t["position"][0] / 1000, t["position"][1] / 1000),
+                 height_m=min(22.0, max(2.5, t.get("height_mm", 7000) / 1000)),
+                 crown_radius_m=min(7.5, max(1.0, t.get("crown_radius_mm", 2600) / 1000)),
+                 species=t.get("species", "deciduous"))
+            for t in project["trees"][:60]
+        ]  # fmt: skip
+    if (
+        options.plantings is None
+        and project.get("plantings")
+        and options.context in ("street", "courtyard")
+    ):
+        changes["plantings"] = [
+            Planting(kind=p["kind"], points_m=[(x / 1000, y / 1000) for x, y in p["points"]],
+                     height_m=min(4.0, p.get("height_mm", 1400) / 1000),
+                     width_m=min(3.0, p.get("width_mm", 700) / 1000))
+            for p in project["plantings"][:200]
+        ]  # fmt: skip
+    return options.model_copy(update=changes) if changes else options
+
+
+def with_site_reference(options: RenderOptions, workspace, project_id) -> RenderOptions:
+    """The options with the project's site reference bundle filling the orthophoto ground and
+    the context buildings they don't give themselves."""
+    directory = workspace.project_dir(project_id)
+    path = contained(workspace.root, directory / "site-reference" / "site_reference.json")
+    if not path.is_file():
+        raise ValueError(
+            "This project has no site reference; run prepare_site_reference first, or leave "
+            "site_reference out"
+        )
+    bundle = json.loads(path.read_text())
+    update = {}
+    ground = bundle.get("ortho_ground") or {}
+    if options.ortho_ground_image is None and ground.get("image"):
+        image = Path(ground["image"])
+        if not image.is_file():  # the project moved: the image sits beside its bundle
+            image = path.parent / image.name
+        update["ortho_ground_image"] = str(contained(workspace.root, image))
+        update["ortho_ground_extent_m"] = ground["extent_m"]
+    if options.context_buildings is None and bundle.get("context_buildings"):
+        update["context_buildings"] = bundle["context_buildings"]
+    return RenderOptions.model_validate(
+        {**options.model_dump(mode="json", include=options.model_fields_set), **update}
+    )
+
+
+def _load_build(workspace, project_id, build_id):
+    """A build's render mesh, report and site, checked: what every render of it reads."""
     directory = workspace.project_dir(project_id)
     # Build IDs start with a timestamp, unlike project IDs.
     safe_id("b" + build_id)
@@ -919,8 +1209,6 @@ def render(workspace, project_id, build_id, options=None):
     model = json.loads(mesh.read_text())
     if model["project_id"] != project_id or model["project_revision"] != report["project_revision"]:
         raise ValueError("Render mesh provenance does not match the build")
-    if options.frame_element_ids:
-        frame_target_ids(model, options.frame_element_ids)
     # The build's own site fixes the model's orientation: north for the sun and the lichen.
     snapshot = contained(source, source / "project.json")
     site = (
@@ -928,7 +1216,60 @@ def render(workspace, project_id, build_id, options=None):
         if snapshot.is_file()
         else workspace.load(project_id).site.model_dump()
     )
-    north_angle = float(site.get("north_angle_deg") or 0)
+    return dict(
+        directory=directory,
+        source=source,
+        mesh=mesh,
+        report=report,
+        model=model,
+        snapshot=snapshot,
+        site=site,
+        north_angle=float(site.get("north_angle_deg") or 0),
+    )
+
+
+def _resolve(workspace, project_id, options, build):
+    """Options with their shot and look resolved and their sun placed: the options the worker
+    renders, the report's look and shot records, and the sun's position."""
+    model, site, north_angle, snapshot = (
+        build["model"],
+        build["site"],
+        build["north_angle"],
+        build["snapshot"],
+    )
+    if options.frame_element_ids:
+        frame_target_ids(model, options.frame_element_ids)
+    hero, shot = None, None
+    if options.shot:
+        from tetragon.shots import facades, hero_facade
+
+        project = (
+            json.loads(snapshot.read_text())
+            if snapshot.is_file()
+            else workspace.load(project_id).model_dump(mode="json")
+        )
+        runs = facades(project, north_angle)
+        hero = hero_facade(runs, options.facade)
+    given = options.model_dump(mode="json", include=options.model_fields_set)
+    look = None
+    if options.look:
+        from tetragon.looks import resolve
+
+        options, look = resolve(
+            options, site, facade_bearing_deg=hero["bearing_deg"] if hero else None
+        )
+    elif options.photoreal and "weathering" not in given:
+        # A photoreal sales render weathers the existing fabric as the looks do.
+        options = options.model_copy(update={"weathering": PHOTOREAL_WEATHERING})
+    if options.guardrails == "refuse" and not options.override_reason:
+        from tetragon.looks import past_guardrails
+
+        past = past_guardrails(given, options.view)
+        if past:
+            raise ValueError(
+                "Refused past the photographic guardrails: " + "; ".join(past) + ". Bring "
+                "them within, or give override_reason saying why"
+            )
     sun_position = None
     if options.sun:
         azimuth, elevation = solar_position(
@@ -940,119 +1281,254 @@ def render(workspace, project_id, build_id, options=None):
             north_angle_deg=north_angle,
             direction=list(sun_direction(azimuth, elevation, north_angle)),
         )
+    if hero:
+        from tetragon.shots import facade_top, place
+
+        kind = options.shot
+        top = facade_top(model["meshes"], hero)
+        placed, record = place(
+            kind,
+            hero,
+            options.width,
+            options.height,
+            sun_position["direction"] if sun_position else None,
+            options.terrain_elevation_m,
+            top,
+        )
+        record["top_m"] = round(top, 3) if top is not None else None
+        known = {m["element_id"] for m in model["meshes"]}
+        framed = [wall for wall in hero["walls"] if wall in known]
+        if framed:
+            placed["frame_element_ids"] = framed
+        # The placed camera reproduces the render without the shot.
+        options = RenderOptions.model_validate(
+            {**options.model_dump(mode="json", exclude={"shot", "facade"}), **placed}
+        )
+        shot = {
+            "shot": kind,
+            "facade": {
+                k: hero[k]
+                for k in ("id", "walls", "bearing_deg", "length_m", "z", "glazed_share", "score")
+            },
+            "alternatives": [
+                {k: run[k] for k in ("id", "bearing_deg", "length_m", "score")}
+                for run in runs
+                if run["id"] != hero["id"]
+            ][:3],
+            **record,
+        }
+    return options, look, shot, sun_position
+
+
+def _shot_request(options, north_angle, sun_position):
+    """The per-shot part of the worker's request."""
+    return {
+        **options.model_dump(mode="json"),
+        "north_angle_deg": north_angle,
+        "sun_position": sun_position,
+        "exposure_meter": exposure_meter(options, sun_position),
+    }
+
+
+def _stage(workspace, options, build, stage, request):
+    """The worker, the mesh, the assets and request.json in the stage: the mesh's and
+    worker's digests and the staged assets."""
+    # Copy the input to bind the digest to exactly what the worker reads.
+    shutil.copyfile(build["mesh"], stage / "mesh.json")
+    digest = hashlib.sha256((stage / "mesh.json").read_bytes()).hexdigest()
+    worker = stage / "blender_worker.py"
+    worker.write_bytes(Path(__file__).with_name("blender_worker.py").read_bytes())
+    worker_sha256 = hashlib.sha256(worker.read_bytes()).hexdigest()
+    assets = None
+    if options.asset_pack:
+        from tetragon.render_assets import stage_pack
+
+        assets = stage_pack(workspace, options.asset_pack, stage)
+    staging = balcony_staging_plan(
+        build["model"].get("balconies", []), options.seed, include_compact=options.photoreal
+    )
+    photoreal_lib = None
+    if options.photoreal:
+        lib_dir = workspace.root / "render-assets" / "photoreal-lib"
+        if (lib_dir / "manifest.json").is_file():
+            photoreal_lib = str(lib_dir.resolve())
+    from tetragon.street_life import plan as street_life_plan
+
+    # A series' other shots look elsewhere: build all of it for them.
+    life = street_life_plan(options, build["model"], cull=not request.get("series"))
+    streets = street_layout(options.street_fronts) if options.street_fronts else []
+    atomic_json(
+        stage / "request.json",
+        {
+            **request,
+            "assets": assets,
+            "photoreal_lib": photoreal_lib,
+            "balcony_layout": staging if options.balcony_staging else [],
+            # The street life's kerbed bulb-outs are street pieces like the rest.
+            "street_layout": streets + life.pop("pieces", []),
+            "street_life_layout": life,
+            "planting_layout": planting_layout(options.plantings) if options.plantings else [],
+            "tree_layout": [t.model_dump(mode="json") for t in options.trees]
+            if options.trees
+            else [],
+            "courtyard_prop_layout": [p.model_dump(mode="json") for p in options.courtyard_props]
+            if options.courtyard_props
+            else [],
+        },
+    )
+    return digest, worker_sha256, assets
+
+
+def _run_worker(executable, stage, timeout):
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k in {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT"}
+    }
+    env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+    try:
+        result = subprocess.run(
+            [
+                str(executable),
+                "--background",
+                "--factory-startup",
+                "--disable-autoexec",
+                "--python",
+                str(stage / "blender_worker.py"),
+                "--",
+                str(stage),
+            ],
+            cwd=stage,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Render exceeded {timeout} seconds; no render published") from None
+    if result.returncode or not (stage / "result.json").is_file():
+        raise RuntimeError("Blender render failed; no render published")
+
+
+def _checked_png(path, options, scene=None):
+    """The render's PNG bytes, checked to be a PNG of the asked size (and its scene a .blend)."""
+    expected = (path, scene) if scene else (path,)
+    for item in expected:
+        if not item.is_file() or not item.stat().st_size:
+            raise RuntimeError("Blender returned an incomplete render")
+    png = path.read_bytes()
+    blend_header = b"BLENDER"
+    if scene:
+        with scene.open("rb") as stream:
+            blend_header = stream.read(7)
+    if (
+        len(png) < 24
+        or png[:8] != b"\x89PNG\r\n\x1a\n"
+        or struct.unpack(">II", png[16:24]) != (options.width, options.height)
+        or blend_header != b"BLENDER"
+    ):
+        raise RuntimeError("Blender returned invalid image or scene data")
+    return png
+
+
+def _report(workspace, project_id, build_id, build, result, options, extra):
+    """A render's report: the worker's result, provenance, the resolved options and its look
+    gates. `extra` holds render_id, digests, assets, png, scene hash, sun, look and shot."""
+    metadata = dict(result)
+    metadata.update(
+        render_id=extra["render_id"],
+        build_id=build_id,
+        project_id=project_id,
+        project_revision=build["report"]["project_revision"],
+        mesh_sha256=extra["digest"],
+        worker_sha256=extra["worker_sha256"],
+        options=options.model_dump(mode="json"),
+        assets=extra["assets"],
+        context_status="Illustrative landscape, not surveyed"
+        if options.context == "garden"
+        else "Illustrative streetscape, not surveyed"
+        if options.context == "street"
+        else "Illustrative paved courtyard, not surveyed"
+        if options.context == "courtyard"
+        else "Studio ground",
+        material_status="Illustrative materials; not manufacturer verified",
+        image_sha256=hashlib.sha256(extra["png"]).hexdigest(),
+        scene_sha256=extra["scene_sha256"],
+        is_current_revision=workspace.load(project_id).revision
+        == build["report"]["project_revision"],
+    )
+    sun_position, look, shot = extra["sun_position"], extra["look"], extra["shot"]
+    if sun_position:
+        metadata["sun_position"] = sun_position
+    if look:
+        metadata["look"] = look
+    if shot:
+        metadata["shot"] = shot
+    metrics = metadata.pop("look_metrics", None)
+    if options.gates == "report":
+        from tetragon.look_gates import infer_profile
+        from tetragon.look_gates import report as gate_report
+
+        profile = options.gate_profile or infer_profile(
+            options.model_dump(mode="json"), sun_position
+        )
+        metadata["look_gates"] = gate_report(
+            metrics, profile, "user" if options.gate_profile else "inferred"
+        )
+    return metadata
+
+
+def _new_render_id():
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8]
+
+
+def render(workspace, project_id, build_id, options=None, progress=None):
+    """Render a mesh build in Blender Cycles. `progress(message)`, if given, hears each stage
+    as it starts."""
+    progress = progress or (lambda message: None)
+    progress("Preparing the scene")
+    options = RenderOptions.model_validate(options or {})
+    if options.site_reference:
+        options = with_site_reference(options, workspace, project_id)
+    build = _load_build(workspace, project_id, build_id)  # the build id checked first
+    options = with_site_planting(options, workspace.load(project_id).model_dump(mode="json"))
+    options, look, shot, sun_position = _resolve(workspace, project_id, options, build)
+    executable = find_blender()
+    if not executable:
+        raise RuntimeError("Blender missing; set TETRAGON_BLENDER to its executable")
+    directory = build["directory"]
     renders = contained(directory, directory / "renders")
     renders.mkdir(exist_ok=True)
-    render_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8]
+    render_id = _new_render_id()
     with tempfile.TemporaryDirectory(prefix=".rendering-", dir=renders) as stage_name:
         stage = Path(stage_name)
-        # Copy the input to bind the digest to exactly what the worker reads.
-        shutil.copyfile(mesh, stage / "mesh.json")
-        digest = hashlib.sha256((stage / "mesh.json").read_bytes()).hexdigest()
-        worker = stage / "blender_worker.py"
-        worker.write_bytes(Path(__file__).with_name("blender_worker.py").read_bytes())
-        worker_sha256 = hashlib.sha256(worker.read_bytes()).hexdigest()
-        assets = None
-        if options.asset_pack:
-            from tetragon.render_assets import stage_pack
-
-            assets = stage_pack(workspace, options.asset_pack, stage)
-        staging = balcony_staging_plan(
-            model.get("balconies", []), options.seed, include_compact=options.photoreal
+        request = _shot_request(options, build["north_angle"], sun_position)
+        digest, worker_sha256, assets = _stage(workspace, options, build, stage, request)
+        progress("Rendering in Blender")
+        _run_worker(executable, stage, 900)
+        progress("Saving the render")
+        scene = stage / "scene.blend" if options.keep_scene else None
+        png = _checked_png(stage / "render.png", options, scene)
+        metadata = _report(
+            workspace,
+            project_id,
+            build_id,
+            build,
+            json.loads((stage / "result.json").read_text()),
+            options,
+            dict(
+                render_id=render_id,
+                digest=digest,
+                worker_sha256=worker_sha256,
+                assets=assets,
+                png=png,
+                scene_sha256=hashlib.sha256(scene.read_bytes()).hexdigest() if scene else None,
+                sun_position=sun_position,
+                look=look,
+                shot=shot,
+            ),
         )
-        photoreal_lib = None
-        if options.photoreal:
-            lib_dir = workspace.root / "render-assets" / "photoreal-lib"
-            if (lib_dir / "manifest.json").is_file():
-                photoreal_lib = str(lib_dir.resolve())
-        atomic_json(
-            stage / "request.json",
-            {
-                **options.model_dump(mode="json"),
-                "assets": assets,
-                "photoreal_lib": photoreal_lib,
-                "balcony_layout": staging if options.balcony_staging else [],
-                "street_layout": street_layout(options.street_fronts)
-                if options.street_fronts
-                else [],
-                "planting_layout": planting_layout(options.plantings) if options.plantings else [],
-                "tree_layout": [t.model_dump(mode="json") for t in options.trees]
-                if options.trees
-                else [],
-                "courtyard_prop_layout": [
-                    p.model_dump(mode="json") for p in options.courtyard_props
-                ]
-                if options.courtyard_props
-                else [],
-                "north_angle_deg": north_angle,
-                "sun_position": sun_position,
-            },
-        )
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if k in {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT"}
-        }
-        env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
-        try:
-            result = subprocess.run(
-                [
-                    str(executable),
-                    "--background",
-                    "--factory-startup",
-                    "--disable-autoexec",
-                    "--python",
-                    str(worker),
-                    "--",
-                    str(stage),
-                ],
-                cwd=stage,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=900,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("Render exceeded 900 seconds; no render published") from None
-        if result.returncode or not (stage / "result.json").is_file():
-            raise RuntimeError("Blender render failed; no render published")
-        for name in ("render.png", "scene.blend"):
-            if not (stage / name).is_file() or not (stage / name).stat().st_size:
-                raise RuntimeError("Blender returned an incomplete render")
-        png = (stage / "render.png").read_bytes()
-        with (stage / "scene.blend").open("rb") as stream:
-            blend_header = stream.read(7)
-        if (
-            len(png) < 24
-            or png[:8] != b"\x89PNG\r\n\x1a\n"
-            or struct.unpack(">II", png[16:24]) != (options.width, options.height)
-            or blend_header != b"BLENDER"
-        ):
-            raise RuntimeError("Blender returned invalid image or scene data")
-        metadata = json.loads((stage / "result.json").read_text())
-        metadata.update(
-            render_id=render_id,
-            build_id=build_id,
-            project_id=project_id,
-            project_revision=report["project_revision"],
-            mesh_sha256=digest,
-            worker_sha256=worker_sha256,
-            options=options.model_dump(mode="json"),
-            assets=assets,
-            context_status="Illustrative landscape, not surveyed"
-            if options.context == "garden"
-            else "Illustrative streetscape, not surveyed"
-            if options.context == "street"
-            else "Illustrative paved courtyard, not surveyed"
-            if options.context == "courtyard"
-            else "Studio ground",
-            material_status="Illustrative materials; not manufacturer verified",
-            image_sha256=hashlib.sha256(png).hexdigest(),
-            scene_sha256=hashlib.sha256((stage / "scene.blend").read_bytes()).hexdigest(),
-            is_current_revision=workspace.load(project_id).revision == report["project_revision"],
-        )
-        if sun_position:
-            metadata["sun_position"] = sun_position
         atomic_json(stage / "report.json", metadata)
         for name in ("request.json", "mesh.json", "result.json"):
             (stage / name).unlink()
@@ -1064,5 +1540,267 @@ def render(workspace, project_id, build_id, options=None):
         **metadata,
         "directory": str(final),
         "image": str(final / "render.png"),
-        "scene": str(final / "scene.blend"),
+        "scene": str(final / "scene.blend") if options.keep_scene else None,
     }
+
+
+# What may differ between the shots of a series: the camera, the light and the tone. The
+# scene itself (the model, its materials, the context, people and traffic) is built once.
+SERIES_FIELDS = frozenset(
+    {
+        "look",
+        "shot",
+        "facade",
+        "camera_location_m",
+        "camera_target_m",
+        "camera_lens_mm",
+        "camera_sensor_mm",
+        "vertical_lines",
+        "aperture_fstop",
+        "focus_distance_m",
+        "frame_element_ids",
+        "sun",
+        "sky",
+        "sky_air",
+        "sky_dust",
+        "sky_ozone",
+        "environment_strength",
+        "environment_rotation_deg",
+        "sun_strength",
+        "exposure",
+        "exposure_target",
+        "white_balance_kelvin",
+        "agx_look",
+        "gate_profile",
+        "visibility_km",
+    }
+)
+CAMERA_FIELDS = (
+    "camera_location_m",
+    "camera_target_m",
+    "camera_lens_mm",
+    "camera_sensor_mm",
+    "vertical_lines",
+    "aperture_fstop",
+    "focus_distance_m",
+    "frame_element_ids",
+)
+# The worker's result keys that describe the scene, shared by every shot's report.
+SCENE_RESULT_KEYS = (
+    "blender_version",
+    "engine",
+    "device",
+    "cad_meshes",
+    "cad_bounds_m",
+    "width",
+    "height",
+    "samples",
+    "context_objects",
+    "balcony_staging",
+    "packed_images",
+    "hdri",
+    "pbr_roles",
+    "people",
+    "traffic",
+    "night",
+    "glass",
+    "context_buildings",
+)
+
+
+def render_series(
+    workspace, project_id, build_id, options=None, shots=(), exposure_lock="none", video_fps=None
+):
+    """Several shots of one scene in one Blender run (photoreal render packs, step 6): the
+    scene is built once from `options` and the first shot, then each shot renders it from its
+    own camera, sun, sky and tone (SERIES_FIELDS of RenderOptions over `options`; looks and
+    shots resolve per shot), so a deck's views, the times of a day or several looks of one
+    light share the scene build and Cycles' synced scene. A shot without a camera of its own
+    keeps the one before. `exposure_lock` "series" gives every shot the first shot's exposure
+    (metered or given); "none" lets each meter its own. With `video_fps`, the shots are also
+    encoded, in order, into an H.264 timelapse.mp4. Each shot is published as its own render
+    (its report says its place in the series); the series' record is
+    renders/<series_id>/series.json, beside the video. Returns the series id, its renders and
+    the video's path."""
+    raw = dict(options or {})
+    if raw.get("site_reference"):
+        enriched = with_site_reference(RenderOptions.model_validate(raw), workspace, project_id)
+        raw = enriched.model_dump(mode="json", include=enriched.model_fields_set)
+    if not 1 <= len(shots) <= 120:
+        raise ValueError("A series has 1 to 120 shots")
+    if exposure_lock not in ("none", "series"):
+        raise ValueError("exposure_lock is 'none' or 'series'")
+    if video_fps is not None and not 1 <= video_fps <= 60:
+        raise ValueError("video_fps runs from 1 to 60")
+    for index, overrides in enumerate(shots):
+        unknown = sorted(set(overrides) - SERIES_FIELDS)
+        if unknown:
+            raise ValueError(
+                f"Shot {index} sets {', '.join(unknown)}: a series shot changes only the "
+                "camera, the light and the tone"
+            )
+    build = _load_build(workspace, project_id, build_id)
+    resolved = []
+    for index, overrides in enumerate(shots):
+        options_i = RenderOptions.model_validate({**raw, **overrides})
+        options_i, look, shot, sun_position = _resolve(workspace, project_id, options_i, build)
+        if index and options_i.camera_location_m is None:
+            before = resolved[-1][0]
+            options_i = RenderOptions.model_validate(
+                {
+                    **options_i.model_dump(mode="json"),
+                    **before.model_dump(mode="json", include=set(CAMERA_FIELDS)),
+                }
+            )
+        resolved.append((options_i, look, shot, sun_position))
+    first = resolved[0][0]
+    fixed = set(RenderOptions.model_fields) - SERIES_FIELDS
+    for index, (options_i, *_) in enumerate(resolved[1:], start=1):
+        changed = sorted(f for f in fixed if getattr(options_i, f) != getattr(first, f))
+        if changed:
+            raise ValueError(
+                f"Shot {index} changes the scene ({', '.join(changed)}): only the camera, the "
+                "light and the tone may differ between the shots of a series"
+            )
+    executable = find_blender()
+    if not executable:
+        raise RuntimeError("Blender missing; set TETRAGON_BLENDER to its executable")
+    north_angle = build["north_angle"]
+    request = _shot_request(first, north_angle, resolved[0][3])
+    request["series"] = [
+        _shot_request(options_i, north_angle, sun_position)
+        for options_i, _, _, sun_position in resolved[1:]
+    ]
+    request["exposure_lock"] = exposure_lock
+    if video_fps:
+        request["video"] = {"fps": video_fps}
+    directory = build["directory"]
+    renders = contained(directory, directory / "renders")
+    renders.mkdir(exist_ok=True)
+    series_id = _new_render_id()
+    timeout = min(7200, 900 + 240 * (len(shots) - 1))
+    published = []
+    with tempfile.TemporaryDirectory(prefix=".rendering-", dir=renders) as stage_name:
+        stage = Path(stage_name)
+        digest, worker_sha256, assets = _stage(workspace, first, build, stage, request)
+        _run_worker(executable, stage, timeout)
+        result = json.loads((stage / "result.json").read_text())
+        records = result.pop("series", [])
+        video = result.pop("video", None)
+        if len(records) != len(shots) - 1:
+            raise RuntimeError("Blender returned an incomplete series; no render published")
+        shared = {k: result[k] for k in SCENE_RESULT_KEYS if k in result}
+        scene = stage / "scene.blend" if first.keep_scene else None
+        outputs = []
+        for index, (options_i, look, shot, sun_position) in enumerate(resolved):
+            folder = stage if index == 0 else stage / "series" / f"{index:03d}"
+            png = _checked_png(folder / "render.png", options_i, scene if index == 0 else None)
+            result_i = result if index == 0 else {**shared, **records[index - 1]}
+            result_i.pop("index", None)
+            result_i.pop("image", None)
+            render_id = _new_render_id()
+            metadata = _report(
+                workspace,
+                project_id,
+                build_id,
+                build,
+                result_i,
+                options_i,
+                dict(
+                    render_id=render_id,
+                    digest=digest,
+                    worker_sha256=worker_sha256,
+                    assets=assets,
+                    png=png,
+                    scene_sha256=hashlib.sha256(scene.read_bytes()).hexdigest()
+                    if scene and index == 0
+                    else None,
+                    sun_position=sun_position,
+                    look=look,
+                    shot=shot,
+                ),
+            )
+            metadata["series"] = {"id": series_id, "index": index, "count": len(shots)}
+            outputs.append((render_id, folder, metadata))
+        series_dir = renders / series_id
+        series_dir.mkdir()
+        if video:
+            (stage / video["file"]).rename(series_dir / video["file"])
+        for render_id, folder, metadata in outputs:
+            final = renders / render_id
+            final.mkdir()
+            (folder / "render.png").rename(final / "render.png")
+            if folder == stage and scene:
+                scene.rename(final / "scene.blend")
+            atomic_json(final / "report.json", metadata)
+            published.append(
+                {
+                    **metadata,
+                    "directory": str(final),
+                    "image": str(final / "render.png"),
+                    "scene": str(final / "scene.blend") if folder == stage and scene else None,
+                }
+            )
+        record = {
+            "series_id": series_id,
+            "project_id": project_id,
+            "build_id": build_id,
+            "renders": [r["render_id"] for r in published],
+            "exposure_lock": exposure_lock,
+            "video": video,
+            "timings_s": result.get("timings_s"),
+        }
+        atomic_json(series_dir / "series.json", record)
+    return {
+        **record,
+        "directory": str(series_dir),
+        "video": str(series_dir / video["file"]) if video else None,
+        "renders": published,
+    }
+
+
+def render_timelapse(
+    workspace, project_id, build_id, options=None, start=None, end=None, step_minutes=10, fps=12
+):
+    """A timelapse of the sun from `start` to `end` (aware datetimes or ISO 8601 text, at most
+    120 frames, `step_minutes` apart) from one camera: a series (render_series) of the same
+    scene at each time, every frame metering its own exposure if exposure is "auto", encoded
+    into an H.264 timelapse.mp4 at `fps`. The place is the options' sun's, else the site's
+    origin. People and traffic stand still between frames."""
+    from tetragon.geodesy import from_utm32
+
+    raw = dict(options or {})
+    if raw.get("site_reference"):
+        enriched = with_site_reference(RenderOptions.model_validate(raw), workspace, project_id)
+        raw = enriched.model_dump(mode="json", include=enriched.model_fields_set)
+    start, end = (datetime.fromisoformat(t) if isinstance(t, str) else t for t in (start, end))
+    if start is None or end is None or start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("A timelapse needs a start and an end with their UTC offsets")
+    if end <= start or not 1 <= step_minutes <= 240:
+        raise ValueError("A timelapse runs forwards, 1 to 240 minutes a step")
+    count = int((end - start).total_seconds() // (60 * step_minutes)) + 1
+    if count > 120:
+        raise ValueError(f"{count} frames: a timelapse has at most 120")
+    if raw.get("sun"):
+        place = RenderOptions.model_validate(raw).sun
+        latitude, longitude = place.latitude_deg, place.longitude_deg
+    else:
+        site = _load_build(workspace, project_id, build_id)["site"]
+        if site.get("origin_easting_m") is None:
+            raise ValueError(
+                "A timelapse needs the options' sun or the site's origin for its place"
+            )
+        latitude, longitude = from_utm32(site["origin_easting_m"], site["origin_northing_m"])
+    shots = [
+        {
+            "sun": {
+                "time": (start + timedelta(minutes=step_minutes * i)).isoformat(),
+                "latitude_deg": round(latitude, 6),
+                "longitude_deg": round(longitude, 6),
+            }
+        }
+        for i in range(count)
+    ]
+    return render_series(
+        workspace, project_id, build_id, raw, shots, exposure_lock="none", video_fps=fps
+    )

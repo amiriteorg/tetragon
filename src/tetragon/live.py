@@ -30,6 +30,13 @@ CATEGORIES = {
     "column": "Columns",
     "railing": "Railings",
     "ceiling": "Ceilings",
+    # Casework and plumbing fixtures are one kind, so one category (Revit has the two).
+    "fixture": "Fixtures",
+    "model_text": "Generic Models",
+    "form": "Generic Models",
+    "curtain_system": "Curtain Systems",
+    "toposurface": "Topography",
+    "paint": "Paint",
 }
 # One element of each category, as Revit names it.
 SINGULAR = {
@@ -47,6 +54,12 @@ SINGULAR = {
     "column": "Column",
     "railing": "Railing",
     "ceiling": "Ceiling",
+    "fixture": "Fixture",
+    "model_text": "Model Text",
+    "form": "Model In-Place",
+    "curtain_system": "Curtain System",
+    "toposurface": "Toposurface",
+    "paint": "Paint",
 }
 # Drawing kinds as view types, as in Revit's project browser: site plans are floor plans.
 VIEW_TYPES = {
@@ -278,6 +291,16 @@ def browser_tree(project: dict, builds=(), sheets_from=None, built_at=None) -> l
     from tetragon.schedules import available
 
     schedules = [node(f"schedule/{kind}", title) for kind, title in available(project)]
+    # Revit's Legends: each view's legends, and with a keynote table the Keynote Legend by
+    # sheet, to drag onto sheets (placing.legend_on_sheet).
+    legend_rows = [
+        node(f"legend/{d['id']}/{a['id']}", a.get("text") or "Legend", d["title"])
+        for d in drawings
+        for a in d.get("annotations", [])
+        if a["kind"] == "legend"
+    ]
+    if project.get("keynotes"):
+        legend_rows.append(node("legend/keynotes", "Keynote Legend", "by sheet"))
 
     marks = opening_marks(project)
     names = {e["id"]: e["name"] for e in project["elements"] if e.get("name")}
@@ -372,6 +395,11 @@ def browser_tree(project: dict, builds=(), sheets_from=None, built_at=None) -> l
     ]
     return [
         node("views", "Views (all)", str(sum(len(v["children"]) for v in views)), children=views),
+        *(
+            [node("legends", "Legends", str(len(legend_rows)), children=legend_rows)]
+            if legend_rows
+            else []
+        ),  # fmt: skip
         node(
             "schedules",
             "Schedules/Quantities (all)",

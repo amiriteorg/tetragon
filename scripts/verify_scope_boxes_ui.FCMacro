@@ -1,0 +1,264 @@
+"""GUI QA of Revit's Scope Box and Dependent Views in a real FreeCAD window: a one-level
+project, its plan opened live. View › Create › Scope Box, two corners and a name, saves a box
+the plan draws; Duplicate as Dependent makes a dependent of the plan; Properties' Scope Box
+puts it on the box, cropping it; a change saved to the plan carries to the dependent, which
+keeps its box. Each check is recorded in result.json; screenshots go beside it.
+
+Run in FreeCAD's GUI, with this checkout's workbench (as scripts/showcase_ui.FCMacro runs):
+
+  TETRAGON_REPOSITORY    this checkout
+  TETRAGON_QA_WORKSPACE  a scratch workspace: the run creates project `showcase` there
+  TETRAGON_QA_OUTPUT     where result.json and the screenshots go
+"""
+
+import json
+import math
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui
+
+import FreeCAD as App
+
+REPOSITORY = Path(os.environ["TETRAGON_REPOSITORY"]).resolve()
+OUTPUT = Path(os.environ["TETRAGON_QA_OUTPUT"])
+OUTPUT.mkdir(parents=True, exist_ok=True)
+WORKSPACE = Path(os.environ["TETRAGON_QA_WORKSPACE"]).resolve()
+_installed = sys.modules.get("tetragon.workbench")
+if getattr(_installed, "_observer", None) is not None:
+    App.removeDocumentObserver(_installed._observer)
+for name in list(sys.modules):
+    if name == "tetragon" or name.startswith(("tetragon.", "tetragon_")):
+        del sys.modules[name]
+for path in (REPOSITORY / "freecad/Tetragon", REPOSITORY / "src", REPOSITORY / "scripts"):
+    sys.path.insert(0, str(path))
+
+import showcase  # noqa: E402
+import tetragon_live  # noqa: E402
+import tetragon_place  # noqa: E402
+import tetragon_studio  # noqa: E402
+import tetragon_views  # noqa: E402
+
+if "TetragonWorkbench" in Gui.listWorkbenches():
+    Gui.removeWorkbench("TetragonWorkbench")
+_init = REPOSITORY / "freecad/Tetragon/InitGui.py"
+exec(compile(_init.read_text(), str(_init), "exec"), {"Workbench": Gui.Workbench})
+
+
+class MemoryPreferences(tetragon_studio.Preferences):
+    def __init__(self):
+        self.memory = {}
+        self.group = None
+
+
+tetragon_studio.Preferences = MemoryPreferences
+tetragon_live.workspace = lambda: WORKSPACE
+result = {"ok": False, "checks": [], "screenshots": []}
+_saved = {}
+
+
+def check(name, ok, detail=""):
+    result["checks"].append({"check": name, "ok": bool(ok), "detail": str(detail)[:400]})
+    if not ok:
+        raise AssertionError(f"{name}: {detail}")
+
+
+def settle(ms=300):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+
+
+def wait_until(predicate, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 100)
+        if predicate():
+            return True
+    return False
+
+
+def edited(session, revision, timeout=240):
+    return wait_until(
+        lambda: session.state == "live" and (session.project or {}).get("revision", 0) > revision,
+        timeout,
+    )
+
+
+def screen(record, point):
+    view = record["view"]
+    viewport = view.graphicsView().viewport()
+    ratio = viewport.devicePixelRatioF()
+    x, y = view.getPointOnScreen(App.Vector(*point))
+    return viewport, QtCore.QPointF(x / ratio, viewport.height() - y / ratio)
+
+
+def hover_at(record, point):
+    """The move event Qt sends the view's viewport for a cursor move (as verify_live's)."""
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    viewport, target = screen(record, point)
+    for step in (QPointF(target.x() - 3, target.y()), target):
+        event = QMouseEvent(QEvent.MouseMove, step, viewport.mapToGlobal(step),
+                            QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier)  # fmt: skip
+        QtGui.QApplication.sendEvent(viewport, event)
+        settle(100)
+    settle(300)
+
+
+def click_at(record, point):
+    """A real mouse click in a view at a model point (as verify_live's)."""
+    from PySide6 import QtTest
+
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    mdi.setActiveSubWindow(record["window"])
+    settle(200)
+    hover_at(record, point)
+    viewport, target = screen(record, point)
+    QtTest.QTest.mouseClick(viewport, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                            target.toPoint())  # fmt: skip
+    settle(300)
+
+
+def screenshot(record, name):
+    main = Gui.getMainWindow()
+    settle(600)
+    shot = main.grab()
+    ratio = shot.devicePixelRatio()
+    painter = QtGui.QPainter(shot)
+    params = App.ParamGet("User parameter:BaseApp/Preferences/View")
+    old = params.GetString("SavePicture", "")
+    params.SetString("SavePicture", "GrabFramebuffer")
+    try:
+        port = record["view"].graphicsView().viewport()
+        corner = port.mapTo(main, QtCore.QPoint(0, 0))
+        frame = OUTPUT / f"_{name}-view.png"
+        record["view"].saveImage(str(frame), int(port.width() * ratio),
+                                 int(port.height() * ratio), "Current")  # fmt: skip
+        painter.drawImage(QtCore.QRectF(corner.x(), corner.y(), port.width(), port.height()),
+                          QtGui.QImage(str(frame)))  # fmt: skip
+        frame.unlink()
+    finally:
+        params.SetString("SavePicture", old)
+        painter.end()
+    shot.save(str(OUTPUT / f"{name}.png"))
+    result["screenshots"].append(f"{name}.png")
+
+
+def new_ids(session, kind, before):
+    return [e for e in session.project["elements"] if e["kind"] == kind and e["id"] not in before]
+
+
+def run():
+    from tetragon.models import Project
+    from tetragon.properties import view_edited
+    from tetragon.storage import Workspace
+
+    levels = [{"id": "l0", "name": "Level 0", "elevation_mm": 0, "height_mm": 3000}]
+    walls = [{"id": f"w{k}", "kind": "wall", "storey": "l0", "start": s, "end": e,
+              "height_mm": 3000, "thickness_mm": 300}
+             for k, (s, e) in enumerate((([0, 0], [16000, 0]), ([16000, 0], [16000, 8000]),
+                                        ([16000, 8000], [0, 8000]), ([0, 8000], [0, 0])))]  # fmt: skip
+    project = {"id": "showcase", "name": "Scope", "storeys": levels, "elements": walls,
+               "drawings": [{"id": "plan", "title": "Level 0", "kind": "plan", "axis": "z",
+                             "position_mm": 1200, "detail": "architectural"}]}  # fmt: skip
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    Workspace(WORKSPACE).save(Project.model_validate(project))
+    main = Gui.getMainWindow()
+    pref = App.ParamGet("User parameter:BaseApp/Preferences/MainWindow")
+    _saved.update(state=main.saveState(), geometry=pref.GetString("Geometry", ""),
+                  maximized=pref.GetBool("Maximized", True))  # fmt: skip
+    main.showNormal()
+    main.resize(1680, 1050)
+    main.move(0, 0)
+    Gui.activateWorkbench("TetragonWorkbench")
+    settle(1500)
+    dock = tetragon_live.go_live("showcase")
+    browser, session = dock.browser, dock.browser.session
+    check("the project opens live", wait_until(lambda: session.state == "live", 900),
+          f"{session.state} {session.message}")  # fmt: skip
+    settle(1000)
+    item = next(i for i in browser.tree.findItems(
+        "*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)
+        if i.data(0, QtCore.Qt.UserRole)["key"] == "view/plan")  # fmt: skip
+    browser._double_clicked(item, 0)
+    settle(1200)
+    plan = tetragon_views.active_record()
+    plan["window"].showMaximized()
+    camera = plan["view"].getCameraNode()
+    camera.position.setValue(8000, 4000, camera.position.getValue()[2])
+    camera.height.setValue(14000)
+    settle(800)
+    Gui.runCommand("Tetragon_ScopeBox")
+    settle(500)
+    tool = tetragon_place._state["tool"]
+    check("the Scope Box tool starts", type(tool).__name__ == "ScopeBoxTool", tool)
+    tool.ask = lambda: "East wing"
+    revision = session.project["revision"]
+    click_at(plan, (8000, -1000, 1200))
+    click_at(plan, (17000, 9000, 1200))
+    check("two corners and a name save it", edited(session, revision), session.message)
+    boxes = session.project.get("scope_boxes", [])
+    check("one box East wing over the east half", len(boxes) == 1
+          and boxes[0]["name"] == "East wing"
+          and abs(boxes[0]["min_mm"][0] - 8000) < 60 and abs(boxes[0]["max_mm"][1] - 9000) < 60,
+          boxes)  # fmt: skip
+    tetragon_place.finish()
+    settle(800)
+    node = tetragon_views.annotation_node(plan)
+    check("the plan draws it", node is not None, node)
+    screenshot(plan, "ui-scope-box")
+    revision = session.project["revision"]
+    Gui.runCommand("Tetragon_DuplicateDependent")
+    check("Duplicate as Dependent saves", edited(session, revision), session.message)
+    settle(1500)
+    dependent = next((d for d in session.project["drawings"] if d.get("dependent_of") == "plan"),
+                     None)  # fmt: skip
+    check("a dependent of the plan", dependent is not None
+          and dependent["title"] == "Level 0 - Dependent 1", dependent)  # fmt: skip
+    revision = session.project["revision"]
+    on_box = view_edited(session.project, dependent["id"], "scope_box", boxes[0]["id"])
+    session.edit((), (), "Scope Box", lambda ok, text: None, drawings=[on_box])
+    check("Properties put it on the box", edited(session, revision), session.message)
+    dependent = next(d for d in session.project["drawings"] if d["id"] == dependent["id"])
+    check("cropped to the box", dependent["crop_view"]
+          and dependent["crop_region_mm"][0] == boxes[0]["min_mm"][0], dependent)  # fmt: skip
+    revision = session.project["revision"]
+    parent = next(d for d in session.project["drawings"] if d["id"] == "plan")
+    session.edit((), (), "Scale", lambda ok, text: None, drawings=[{**parent, "scale": 50}])
+    check("the parent's change saves", edited(session, revision), session.message)
+    dependent = next(d for d in session.project["drawings"] if d["id"] == dependent["id"])
+    check("its dependent follows, keeping its box", dependent["scale"] == 50
+          and dependent["scope_box"] == boxes[0]["id"], dependent)  # fmt: skip
+    result["ok"] = True
+
+
+try:
+    run()
+except Exception:
+    result["error"] = traceback.format_exc()
+finally:
+    (OUTPUT / "result.json").write_text(json.dumps(result, indent=2))
+    try:
+        tetragon_place.finish()
+    except Exception:
+        pass
+    tetragon_live.shutdown()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    if _saved:
+        main = Gui.getMainWindow()
+        main.restoreState(_saved["state"])
+        main.showNormal()
+        box = [int(v) for v in _saved["geometry"].split()]
+        if len(box) == 4:
+            main.setGeometry(*box)
+        if _saved["maximized"]:
+            main.showMaximized()
+        settle(1500)
+    QtCore.QTimer.singleShot(500, QtCore.QCoreApplication.quit)

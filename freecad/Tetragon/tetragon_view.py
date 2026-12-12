@@ -15,7 +15,7 @@ from tetragon import view_tools
 
 Qt = QtCore.Qt
 PREFERENCES = "User parameter:BaseApp/Preferences/Mod/Tetragon"
-_state = {"temporary": {}, "view": None}
+_state = {"temporary": {}, "reveal": {}, "view": None}
 
 
 def gui_view():
@@ -59,9 +59,52 @@ def temporary(doc):
     return _state["temporary"].setdefault(doc.Name, view_tools.TemporaryVisibility())
 
 
+def revealing(doc):
+    return _state["reveal"].setdefault(doc.Name, view_tools.RevealHidden())
+
+
 def summary(doc_name):
+    reveal = _state["reveal"].get(doc_name)
+    if reveal is not None and reveal.active:
+        return reveal.summary()
     state = _state["temporary"].get(doc_name)
     return state.summary() if state else ""
+
+
+def show(view, doc, objects, ids, on):
+    """Show or hide these elements, as Revit's Reveal Hidden Elements has it while on: what is
+    hidden then stays shown, in magenta, and what is shown again loses the magenta."""
+    reveal = revealing(doc)
+    present = [id for id in ids if id in objects]
+    if not reveal.active:
+        view.set_visible([objects[id] for id in present], on)
+        return
+    if on:
+        view.set_visible([objects[id] for id in present], True)
+        view.tint([objects[id] for id in reveal.unhidden(present)], None)
+    else:
+        view.tint([objects[id] for id in reveal.hidden(present)], view_tools.REVEAL_COLOR)
+
+
+def reveal_hidden(view, doc, objects):
+    """Revit's Reveal Hidden Elements (RH): on, the model's hidden elements show in magenta;
+    off, those not unhidden meanwhile hide again."""
+    reveal = revealing(doc)
+    if reveal.active:
+        hide = [objects[id] for id in reveal.conceal() if id in objects]
+        view.tint(hide, None)
+        view.set_visible(hide, False)
+        changed(view, doc, summary(doc.Name) or "Reveal Hidden Elements off.")
+        return
+    visible = [id for id, obj in objects.items() if view.visible(obj)]
+    shown = [objects[id] for id in reveal.reveal(list(objects), visible)]
+    if not shown:
+        reveal.conceal()
+        view.message("Nothing is hidden in this model.")
+        return
+    view.set_visible(shown, True)
+    view.tint(shown, view_tools.REVEAL_COLOR)
+    changed(view, doc)
 
 
 def model(view):
@@ -132,10 +175,23 @@ def run(command, view=None):
             mode="ceiling" if command == "Tetragon_CeilingPlan" else "cut"
         )
         return
+    if command == "Tetragon_Matchline":
+        matchlines(view)
+        return
+    if command == "Tetragon_DuplicateDependent":
+        import tetragon_views
+
+        tetragon_views.duplicate_view(dependent=True)
+        return
     if command in ("Tetragon_DuplicateView", "Tetragon_DuplicateViewDetailing"):
         import tetragon_views
 
         tetragon_views.duplicate_view(detailing=command == "Tetragon_DuplicateViewDetailing")
+        return
+    if command == "Tetragon_TagAll":
+        import tetragon_views
+
+        tetragon_views.tag_all()
         return
     if command == "Tetragon_KeyboardShortcuts":
         KeyboardShortcuts(view).exec_()
@@ -155,8 +211,18 @@ def run(command, view=None):
         "Tetragon_Floor": "slab",
         "Tetragon_Roof": "roof",
         "Tetragon_Dormer": "dormer",
+        "Tetragon_ExtrudedRoof": "extruded_roof",
         "Tetragon_Stair": "stair",
+        "Tetragon_Shaft": "shaft",
+        "Tetragon_OpeningByFace": "roof_opening_face",
+        "Tetragon_VerticalOpening": "roof_opening_vertical",
+        "Tetragon_WallOpening": "wall_opening",
+        "Tetragon_Ramp": "ramp",
+        "Tetragon_Tree": "tree",
+        "Tetragon_Hedge": "hedge",
+        "Tetragon_Lawn": "lawn",
         "Tetragon_Column": "column",
+        "Tetragon_Fixture": "fixture",
         "Tetragon_Railing": "railing",
         "Tetragon_RailingOnStair": "railing_stair",
         "Tetragon_Ceiling": "ceiling",
@@ -167,10 +233,27 @@ def run(command, view=None):
         "Tetragon_Rotate": "rotate",
         "Tetragon_Trim": "trim",
         "Tetragon_DefinesSlope": "slope",
+        "Tetragon_Drain": "drain",
+        "Tetragon_ModifySubElements": "sub_elements",
+        "Tetragon_ModelInPlace": "in_place",
+        "Tetragon_InPlaceMass": "in_place_mass",
+        "Tetragon_InPlaceBlend": "in_place_blend",
+        "Tetragon_InPlaceRevolve": "in_place_revolve",
+        "Tetragon_CurtainSystem": "curtain_system",
+        "Tetragon_WallByFace": "wall_by_face",
+        "Tetragon_FloorByFace": "floor_by_face",
+        "Tetragon_RoofByFace": "roof_by_face",
+        "Tetragon_DoorPanel": "door_panel",
+        "Tetragon_CurtainPanel": "curtain_panel",
         "Tetragon_EditBoundary": "boundary",
         "Tetragon_AttachTopBase": "attach",
         "Tetragon_DetachTopBase": "detach",
         "Tetragon_WallJoins": "wall_joins",
+        "Tetragon_JoinGeometry": "join_geometry",
+        "Tetragon_Paint": "paint",
+        "Tetragon_SplitFace": "split_face",
+        "Tetragon_UnjoinGeometry": "unjoin_geometry",
+        "Tetragon_SwitchJoinOrder": "switch_join_order",
         "Tetragon_Demolish": "demolish",
         "Tetragon_Section": "section",
         "Tetragon_Elevation": "elevation",
@@ -183,6 +266,10 @@ def run(command, view=None):
         "Tetragon_Gutter": "gutter",
         "Tetragon_Sweep": "sweep",
         "Tetragon_Mirror": "mirror",
+        "Tetragon_MirrorPickAxis": "mirror_pick",
+        "Tetragon_ArrayRadial": "array_radial",
+        "Tetragon_TrimSingle": "trim_single",
+        "Tetragon_TrimMultiple": "trim_multiple",
         "Tetragon_Offset": "offset",
         "Tetragon_Split": "split",
         "Tetragon_Array": "array",
@@ -192,6 +279,21 @@ def run(command, view=None):
         "Tetragon_Tag": "tag",
         "Tetragon_SpotElevation": "spot_elevation",
         "Tetragon_DetailLine": "detail_line",
+        "Tetragon_DetailComponent": "detail_component",
+        "Tetragon_RepeatingDetail": "repeating_detail",
+        "Tetragon_DetailGroup": "place_detail_group",
+        "Tetragon_CreateDetailGroup": "create_detail_group",
+        "Tetragon_CreateDetailFamily": "create_detail_family",
+        "Tetragon_CreateProfileFamily": "create_profile_family",
+        "Tetragon_Legend": "legend",
+        "Tetragon_ElementKeynote": "element_keynote",
+        "Tetragon_UserKeynote": "user_keynote",
+        "Tetragon_KeynoteLegend": "keynote_legend",
+        "Tetragon_PlaceGroup": "place_group",
+        "Tetragon_ModelText": "model_text",
+        "Tetragon_ModelLine": "model_line",
+        "Tetragon_ScopeBox": "scope_box",
+        "Tetragon_Toposurface": "toposurface",
         "Tetragon_FilledRegion": "filled_region",
         "Tetragon_RevisionCloud": "revision_cloud",
         "Tetragon_MaskingRegion": "masking_region",
@@ -235,8 +337,55 @@ def run(command, view=None):
     if command in view_tools.FALLBACKS:
         edit(command, view)
         return
+    if command in view_tools.SNAP_COMMANDS:
+        import tetragon_place
+
+        tetragon_place.snap_override(view_tools.SNAP_COMMANDS[command])
+        return
     if command in ("Tetragon_FlipHand", "Tetragon_FlipFacing"):
         flip(command, view)
+        return
+    if command == "Tetragon_WallReveal":
+        wall_reveal(view)
+        return
+    if command == "Tetragon_MultistoryStairs":
+        multistory_stairs(view)
+        return
+    if command in ("Tetragon_Pin", "Tetragon_Unpin"):
+        pin(command, view)
+        return
+    if command == "Tetragon_UpdateToFace":
+        update_to_face(view)
+        return
+    if command == "Tetragon_CreateSimilar":
+        create_similar(view)
+        return
+    if command in ("Tetragon_CreateGroup", "Tetragon_Ungroup", "Tetragon_UpdateGroup"):
+        model_group(command, view)
+        return
+    from tetragon.ribbon import DRAW_COMMANDS
+
+    if command in DRAW_COMMANDS or command in (
+        "Tetragon_FinishEditMode",
+        "Tetragon_CancelEditMode",
+    ):
+        import tetragon_place
+
+        if command in DRAW_COMMANDS:
+            tetragon_place.draw_mode(DRAW_COMMANDS[command])
+        elif command == "Tetragon_FinishEditMode":
+            tetragon_place.finish_edit_mode()
+        else:
+            tetragon_place.cancel_edit_mode()
+        return
+    if command in ("Tetragon_Filter", "Tetragon_SelectPrevious", "Tetragon_SelectAllVisible"):
+        import tetragon_select
+
+        {
+            "Tetragon_Filter": tetragon_select.filter_selection,
+            "Tetragon_SelectPrevious": tetragon_select.select_previous,
+            "Tetragon_SelectAllVisible": tetragon_select.select_all_visible,
+        }[command](view)
         return
     doc, objects, elements = model(view)
     if doc is None:
@@ -251,14 +400,21 @@ def run(command, view=None):
         selection_box(command, view, doc, objects)
         return
     if command == "Tetragon_VisibilityGraphics":
+        saved = saved_view(view, doc)
+        if saved is not None:  # a project view: saved with it, as Revit's
+            ViewGraphics(view, *saved, elements).exec_()
+            return
         VisibilityGraphics(view, doc, objects, elements).exec_()
         changed(view, doc)
+        return
+    if command == "Tetragon_RevealHidden":
+        reveal_hidden(view, doc, objects)
         return
     selected = [id for id in view.selected_ids(doc.Name) if id in objects]
     state = temporary(doc)
     if command == "Tetragon_ResetTemporary":
-        view.set_visible([objects[id] for id in state.reset() if id in objects], True)
-        changed(view, doc, "Temporary Hide/Isolate reset.")
+        show(view, doc, objects, state.reset(), True)
+        changed(view, doc, summary(doc.Name) or "Temporary Hide/Isolate reset.")
         return
     if not selected:
         view.message("Select elements first.")
@@ -271,8 +427,23 @@ def run(command, view=None):
         return
     if command in ("Tetragon_HideInView", "Tetragon_UnhideInView"):
         on = command == "Tetragon_UnhideInView"
+        saved = saved_view(view, doc)
+        if saved is not None:
+            # A project view's Hide in View is saved with it (Drawing.hidden_elements); the
+            # model shows it once saved (tetragon_graphics).
+            from tetragon import view_graphics
+
+            session, drawing = saved
+            key = "unhide_elements" if on else "hide_elements"
+            record = view_graphics.graphics_set(session.project, drawing["id"], **{key: selected})
+            what = "Unhide in View" if on else "Hide in View"
+            session.edit((), (), f"{what}: {len(selected)} in {drawing['title']}",
+                         lambda ok, text: view.message(text), drawings=[record])  # fmt: skip
+            if revealing(doc).active:  # Reveal Hidden's magenta follows, as Revit's
+                show(view, doc, objects, selected, on)
+            return
         state.forget(selected)
-        view.set_visible([objects[id] for id in selected], on)
+        show(view, doc, objects, selected, on)
         changed(view, doc)
         return
     kinds = view_tools.categories(elements, selected)
@@ -282,7 +453,7 @@ def run(command, view=None):
         "Tetragon_HideCategory": lambda: state.hide_categories(elements, visible, kinds),
         "Tetragon_IsolateCategory": lambda: state.isolate_categories(elements, visible, kinds),
     }[command]()
-    view.set_visible([objects[id] for id in hide], False)
+    show(view, doc, objects, hide, False)
     changed(view, doc)
 
 
@@ -323,14 +494,38 @@ def selection_box(command, view, doc, objects):
 _clipboard = {"doc": None, "ids": []}
 
 
-def flip(command, view):
-    """Revit's Flip Hand and Flip Facing on the selected doors of a live model, in one edit."""
+def live_session(view, doing):
+    """The live session of the model in front and its document, or (None, None) and a message
+    that a project must be open live for `doing`."""
     import tetragon_live
 
     doc = view.active_document()
     session = tetragon_live._state["sessions"].get(doc.Name) if doc is not None else None
     if session is None or not session.project:
-        view.message("Open a project live to flip its doors.")
+        view.message(f"Open a project live to {doing}.")
+        return None, None
+    return session, doc
+
+
+def counted(records):
+    """ "2 doors and 1 window", "3 elements": what records are, for a message."""
+    from tetragon.live import CATEGORIES, SINGULAR
+
+    kinds = {}
+    for record in records:
+        kinds[record["kind"]] = kinds.get(record["kind"], 0) + 1
+    if len(kinds) > 2:
+        return f"{len(records)} elements"
+    return " and ".join(
+        f"{n} {(SINGULAR[k] if n == 1 else CATEGORIES[k]).lower()}" for k, n in kinds.items()
+    )
+
+
+def flip(command, view):
+    """Revit's Flip Hand and Flip Facing on the selected doors and windows of a live model, in
+    one edit (tetragon.placing.flipped)."""
+    session, doc = live_session(view, "flip its doors and windows")
+    if session is None:
         return
     from tetragon import placing
 
@@ -341,10 +536,347 @@ def flip(command, view):
         view.message(str(exc))
         return
     label = f"Flip {'Hand' if which == 'hand' else 'Facing'}"
-    count = f"{len(records)} door{'s' if len(records) != 1 else ''}"
+    count = counted(records)
     session.edit(
         records, (), label, lambda ok, text: view.message(f"{label}: {count}." if ok else text)
     )
+
+
+def wall_reveal(view, dialog=None):
+    """Revit's Wall Reveal, horizontal, on the selected walls of a live model: its height
+    above the base, height, depth and face from a dialog, cut along each in one edit
+    (tetragon.placing.wall_revealed)."""
+    session, doc = live_session(view, "cut reveals in its walls")
+    if session is None:
+        return
+    from tetragon import placing
+
+    elements = {e["id"]: e for e in session.project["elements"]}
+    walls = [elements[i] for i in view.selected_ids(doc.Name)
+             if elements.get(i, {}).get("kind") == "wall"]  # fmt: skip
+    if not walls:
+        view.message("Wall Reveal: select the walls to cut it along.")
+        return
+    dialog = dialog or WallRevealDialog(view.main_window())
+    if dialog.exec_() != QtGui.QDialog.Accepted:
+        return
+    z, height, depth, side, *shape = dialog.chosen()
+    direction, offset, profile = shape if shape else ("horizontal", None, "rectangular")
+    try:
+        records = [placing.wall_revealed(w, z, height, depth, side, direction,
+                                         offset if direction == "vertical" else None, profile)
+                   for w in walls]  # fmt: skip
+    except ValueError as exc:
+        view.message(f"Wall Reveal: {exc}.")
+        return
+    session.edit(records, (), f"Wall Reveal on {len(records)} walls",
+                 lambda ok, text: view.message(f"Reveal cut along {len(records)} walls."
+                                               if ok else text))  # fmt: skip
+
+
+class WallRevealDialog(QtGui.QDialog):
+    """A wall reveal's direction, place, size, profile and face, as Revit's Horizontal and
+    Vertical Reveal: a horizontal one's underside above the wall's base and its height; a
+    vertical one's offset along the wall from its start, its base and its width."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Wall Reveal")
+        form = QtGui.QFormLayout(self)
+        self.direction = QtGui.QComboBox()
+        self.direction.addItem("Horizontal", "horizontal")
+        self.direction.addItem("Vertical", "vertical")
+        form.addRow("Direction:", self.direction)
+        self.z, self.height, self.depth, self.offset = (QtGui.QDoubleSpinBox() for _ in range(4))
+        for box, top, value in ((self.z, 20000, 1000), (self.height, 1000, 20),
+                                (self.depth, 200, 20), (self.offset, 100000, 1000)):  # fmt: skip
+            box.setRange(0, top)
+            box.setDecimals(0)
+            box.setSuffix(" mm")
+            box.setValue(value)
+        self.z_label, self.size_label = QtGui.QLabel(), QtGui.QLabel()
+        form.addRow("Offset along wall:", self.offset)
+        form.addRow(self.z_label, self.z)
+        form.addRow(self.size_label, self.height)
+        form.addRow("Depth:", self.depth)
+        self.profile = QtGui.QComboBox()
+        for label, key in (("Rectangular", "rectangular"), ("V", "v"), ("Round", "round")):
+            self.profile.addItem(label, key)
+        form.addRow("Profile:", self.profile)
+        self.side = QtGui.QComboBox()
+        self.side.addItem("Exterior face", "exterior")
+        self.side.addItem("Interior face", "interior")
+        form.addRow("Face:", self.side)
+        self.direction.currentIndexChanged.connect(self.directed)
+        self.directed()
+        buttons = QtGui.QDialogButtonBox(QtGui.QDialogButtonBox.Ok | QtGui.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def directed(self, *_):
+        """Its fields as its direction names them: a vertical reveal's offset along the wall."""
+        vertical = self.direction.currentData() == "vertical"
+        self.offset.setEnabled(vertical)
+        if _:  # switched: a vertical reveal runs up from the base, a horizontal one at 1000
+            self.z.setValue(0 if vertical else 1000)
+        self.z_label.setText("Base offset:" if vertical else "Offset from base:")
+        self.size_label.setText("Width:" if vertical else "Height:")
+
+    def chosen(self):
+        return (
+            self.z.value(),
+            self.height.value(),
+            self.depth.value(),
+            self.side.currentData(),
+            self.direction.currentData(),
+            self.offset.value(),
+            self.profile.currentData(),
+        )
+
+
+def multistory_stairs(view, choose=None):
+    """Revit's Multistory Stairs › Select Levels on the selected stair of a live model: the top
+    level chosen from those two or more above its own, the stair and its railings repeated on
+    each level up to it in one edit (tetragon.placing.stacked_stairs). `choose(names)` picks
+    the level's name (a dialog by default)."""
+    session, doc = live_session(view, "repeat its stair over levels")
+    if session is None:
+        return
+    from tetragon import placing
+
+    elements = {e["id"]: e for e in session.project["elements"]}
+    stairs = [elements[i] for i in view.selected_ids(doc.Name)
+              if elements.get(i, {}).get("kind") == "stair"]  # fmt: skip
+    if len(stairs) != 1:
+        view.message("Multistory Stairs: select one stair.")
+        return
+    stair = stairs[0]
+    levels = sorted(session.project["storeys"], key=lambda s: s["elevation_mm"])
+    own = next(i for i, s in enumerate(levels) if s["id"] == stair["storey"])
+    above = levels[own + 2 :]
+    if not above:
+        view.message("Multistory Stairs: there is no level two or more above the stair's own.")
+        return
+    names = [s["name"] for s in above]
+    if choose is None:
+        from PySide import QtGui
+
+        name, ok = QtGui.QInputDialog.getItem(None, "Multistory Stairs", "Top level:", names,
+                                              len(names) - 1, False)  # fmt: skip
+        if not ok:
+            return
+    else:
+        name = choose(names)
+    top = above[names.index(name)]["id"]
+    try:
+        records = placing.stacked_stairs(session.project, stair["id"], top)
+    except ValueError as exc:
+        view.message(f"Multistory Stairs: {exc}.")
+        return
+    count = sum(r["kind"] == "stair" for r in records)
+    session.edit(records, (), f"Multistory Stairs to {name}",
+                 lambda ok, text: view.message(f"{stair['id']} repeated on {count} levels up to "
+                                               f"{name}." if ok else text))  # fmt: skip
+
+
+def pin(command, view):
+    """Revit's Pin (PN) and Unpin (UP) on the selected elements of a live model, in one edit."""
+    session, doc = live_session(view, "pin its elements")
+    if session is None:
+        return
+    from tetragon import placing
+
+    on = command == "Tetragon_Pin"
+    try:
+        records = placing.pinned(session.project["elements"], view.selected_ids(doc.Name), on)
+    except ValueError as exc:
+        view.message(f"{exc}.")
+        return
+    label = "Pin" if on else "Unpin"
+    count = counted(records)
+    session.edit(
+        records,
+        (),
+        label,
+        lambda ok, text: view.message(f"{'Pinned' if on else 'Unpinned'} {count}." if ok else text),
+    )
+
+
+def update_to_face(view):
+    """Revit's Update to Face on the selected walls, floors and roofs made by face: each made
+    again from its form as it is now, in one edit (placing.updated_to_face)."""
+    session, doc = live_session(view, "update elements to their faces")
+    if session is None:
+        return
+    from tetragon import placing
+
+    ids = view.selected_ids(doc.Name)
+    if not ids:
+        view.message("Update to Face: select walls, floors or roofs made by face.")
+        return
+    try:
+        records = placing.updated_to_face(session.project, ids)
+    except ValueError as exc:
+        view.message(f"{exc}.")
+        return
+    if not records:
+        view.message("Update to Face: they already match their faces.")
+        return
+    count = counted(records)
+    session.edit(records, (), "Update to Face",
+                 lambda ok, text: view.message(f"Updated {count} to their faces." if ok
+                                               else text))  # fmt: skip
+
+
+def matchlines(view):
+    """Revit's Matchline on the view in front (or its parent, from a dependent): matchlines
+    where its dependents meet, in one edit (tetragon.matchlines)."""
+    session, doc = live_session(view, "place matchlines")
+    if session is None:
+        return
+    import tetragon_views
+
+    from tetragon.matchlines import placed
+
+    record = tetragon_views.active_record()
+    drawing_id = (record or {}).get("spec", {}).get("drawing")
+    drawing = next((d for d in session.project.get("drawings", []) if d["id"] == drawing_id), None)
+    if drawing is None:
+        view.message("Matchline: open a view whose dependents to match.")
+        return
+    parent_id = drawing.get("dependent_of") or drawing["id"]
+    try:
+        parent, lines = placed(session.project, parent_id)
+    except ValueError as exc:
+        view.message(f"Matchline: {exc}.")
+        return
+    count = len(lines)
+    session.edit((), (), "Matchline", lambda ok, text: view.message(
+        f"{count} matchline{'s' if count != 1 else ''} placed." if ok else text),
+        drawings=[parent])  # fmt: skip
+
+
+def model_group(command, view, name=None):
+    """Revit's Create Group (GP), Ungroup and Finish Edit Group on the selection in a live
+    model (tetragon.model_groups), each one edit. Create Group asks the group's name unless
+    `name` is given; Update Group rebuilds the other instances of the selected element's group
+    from its instance, what their old members hosted and the annotations on them going too."""
+    session, doc = live_session(view, "group its elements")
+    if session is None:
+        return
+    from tetragon import model_groups
+
+    elements = session.project["elements"]
+    ids = view.selected_ids(doc.Name)
+    if not ids and command != "Tetragon_CreateGroup" and detail_group(command, view, session):
+        return
+    if not ids:
+        view.message("Select the elements first.")
+        return
+    instances = sorted({e["group"]["instance"] for e in elements
+                        if e["id"] in set(ids) and e.get("group")})  # fmt: skip
+    try:
+        if command == "Tetragon_CreateGroup":
+            if name is None:
+                taken = {g["name"] for g in model_groups.groups(elements).values()}
+                n = 1
+                while f"Group {n}" in taken:
+                    n += 1
+                name, ok = QtGui.QInputDialog.getText(None, "Create Model Group", "Name:",
+                                                      text=f"Group {n}")  # fmt: skip
+                if not ok:
+                    return
+            records = model_groups.grouped(elements, ids, name)
+            done = f"Grouped {counted(records)} as {records[0]['group']['name']}."
+            session.edit(records, (), "Create Group",
+                         lambda ok, text: view.message(done if ok else text))  # fmt: skip
+            return
+        if not instances:
+            view.message("Select an element of a model group.")
+            return
+        if command == "Tetragon_Ungroup":
+            records = [r for i in instances for r in model_groups.ungrouped(elements, i)]
+            session.edit(records, (), "Ungroup",
+                         lambda ok, text: view.message(f"Ungrouped {counted(records)}."
+                                                       if ok else text))  # fmt: skip
+            return
+        if len(instances) > 1:
+            view.message("Select the members of one group instance to update its group from.")
+            return
+        from tetragon.edits import deleted
+
+        made, remove = model_groups.synced(elements, instances[0])
+        if not remove:
+            view.message("This group has no other instances to update.")
+            return
+        found = deleted(session.project, remove)
+        gone = set(found["remove"])
+        changed = [r for r in found["elements"] if r["id"] not in gone]
+        count = len(model_groups.groups(elements)[made[0]["group"]["id"]]["instances"]) - 1
+        session.edit([*changed, *made], found["remove"], "Update Group",
+                     lambda ok, text: view.message(f"Updated {count} other instance"
+                                                   f"{'s' if count != 1 else ''}." if ok else text),
+                     drawings=found["drawings"])  # fmt: skip
+    except ValueError as exc:
+        view.message(f"{exc}.")
+
+
+def detail_group(command, view, session):
+    """Ungroup and Update Group (Finish Edit Group) on the detail group of the annotation
+    selected in the view in front (tetragon.detail_groups), one edit. False when no annotation
+    of a detail group is selected."""
+    import tetragon_datums
+    import tetragon_views
+
+    held = tetragon_datums.selected_annotation(tetragon_views.active_record())
+    if held is None or not held[0].get("group"):
+        return False
+    from tetragon import detail_groups
+
+    instance = held[0]["group"]["instance"]
+    before = {d["id"]: d for d in session.project["drawings"]}
+    try:
+        if command == "Tetragon_Ungroup":
+            project, ids = detail_groups.ungrouped(session.project, instance)
+            title, done = (
+                "Ungroup",
+                f"Ungrouped {len(ids)} annotation{'s' if len(ids) != 1 else ''}.",
+            )
+        else:
+            project, rebuilt = detail_groups.synced(session.project, instance)
+            if not rebuilt:
+                view.message("This detail group has no other instances to update.")
+                return True
+            count = len(rebuilt)
+            title = "Update Group"
+            done = f"Updated {count} other instance{'s' if count != 1 else ''}."
+    except ValueError as exc:
+        view.message(f"{exc}.")
+        return True
+    changed = [d for d in project["drawings"] if before.get(d["id"]) != d]
+    session.edit((), (), title, lambda ok, text: view.message(done if ok else text),
+                 drawings=changed)  # fmt: skip
+    return True
+
+
+def create_similar(view):
+    """Revit's Create Similar (CS): the selected element's tool starts with its type chosen in
+    the Type Selector (tetragon.placing.similar_tool)."""
+    session, doc = live_session(view, "create similar elements")
+    if session is None:
+        return
+    from tetragon import placing
+
+    ids = view.selected_ids(doc.Name)
+    try:
+        kind, template = placing.similar_tool(session.project["elements"], ids)
+    except ValueError as exc:
+        view.message(f"{exc}.")
+        return
+    import tetragon_place
+
+    tetragon_place.start(kind, template=template)
 
 
 def edit(command, view):
@@ -390,6 +922,12 @@ def edit(command, view):
     elif command == "Tetragon_Redo":
         session.redo(done)
     else:
+        from tetragon import placing
+
+        why = placing.pin_refusal(session.project["elements"], (), ids)
+        if why:  # Revit won't delete a pinned element
+            view.message(f"{why}.")
+            return
         session.delete(ids, done)
 
 
@@ -407,6 +945,12 @@ class EditingKeys(QtCore.QObject):
         kind = event.type()
         if kind not in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
             return False
+        cycling = tab_tool(event)
+        if cycling is not None:  # Revit's Tab: the next snap in reach, not Qt's next field
+            if kind == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
+                cycling.cycle_snap()
+            event.accept()
+            return True
         turning = spacing_tool(event)
         if turning is not None:  # Revit's Space while placing: not FreeCAD's Toggle Visibility
             if kind == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
@@ -451,6 +995,19 @@ def spacing_tool(event):
 
     tool = tetragon_place._state.get("tool")
     if tool is None or not hasattr(tool, "space") or event.key() != QtCore.Qt.Key_Space:
+        return None
+    if event.modifiers() & ~QtCore.Qt.KeypadModifier:
+        return None
+    return tool if live_view_focused() else None
+
+
+def tab_tool(event):
+    """The placing tool Tab goes to, as Revit's Tab steps through the snaps under the cursor:
+    a running tool, the focus in a live model's view. None otherwise."""
+    import tetragon_place
+
+    tool = tetragon_place._state.get("tool")
+    if tool is None or not hasattr(tool, "cycle_snap") or event.key() != QtCore.Qt.Key_Tab:
         return None
     if event.modifiers() & ~QtCore.Qt.KeypadModifier:
         return None
@@ -608,6 +1165,9 @@ def changed(view, doc, text=None):
         import tetragon_live
 
         tetragon_live.view_changed()
+        import tetragon_views
+
+        tetragon_views.revealing(doc.Name, revealing(doc).active)
     except ImportError:
         pass
 
@@ -655,11 +1215,272 @@ class VisibilityGraphics(QtGui.QDialog):
                 continue
             ids = [e["id"] for e in self.elements if e["kind"] == kind]
             state.forget(ids)
-            self.view.set_visible([self.objects[id] for id in ids], mark == Qt.Checked)
+            show(self.view, self.doc, self.objects, ids, mark == Qt.Checked)
 
     def accept(self):
         self.apply()
         super().accept()
+
+
+def saved_view(view, doc):
+    """(live session, drawing) for the working view in front when it shows a project drawing
+    of a model open live, where Visibility/Graphics and Hide in View are saved with the view;
+    else None (a model's {3D} view, a model not open live)."""
+    try:
+        import tetragon_place
+        import tetragon_views
+    except ImportError:
+        return None
+    record = tetragon_views.active_record()
+    if record is None or record["doc"] != doc.Name:
+        return None
+    drawing = tetragon_views.drawing_of(record)
+    session = tetragon_place.session_for(doc)
+    if drawing is None or session is None or not session.can_edit():
+        return None
+    return session, drawing
+
+
+class ViewGraphics(QtGui.QDialog):
+    """Revit's Visibility/Graphics Overrides for the view in front, saved with its drawing
+    (tetragon.view_graphics): each category shown or hidden, and drawn halftone or not. A view
+    with a view template shows the template's, greyed, with Remove Template to take it off."""
+
+    def __init__(self, view, session, drawing, elements, parent=None):
+        super().__init__(parent or view.main_window())
+        from tetragon import view_graphics
+        from tetragon.live import CATEGORIES
+
+        self.view, self.session, self.drawing = view, session, drawing
+        graphics = view_graphics.effective(drawing, session.project)
+        self.template = view_graphics.template_of(session.project, drawing)
+        self.setWindowTitle(f"Visibility/Graphics Overrides for {drawing['title']}")
+        layout = QtGui.QVBoxLayout(self)
+        if self.template is not None:
+            note = QtGui.QLabel(
+                f"Controlled by view template “{self.template['name']}”: its categories show "
+                "here. Remove the template to set this view's own."
+            )
+            note.setWordWrap(True)
+            layout.addWidget(note)
+        self.table = QtGui.QTreeWidget()
+        self.table.setAccessibleName("Model categories")
+        self.table.setHeaderLabels(["Category", "Visible", "Halftone", "Elements"])
+        self.table.setRootIsDecorated(False)
+        counts = {}
+        for element in elements:
+            counts[element["kind"]] = counts.get(element["kind"], 0) + 1
+        self.rows = {}
+        for kind, name in CATEGORIES.items():
+            if not counts.get(kind):
+                continue
+            item = QtGui.QTreeWidgetItem([name, "", "", str(counts[kind])])
+            flags = item.flags() | Qt.ItemIsUserCheckable
+            if self.template is not None:
+                flags &= ~Qt.ItemIsEnabled
+            item.setFlags(flags)
+            shown = kind not in graphics["hidden_categories"]
+            item.setCheckState(1, Qt.Checked if shown else Qt.Unchecked)
+            half = kind in graphics["halftone_categories"]
+            item.setCheckState(2, Qt.Checked if half else Qt.Unchecked)
+            self.table.addTopLevelItem(item)
+            self.rows[kind] = item
+        for column in range(4):
+            self.table.resizeColumnToContents(column)
+        # Revit's tabs: Model Categories, and Filters (each project view filter's override).
+        tabs = QtGui.QTabWidget()
+        tabs.addTab(self.table, "Model Categories")
+        filters_page = QtGui.QWidget()
+        filters_layout = QtGui.QVBoxLayout(filters_page)
+        self.filters = QtGui.QTreeWidget()
+        self.filters.setAccessibleName("View filters")
+        self.filters.setHeaderLabels(["Filter", "Rules", "Visible", "Halftone"])
+        self.filters.setRootIsDecorated(False)
+        filters_layout.addWidget(self.filters)
+        new = QtGui.QPushButton("New Filter…")
+        new.clicked.connect(self.new_filter)
+        filters_layout.addWidget(new, 0, Qt.AlignLeft)
+        tabs.addTab(filters_page, "Filters")
+        self.tabs = tabs
+        self.fill_filters()
+        layout.addWidget(tabs)
+        hidden = len(graphics["hidden_elements"])
+        if hidden:
+            layout.addWidget(QtGui.QLabel(
+                f"{hidden} element{'s' if hidden != 1 else ''} hidden in this view "
+                "(Unhide in View, EU, shows them again)."
+            ))  # fmt: skip
+        buttons = QtGui.QDialogButtonBox(
+            QtGui.QDialogButtonBox.Ok | QtGui.QDialogButtonBox.Cancel | QtGui.QDialogButtonBox.Apply
+        )
+        if self.template is not None:
+            remove = buttons.addButton("Remove Template", QtGui.QDialogButtonBox.ActionRole)
+            remove.clicked.connect(self.remove_template)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QtGui.QDialogButtonBox.Apply).clicked.connect(self.apply)
+        layout.addWidget(buttons)
+        self.resize(440, 460)
+
+    def fill_filters(self):
+        """The project's view filters, each ticked as this view overrides it."""
+        uses = {u["filter"]: u for u in self.drawing.get("filters", [])}
+        self.filters.clear()
+        self.filter_rows = {}
+        for view_filter in self.session.project.get("view_filters", []):
+            rules = " and ".join(
+                f"{r['parameter']} {r['operator'].replace('_', ' ')} "
+                f"{format(r['value'], 'g') if isinstance(r['value'], float) else r['value']}"
+                for r in view_filter["rules"]
+            )
+            item = QtGui.QTreeWidgetItem([view_filter["name"], rules, "", ""])
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            use = uses.get(view_filter["id"], {})
+            item.setCheckState(2, Qt.Checked if use.get("visible", True) else Qt.Unchecked)
+            item.setCheckState(3, Qt.Checked if use.get("halftone") else Qt.Unchecked)
+            self.filters.addTopLevelItem(item)
+            self.filter_rows[view_filter["id"]] = item
+        for column in range(4):
+            self.filters.resizeColumnToContents(column)
+
+    def chosen_filters(self):
+        """The view's filter overrides as ticked: those not visible or halftone."""
+        out = []
+        for id, item in self.filter_rows.items():
+            visible = item.checkState(2) == Qt.Checked
+            halftone = item.checkState(3) == Qt.Checked
+            if not visible or halftone:
+                out.append({"filter": id, "visible": visible, "halftone": halftone})
+        return out
+
+    def new_filter(self, dialog=None):
+        """Revit's Filters › New: a named filter of one rule on a category, saved with the
+        project and listed here to override."""
+        dialog = dialog or NewFilter(self.session.project, self)
+        if dialog.exec_() != QtGui.QDialog.Accepted:
+            return None
+        name, categories, rule = dialog.chosen()
+        from tetragon import view_graphics
+
+        filters, _, id = view_graphics.filter_set(self.session.project, None, name, categories,
+                                                  [rule])  # fmt: skip
+
+        def done(ok, text):
+            self.view.message(text)
+            if ok:
+                self.fill_filters()
+
+        new = next(f for f in filters if f["id"] == id)
+        self.session.edit(label=f"New Filter: {name}", done=done, view_filters=[new])
+        return id
+
+    def chosen(self):
+        """(hidden categories, halftone categories) as ticked."""
+        hidden = [k for k, item in self.rows.items() if item.checkState(1) != Qt.Checked]
+        halftone = [k for k, item in self.rows.items() if item.checkState(2) == Qt.Checked]
+        return hidden, halftone
+
+    def apply(self):
+        """Save the view's categories and filter overrides as ticked; a view with a template
+        saves its filters only."""
+        from tetragon import view_graphics
+
+        own = self.drawing
+        filters = self.chosen_filters()
+        if self.template is not None:  # its categories are the template's; filters are its own
+            record = view_graphics.graphics_set(self.session.project, own["id"], filters=filters)
+        else:
+            hidden, halftone = self.chosen()
+            record = view_graphics.graphics_set(
+                self.session.project, own["id"],
+                hide=[k for k in hidden if k not in own.get("hidden_categories", [])],
+                show=[k for k in own.get("hidden_categories", []) if k in self.rows and k not in hidden],
+                halftone=[k for k in halftone if k not in own.get("halftone_categories", [])],
+                full=[k for k in own.get("halftone_categories", [])
+                      if k in self.rows and k not in halftone],
+                filters=filters,
+            )  # fmt: skip
+        if not record.get("filters"):
+            record.pop("filters", None)
+        if record == own:
+            return None
+        self.drawing = record
+        self.session.edit((), (), f"Visibility/Graphics: {own['title']}",
+                          lambda ok, text: self.view.message(text), drawings=[record])  # fmt: skip
+        return record
+
+    def remove_template(self):
+        from tetragon import view_graphics
+
+        (record,) = view_graphics.template_assigned(
+            self.session.project, None, [self.drawing["id"]]
+        )
+        self.session.edit((), (), f"Remove View Template: {self.drawing['title']}",
+                          lambda ok, text: self.view.message(text), drawings=[record])  # fmt: skip
+        self.reject()
+
+    def accept(self):
+        self.apply()
+        super().accept()
+
+
+class NewFilter(QtGui.QDialog):
+    """Revit's view filter, one rule: its name, its category (or all), and parameter, operator
+    and value (tetragon.view_graphics.matches)."""
+
+    OPERATORS = ("equals", "not_equals", "contains", "not_contains", "greater", "less")
+
+    def __init__(self, project, parent=None):
+        super().__init__(parent)
+        from tetragon.live import CATEGORIES
+
+        self.setWindowTitle("New Filter")
+        form = QtGui.QFormLayout(self)
+        self.name = QtGui.QLineEdit("")
+        form.addRow("Name:", self.name)
+        self.category = QtGui.QComboBox()
+        self.category.addItem("All categories", "")
+        for kind, title in CATEGORIES.items():
+            self.category.addItem(title, kind)
+        form.addRow("Category:", self.category)
+        self.parameter = QtGui.QComboBox()
+        self.parameter.setEditable(True)
+        for name in (
+            "material",
+            "type",
+            "level",
+            "name",
+            "width_mm",
+            "height_mm",
+            "thickness_mm",
+            "phase_created",
+            "phase_demolished",
+            "role",
+        ):
+            self.parameter.addItem(name)
+        form.addRow("Parameter:", self.parameter)
+        self.operator = QtGui.QComboBox()
+        for op in self.OPERATORS:
+            self.operator.addItem(op.replace("_", " "), op)
+        form.addRow("Rule:", self.operator)
+        self.value = QtGui.QLineEdit("")
+        form.addRow("Value:", self.value)
+        buttons = QtGui.QDialogButtonBox(QtGui.QDialogButtonBox.Ok | QtGui.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def chosen(self):
+        """(name, categories, rule): a number where the value reads as one."""
+        text = self.value.text().strip()
+        try:
+            value = float(text.replace(",", "."))
+        except ValueError:
+            value = text
+        kind = self.category.currentData()
+        rule = {"parameter": self.parameter.currentText().strip(),
+                "operator": self.operator.currentData(), "value": value}  # fmt: skip
+        return self.name.text().strip() or "Filter", [kind] if kind else [], rule
 
 
 class KeyboardShortcuts(QtGui.QDialog):

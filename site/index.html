@@ -15,8 +15,9 @@
 <meta property="og:type" content="website">
 <link rel="canonical" href="https://tetragon.sh/">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#141619">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preload" href="/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
@@ -26,7 +27,7 @@
 
 <header class="bar" data-bar>
   <a class="brand" href="/" aria-label="Tetragon home">
-    <svg class="mark" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024"/><path d="M91 91H933V933H768V256H91Z M91 347H677V933H512V512H91Z M91 603H421V933H256V768H91Z M91 859H165V933H91Z"/></svg>
+    <img class="mark" src="/images/mark-96.png" srcset="/images/mark-96.png 1x, /images/mark-192.png 2x" width="48" height="48" alt="">
     <span>tetragon</span>
   </a>
   <button class="menu" type="button" aria-expanded="false" aria-controls="sections" data-menu>Menu</button>
@@ -39,7 +40,7 @@
     <a href="#roadmap">Roadmap</a>
     <a href="#install">Install</a>
   </nav>
-  <a class="button small" href="#install">Install 0.7.0</a>
+  <a class="button small" href="#install">Install 0.8.0</a>
 </header>
 
 <main id="main">
@@ -70,7 +71,7 @@
     <div class="top">
       <h2 class="statement" id="intro-title">One model in FreeCAD gives you the plans, sections, elevations, schedules, sheets and renders, and keeps them in step as you edit.</h2>
       <dl class="facts">
-        <div><dt>Latest</dt><dd>0.7.0, 8 December 2026</dd></div>
+        <div><dt>Latest</dt><dd>0.8.0, 12 December 2026</dd></div>
         <div><dt>Runs on</dt><dd>macOS, FreeCAD 26.3</dd></div>
         <div><dt>Renders in</dt><dd>Blender 5.2, Cycles</dd></div>
         <div><dt>License</dt><dd>MIT</dd></div>
@@ -113,20 +114,6 @@
         <li>A level, shifted lens, as on a tilt-shift camera</li>
       </ul>
     </div>
-    <figure class="shot">
-      <a href="/images/raadhus-aerial.jpg" class="finder"><picture><source type="image/avif" srcset="/images/raadhus-aerial-1200.avif 1200w, /images/raadhus-aerial.avif 2400w" sizes="(max-width: 1440px) 100vw, 1440px"><img src="/images/raadhus-aerial.jpg" srcset="/images/raadhus-aerial-1200.jpg 1200w, /images/raadhus-aerial.jpg 2400w" sizes="(max-width: 1440px) 100vw, 1440px" width="2400" height="1350" loading="lazy" alt="Copenhagen City Hall from the air over H.C. Andersens Boulevard: the clock tower, the crenellated main hall and the wings round its courtyard, Rådhuspladsen with people crossing, the boulevard's traffic and lindens, and the city's blocks running on into the haze."></picture></a>
-      <figcaption>
-        <span class="title">From the air, the city round it</span>
-        <dl><div><dt>Lens</dt><dd>32 mm, f/8, 85 m up</dd></div><div><dt>Sun</dt><dd>19:30, 24 June</dd></div><div><dt>City</dt><dd>1,109 buildings out to 420 m</dd></div></dl>
-      </figcaption>
-    </figure>
-    <figure class="shot timelapse">
-      <video src="/images/raadhus-sundown.mp4" poster="/images/raadhus-sundown.jpg" width="1920" height="1080" autoplay muted loop playsinline preload="metadata" aria-label="A timelapse of the City Hall's main front from across Rådhuspladsen, evening to blue hour: the low sun moving over the brick, the tower turning pink at sunset, then the rooms and the floodlights coming on while people stand and cross the square, fading back to evening as it loops." data-motion></video>
-      <figcaption>
-        <span class="title">The main front across Rådhuspladsen, evening to blue hour, one render a frame</span>
-        <dl><div><dt>Lens</dt><dd>18 mm, f/8</dd></div><div><dt>Sun</dt><dd>19:45 to 22:30, 24 June</dd></div><div><dt>Frames</dt><dd>34 renders at 1920 × 1080</dd></div></dl>
-      </figcaption>
-    </figure>
   </div>
   <figure class="shot bleed raadhus-dusk">
     <a href="/images/raadhus-blue-hour.jpg" class="finder"><picture><source type="image/avif" srcset="/images/raadhus-blue-hour-1600.avif 1600w, /images/raadhus-blue-hour.avif 3200w" sizes="100vw"><img src="/images/raadhus-blue-hour.jpg" srcset="/images/raadhus-blue-hour-1600.jpg 1600w, /images/raadhus-blue-hour.jpg 3200w" sizes="100vw" width="3200" height="1800" loading="lazy" alt="Copenhagen City Hall at blue hour: a violet twilight sky, the red brick washed in warm light from across the street and from uplights on its terrace, the clock tower floodlit from the roof, cars' head-lights on the boulevard, lit rooms behind glass that reflects the sky, and people crossing the square."></picture></a>
@@ -135,6 +122,22 @@
       <dl><div><dt>Lens</dt><dd>26 mm, f/8</dd></div><div><dt>Sun</dt><dd>2.9° below the horizon, 22:20, 24 June</dd></div><div><dt>Lit</dt><dd>192 rooms, 77 uplights, 35 washers, the tower</dd></div></dl>
     </figcaption>
   </figure>
+  <div class="wrap">
+    <figure class="shot timelapse">
+      <video src="/images/raadhus-sundown.mp4" poster="/images/raadhus-sundown.jpg" width="1920" height="1080" autoplay muted loop playsinline preload="metadata" aria-label="A timelapse of the City Hall's main front from across Rådhuspladsen, evening to blue hour: the low sun moving over the brick, the tower turning pink at sunset, then the rooms and the floodlights coming on while people stand and cross the square, fading back to evening as it loops." data-motion></video>
+      <figcaption>
+        <span class="title">The main front across Rådhuspladsen, evening to blue hour, one render a frame</span>
+        <dl><div><dt>Lens</dt><dd>18 mm, f/8</dd></div><div><dt>Sun</dt><dd>19:45 to 22:30, 24 June</dd></div><div><dt>Frames</dt><dd>34 renders at 1920 × 1080</dd></div></dl>
+      </figcaption>
+    </figure>
+    <figure class="shot">
+      <a href="/images/raadhus-aerial.jpg" class="finder"><picture><source type="image/avif" srcset="/images/raadhus-aerial-1200.avif 1200w, /images/raadhus-aerial.avif 2400w" sizes="(max-width: 1440px) 100vw, 1440px"><img src="/images/raadhus-aerial.jpg" srcset="/images/raadhus-aerial-1200.jpg 1200w, /images/raadhus-aerial.jpg 2400w" sizes="(max-width: 1440px) 100vw, 1440px" width="2400" height="1350" loading="lazy" alt="Copenhagen City Hall from the air over H.C. Andersens Boulevard: the clock tower, the crenellated main hall and the wings round its courtyard, Rådhuspladsen with people crossing, the boulevard's traffic and lindens, and the city's blocks running on into the haze."></picture></a>
+      <figcaption>
+        <span class="title">From the air, the city round it</span>
+        <dl><div><dt>Lens</dt><dd>32 mm, f/8, 85 m up</dd></div><div><dt>Sun</dt><dd>19:30, 24 June</dd></div><div><dt>City</dt><dd>1,109 buildings out to 420 m</dd></div></dl>
+      </figcaption>
+    </figure>
+  </div>
   <div class="wrap">
     <dl class="figures">
       <div><dt>1,002</dt><dd>elements: walls, windows, roofs, dormers, cornices and the tower, each with the evidence it was modelled from</dd></div>
@@ -187,15 +190,15 @@
         <figcaption>Select a window and Properties shows its type, level and sill; Edit Type changes every window of that type.</figcaption>
       </figure>
       <figure class="screen" role="tabpanel" id="shot-plan" aria-labelledby="tab-plan" hidden>
-        <a href="/images/ui-plan.jpg"><img src="/images/ui-plan.jpg" width="2400" height="1500" loading="lazy" alt="A live floor plan with rooms, doors and the stair, section and elevation markers around it."></a>
-        <figcaption>A floor plan cut at its level, with rooms, door swings, the stair and the section and elevation markers.</figcaption>
+        <a href="/images/ui-plan.jpg"><img src="/images/ui-plan.jpg" width="2400" height="1500" loading="lazy" alt="A live floor plan: rooms, kitchen runs and bathrooms, doors and the stair, with section and elevation markers; the right flat's bath is selected and Properties shows its type, level and position."></a>
+        <figcaption>A floor plan cut at its level: rooms, kitchens and bathrooms, door swings and the stair. Select the bath and Properties shows its type, size and level.</figcaption>
       </figure>
       <figure class="screen" role="tabpanel" id="shot-section" aria-labelledby="tab-section" hidden>
-        <a href="/images/ui-section.jpg"><img src="/images/ui-section.jpg" width="2400" height="1500" loading="lazy" alt="A live section through the stairwell, its floors and walls cut."></a>
+        <a href="/images/ui-section.jpg"><img src="/images/ui-section.jpg" width="2400" height="1500" loading="lazy" alt="A live section through the stairwell, its floors and walls cut, the first floor's flight selected and Properties showing the stair's type and levels."></a>
         <figcaption>A section through the stairwell, its floors and walls cut, its levels marked.</figcaption>
       </figure>
       <figure class="screen" role="tabpanel" id="shot-rcp" aria-labelledby="tab-rcp" hidden>
-        <a href="/images/ui-rcp.jpg"><img src="/images/ui-rcp.jpg" width="2400" height="1500" loading="lazy" alt="A live reflected ceiling plan of the first floor."></a>
+        <a href="/images/ui-rcp.jpg"><img src="/images/ui-rcp.jpg" width="2400" height="1500" loading="lazy" alt="A live reflected ceiling plan of the first floor, a plasterboard ceiling selected in Properties."></a>
         <figcaption>The reflected ceiling plan, live in FreeCAD, looking up at the first floor's ceilings; its sheet adds the tile grids and the heights.</figcaption>
       </figure>
       <figure class="screen" role="tabpanel" id="shot-schedule" aria-labelledby="tab-schedule" hidden>
@@ -209,7 +212,7 @@
     </div>
     <figure class="screen live">
       <video src="/images/ui-live.mp4" poster="/images/ui-live.jpg" width="1920" height="1200" autoplay muted loop playsinline preload="metadata" aria-label="FreeCAD with the Tetragon workbench, the showcase block's 3D view beside its first-floor plan. An agent widens the first floor's street windows through Tetragon's MCP tool apply_building_changes, and both views follow within a second; then it adds a balcony and a door for each flat, and they appear in the 3D view and on the plan." data-motion></video>
-      <figcaption><b>Edited by an agent, followed live.</b> Two edits arrive over MCP while FreeCAD has the model open: the street windows widened, then a balcony for each flat. The 3D view and the plan follow each within a second, and the browser reports what changed. Recorded from FreeCAD 26.3, three frames a second.</figcaption>
+      <figcaption><b>Edited by an agent, followed live.</b> Two edits arrive over MCP while FreeCAD has the model open: the street windows widened, then a balcony for each flat. The 3D view and the plan follow each within a second, what changed stays highlighted in both, and the browser lists it. Recorded from FreeCAD 26.3, three frames a second.</figcaption>
     </figure>
     <figure class="ribbon">
       <img src="/images/ribbon.png" width="2000" height="851" loading="lazy" alt="Tetragon's ribbon, its five tabs one above the other: Architecture, Annotate, View, Modify and Manage, each with its tools in panels.">
@@ -263,7 +266,7 @@
         <figcaption><b>A-121 1st floor ceiling plan</b><span>1:100</span></figcaption>
       </figure>
       <figure class="sheet full">
-        <a href="/images/plan-detail.png"><img src="/images/plan-detail.png" width="1800" height="1012" loading="lazy" alt="Part of the first floor plan at full resolution: the cut walls hatched, door swings with their marks beside them, the kitchen, bath and hall filled by name with their areas, the stair, and dimension strings along the facade."></a>
+        <a href="/images/plan-detail.png"><img src="/images/plan-detail.png" width="2096" height="1730" loading="lazy" alt="Part of the first floor plan at full resolution: the cut walls hatched, door swings with their marks beside them, the kitchen with its worktop, sink and hob, the bathroom with its shower, WC and basin, the hall filled by name with their areas, the high bathroom window dashed in its wall, the stair, and dimension strings along the facade."></a>
         <figcaption><b>A-102, at full resolution</b><span>Cut walls, swings, marks, areas and dimensions, as a print shows them</span></figcaption>
       </figure>
     </div>
@@ -305,50 +308,55 @@
 <section id="features" class="features" aria-labelledby="features-title">
   <div class="wrap">
     <div class="head">
-      <h2 id="features-title">Everything in 0.7.0</h2>
+      <h2 id="features-title">Everything in 0.8.0</h2>
       <a class="button" href="https://github.com/amiriteorg/tetragon/blob/main/CHANGELOG.md">Read the changelog</a>
     </div>
     <div class="feature-groups" data-features>
       <details open>
-        <summary><img src="/icons/ribbon-wall.svg" alt="" width="32" height="32"><h3>Model</h3><span class="count">10</span></summary>
+        <summary><img src="/icons/ribbon-wall.svg" alt="" width="32" height="32"><h3>Model</h3><span class="count">12</span></summary>
         <ul>
-          <li>Walls with layers, joined butt or mitred</li>
+          <li>Walls with layers, joined butt or mitred; curved walls; wall openings and reveals</li>
           <li>Doors and windows in their walls: arched heads, glazing bars, cased openings</li>
-          <li>Floors with openings, ceilings, columns</li>
-          <li>Gable, hip, mono, flat and outline roofs; Two Cut - Plumb eaves</li>
+          <li>Curtain walls and curtain systems, with door, solid and empty panels</li>
+          <li>Floors with openings, slopes and falls to drains; ceilings and columns</li>
+          <li>Gable, hip, mono, flat, outline and extruded roofs; roofs by face; roof openings</li>
           <li>Dormers that cut their roof</li>
-          <li>Stairs sketched run by run, with landings</li>
-          <li>Railings by path, or on a stair</li>
-          <li>Balconies: four Danish steel styles and concrete</li>
-          <li>Wall sweeps, cornices, gutters and downpipes</li>
-          <li>Rooms, levels and grids; a family library</li>
+          <li>Stairs by run or by sketch: landings, winders, spirals, several storeys</li>
+          <li>Railings by path or on a stair; ramps, curved too; shafts</li>
+          <li>Balconies of any shape</li>
+          <li>Wall sweeps, cornices, gutters and downpipes; Join Geometry</li>
+          <li>Model In-Place and families: extrusions, blends, revolves and voids</li>
+          <li>Rooms, levels, grids, model groups and a family library</li>
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-sheet.svg" alt="" width="32" height="32"><h3>Document</h3><span class="count">8</span></summary>
+        <summary><img src="/icons/ribbon-sheet.svg" alt="" width="32" height="32"><h3>Document</h3><span class="count">10</span></summary>
         <ul>
           <li>Floor plans, sections, elevations, ceiling plans, callouts, area plans</li>
-          <li>Crop regions, view range, Visibility/Graphics</li>
-          <li>Aligned, string and angular dimensions; spot elevations</li>
-          <li>Text with leaders, tags, detail lines</li>
-          <li>Window, door and ceiling tags that keep clear of what they tag</li>
-          <li>Filled and masking regions, revision clouds</li>
-          <li>Room color fill with a legend</li>
-          <li>Sheets of several views, title blocks, the sheet list</li>
+          <li>Sections and elevations at an angle; view range and underlay</li>
+          <li>Crop regions, scope boxes, dependent views and matchlines</li>
+          <li>Visibility/Graphics, view filters and view templates</li>
+          <li>Aligned, string and angular dimensions that follow the model</li>
+          <li>Text, keynotes, live tags and Tag All</li>
+          <li>Detail lines, regions, detail components, groups and families</li>
+          <li>Legends, room color fill and planting plans</li>
+          <li>Sheets of several views, ISO 7200 title blocks, the sheet list</li>
+          <li>Graphical door and window schedules</li>
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-3d.svg" alt="" width="32" height="32"><h3>Render</h3><span class="count">9</span></summary>
+        <summary><img src="/icons/ribbon-3d.svg" alt="" width="32" height="32"><h3>Render</h3><span class="count">10</span></summary>
         <ul>
           <li>Cycles in Blender, from the model's own geometry</li>
-          <li>The sun for a place, a date and a time</li>
-          <li>Scanned materials, weathering and patina</li>
-          <li>Staged balconies, gardens and street furniture</li>
-          <li>Trees grown branch by branch, with leaf-shaped leaves, grass and leafy hedges</li>
-          <li>Modelled people, cars, vans, buses and city bikes, kept out of the lens</li>
+          <li>Named looks with a solved sun, checked against photographs</li>
+          <li>Renders matched to aerial photographs, measured in metres</li>
           <li>Blue hour: lit rooms, street lamps, floodlit facades and towers</li>
-          <li>Neighbours as massing, cut away where they hide the model</li>
-          <li>Tilt-shift framing, depth of field, AgX tone mapping</li>
+          <li>A city round the building, out to 600 m; neighbours with shopfronts</li>
+          <li>Modelled people with faces, cars, vans, buses and city bikes</li>
+          <li>Trees grown branch by branch, grass and leafy hedges</li>
+          <li>Scanned materials, weathering, patina and standing seams</li>
+          <li>Series and timelapses from one scene</li>
+          <li>Tilt-shift framing, metered exposure, AgX tone mapping</li>
         </ul>
       </details>
       <details open>
@@ -356,7 +364,7 @@
         <ul>
           <li>Phasing: existing, demolished and new, with phase filters</li>
           <li>Design options, and the option being edited</li>
-          <li>Revisions and their schedules</li>
+          <li>Revisions and their schedules; any two revisions compared</li>
           <li>Undo and redo; every edit a revision to return to</li>
           <li>A clash audit of the solids</li>
         </ul>
@@ -364,7 +372,7 @@
       <details open>
         <summary><img src="/icons/ribbon-schedule.svg" alt="" width="32" height="32"><h3>Quantify</h3><span class="count">5</span></summary>
         <ul>
-          <li>Door, window, wall, floor, stair, railing, column, dormer and room schedules</li>
+          <li>Door, window, wall, floor, stair, railing, column, dormer, room and plant schedules</li>
           <li>Material takeoff of walls, floors, roofs, columns and ceilings</li>
           <li>Gross areas and the area schedule</li>
           <li>Edit values in a schedule, as in Revit</li>
@@ -381,19 +389,22 @@
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-keys.svg" alt="" width="32" height="32"><h3>Automate</h3><span class="count">4</span></summary>
+        <summary><img src="/icons/ribbon-keys.svg" alt="" width="32" height="32"><h3>Automate</h3><span class="count">6</span></summary>
         <ul>
-          <li>MCP tools for AI agents, with a project schema</li>
-          <li>A command line for every step</li>
+          <li>MCP tools for AI agents, in toolsets, with prompts and typed results</li>
+          <li>Every tool from the command line, as <code>tetragon call</code></li>
+          <li>Long jobs in the background, reporting their progress</li>
+          <li>One command from an address to a finished package</li>
           <li>Atomic revisions with rollback</li>
           <li>No code runs from a project file</li>
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-plan.svg" alt="" width="32" height="32"><h3>Start from an address</h3><span class="count">4</span></summary>
+        <summary><img src="/icons/ribbon-plan.svg" alt="" width="32" height="32"><h3>Start from an address</h3><span class="count">5</span></summary>
         <ul>
           <li>Outlines, storeys, eaves and roofs from Danish registers</li>
-          <li>Straight-skeleton roofs over any outline</li>
+          <li>Towers, courtyards and roof wings from the laser scan</li>
+          <li>Straight-skeleton roofs over any outline, each side at its own pitch</li>
           <li>Squared to the building's own walls</li>
           <li>Scored against the national laser scan</li>
         </ul>
@@ -411,45 +422,38 @@
     <ol class="board">
       <li class="now">
         <p class="stage">Now</p>
-        <h3>0.7.0</h3>
-        <p class="when">Released 8 December 2026</p>
+        <h3>0.8.0</h3>
+        <p class="when">Released 12 December 2026</p>
         <ul>
-          <li>Blue hour: twilight, lit rooms, floodlit facades and towers</li>
-          <li>Passers-by, cyclists and traffic</li>
-          <li>Trees with real leaves, species by species</li>
-          <li>Sheet tags that keep clear of names and frames</li>
-          <li>Marks shared by sheets, browser and schedules</li>
-          <li>One line installs Tetragon</li>
+          <li>Model In-Place and families; walls, floors and roofs by face</li>
+          <li>Curtain walls and systems, ramps, shafts and model groups</li>
+          <li>Keynotes, legends, matchlines, scope boxes and view templates</li>
+          <li>Renders matched to aerial photographs, measured in metres</li>
+          <li>Named looks, checked against photographs</li>
+          <li>One command from an address to a package</li>
+          <li>Graphite and glass, for the app and tetragon.sh</li>
         </ul>
       </li>
       <li class="next">
         <p class="stage">Next</p>
-        <h3>0.8</h3>
+        <h3>0.9</h3>
         <p class="when">In progress</p>
         <ul>
           <li>A render server: previews in seconds</li>
-          <li>Automatic checks that catch a badly framed or flatly lit render</li>
-          <li>Towers, courtyards and roof wings from the laser scan</li>
-          <li>Renders matched to aerial photographs</li>
-          <li class="done"><span class="sr">Done: </span>Modelled people: dressed, posed, all ages</li>
-          <li class="done"><span class="sr">Done: </span>Modelled cars, vans, buses and city bikes</li>
-          <li class="done"><span class="sr">Done: </span>Trees grown branch by branch; grass and leafy hedges</li>
-          <li class="done"><span class="sr">Done: </span>Statues, standing seams and deeper reveals</li>
-          <li class="done"><span class="sr">Done: </span>Neighbours with shopfronts and a rhythm of their own</li>
-          <li class="done"><span class="sr">Done: </span>A city round the building for aerials, out to 600 m</li>
-          <li>Curtain walls; railings that turn at landings</li>
+          <li>Families whose sketches follow their parameters</li>
+          <li>Railings that turn at landings</li>
+          <li>Hands and hair that hold up close</li>
+          <li>Carved ornament from scans</li>
         </ul>
       </li>
       <li class="then">
         <p class="stage">Then</p>
-        <h3>0.9</h3>
+        <h3>0.10</h3>
         <p class="when">Planned</p>
         <ul>
-          <li>Look and camera presets</li>
-          <li>Sensible limits that keep every render photographic</li>
-          <li>Facades described as bays, storeys and window types</li>
-          <li>Faces and hands that hold up close</li>
-          <li>Carved ornament from scans</li>
+          <li>IFC import and round trip</li>
+          <li>Structural framing: beams, foundations, braces</li>
+          <li>Faster elevations: their meshing and wall fuse</li>
         </ul>
       </li>
       <li class="later">
@@ -457,18 +461,15 @@
         <h3>Beyond</h3>
         <p class="when">Planned</p>
         <ul>
-          <li>One command from an address to a finished package</li>
-          <li>IFC import and round trip</li>
-          <li>Structural framing: beams, foundations, braces</li>
-          <li>Topography and site</li>
-          <li>Linux and Windows builds; worksharing for teams</li>
+          <li>Linux and Windows builds</li>
+          <li>Worksharing for teams</li>
         </ul>
       </li>
     </ol>
-    <p class="board-key" aria-hidden="true"><span class="done">Done, in the next release</span><span>To do</span></p>
     <details class="history">
       <summary>Earlier releases</summary>
       <dl>
+        <div><dt>0.7.0<span>8 December 2026</span></dt><dd>Blue hour with floodlit facades and towers, passers-by and traffic, trees with real leaves, sheet tags that keep clear, marks shared by sheets, browser and schedules, and the one-line installer.</dd></div>
         <div><dt>0.6.0<span>8 December 2026</span></dt><dd>Columns, railings and ceilings; reflected ceiling plans, callouts, area plans and annotated sections; DXF export; render scenes built several times faster, with neighbours' roofs coloured from the orthophoto.</dd></div>
         <div><dt>0.5.0<span>7 December 2026</span></dt><dd>Design options, revisions and clouds, dimension strings, room color fill, gross areas, the sheet list and the material takeoff.</dd></div>
         <div><dt>0.4.0<span>6 December 2026</span></dt><dd>Annotation: text, regions, detail lines, spot elevations, markers and crop regions. Project North. Phasing.</dd></div>

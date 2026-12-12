@@ -438,7 +438,7 @@ class ComposedSheetWindow(SheetWindow):
             self.compose()
 
     def compose(self):
-        from tetragon.sheet_composition import compose, placed
+        from tetragon.sheet_composition import compose, legend_rects, placed, schedule_rects
 
         sheet, project = self.sheet(), self.session.project
         drawings = {d["id"]: d for d in project["drawings"]}
@@ -448,17 +448,26 @@ class ComposedSheetWindow(SheetWindow):
             self.status.setText(str(exc))
             return
         self.canvas.set_svg(self.svg.encode("utf-8"), PAPER[sheet["paper"]])
-        self.canvas.rects = placed(sheet, self.boxes)
+        # Views by their drawing id, schedules by "schedule:<kind>", legends by
+        # "legend:<view>:<legend>" or "legend:keynotes": each drags to move.
+        self.canvas.rects = {**placed(sheet, self.boxes), **schedule_rects(sheet),
+                             **legend_rects(sheet, project)}  # fmt: skip
         self.export.setEnabled(True)
         seconds = time.monotonic() - self.started if self.started else 0
         self.status.setText(
-            f"Drawn from revision {self.revision} in {seconds:.0f} s. Drag a view to move it."
+            f"Drawn from revision {self.revision} in {seconds:.0f} s. Drag a view, schedule or "
+            "legend to move it."
         )
 
     def moved(self, id, x, y):
-        """A view dragged to a new place on the sheet: saved, and composed again there."""
+        """A view (or a schedule) dragged to a new place on the sheet: saved, and composed again
+        there. `x, y` is its middle's new place."""
         sheet = self.sheet()
         width, height = PAPER[sheet["paper"]]
+        if id.startswith(("schedule:", "legend:")):
+            _, _, w, h = self.canvas.rects[id]
+            self.place(id, x - w / 2, y - h / 2, verb="moved")
+            return
         x, y = round(min(max(x, 0), width), 1), round(min(max(y, 0), height), 1)
         views = [{**v, "x_mm": x, "y_mm": y} if v["drawing"] == id else v for v in sheet["views"]]
         record = {**sheet, "views": views}
@@ -471,11 +480,57 @@ class ComposedSheetWindow(SheetWindow):
 
         self.session.edit((), (), f"{sheet['number']}: {title} moved", done, sheets=[record])
 
-    def place(self, drawing_id, x=None, y=None):
+    def place(self, drawing_id, x=None, y=None, verb="placed"):
         """Revit's Place View: a view put on this sheet (where it was dropped), saved, and the
-        sheet composed again with it. A view on another sheet stays there."""
+        sheet composed again with it. A view on another sheet stays there. A schedule
+        ("schedule:<kind>[:graphical]") is placed with its top left where it was dropped, or
+        moved there (placing.schedule_placed)."""
         sheet = self.sheet()
         if sheet is None:
+            return
+        if drawing_id.startswith("legend:"):
+            # Revit's Legend dragged onto a sheet: a view's legend or the Keynote Legend by
+            # sheet, its top left where it was dropped (placing.legend_on_sheet).
+            parts = drawing_id.split(":")[1:]
+            keynotes = parts == ["keynotes"]
+            try:
+                record = placing.legend_on_sheet(
+                    self.session.project, self.sheet_id, x, y,
+                    None if keynotes else parts[0], None if keynotes else parts[1],
+                    keynotes=keynotes,
+                )  # fmt: skip
+            except (ValueError, IndexError) as exc:
+                self.status.setText(f"{exc}.")
+                return
+            title = "Keynote Legend" if keynotes else "Legend"
+            self.status.setText(f"Placing {title}…")
+
+            def placed(ok, text):
+                if not ok:
+                    self.status.setText(text)
+
+            self.session.edit((), (), f"{sheet['number']}: {title} {verb}", placed,
+                              sheets=[record])  # fmt: skip
+            return
+        if drawing_id.startswith("schedule:"):
+            _, kind, *rest = drawing_id.split(":")
+            graphical = rest == ["graphical"]
+            try:
+                record = placing.schedule_placed(self.session.project, self.sheet_id, kind, x, y,
+                                                 graphical=graphical)  # fmt: skip
+            except ValueError as exc:
+                self.status.setText(f"{exc}.")
+                return
+            from tetragon.schedules import SCHEDULES
+
+            title = SCHEDULES[kind][0]
+            self.status.setText(f"Placing {title}…")
+
+            def done(ok, text):
+                if not ok:
+                    self.status.setText(text)
+
+            self.session.edit((), (), f"{sheet['number']}: {title} {verb}", done, sheets=[record])
             return
         try:
             record = placing.view_placed(self.session.project, self.sheet_id, drawing_id, x, y)

@@ -302,13 +302,17 @@ QCheckBox::indicator:disabled {{ background: {t["sunken"]}; border-color: {t["bo
 _icon_cache = {}
 
 
-def svg_pixmap(name, color, size, ratio=2.0):
-    key = (name, color, size, ratio)
+def svg_pixmap(name, color, size, ratio=2.0, accent=None, opacity=1.0):
+    """An icon drawn in color (its #000000), and its accent (#0070FF) in accent if given;
+    below opacity 1 the whole drawing fades as one, so shapes over each other don't darken."""
+    key = (name, color, size, ratio, accent, opacity)
     if key not in _icon_cache:
         try:
             data = (ICONS / f"{name}.svg").read_text().replace("#000000", color)
         except OSError:
             data = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"/>'
+        if accent:
+            data = data.replace("#0070FF", accent)
         renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(data.encode()))
         pixmap = QtGui.QPixmap(int(size * ratio), int(size * ratio))
         pixmap.fill(Qt.transparent)
@@ -316,20 +320,30 @@ def svg_pixmap(name, color, size, ratio=2.0):
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
         renderer.render(painter)
         painter.end()
+        if opacity < 1:
+            whole = pixmap.toImage()
+            pixmap.fill(Qt.transparent)
+            painter = QtGui.QPainter(pixmap)
+            painter.setOpacity(opacity)
+            painter.drawImage(0, 0, whole)
+            painter.end()
         pixmap.setDevicePixelRatio(ratio)
         _icon_cache[key] = pixmap
     return _icon_cache[key]
 
 
-def svg_icon(name, color, size=16, checked_color=None, disabled_color=None):
+def svg_icon(name, color, size=16, checked_color=None, disabled_color=None, disabled_opacity=1.0):
+    """A QIcon of an SVG in color; disabled, its ink and its accent both in disabled_color at
+    disabled_opacity, so a greyed-out icon is one grey, not grey with a blue still in it."""
     icon = QtGui.QIcon()
     icon.addPixmap(svg_pixmap(name, color, size), QtGui.QIcon.Normal, QtGui.QIcon.Off)
     if checked_color:
         icon.addPixmap(svg_pixmap(name, checked_color, size), QtGui.QIcon.Normal, QtGui.QIcon.On)
     if disabled_color:
-        icon.addPixmap(
-            svg_pixmap(name, disabled_color, size), QtGui.QIcon.Disabled, QtGui.QIcon.Off
+        faded = svg_pixmap(
+            name, disabled_color, size, accent=disabled_color, opacity=disabled_opacity
         )
+        icon.addPixmap(faded, QtGui.QIcon.Disabled, QtGui.QIcon.Off)
     return icon
 
 

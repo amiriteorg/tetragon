@@ -158,7 +158,7 @@ def test_walls_floors_and_rooms_measure_their_length_and_area_and_total_them():
     floors = schedules.table(project, "slab")
     assert floors["rows"][0]["cells"][column(floors, "Area")] == "22.00 m²"  # 24 less the hole
     rooms = schedules.table(project, "room")
-    assert [r["cells"][0] for r in rooms["rows"]] == ["Hall", "Living"]
+    assert [r["cells"][column(rooms, "Name")] for r in rooms["rows"]] == ["Hall", "Living"]
     assert rooms["rows"][1]["cells"][column(rooms, "Area")] == "16.00 m²"
     assert rooms["total"].endswith("Area: 24.00 m²")
 

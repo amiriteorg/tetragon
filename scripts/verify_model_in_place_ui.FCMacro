@@ -1,0 +1,425 @@
+"""GUI QA of Revit's Model In-Place in a real FreeCAD window: a one-level project with a wall, its
+plan opened live; Architecture › Component › Model In-Place by Rectangle with Height 450, two
+clicks extrude a plinth in front of the wall, which builds. Each check is recorded in
+result.json; screenshots go beside it.
+
+Run in FreeCAD's GUI, with this checkout's workbench (as scripts/showcase_ui.FCMacro runs):
+
+  TETRAGON_REPOSITORY    this checkout
+  TETRAGON_QA_WORKSPACE  a scratch workspace: the run creates project `showcase` there
+  TETRAGON_QA_OUTPUT     where result.json and the screenshots go
+"""
+
+import json
+import math
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui
+
+import FreeCAD as App
+
+REPOSITORY = Path(os.environ["TETRAGON_REPOSITORY"]).resolve()
+OUTPUT = Path(os.environ["TETRAGON_QA_OUTPUT"])
+OUTPUT.mkdir(parents=True, exist_ok=True)
+WORKSPACE = Path(os.environ["TETRAGON_QA_WORKSPACE"]).resolve()
+_installed = sys.modules.get("tetragon.workbench")
+if getattr(_installed, "_observer", None) is not None:
+    App.removeDocumentObserver(_installed._observer)
+for name in list(sys.modules):
+    if name == "tetragon" or name.startswith(("tetragon.", "tetragon_")):
+        del sys.modules[name]
+for path in (REPOSITORY / "freecad/Tetragon", REPOSITORY / "src", REPOSITORY / "scripts"):
+    sys.path.insert(0, str(path))
+
+import showcase  # noqa: E402
+import tetragon_live  # noqa: E402
+import tetragon_place  # noqa: E402
+import tetragon_studio  # noqa: E402
+import tetragon_views  # noqa: E402
+
+if "TetragonWorkbench" in Gui.listWorkbenches():
+    Gui.removeWorkbench("TetragonWorkbench")
+_init = REPOSITORY / "freecad/Tetragon/InitGui.py"
+exec(compile(_init.read_text(), str(_init), "exec"), {"Workbench": Gui.Workbench})
+
+
+class MemoryPreferences(tetragon_studio.Preferences):
+    def __init__(self):
+        self.memory = {}
+        self.group = None
+
+
+tetragon_studio.Preferences = MemoryPreferences
+tetragon_live.workspace = lambda: WORKSPACE
+result = {"ok": False, "checks": [], "screenshots": []}
+_saved = {}
+
+
+def check(name, ok, detail=""):
+    result["checks"].append({"check": name, "ok": bool(ok), "detail": str(detail)[:400]})
+    if not ok:
+        raise AssertionError(f"{name}: {detail}")
+
+
+def settle(ms=300):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+
+
+def wait_until(predicate, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 100)
+        if predicate():
+            return True
+    return False
+
+
+def edited(session, revision, timeout=240):
+    return wait_until(
+        lambda: session.state == "live" and (session.project or {}).get("revision", 0) > revision,
+        timeout,
+    )
+
+
+def screen(record, point):
+    view = record["view"]
+    viewport = view.graphicsView().viewport()
+    ratio = viewport.devicePixelRatioF()
+    x, y = view.getPointOnScreen(App.Vector(*point))
+    return viewport, QtCore.QPointF(x / ratio, viewport.height() - y / ratio)
+
+
+def hover_at(record, point):
+    """The move event Qt sends the view's viewport for a cursor move (as verify_live's)."""
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    viewport, target = screen(record, point)
+    for step in (QPointF(target.x() - 3, target.y()), target):
+        event = QMouseEvent(QEvent.MouseMove, step, viewport.mapToGlobal(step),
+                            QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier)  # fmt: skip
+        QtGui.QApplication.sendEvent(viewport, event)
+        settle(100)
+    settle(300)
+
+
+def click_at(record, point):
+    """A real mouse click in a view at a model point (as verify_live's)."""
+    from PySide6 import QtTest
+
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    mdi.setActiveSubWindow(record["window"])
+    settle(200)
+    hover_at(record, point)
+    viewport, target = screen(record, point)
+    QtTest.QTest.mouseClick(viewport, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                            target.toPoint())  # fmt: skip
+    settle(300)
+
+
+def screenshot(record, name):
+    main = Gui.getMainWindow()
+    settle(600)
+    shot = main.grab()
+    ratio = shot.devicePixelRatio()
+    painter = QtGui.QPainter(shot)
+    params = App.ParamGet("User parameter:BaseApp/Preferences/View")
+    old = params.GetString("SavePicture", "")
+    params.SetString("SavePicture", "GrabFramebuffer")
+    try:
+        port = record["view"].graphicsView().viewport()
+        corner = port.mapTo(main, QtCore.QPoint(0, 0))
+        frame = OUTPUT / f"_{name}-view.png"
+        record["view"].saveImage(str(frame), int(port.width() * ratio),
+                                 int(port.height() * ratio), "Current")  # fmt: skip
+        painter.drawImage(QtCore.QRectF(corner.x(), corner.y(), port.width(), port.height()),
+                          QtGui.QImage(str(frame)))  # fmt: skip
+        frame.unlink()
+    finally:
+        params.SetString("SavePicture", old)
+        painter.end()
+    shot.save(str(OUTPUT / f"{name}.png"))
+    result["screenshots"].append(f"{name}.png")
+
+
+def new_ids(session, kind, before):
+    return [e for e in session.project["elements"] if e["kind"] == kind and e["id"] not in before]
+
+
+def run():
+    from tetragon.models import Project
+    from tetragon.ribbon import MENUS
+    from tetragon.storage import Workspace
+
+    levels = [{"id": "l0", "name": "Level 0", "elevation_mm": 0, "height_mm": 3000}]
+    wall = {"id": "w", "kind": "wall", "storey": "l0", "start": [0, 0], "end": [6000, 0],
+            "height_mm": 3000, "thickness_mm": 300}  # fmt: skip
+    project = {"id": "showcase", "name": "In-Place", "storeys": levels, "elements": [wall],
+               "drawings": [{"id": "plan", "title": "Level 0", "kind": "plan", "axis": "z",
+                             "position_mm": 1200},
+                            {"id": "south", "title": "South", "kind": "elevation", "axis": "y",
+                             "position_mm": -8000}]}  # fmt: skip
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    Workspace(WORKSPACE).save(Project.model_validate(project))
+    main = Gui.getMainWindow()
+    pref = App.ParamGet("User parameter:BaseApp/Preferences/MainWindow")
+    _saved.update(state=main.saveState(), geometry=pref.GetString("Geometry", ""),
+                  maximized=pref.GetBool("Maximized", True))  # fmt: skip
+    main.showNormal()
+    main.resize(1680, 1050)
+    main.move(0, 0)
+    Gui.activateWorkbench("TetragonWorkbench")
+    settle(1500)
+    check("Component's menu holds Model In-Place",
+          "Tetragon_ModelInPlace" in MENUS["Tetragon_Component"], MENUS["Tetragon_Component"])
+    dock = tetragon_live.go_live("showcase")
+    browser, session = dock.browser, dock.browser.session
+    check("the project opens live", wait_until(lambda: session.state == "live", 900),
+          f"{session.state} {session.message}")  # fmt: skip
+    settle(1000)
+    item = next(i for i in browser.tree.findItems(
+        "*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)
+        if i.data(0, QtCore.Qt.UserRole)["key"] == "view/plan")  # fmt: skip
+    browser._double_clicked(item, 0)
+    settle(1200)
+    plan = tetragon_views.active_record()
+    plan["window"].showMaximized()
+    camera = plan["view"].getCameraNode()
+    camera.position.setValue(3000, -500, camera.position.getValue()[2])
+    camera.height.setValue(9000)
+    settle(800)
+    Gui.runCommand("Tetragon_ModelInPlace")
+    settle(500)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    check("Model In-Place starts", type(tool).__name__ == "InPlaceFormTool", tool)
+    Gui.runCommand("Tetragon_DrawRectangle")
+    settle(300)
+    check("the Draw panel switches it to Rectangle", tool.draw_mode == "rectangle",
+          tool.draw_mode)  # fmt: skip
+    bar.height.setText("450")
+    bar.height.editingFinished.emit()
+    settle(200)
+    check("its Height is 450", float(tool.height_mm) == 450, tool.height_mm)
+    revision = session.project["revision"]
+    click_at(plan, (500, -1000, 1200))
+    click_at(plan, (5500, -200, 1200))
+    check("two corners extrude a form", edited(session, revision), session.message)
+    forms = [e for e in session.project["elements"] if e["kind"] == "form"]
+    check("one form 450 high over the rectangle clicked", len(forms) == 1
+          and forms[0]["height_mm"] == 450 and len(forms[0]["outline"]) == 4
+          and abs(min(p[0] for p in forms[0]["outline"]) - 500) < 60
+          and abs(max(p[1] for p in forms[0]["outline"]) + 200) < 60, forms)  # fmt: skip
+    tetragon_place.finish()
+    settle(1500)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    shape = objs[forms[0]["id"]].Shape if forms else None
+    check("it builds as its extrusion", shape is not None and shape.isValid()
+          and abs(shape.BoundBox.ZLength - 450) < 1, shape and shape.BoundBox)  # fmt: skip
+    screenshot(plan, "ui-model-in-place")
+    # Revit's loadable Generic Model: the form saved as a library family, placed with
+    # Component where clicked, Space turning it a quarter first.
+    from PySide6 import QtTest
+
+    from tetragon.library import FamilyLibrary
+    from tetragon.storage import Workspace
+
+    FamilyLibrary(Workspace(Path(os.environ["TETRAGON_QA_WORKSPACE"]))).capture(
+        forms[0], "plinth_qa", "Plinth QA")  # fmt: skip
+    tetragon_place._library["families"] = None
+    Gui.runCommand("Tetragon_Component")
+    settle(500)
+    tool = tetragon_place._state["tool"]
+    wait_until(lambda: any(r[1] == "plinth_qa" for r in tool.families), 120)
+    check("Component lists the form family", any(r[1] == "plinth_qa" for r in tool.families),
+          [r[1] for r in tool.families])  # fmt: skip
+    tool.template = "plinth_qa"
+    hover_at(plan, (3000, 2000, 1200))
+    viewport = plan["view"].graphicsView().viewport()
+    viewport.setFocus()
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Space)
+    settle(200)
+    check("Space turns it a quarter", tool.turn == 90.0, tool.turn)
+    before = {e["id"] for e in session.project["elements"]}
+    revision = session.project["revision"]
+    click_at(plan, (3000, 2000, 1200))
+    check("a click places it", edited(session, revision), session.message)
+    placed = [e for e in session.project["elements"]
+              if e["id"] not in before and e["kind"] == "form"]  # fmt: skip
+    xs = [p[0] for p in placed[0]["outline"]] if placed else [0]
+    ys = [p[1] for p in placed[0]["outline"]] if placed else [0]
+    ox = [p[0] for p in forms[0]["outline"]]
+    oy = [p[1] for p in forms[0]["outline"]]
+    check("the family's shape, turned a quarter about the click",
+          len(placed) == 1 and placed[0].get("family") == "plinth_qa"
+          and abs((max(xs) - min(xs)) - (max(oy) - min(oy))) < 1
+          and abs((max(ys) - min(ys)) - (max(ox) - min(ox))) < 1
+          and abs((max(xs) + min(xs)) / 2 - 3000) < 60
+          and abs((max(ys) + min(ys)) / 2 - 2000) < 60, placed)  # fmt: skip
+    tetragon_place.finish()
+    settle(800)
+    # A void: Form at Void, a rectangle reaching into the wall's exterior half, 1200 high, cuts
+    # a recess out of the wall; it is hidden.
+    Gui.runCommand("Tetragon_ModelInPlace")
+    settle(500)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    Gui.runCommand("Tetragon_DrawRectangle")
+    settle(300)
+    index = bar.choice.findData("void")
+    bar.choice.setCurrentIndex(index)
+    bar._choice(index)
+    bar.height.setText("1200")
+    bar.height.editingFinished.emit()
+    settle(200)
+    check("Form at Void", tool.form == "void", tool.form)
+    before = objs["w"].Shape.Volume
+    revision = session.project["revision"]
+    click_at(plan, (2500, -100, 1200))
+    click_at(plan, (3500, 0, 1200))
+    check("two corners place a void", edited(session, revision), session.message)
+    voids = [e for e in session.project["elements"] if e.get("void")]
+    wall_now = next(e for e in session.project["elements"] if e["id"] == "w")
+    check("one void, the wall cut by it", len(voids) == 1
+          and voids[0]["id"] in wall_now.get("trim_by", []), (voids, wall_now.get("trim_by")))  # fmt: skip
+    tetragon_place.finish()
+    settle(1500)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    after = objs["w"].Shape.Volume
+    check("the wall loses the recess, the void hidden", objs["w"].Shape.isValid()
+          and before - after > 1000 * 50 * 1000 and not objs[voids[0]["id"]].Visibility,
+          (before, after))  # fmt: skip
+    # Blend: a base rectangle sketched point by point and closed with Enter, then its top 1000
+    # in all round, closed with Enter: a frustum 2500 high.
+    from PySide6 import QtTest
+
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    mdi.setActiveSubWindow(plan["window"])
+    camera = plan["view"].getCameraNode()
+    camera.position.setValue(10000, 2000, camera.position.getValue()[2])
+    camera.height.setValue(16000)
+    settle(800)
+    check("Component's menu holds Blend and Revolve",
+          {"Tetragon_InPlaceBlend", "Tetragon_InPlaceRevolve"} <= set(MENUS["Tetragon_Component"]),
+          MENUS["Tetragon_Component"])  # fmt: skip
+    Gui.runCommand("Tetragon_InPlaceBlend")
+    settle(500)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    check("Blend starts", type(tool).__name__ == "BlendTool", tool)
+    bar.height.setText("2500")
+    bar.height.editingFinished.emit()
+    settle(200)
+    viewport = plan["view"].graphicsView().viewport()
+    for x, y in ((8000, 2000), (12000, 2000), (12000, 5000), (8000, 5000)):
+        click_at(plan, (x, y, 1200))
+    viewport.setFocus()
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Return)
+    settle(300)
+    check("Enter closes the base and asks for the top", tool.base is not None
+          and len(tool.base) == 4, tool.base)  # fmt: skip
+    revision = session.project["revision"]
+    for x, y in ((9000, 3000), (11000, 3000), (11000, 4000), (9000, 4000)):
+        click_at(plan, (x, y, 1200))
+    viewport.setFocus()
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Return)
+    check("Enter on the top makes the blend", edited(session, revision), session.message)
+    blends = [e for e in session.project["elements"] if e.get("shape") == "blend"]
+    check("one blend 2500 high, its top 1000 in", len(blends) == 1
+          and blends[0]["height_mm"] == 2500
+          and abs(min(p[0] for p in blends[0]["top_outline"]) - 9000) < 60, blends)  # fmt: skip
+    tetragon_place.finish()
+    settle(800)
+    # Revolve: its axis, then its radius 1500 out; a dome 2000 high.
+    Gui.runCommand("Tetragon_InPlaceRevolve")
+    settle(500)
+    tool = tetragon_place._state["tool"]
+    check("Revolve starts on a dome", type(tool).__name__ == "RevolveTool"
+          and tool.profile == "dome", (tool, getattr(tool, "profile", None)))  # fmt: skip
+    revision = session.project["revision"]
+    click_at(plan, (15000, 3000, 1200))
+    click_at(plan, (16500, 3000, 1200))
+    check("two clicks make the revolve", edited(session, revision), session.message)
+    turned = [e for e in session.project["elements"] if e.get("shape") == "revolution"]
+    reach = max(r for r, _ in turned[0]["profile"]) if turned else 0
+    check("one dome 1500 round its axis, 2000 high", len(turned) == 1
+          and abs(reach - 1500) < 60 and turned[0]["height_mm"] == 2000, turned)  # fmt: skip
+    tetragon_place.finish()
+    settle(1500)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    check("both build", all(objs[e["id"]].Shape.isValid() for e in blends + turned),
+          [e["id"] for e in blends + turned])  # fmt: skip
+    # Revolve sketched in the south elevation: its axis, then its profile's corners on one side
+    # (a 1500 base, 1200 straight up, then in to the axis at 3000), Enter.
+    item = next(i for i in browser.tree.findItems(
+        "*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)
+        if i.data(0, QtCore.Qt.UserRole)["key"] == "view/south")  # fmt: skip
+    browser._double_clicked(item, 0)
+    settle(1500)
+    south = tetragon_views.active_record()
+    south["window"].showMaximized()
+    south["view"].fitAll()
+    settle(800)
+    Gui.runCommand("Tetragon_InPlaceRevolve")
+    settle(500)
+    tool = tetragon_place._state["tool"]
+    check("Revolve in the elevation sketches a profile", tool.section() is not None,
+          tool.drawing())  # fmt: skip
+    revision = session.project["revision"]
+    for x, z in ((20000, 0), (20000, 0), (21500, 0), (21500, 1200), (20000, 3000)):
+        click_at(south, (x, -8000, z))
+    viewport = south["view"].graphicsView().viewport()
+    viewport.setFocus()
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Return)
+    check("Enter turns the profile", edited(session, revision), session.message)
+    turned = [e for e in session.project["elements"] if e.get("shape") == "revolution"
+              and abs(e["axis"][1] + 8000) < 1]  # fmt: skip
+    profile = turned[0]["profile"] if turned else []
+    check("one revolve about its axis on the elevation's plane, 1500 round, 3000 high",
+          len(turned) == 1 and abs(turned[0]["axis"][0] - 20000) < 80
+          and abs(max(r for r, _ in profile) - 1500) < 80
+          and abs(max(h for _, h in profile) - 3000) < 80, turned)  # fmt: skip
+    tetragon_place.finish()
+    settle(1500)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    check("it builds", bool(turned) and objs[turned[0]["id"]].Shape.isValid(), turned)
+    three_d = next(w for w in mdi.subWindowList() if w.windowTitle().startswith("{3D}"))
+    mdi.setActiveSubWindow(three_d)
+    three_d.showMaximized()
+    settle(800)
+    view = Gui.activeDocument().activeView()
+    view.viewIsometric()
+    view.fitAll()
+    settle(800)
+    screenshot({"view": view}, "ui-model-in-place-3d")
+    result["ok"] = True
+
+
+try:
+    run()
+except Exception:
+    result["error"] = traceback.format_exc()
+finally:
+    (OUTPUT / "result.json").write_text(json.dumps(result, indent=2))
+    try:
+        tetragon_place.finish()
+    except Exception:
+        pass
+    tetragon_live.shutdown()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    if _saved:
+        main = Gui.getMainWindow()
+        main.restoreState(_saved["state"])
+        main.showNormal()
+        box = [int(v) for v in _saved["geometry"].split()]
+        if len(box) == 4:
+            main.setGeometry(*box)
+        if _saved["maximized"]:
+            main.showMaximized()
+        settle(1500)
+    QtCore.QTimer.singleShot(500, QtCore.QCoreApplication.quit)

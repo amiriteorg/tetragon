@@ -23,9 +23,15 @@ def build(
     project: Project,
     formats: list[str] | None = None,
     design: dict | None = None,
+    progress=None,
 ) -> dict:
+    """Build the project in FreeCAD and publish it. `progress(message)`, if given, hears each
+    stage as it starts."""
     from tetragon import design_options, phasing
     from tetragon.layout import check_layout
+
+    progress = progress or (lambda message: None)
+    progress("Checking the model")
 
     # A build makes one design: the main model and each option set's primary option, or the
     # options `design` ({set id: option id}) chooses.
@@ -86,6 +92,7 @@ def build(
         from tetragon.subtasks import freecad_environment
 
         env = freecad_environment(os.environ)
+        progress("Building in FreeCAD")
         try:
             process = subprocess.run(
                 [str(executable), "-m", "tetragon.worker", str(request), str(result)],
@@ -111,13 +118,15 @@ def build(
         outcome = json.loads(result.read_text())
         if process.returncode or not outcome["ok"]:
             raise FreeCADError(outcome.get("error", "FreeCAD worker failed"))
+        progress("Publishing the build")
         report = outcome["report"]
         report["layout"] = layout
         for name in report["exports"]:
             path = contained(stage, stage / name)
             if not path.is_file() or path.stat().st_size == 0:
                 raise FreeCADError(f"Missing or empty export: {name}")
-        report.update({"build_id": build_id, "warnings": project.quality_notes()})
+        drawn = report.get("warnings", [])  # the drawings' own (an uncut plan's)
+        report.update({"build_id": build_id, "warnings": [*project.quality_notes(), *drawn]})
         if chosen is not None:  # the design built: {set id: option id}
             report["design"] = chosen
         atomic_json(stage / "report.json", report)

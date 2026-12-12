@@ -281,8 +281,12 @@ def test_detail_line_is_revits_dl_on_the_detail_panel():
     from tetragon import ribbon, view_tools
 
     detail = dict(dict(ribbon.RIBBON)["Annotate"])["Detail"]
+    # Revit's order: Detail Line, Region, Component (and Repeating Detail), then Legend,
+    # Revision Cloud and Detail Group.
     assert [b[0] for b in detail] == [
-        "Tetragon_DetailLine", "Tetragon_FilledRegion", "Tetragon_RevisionCloud"
+        "Tetragon_DetailLine", "Tetragon_FilledRegion", "Tetragon_DetailComponent",
+        "Tetragon_RepeatingDetail", "Tetragon_Legend", "Tetragon_RevisionCloud",
+        "Tetragon_DetailGroup",
     ]  # fmt: skip
     assert ribbon.size(detail[0]) == "large"
     keys = {command: keys for command, _, keys, _ in view_tools.SHORTCUTS}

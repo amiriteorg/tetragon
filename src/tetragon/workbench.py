@@ -748,6 +748,23 @@ def prefer(commands):
             group.SetInt(command, SHORTCUT_PRIORITY)
 
 
+_layout = {"switcher": False}
+
+
+def bare_toolbars(workbench):
+    """Leave FreeCAD's standard toolbars (File, Edit, Workbench, Macro, View, Structure, Help:
+    a Python workbench starts with a copy of them) out of Tetragon's, as Revit has only its
+    ribbon: the ribbon and the Options Bar stand in for them, and Undo is the project's, not
+    the FreeCAD document's. FreeCAD's toolbar manager shows them again in the next workbench,
+    and no toolbar's own visibility is changed. When FreeCAD's workbench switcher was one of
+    them, the ribbon offers its own (tetragon_ribbon)."""
+    names = list(workbench.listToolbars())
+    for name in names:
+        workbench.removeToolbar(name)
+    _layout["switcher"] = "Workbench" in names
+    return names
+
+
 def activated():
     """The Tetragon workbench came up: its open models get Revit navigation."""
     import FreeCAD as App

@@ -2,6 +2,7 @@
 
 import json
 import sys
+import time
 from pathlib import Path
 
 
@@ -50,17 +51,29 @@ def main():
     model = phasing.proposal(project)
     output = request_path.parent
     doc = stood = parts = None
+    # Where a build's time goes, stage by stage (the report's timings_s): the speed audit's
+    # measure (docs/quality-and-speed.md).
+    timings, started = {}, time.monotonic()
+
+    def lap(name, since):
+        timings[name] = round(time.monotonic() - since, 2)
+        return time.monotonic()
+
     try:
         # The room audit and the sheets run in processes of their own (see tetragon.subtasks).
         parts = Parts(output)
         rooms = RoomAudit(parts, request_path)
+        mark = time.monotonic()
         doc, objects, report = build_document(model)
+        mark = lap("model", mark)
         report["room_audit"] = rooms.audit(model)
+        mark = lap("room_audit", mark)
         exports = []
         doc.recompute()
         fcstd = output / "building.FCStd"
         doc.saveAs(str(fcstd))
         exports.append(fcstd.name)
+        mark = lap("save", mark)
         sheets = existing = None
         if set(request["formats"]) & {"svg", "pdf", "dxf"}:
             if any(phasing.needs_existing(project, d) for d in project["drawings"]):
@@ -78,17 +91,20 @@ def main():
                     "elements": len(existing),
                     "valid": stood_report["valid"],
                 }
+                mark = lap("existing_phase", mark)
             sheets = Sheets(parts, objects, project, "pdf" in request["formats"], existing)
         if "mesh" in request["formats"]:
             from tetragon.render_mesh import export_mesh
 
             report["render_mesh"] = export_mesh(objects, model, output / "render-mesh.json")
             exports.append("render-mesh.json")
+            mark = lap("mesh", mark)
         if "step" in request["formats"]:
             import Part
 
             Part.export(list(objects.values()), str(output / "building.step"))
             exports.append("building.step")
+            mark = lap("step", mark)
         if "ifc" in request["formats"]:
             from tetragon.ifc_export import export_ifc
 
@@ -98,10 +114,14 @@ def main():
             if not sheets:
                 doc.save()  # Persist the stable IFC identities; the sheets' save does otherwise.
             exports.append("building.ifc")
+            mark = lap("ifc", mark)
         if set(request["formats"]) & {"svg", "pdf", "dxf"}:
             from tetragon.native_sheets import create_pages, write_pdf
 
-            pages = create_pages(doc, objects, project, output, sheets.wait())
+            drawn = sheets.wait()  # the views drawn in their own processes, in parallel
+            mark = lap("views", mark)
+            timings["views_each"] = dict(sheets.seconds)
+            pages = create_pages(doc, objects, project, output, drawn)
             report["sheets"] = [
                 {
                     "drawing_id": d["id"],
@@ -112,6 +132,12 @@ def main():
                     "scale": d["scale"],
                 }
                 for d, p, v in pages
+            ]
+            report["warnings"] = [
+                f"{d['id']}: its cut plane meets nothing (the storey's walls end below it, as "
+                "under a low roof); drawn from above"
+                for d, _p, v in pages
+                if 'data-nothing-cut="1"' in v.Symbol
             ]
             for drawing, page, view in pages:
                 name = drawing["id"] + ".svg"
@@ -134,14 +160,18 @@ def main():
                 if not sheets.place_set(pages, output / "drawing-set.pdf"):
                     write_pdf(pages, output / "drawing-set.pdf", project["name"])
                 exports.append("drawing-set.pdf")
+            mark = lap("pages", mark)
             if project.get("sheets") and set(request["formats"]) & {"svg", "pdf"}:
                 # Sheets of several views: pages of their own, from the views' sheets above.
                 report["composed_sheets"] = compose_sheets(
                     project, pages, output, request["formats"], exports
                 )
+                mark = lap("composed_sheets", mark)
             doc.save()
+        timings["total"] = round(time.monotonic() - started, 2)
         report.update(
             {
+                "timings_s": timings,
                 "freecad_version": ".".join(App.Version()[:3]),
                 "exports": exports,
                 "project_revision": project["revision"],

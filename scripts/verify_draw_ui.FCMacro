@@ -1,0 +1,395 @@
+"""GUI QA of Revit's contextual tab and Draw panel in a real FreeCAD window, by real clicks in
+the showcase block's first-floor plan (scripts/showcase.py), opened live: "Modify | Place Wall"
+with Line, Rectangle and Pick Lines; a floor by Rectangle and by Pick Lines finished with Finish
+Edit Mode, and Cancel Edit Mode; the selection's "Modify | Walls". Each check is recorded in
+result.json; screenshots go beside it.
+
+Run in FreeCAD's GUI, with this checkout's workbench (as scripts/showcase_ui.FCMacro runs):
+
+  TETRAGON_REPOSITORY    this checkout
+  TETRAGON_QA_WORKSPACE  a scratch workspace: the run creates project `showcase` there
+  TETRAGON_QA_OUTPUT     where result.json and the screenshots go
+"""
+
+import json
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import FreeCAD as App
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui
+
+REPOSITORY = Path(os.environ["TETRAGON_REPOSITORY"]).resolve()
+OUTPUT = Path(os.environ["TETRAGON_QA_OUTPUT"])
+OUTPUT.mkdir(parents=True, exist_ok=True)
+WORKSPACE = Path(os.environ["TETRAGON_QA_WORKSPACE"]).resolve()
+_installed = sys.modules.get("tetragon.workbench")
+if getattr(_installed, "_observer", None) is not None:
+    App.removeDocumentObserver(_installed._observer)
+for name in list(sys.modules):
+    if name == "tetragon" or name.startswith(("tetragon.", "tetragon_")):
+        del sys.modules[name]
+for path in (REPOSITORY / "freecad/Tetragon", REPOSITORY / "src", REPOSITORY / "scripts"):
+    sys.path.insert(0, str(path))
+
+import showcase  # noqa: E402
+import tetragon_live  # noqa: E402
+import tetragon_place  # noqa: E402
+import tetragon_studio  # noqa: E402
+import tetragon_views  # noqa: E402
+
+if "TetragonWorkbench" in Gui.listWorkbenches():
+    Gui.removeWorkbench("TetragonWorkbench")
+_init = REPOSITORY / "freecad/Tetragon/InitGui.py"
+exec(compile(_init.read_text(), str(_init), "exec"), {"Workbench": Gui.Workbench})
+
+
+class MemoryPreferences(tetragon_studio.Preferences):
+    def __init__(self):
+        self.memory = {}
+        self.group = None
+
+
+tetragon_studio.Preferences = MemoryPreferences
+tetragon_live.workspace = lambda: WORKSPACE
+result = {"ok": False, "checks": [], "screenshots": []}
+_saved = {}
+
+
+def check(name, ok, detail=""):
+    result["checks"].append({"check": name, "ok": bool(ok), "detail": str(detail)[:400]})
+    if not ok:
+        raise AssertionError(f"{name}: {detail}")
+
+
+def settle(ms=300):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+
+
+def wait_until(predicate, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 100)
+        if predicate():
+            return True
+    return False
+
+
+def edited(session, revision, timeout=240):
+    return wait_until(
+        lambda: session.state == "live" and (session.project or {}).get("revision", 0) > revision,
+        timeout,
+    )
+
+
+def screen(record, point):
+    view = record["view"]
+    viewport = view.graphicsView().viewport()
+    ratio = viewport.devicePixelRatioF()
+    x, y = view.getPointOnScreen(App.Vector(*point))
+    return viewport, QtCore.QPointF(x / ratio, viewport.height() - y / ratio)
+
+
+def hover_at(record, point, modifiers=QtCore.Qt.NoModifier):
+    """The move event Qt sends the view's viewport for a cursor move (as verify_live's)."""
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    viewport, target = screen(record, point)
+    for step in (QPointF(target.x() - 3, target.y()), target):
+        event = QMouseEvent(QEvent.MouseMove, step, viewport.mapToGlobal(step),
+                            QtCore.Qt.NoButton, QtCore.Qt.NoButton, modifiers)  # fmt: skip
+        QtGui.QApplication.sendEvent(viewport, event)
+        settle(100)
+    settle(300)
+
+
+def click_at(record, point):
+    """A real mouse click in a view at a model point (as verify_live's)."""
+    from PySide6 import QtTest
+
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    mdi.setActiveSubWindow(record["window"])
+    settle(200)
+    hover_at(record, point)
+    viewport, target = screen(record, point)
+    QtTest.QTest.mouseClick(viewport, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                            target.toPoint())  # fmt: skip
+    settle(300)
+
+
+def screenshot(record, name):
+    main = Gui.getMainWindow()
+    settle(600)
+    shot = main.grab()
+    ratio = shot.devicePixelRatio()
+    painter = QtGui.QPainter(shot)
+    params = App.ParamGet("User parameter:BaseApp/Preferences/View")
+    old = params.GetString("SavePicture", "")
+    params.SetString("SavePicture", "GrabFramebuffer")
+    try:
+        port = record["view"].graphicsView().viewport()
+        corner = port.mapTo(main, QtCore.QPoint(0, 0))
+        frame = OUTPUT / f"_{name}-view.png"
+        record["view"].saveImage(str(frame), int(port.width() * ratio),
+                                 int(port.height() * ratio), "Current")  # fmt: skip
+        painter.drawImage(QtCore.QRectF(corner.x(), corner.y(), port.width(), port.height()),
+                          QtGui.QImage(str(frame)))  # fmt: skip
+        frame.unlink()
+    finally:
+        params.SetString("SavePicture", old)
+        painter.end()
+    shot.save(str(OUTPUT / f"{name}.png"))
+    result["screenshots"].append(f"{name}.png")
+
+
+def status():
+    return Gui.getMainWindow().statusBar().currentMessage()
+
+
+def keys(record, *names):
+    """Real key presses in the view, as typed: Tab, or Revit's two letters."""
+    from PySide6 import QtTest
+
+    viewport = record["view"].graphicsView().viewport()
+    viewport.setFocus()
+    settle(100)
+    for name in names:
+        QtTest.QTest.keyClick(viewport, getattr(QtCore.Qt, f"Key_{name}"))
+        settle(250)
+
+
+def mouse(record, kind, point, buttons=QtCore.Qt.LeftButton, modifiers=QtCore.Qt.NoModifier):
+    """A real mouse event Qt sends the view's viewport, at a model point."""
+    from PySide6.QtGui import QMouseEvent
+
+    viewport, target = screen(record, point)
+    kinds = {"press": QtCore.QEvent.MouseButtonPress, "move": QtCore.QEvent.MouseMove,
+             "release": QtCore.QEvent.MouseButtonRelease}  # fmt: skip
+    button = QtCore.Qt.NoButton if kind == "move" else QtCore.Qt.LeftButton
+    held = QtCore.Qt.NoButton if kind == "release" else buttons
+    event = QMouseEvent(kinds[kind], target, viewport.mapToGlobal(target), button, held, modifiers)
+    QtGui.QApplication.sendEvent(viewport, event)
+    settle(60)
+
+
+def drag(record, start, end, modifiers=QtCore.Qt.NoModifier, shot=None):
+    """A left drag from one model point to another, in steps, as a hand drags."""
+    mouse(record, "press", start, modifiers=modifiers)
+    for i in range(1, 9):
+        t = i / 8
+        at = tuple(a + (b - a) * t for a, b in zip(start, end, strict=True))
+        mouse(record, "move", at, modifiers=modifiers)
+    if shot:
+        screenshot(record, shot)
+    mouse(record, "release", end, modifiers=modifiers)
+    settle(400)
+
+
+def selected(doc):
+    return sorted(tetragon_live.FreeCADView().selected_ids(doc.Name))
+
+
+def tab_names(ribbon):
+    return [ribbon.tabs.tabText(i) for i in range(ribbon.tabs.count())]
+
+
+def run():
+    from tetragon.config import Settings
+    from tetragon.models import Project
+    from tetragon.service import Tetragon
+    from tetragon.storage import Workspace
+
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    Workspace(WORKSPACE).save(Project.model_validate(showcase.project()))
+    showcase.detail(Tetragon(Settings(workspace=WORKSPACE)))
+    main = Gui.getMainWindow()
+    pref = App.ParamGet("User parameter:BaseApp/Preferences/MainWindow")
+    _saved.update(state=main.saveState(), geometry=pref.GetString("Geometry", ""),
+                  maximized=pref.GetBool("Maximized", True))  # fmt: skip
+    main.showNormal()
+    main.resize(1680, 1050)
+    main.move(0, 0)
+    Gui.activateWorkbench("TetragonWorkbench")
+    settle(1500)
+    dock = tetragon_live.go_live("showcase")
+    browser, session = dock.browser, dock.browser.session
+    check("the project opens live", wait_until(lambda: session.state == "live", 900),
+          f"{session.state} {session.message}")  # fmt: skip
+    settle(1500)
+    # FreeCAD in front: an alert of another application's would leave no view active.
+    main.raise_()
+    main.activateWindow()
+    settle(800)
+    result["front"] = QtGui.QApplication.activeWindow() is not None
+    item = next(i for i in browser.tree.findItems(
+        "*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)
+        if i.data(0, QtCore.Qt.UserRole)["key"] == "view/first")  # fmt: skip
+    browser._double_clicked(item, 0)
+    settle(1200)
+    plan = tetragon_views.active_record()
+    plan["window"].showMaximized()
+    plan["view"].fitAll()
+    plan["view"].getCameraNode().scaleHeight(0.6)
+    settle(800)
+    doc = session.document()
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+
+    def walls():
+        return {e["id"]: e for e in session.project["elements"] if e["kind"] == "wall"}
+
+    def floors():
+        return {e["id"]: e for e in session.project["elements"] if e["kind"] == "slab"}
+
+    def shot(name):
+        ribbon.grab().save(str(OUTPUT / f"{name}.png"))
+        result["screenshots"].append(f"{name}.png")
+
+    # Wall: its contextual tab in front, Line pressed.
+    Gui.runCommand("Tetragon_Wall")
+    settle(500)
+    tool = tetragon_place._state["tool"]
+    names = tab_names(ribbon)
+    result["tabs_wall"] = names
+    check("Wall's contextual tab comes after Modify, in front",
+          names.index("Modify | Place Wall") == names.index("Modify") + 1
+          and ribbon.tabs.tabText(ribbon.tabs.currentIndex()) == "Modify | Place Wall", names)  # fmt: skip
+    buttons = ribbon.context[3]
+    check("with Line, Rectangle and Pick Lines, Line pressed", set(buttons) == {
+        "Tetragon_DrawLine", "Tetragon_DrawRectangle", "Tetragon_DrawPickLines"}
+        and buttons["Tetragon_DrawLine"][0].isChecked(), sorted(buttons))  # fmt: skip
+    shot("ribbon-place-wall")
+
+    # Rectangle: four walls round two corners.
+    Gui.runCommand("Tetragon_DrawRectangle")
+    settle(300)
+    check("Rectangle is pressed and the tool draws so", tool.draw_mode == "rectangle"
+          and ribbon.context[3]["Tetragon_DrawRectangle"][0].isChecked(), tool.draw_mode)  # fmt: skip
+    before = set(walls())
+    revision = session.project["revision"]
+    click_at(plan, (1000, 1000, 3000))
+    click_at(plan, (3000, 2600, 3000))
+    check("two corners make four walls", edited(session, revision)
+          and wait_until(lambda: len(set(walls()) - before) == 4, 60), set(walls()) - before)  # fmt: skip
+    screenshot(plan, "ui-wall-rectangle")
+
+    keys(plan, "Escape", "Escape")
+    settle(400)
+
+    # Floor by Rectangle; then by Pick Lines round the living room, Finish Edit Mode.
+    room = next(r for r in session.project["rooms"] if r["id"] == "first_living_l")
+    Gui.runCommand("Tetragon_Floor")
+    settle(400)
+    names = tab_names(ribbon)
+    context = ribbon.context
+    check("Floor's tab has Draw and Mode", context is not None and [p for p, _ in context[1]]
+          == ["Draw", "Mode"], names)  # fmt: skip
+    shot("ribbon-floor")
+    Gui.runCommand("Tetragon_DrawRectangle")
+    before = set(floors())
+    revision = session.project["revision"]
+    click_at(plan, (1200, 1200, 3000))
+    click_at(plan, (2400, 2000, 3000))
+    check("a floor by two corners", edited(session, revision)
+          and wait_until(lambda: len(set(floors()) - before) == 1, 60))  # fmt: skip
+    Gui.runCommand("Tetragon_DrawPickLines")
+    tool = tetragon_place._state["tool"]
+    xs = [x for x, _ in room["outline"]]
+    ys = [y for _, y in room["outline"]]
+    # Round the room's faces in order: street, east, back, west, clicked between windows' jambs.
+    picks = [(1200, min(ys)), (max(xs), 2500), (2000, max(ys)), (min(xs), 2500)]
+    for x, y in picks:
+        click_at(plan, (x, y, 3000))
+    check("four lines picked", len(tool.lines) == 4, len(tool.lines))
+    before = set(floors())
+    revision = session.project["revision"]
+    Gui.runCommand("Tetragon_FinishEditMode")
+    check("Finish Edit Mode saves the floor", edited(session, revision)
+          and wait_until(lambda: len(set(floors()) - before) == 1, 60), session.message)  # fmt: skip
+    (floor,) = [floors()[i] for i in set(floors()) - before]
+    result["picked_floor"] = floor["outline"]
+    # The street and west walls' inner faces, exactly; the partitions' near the room's outline.
+    south, west = walls()["first_s"], walls()["first_w"]
+    y0 = south["start"][1] + south["thickness_mm"] / 2
+    x0 = west["start"][0] + west["thickness_mm"] / 2
+    xs_got = sorted({x for x, _ in floor["outline"]})
+    ys_got = sorted({y for _, y in floor["outline"]})
+    check("its corners where the faces meet", len(floor["outline"]) == 4
+          and xs_got[0] == x0 and ys_got[0] == y0 and abs(xs_got[1] - max(xs)) < 100
+          and abs(ys_got[1] - max(ys)) < 100, (floor["outline"], x0, y0))  # fmt: skip
+    # Cancel Edit Mode: a line picked, then dropped; nothing saved, the tool ended.
+    Gui.runCommand("Tetragon_DrawPickLines")
+    click_at(plan, picks[0][:2] + (3000,))
+    revision = session.project["revision"]
+    Gui.runCommand("Tetragon_CancelEditMode")
+    settle(800)
+    check("Cancel Edit Mode saves nothing and ends the tool", tetragon_place._state["tool"] is None
+          and session.project["revision"] == revision and ribbon.context is None)  # fmt: skip
+
+    # Pick Lines for a wall, after the floor's: a wall on the west wall's inner face.
+    Gui.runCommand("Tetragon_Wall")
+    settle(400)
+    west = walls()["first_w"]
+    face = west["start"][0] + west["thickness_mm"] / 2
+    Gui.runCommand("Tetragon_DrawPickLines")
+    settle(300)
+    before = set(walls())
+    revision = session.project["revision"]
+    click_at(plan, (face, 3500, 3000))
+    check("Pick Lines puts a wall on the line clicked", edited(session, revision))
+    (picked,) = [walls()[i] for i in set(walls()) - before] or [None]
+    result["picked_wall"] = picked and [picked["start"], picked["end"]]
+    check("along the west wall's inner face", picked is not None
+          and abs(picked["start"][0] - face) < 1 and abs(picked["end"][0] - face) < 1, picked)  # fmt: skip
+    keys(plan, "Escape", "Escape")
+    settle(400)
+    check("ending the tool takes its tab away", "Modify | Place Wall" not in tab_names(ribbon),
+          tab_names(ribbon))  # fmt: skip
+
+
+    # The selection's tab: a wall selected, "Modify | Walls" in front; let go, it goes.
+    Gui.Selection.clearSelection()
+    obj = next(o for o in doc.Objects if getattr(o, "TetragonId", "") == "first_s")
+    Gui.Selection.addSelection(doc.Name, obj.Name)
+    settle(600)
+    names = tab_names(ribbon)
+    result["tabs_selection"] = names
+    check("a wall selected shows Modify | Walls", "Modify | Walls" in names
+          and ribbon.tabs.tabText(ribbon.tabs.currentIndex()) == "Modify | Walls", names)  # fmt: skip
+    shot("ribbon-modify-walls")
+    Gui.Selection.clearSelection()
+    settle(600)
+    check("and the tab goes with the selection", "Modify | Walls" not in tab_names(ribbon),
+          tab_names(ribbon))  # fmt: skip
+    result["ok"] = True
+
+
+try:
+    run()
+except Exception:
+    result["error"] = traceback.format_exc()
+finally:
+    (OUTPUT / "result.json").write_text(json.dumps(result, indent=2))
+    try:
+        tetragon_place.finish()
+    except Exception:
+        pass
+    tetragon_live.shutdown()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    if _saved:
+        main = Gui.getMainWindow()
+        main.restoreState(_saved["state"])
+        main.showNormal()
+        box = [int(v) for v in _saved["geometry"].split()]
+        if len(box) == 4:
+            main.setGeometry(*box)
+        if _saved["maximized"]:
+            main.showMaximized()
+        settle(1500)
+    QtCore.QTimer.singleShot(500, QtCore.QCoreApplication.quit)

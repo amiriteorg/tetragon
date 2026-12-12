@@ -78,7 +78,9 @@ def mark_room_labels(svg, drawing, project):
         if (
             plan
             and not cls.startswith("annotation-")
-            and (text in names or re.fullmatch(r"≈?\s*\d+(?:\.\d+)?\s*m²", text))
+            and (
+                cls == "room-tag" or text in names or re.fullmatch(r"≈?\s*\d+(?:\.\d+)?\s*m²", text)
+            )
         ):
             parents[node].remove(node)
         elif cls in ("annotation-street", "annotation-address"):
@@ -150,7 +152,7 @@ def saved_sales_svg(svg, drawing, project, unframe):
             continue
         # Opening graphics follow the facade chains and precede the balcony
         # dimensions. Attic plans may have door swings but no room/tag text.
-        if child.tag == ns + "text" or child.get("class") == "door-swing":
+        if child.tag == ns + "text" or child.get("class") in ("door-swing", "door-leaf"):
             past_chains = True
     if pending:
         raise ValueError("Saved dimension has no label")

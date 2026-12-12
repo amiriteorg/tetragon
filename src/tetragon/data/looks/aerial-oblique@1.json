@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "aerial-oblique",
+  "version": 1,
+  "title": "Aerial oblique",
+  "intent": "A side-lit summer view from above: legible shadows, the city's roofs at their calibrated albedo, exposure metered on the ground, not the sky.",
+  "profile": "aerial_oblique",
+  "sun": {
+    "elevation_deg": [
+      25,
+      45
+    ],
+    "months": [
+      6,
+      7,
+      8
+    ],
+    "fallback_months": [
+      5,
+      9
+    ],
+    "prefer": "evening",
+    "facade_incidence_deg": [
+      30,
+      85
+    ]
+  },
+  "options": {
+    "photoreal": true,
+    "glass_preset": "double_low_e",
+    "room_brightness": 2.2,
+    "exposure": "auto",
+    "tone_mapping": "agx",
+    "agx_look": "medium_high_contrast",
+    "surface_detail": true,
+    "zinc_finish": "patinated",
+    "weathering": 0.3,
+    "occlusion": 0.4,
+    "edge_bevel_mm": 3,
+    "film_grain": 0.015,
+    "vignette": 0.08,
+    "bloom": 0.05,
+    "chromatic_aberration": 0.002,
+    "context_roof_albedo": 0.55
+  }
+}

@@ -196,7 +196,12 @@ def test_a_plans_orientation_mark_is_the_sheets_not_each_views():
              "views": [{"drawing": "plan", "x_mm": 200, "y_mm": 150}]}  # fmt: skip
     composed = compose(sheet, {"plan": plan}, {"plan": svg}, {"plan": (10, 10, 50, 50)},
                        {"name": "House"})  # fmt: skip
-    assert composed.count("local Y") == 1 and 'd="M567,38 v-17' in composed  # A2's corner
+    # The sheet's own mark, named for what it is (drawing audit P12: "local Y" read as debug
+    # text); a view's older "local Y" mark is stripped all the same.
+    assert composed.count("Project north") == 1 and "local Y" not in composed
+    assert 'd="M567,38 v-17' in composed  # A2's corner
+    new = svg.replace(">local Y<", ">Project north<")
+    assert content(new, plan)[1] == '<path class="cut"/>'
 
 
 def test_a_georeferenced_plan_points_to_grid_north():
@@ -272,3 +277,104 @@ def test_a_labels_halo_is_drawn_under_its_glyphs_in_a_pdf():
     assert 'fill="none"' in halo and 'stroke-width="24"' in halo  # 0.6 mm at 100 units / 2.5
     assert "stroke" not in glyphs and 'fill="#24343b"' in glyphs
     assert qt_text(out) == out
+
+
+def test_a_drawing_without_a_sheet_number_takes_the_next_of_its_kinds_series():
+    """ISO 7200 wants every sheet numbered: a drawing's own number, else plans A-1xx,
+    elevations A-2xx, sections A-3xx, callouts A-5xx, in the project's order, skipping
+    numbers taken (the title block printed "TETRAGON" in its place)."""
+    from tetragon.sheet_annotations import sheet_number
+
+    drawings = [
+        {"id": "plan", "kind": "plan", "sheet_number": "A-101"},
+        {"id": "first", "kind": "plan"},
+        {"id": "south", "kind": "elevation"},
+        {"id": "north", "kind": "elevation"},
+        {"id": "aa", "kind": "section"},
+        {"id": "detail", "kind": "plan", "callout_of": "first"},
+        {"id": "east", "kind": "elevation", "sheet_number": "A-202"},
+    ]
+    project = {"drawings": drawings, "sheets": [{"number": "A-301"}]}
+    numbers = {d["id"]: sheet_number(d, project) for d in drawings}
+    assert numbers == {"plan": "A-101", "first": "A-102", "south": "A-201", "north": "A-203",
+                       "aa": "A-302", "detail": "A-501", "east": "A-202"}  # fmt: skip
+
+
+def test_the_scale_bar_is_segmented_with_its_marks_under_it():
+    import re
+
+    from tetragon.sheet_annotations import scale_bar
+
+    def marks(svg):
+        return re.findall(r">([^<]+)</text>", svg)
+
+    hundred = scale_bar(300, 280, 100)
+    assert hundred.count("<rect") == 5 and marks(hundred) == ["0", "2", "4", "10 m"]
+    fills = re.findall(r'fill="(#[0-9a-f]+)"', hundred)
+    assert fills == ["#24343b", "#ffffff"] * 2 + ["#24343b"]  # alternately filled
+    fifty = scale_bar(300, 280, 50)
+    assert fifty.count("<rect") == 5 and marks(fifty) == ["0", "1", "2", "5 m"]
+    two_hundred = scale_bar(300, 280, 200)
+    assert two_hundred.count("<rect") == 4 and marks(two_hundred) == ["0", "5", "10", "20 m"]
+
+
+def test_the_title_blocks_fields_are_labelled_and_left_blank_when_empty():
+    import re
+
+    from tetragon.sheet_annotations import title_fields
+
+    svg = title_fields(295, 254, [[("Drawing no.", "A-201", 90), ("Rev.", "", 25)],
+                                  [("Scale", "1:100", 30), ("Date", "", 85)]])  # fmt: skip
+    texts = re.findall(r">([^<]+)</text>", svg)
+    assert texts == ["Drawing no.", "A-201", "Rev.", "Scale", "1:100", "Date"]
+    assert svg.count("<rect") == 4 and 'font-weight="700">A-201' in svg
+
+
+def test_ceiling_grid_lines_are_symmetric_with_no_slivers():
+    from tetragon.architectural_drawings import ceiling_grid_lines
+
+    for lo, hi in ((150, 5850), (150, 3850), (0, 1800), (0, 2400), (350, 1850), (200, 2300)):
+        lines = ceiling_grid_lines(lo, hi, 600)
+        assert lines, (lo, hi)
+        mid = (lo + hi) / 2
+        # Symmetric about the room centre.
+        assert sum(lines) / len(lines) == pytest.approx(mid, abs=1e-6)
+        # Adjacent lines are spaced 600 mm apart.
+        for a, b in zip(lines, lines[1:], strict=False):
+            assert b - a == pytest.approx(600, abs=1e-6)
+        # Opposite margins are equal and at least half a tile (300 mm): no sliver strips.
+        left_margin = lines[0] - lo
+        right_margin = hi - lines[-1]
+        assert left_margin == pytest.approx(right_margin, abs=1e-6)
+        assert left_margin >= 300 - 1e-6, (lo, hi, left_margin)
+    assert ceiling_grid_lines(0, 600, 600) == []
+
+
+def test_narrow_room_area_label_shrinks_inside_partition_walls():
+    from tetragon.architectural_drawings import fit_room_sublabel, label_width
+
+    narrow = [(0, 0), (10, 0), (10, 40), (0, 40)]
+    size = fit_room_sublabel(narrow, "4.8 m²", 2.5, (5, 24), fallback_y=20)
+    assert size < 2.5
+    assert label_width("4.8 m²", size) + 0.8 <= 10.0
+    wide = [(0, 0), (40, 0), (40, 40), (0, 40)]
+    assert fit_room_sublabel(wide, "16.0 m²", 2.5, (20, 24), fallback_y=20) == 2.5
+
+
+def test_level_head_svg_draws_circular_target_with_quadrants_and_crosshairs():
+    from xml.etree import ElementTree as ET
+
+    from tetragon.sheet_annotations import level_head_svg
+
+    svg = level_head_svg(120.5, 80.0, 2.0)
+    group = ET.fromstring(svg)
+    assert group.get("class") == "level-head"
+    circles = list(group.iter("circle"))
+    assert len(circles) == 1
+    assert float(circles[0].get("cx")) == pytest.approx(120.5)
+    assert float(circles[0].get("cy")) == pytest.approx(80.0)
+    assert float(circles[0].get("r")) == pytest.approx(2.0)
+    paths = list(group.iter("path"))
+    assert len(paths) == 2
+    assert any(p.get("fill") == "#24343b" for p in paths)
+    assert any(p.get("fill") == "none" for p in paths)

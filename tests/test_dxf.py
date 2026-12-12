@@ -226,3 +226,138 @@ def test_railings_ceilings_and_callouts_go_on_their_layers():
     assert [layer(e) for e in entities(dxf)] == [
         "A-FLOR-HRAL", "A-CLNG", "A-CLNG-GRID", "A-CLNG-IDEN", "A-ANNO-SYMB"
     ]  # fmt: skip
+
+
+def test_an_elevations_pens_and_ground_line_go_on_its_outline_layer():
+    """A technical elevation's projected lines, whatever their pen, and its ground line on
+    A-ELEV-OTLN; its roof courses on the pattern layer."""
+    elevation = dict(PLAN, kind="elevation")
+    dxf = drawing_dxf(
+        sheet(
+            '<g class="projection" transform="translate(100,50) scale(0.02) translate(500,4000)">'
+            '<g class="surface-pattern" fill="none" stroke="#7d868a" stroke-width="9">'
+            '<path d="M0 0L1000 0"/></g><g class="silhouette" fill="none" stroke="rgb(0, 0, 0)" '
+            'stroke-width="50"><path d="M0 0L0 -3000"/></g></g>'
+            '<path class="ground-line" d="M100,130 H160" stroke="#000" stroke-width="0.7" '
+            'fill="none"/>'
+        ),
+        elevation,
+        PROJECT,
+    )
+    assert [layer(e) for e in entities(dxf)] == ["A-FLOR-PATT", "A-ELEV-OTLN", "A-ELEV-OTLN"]
+
+
+def layer_table(dxf):
+    """The LAYER table's entries: {name: {code: value}}."""
+    lines = dxf.splitlines()
+    pairs = [(int(c), v) for c, v in zip(lines[0::2], lines[1::2], strict=True)]
+    out, in_layers, current = {}, False, None
+    for code, value in pairs:
+        if (code, value) == (2, "LAYER"):
+            in_layers = True
+            continue
+        if not in_layers:
+            continue
+        if (code, value) == (0, "ENDTAB"):
+            break
+        if (code, value) == (0, "LAYER"):
+            current = {}
+            continue
+        if current is not None:
+            current[code] = value
+            if code == 2:
+                out[value] = current
+    return out
+
+
+def test_layers_emit_iso_128_20_lineweights_as_group_370():
+    """Every DXF LAYER table entry carries its ISO 128-20 lineweight in 1/100 mm (group 370),
+    from 50 for cut walls down to 13 for hatches, dimensions and annotations, including phased
+    -E/-D layers and the new door-leaf and level-head classes."""
+    from tetragon.dxf import LAYER_COLORS, LAYER_LINEWEIGHTS
+
+    assert set(LAYER_COLORS) <= set(LAYER_LINEWEIGHTS)
+    assert set(LAYER_LINEWEIGHTS.values()) <= {13, 18, 25, 35, 50}
+    project = {
+        "elements": [
+            {"id": "w", "kind": "wall"},
+            {"id": "s", "kind": "slab"},
+            {"id": "r", "kind": "roof"},
+            {"id": "c", "kind": "column"},
+            {"id": "d", "kind": "door"},
+            {"id": "st", "kind": "stair"},
+            {"id": "b", "kind": "balcony"},
+            {"id": "f", "kind": "fixture"},
+            {"id": "win", "kind": "window"},
+            {"id": "hr", "kind": "railing"},
+            {"id": "cl", "kind": "ceiling"},
+        ]
+    }
+    dxf = drawing_dxf(
+        sheet(
+            '<path class="cut" data-element="w" d="M110,80 L120,80" stroke="#000"/>'
+            '<g class="phase-existing"><path class="cut" data-element="w" d="M110,82 L120,82" '
+            'stroke="#000"/></g>'
+            '<path class="cut-outline" d="M110,83 L120,83" stroke="#000" fill="none"/>'
+            '<path class="cut" data-element="s" d="M110,84 L120,84" stroke="#000"/>'
+            '<path class="cut" data-element="r" d="M110,85 L120,85" stroke="#000"/>'
+            '<path class="cut" data-element="c" d="M110,86 L120,86" stroke="#000"/>'
+            '<path class="door-swing" d="M110,87 L120,87" stroke="#000" fill="none"/>'
+            '<path class="door-leaf" d="M110,88 L120,88" stroke="#000" fill="none"/>'
+            '<g class="phase-demolished"><path class="door-leaf" d="M110,89 L120,89" '
+            'stroke="#000" fill="none"/></g>'
+            '<path class="cut" data-element="st" d="M110,90 L120,90" stroke="#000"/>'
+            '<path class="cut" data-element="b" d="M110,91 L120,91" stroke="#000"/>'
+            '<path class="cut" data-element="f" d="M110,92 L120,92" stroke="#000"/>'
+            '<path class="cut" data-element="win" d="M110,93 L120,93" stroke="#000"/>'
+            '<path class="cut" data-element="hr" d="M110,94 L120,94" stroke="#000"/>'
+            '<path class="ceiling" data-element="cl" d="M110,95 L120,95" stroke="#000"/>'
+            '<path class="material-hatch" d="M110,96 L120,96" stroke="#000"/>'
+            '<path class="earth-hatch" d="M110,97 L120,97" stroke="#000"/>'
+            '<path class="dimension" d="M110,98 L120,98"/>'
+            '<path class="grid" d="M110,99 L120,99" stroke="#000"/>'
+            '<g class="level-head"><circle cx="115" cy="100" r="2" stroke="#000" fill="white"/>'
+            "</g>"
+            '<path class="ground-line" d="M110,101 L120,101" stroke="#000"/>'
+            '<g class="callout"><rect class="callout-region" x="110" y="102" width="5" height="5" '
+            'fill="none" stroke="#000"/></g>'
+        ),
+        PLAN,
+        project,
+    )
+    table = layer_table(dxf)
+    expected = {
+        "0": "25",
+        "A-WALL": "50",
+        "A-WALL-E": "50",
+        "A-FLOR": "35",
+        "A-ROOF": "35",
+        "A-COLS": "35",
+        "A-ELEV-OTLN": "35",
+        "A-DOOR": "25",
+        "A-DOOR-D": "25",
+        "A-FLOR-STRS": "25",
+        "A-BALC": "25",
+        "A-FLOR-CASE": "25",
+        "A-GLAZ": "18",
+        "A-FLOR-HRAL": "18",
+        "A-CLNG": "18",
+        "A-WALL-PATT": "13",
+        "A-ANNO-DIMS": "13",
+        "S-GRID": "13",
+        "A-ANNO-LEVL": "13",
+        "A-ANNO-SYMB": "13",
+    }
+    for name, weight in expected.items():
+        assert table[name][370] == weight, (name, table.get(name))
+    # Section projection layer gets 18.
+    section = dict(PLAN, kind="section")
+    sec_dxf = drawing_dxf(
+        sheet(
+            '<g class="projection" transform="translate(100,50) scale(0.02) translate(500,4000)">'
+            '<path d="M0,0 L0,-3000" stroke="#000" fill="none"/></g>'
+        ),
+        section,
+        project,
+    )
+    assert layer_table(sec_dxf)["A-SECT-OTLN"][370] == "18"

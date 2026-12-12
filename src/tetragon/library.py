@@ -29,13 +29,19 @@ from tetragon.models import (
     Balcony,
     Ceiling,
     Column,
+    CurtainSystem,
     Door,
     Dormer,
+    Fixture,
+    Form,
     Model,
+    ModelText,
+    Paint,
     Railing,
     Roof,
     Slab,
     Sweep,
+    Toposurface,
     Wall,
     Window,
 )
@@ -55,6 +61,12 @@ KINDS = {
     "column": Column,
     "railing": Railing,
     "ceiling": Ceiling,
+    "fixture": Fixture,
+    "model_text": ModelText,
+    "form": Form,
+    "curtain_system": CurtainSystem,
+    "toposurface": Toposurface,
+    "paint": Paint,
 }
 Tag = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
 MAX_LINEAGE = 8
@@ -358,6 +370,10 @@ class FamilyLibrary:
         if kind not in KINDS:
             raise ValueError(f"Unknown element kind: {kind}")
         values = element_type(element)
+        if kind == "form":
+            # Revit's loadable Generic Model: its geometry is the family's, about its insertion
+            # point (in the project, an in-place form's geometry is its own: INSTANCE_FIELDS).
+            values = form_about({**values, **{k: element[k] for k in FORM_SHAPE if k in element}})
         if extends:
             parent = self.resolve(extends)
             if parent["kind"] != kind:
@@ -401,6 +417,8 @@ class FamilyLibrary:
         for spec in instances:
             spec = dict(spec)
             centre, at = spec.pop("centre_mm", None), spec.pop("at", None)
+            turn = spec.pop("rotation_deg", None) if self._kind(family_id) == "form" else None
+            own_outline = "outline" in spec
             element = self.instantiate(family_id, **spec)
             eid = element.get("id")
             if not eid:
@@ -416,10 +434,22 @@ class FamilyLibrary:
                     raise ValueError(f"{eid}: give exactly one of offset_mm, centre_mm or at")
                 if centre is not None or at is not None:
                     element["offset_mm"] = self._offset(elements, element, centre, at)
+            elif element["kind"] == "form":
+                if centre is not None or (at is not None) == own_outline:
+                    raise ValueError(f"{eid}: place a form at a point ([x, y], rotation_deg) or "
+                                     "give its own outline, not both")  # fmt: skip
+                if at is not None:
+                    element = placed_form(element, at, turn or 0.0)
             elif centre is not None or at is not None:
-                raise ValueError(f"{eid}: centre_mm and at place windows and doors only")
+                raise ValueError(
+                    f"{eid}: centre_mm places windows and doors only; at places them and forms"
+                )
             out.append(element)
         return out
+
+    def _kind(self, family_id):
+        return instantiate(family_id)["kind"] if builtin(family_id) else self.resolve(
+            family_id)["kind"]  # fmt: skip
 
     @staticmethod
     def _offset(elements, element, centre, at):
@@ -654,14 +684,17 @@ NOT_PARAMETERS = {
     "family",
     "family_revision",
     "parameter_evidence",
+    "pinned",  # Revit's Pin, set by the workbench's Pin and Unpin, not a family's parameter
+    "group",  # Revit's Model Group membership (tetragon.model_groups), never a family's
+    "by_face",  # its link to the mass it was made from (Model by Face), never a family's
 }
 # Where an instance goes: chosen when inserting it, not stored with the family.
 PLACEMENT = {
-    "wall": ("start", "end", "base_mm"),
+    "wall": ("start", "end", "arc_mm", "base_mm", "top_storey", "top_offset_mm", "cuts", "reveals"),
     "window": ("offset_mm", "sill_mm"),
     "door": ("offset_mm", "sill_mm"),
     "balcony": ("origin", "rotation_deg", "base_mm"),
-    "roof": ("origin", "rotation_deg", "eaves_mm"),
+    "roof": ("origin", "rotation_deg", "eaves_mm", "openings"),
     "slab": ("base_mm",),
     "sweep": ("path",),
     "cornice": ("path",),
@@ -670,7 +703,55 @@ PLACEMENT = {
     "column": ("position", "rotation_deg", "base_mm"),
     "railing": ("path",),
     "ceiling": ("outline", "openings", "height_mm"),
+    "fixture": ("position", "rotation_deg", "base_mm"),
+    "model_text": ("position", "rotation_deg", "base_mm", "text"),
+    # A form family carries its shape about its insertion point (form_about); an instance is
+    # placed `at` a point, turned by rotation_deg (placed_form), or given its own outline.
+    "form": ("outline", "base_mm"),
+    "curtain_system": ("host", "faces"),
+    "toposurface": ("points",),
+    "paint": ("host", "face", "region_mm", "outline_mm"),
 }
+
+
+FORM_SHAPE = ("outline", "top_outline", "axis", "profile", "height_mm")
+
+
+def form_about(values):
+    """A form's shape about its insertion point, the middle of its outline's extent: its
+    outline, a blend's top_outline and a revolution's axis moved by the same, to 0.1 mm."""
+    if not values.get("outline"):
+        return values
+    xs, ys = [p[0] for p in values["outline"]], [p[1] for p in values["outline"]]
+    cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    out = dict(values)
+    for key in ("outline", "top_outline"):
+        if out.get(key):
+            out[key] = [[round(x - cx, 1) + 0.0, round(y - cy, 1) + 0.0] for x, y in out[key]]
+    if out.get("axis"):
+        out["axis"] = [round(out["axis"][0] - cx, 1) + 0.0, round(out["axis"][1] - cy, 1) + 0.0]
+    return out
+
+
+def placed_form(element, at, rotation_deg=0.0):
+    """A form instance whose shape is its family's about the insertion point: turned by
+    `rotation_deg` (anticlockwise) and moved to `at` (plan mm), its outline, a blend's
+    top_outline and a revolution's axis alike."""
+    c, s = math.cos(math.radians(rotation_deg)), math.sin(math.radians(rotation_deg))
+    ax, ay = float(at[0]), float(at[1])
+
+    def moved(x, y):
+        return [round(ax + x * c - y * s, 1) + 0.0, round(ay + x * s + y * c, 1) + 0.0]
+
+    out = dict(element)
+    for key in ("outline", "top_outline"):
+        if out.get(key):
+            out[key] = [moved(x, y) for x, y in out[key]]
+    if out.get("axis"):
+        out["axis"] = moved(*out["axis"])
+    return out
+
+
 # Stand-ins for required placement, so a family's own parameters validate in isolation.
 PLACEHOLDERS = {
     "wall": {"start": [0, 0], "end": [5000, 0]},
@@ -682,6 +763,12 @@ PLACEHOLDERS = {
     "column": {"position": [0, 0]},
     "railing": {"path": [[0, 0, 0], [1000, 0, 0]]},
     "ceiling": {"outline": [[0, 0], [1000, 0], [1000, 1000]]},
+    "fixture": {"position": [0, 0]},
+    "model_text": {"position": [0, 0], "text": "A"},
+    "form": {"outline": [[0, 0], [1000, 0], [1000, 1000]]},
+    "curtain_system": {"host": "preview", "faces": ["top"]},
+    "toposurface": {"points": [[0, 0, 0], [1000, 0, 0], [0, 1000, 0]]},
+    "paint": {"host": "preview"},
 }
 UNITS = {"_mm": "mm", "_percent": "%", "_deg": "deg"}
 # Revit's names for some fields' values, as Properties and Studio show them.
@@ -691,6 +778,16 @@ ENUM_LABELS = {
     "end_join": {"auto": "Auto", "miter": "Miter", "butt": "Butt", "none": "Disallow Join"},
     "profile": {"rectangular": "Rectangular", "round": "Round"},
     "top_rail": {"round": "Round", "rectangular": "Rectangular"},
+    "fixture_type": {
+        "counter": "Counter",
+        "tall_unit": "Tall Unit",
+        "sink": "Sink Unit",
+        "hob": "Hob",
+        "wc": "WC",
+        "basin": "Basin",
+        "bath": "Bath",
+        "shower": "Shower",
+    },
 }
 DESCRIPTIONS = {
     "material": "Material label carried into schedules and IFC",
@@ -764,6 +861,15 @@ KIND_DESCRIPTIONS = {
         "roof_material": "Roof covering",
         "roof_display_color": "Illustrative roof swatch, #RRGGBB; not a material specification",
         "window": "A window centred in the front, its sill above the front's foot",
+    },
+    "fixture": {
+        "fixture_type": "Casework or plumbing fixture; its sizes and material start as the type's",
+        "position": "Centre in plan [x, y]",
+        "rotation_deg": "Turn about its centre; at 0 its front faces -y, its back +y",
+        "width_mm": "Width along its front (a counter's length)",
+        "depth_mm": "Depth from its front to its back",
+        "height_mm": "Height from its base (a counter's to its worktop's top)",
+        "base_mm": "Base height above the level (a basin's underside, a hob's on its counter)",
     },
 }
 

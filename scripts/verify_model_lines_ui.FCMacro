@@ -1,0 +1,264 @@
+"""GUI QA of Revit's Model Line in a real FreeCAD window: a one-level project, its plan opened
+live; Architecture › Model › Model Line with the Dash line style, three clicks and Enter save a
+model line of three points on the level, and the plan draws it. Each check is recorded in
+result.json; screenshots go beside it.
+
+Run in FreeCAD's GUI, with this checkout's workbench (as scripts/showcase_ui.FCMacro runs):
+
+  TETRAGON_REPOSITORY    this checkout
+  TETRAGON_QA_WORKSPACE  a scratch workspace: the run creates project `showcase` there
+  TETRAGON_QA_OUTPUT     where result.json and the screenshots go
+"""
+
+import json
+import math
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui
+
+import FreeCAD as App
+
+REPOSITORY = Path(os.environ["TETRAGON_REPOSITORY"]).resolve()
+OUTPUT = Path(os.environ["TETRAGON_QA_OUTPUT"])
+OUTPUT.mkdir(parents=True, exist_ok=True)
+WORKSPACE = Path(os.environ["TETRAGON_QA_WORKSPACE"]).resolve()
+_installed = sys.modules.get("tetragon.workbench")
+if getattr(_installed, "_observer", None) is not None:
+    App.removeDocumentObserver(_installed._observer)
+for name in list(sys.modules):
+    if name == "tetragon" or name.startswith(("tetragon.", "tetragon_")):
+        del sys.modules[name]
+for path in (REPOSITORY / "freecad/Tetragon", REPOSITORY / "src", REPOSITORY / "scripts"):
+    sys.path.insert(0, str(path))
+
+import showcase  # noqa: E402
+import tetragon_live  # noqa: E402
+import tetragon_place  # noqa: E402
+import tetragon_studio  # noqa: E402
+import tetragon_views  # noqa: E402
+
+if "TetragonWorkbench" in Gui.listWorkbenches():
+    Gui.removeWorkbench("TetragonWorkbench")
+_init = REPOSITORY / "freecad/Tetragon/InitGui.py"
+exec(compile(_init.read_text(), str(_init), "exec"), {"Workbench": Gui.Workbench})
+
+
+class MemoryPreferences(tetragon_studio.Preferences):
+    def __init__(self):
+        self.memory = {}
+        self.group = None
+
+
+tetragon_studio.Preferences = MemoryPreferences
+tetragon_live.workspace = lambda: WORKSPACE
+result = {"ok": False, "checks": [], "screenshots": []}
+_saved = {}
+
+
+def check(name, ok, detail=""):
+    result["checks"].append({"check": name, "ok": bool(ok), "detail": str(detail)[:400]})
+    if not ok:
+        raise AssertionError(f"{name}: {detail}")
+
+
+def settle(ms=300):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+
+
+def wait_until(predicate, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 100)
+        if predicate():
+            return True
+    return False
+
+
+def edited(session, revision, timeout=240):
+    return wait_until(
+        lambda: session.state == "live" and (session.project or {}).get("revision", 0) > revision,
+        timeout,
+    )
+
+
+def screen(record, point):
+    view = record["view"]
+    viewport = view.graphicsView().viewport()
+    ratio = viewport.devicePixelRatioF()
+    x, y = view.getPointOnScreen(App.Vector(*point))
+    return viewport, QtCore.QPointF(x / ratio, viewport.height() - y / ratio)
+
+
+def hover_at(record, point):
+    """The move event Qt sends the view's viewport for a cursor move (as verify_live's)."""
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    viewport, target = screen(record, point)
+    for step in (QPointF(target.x() - 3, target.y()), target):
+        event = QMouseEvent(QEvent.MouseMove, step, viewport.mapToGlobal(step),
+                            QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier)  # fmt: skip
+        QtGui.QApplication.sendEvent(viewport, event)
+        settle(100)
+    settle(300)
+
+
+def click_at(record, point):
+    """A real mouse click in a view at a model point (as verify_live's)."""
+    from PySide6 import QtTest
+
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    mdi.setActiveSubWindow(record["window"])
+    settle(200)
+    hover_at(record, point)
+    viewport, target = screen(record, point)
+    QtTest.QTest.mouseClick(viewport, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                            target.toPoint())  # fmt: skip
+    settle(300)
+
+
+def screenshot(record, name):
+    main = Gui.getMainWindow()
+    settle(600)
+    shot = main.grab()
+    ratio = shot.devicePixelRatio()
+    painter = QtGui.QPainter(shot)
+    params = App.ParamGet("User parameter:BaseApp/Preferences/View")
+    old = params.GetString("SavePicture", "")
+    params.SetString("SavePicture", "GrabFramebuffer")
+    try:
+        port = record["view"].graphicsView().viewport()
+        corner = port.mapTo(main, QtCore.QPoint(0, 0))
+        frame = OUTPUT / f"_{name}-view.png"
+        record["view"].saveImage(str(frame), int(port.width() * ratio),
+                                 int(port.height() * ratio), "Current")  # fmt: skip
+        painter.drawImage(QtCore.QRectF(corner.x(), corner.y(), port.width(), port.height()),
+                          QtGui.QImage(str(frame)))  # fmt: skip
+        frame.unlink()
+    finally:
+        params.SetString("SavePicture", old)
+        painter.end()
+    shot.save(str(OUTPUT / f"{name}.png"))
+    result["screenshots"].append(f"{name}.png")
+
+
+def new_ids(session, kind, before):
+    return [e for e in session.project["elements"] if e["kind"] == kind and e["id"] not in before]
+
+
+def run():
+    from tetragon.models import Project
+    from tetragon.storage import Workspace
+
+    levels = [{"id": "l0", "name": "Level 0", "elevation_mm": 0, "height_mm": 3000}]
+    wall = {"id": "w", "kind": "wall", "storey": "l0", "start": [0, 3000], "end": [6000, 3000],
+            "height_mm": 3000, "thickness_mm": 300}  # fmt: skip
+    project = {"id": "showcase", "name": "Lines", "storeys": levels, "elements": [wall],
+               "drawings": [{"id": "plan", "title": "Level 0", "kind": "plan", "axis": "z",
+                             "position_mm": 1200}]}  # fmt: skip
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    Workspace(WORKSPACE).save(Project.model_validate(project))
+    main = Gui.getMainWindow()
+    pref = App.ParamGet("User parameter:BaseApp/Preferences/MainWindow")
+    _saved.update(state=main.saveState(), geometry=pref.GetString("Geometry", ""),
+                  maximized=pref.GetBool("Maximized", True))  # fmt: skip
+    main.showNormal()
+    main.resize(1680, 1050)
+    main.move(0, 0)
+    Gui.activateWorkbench("TetragonWorkbench")
+    settle(1500)
+    dock = tetragon_live.go_live("showcase")
+    browser, session = dock.browser, dock.browser.session
+    check("the project opens live", wait_until(lambda: session.state == "live", 900),
+          f"{session.state} {session.message}")  # fmt: skip
+    settle(1000)
+    item = next(i for i in browser.tree.findItems(
+        "*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)
+        if i.data(0, QtCore.Qt.UserRole)["key"] == "view/plan")  # fmt: skip
+    browser._double_clicked(item, 0)
+    settle(1200)
+    plan = tetragon_views.active_record()
+    plan["window"].showMaximized()
+    camera = plan["view"].getCameraNode()
+    camera.position.setValue(3000, 1500, camera.position.getValue()[2])
+    camera.height.setValue(8000)
+    settle(800)
+    Gui.runCommand("Tetragon_ModelLine")
+    settle(500)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    check("the Model Line tool starts", type(tool).__name__ == "ModelLineTool", tool)
+    index = bar.choice.findData("dashed")
+    bar.choice.setCurrentIndex(index)
+    bar._choice(index)
+    revision = session.project["revision"]
+    for point in ((500, 0), (3000, 1000), (5500, 0)):
+        click_at(plan, (*point, 1200))
+    tool.enter()
+    check("three clicks and Enter save a line", edited(session, revision), session.message)
+    lines = session.project.get("model_lines", [])
+    check("one dashed model line of three points on Level 0", len(lines) == 1
+          and lines[0]["line_style"] == "dashed" and len(lines[0]["points"]) == 3
+          and lines[0]["storey"] == "l0", lines)  # fmt: skip
+    tetragon_place.finish()
+    settle(1200)
+    node = tetragon_views.annotation_node(tetragon_views.active_record())
+    check("the plan draws it", node is not None, node)
+    screenshot(plan, "ui-model-line")
+    # Revit's {3D}: the line where it lies in the model, clipped by the section box.
+    from pivy import coin
+
+    three_d = next(r for r in tetragon_views._views.values()
+                   if r["doc"] == plan["doc"] and r["spec"]["title"] == "{3D}")  # fmt: skip
+    node = tetragon_views.model_lines_node(three_d)
+    check("{3D} draws it", node is not None and node.getNumChildren() >= 2, node)
+    check("the plan's annotations leave it to the 3D view",
+          tetragon_views.model_lines_node(plan) is None)  # fmt: skip
+    tetragon_views.section_box(three_d, [0, 2000, -100, 6000, 4000, 3000])
+    node = tetragon_views.model_lines_node(three_d)
+    clips = [node.getChild(i) for i in range(node.getNumChildren())
+             if node.getChild(i).isOfType(coin.SoClipPlane.getClassTypeId())]  # fmt: skip
+    check("a section box clips it with six planes", len(clips) == 6, len(clips))
+    check("and the view holds the node", any(n is not None and n.getNumChildren() > 6
+          for n in three_d["nodes"]), three_d["nodes"])  # fmt: skip
+    tetragon_views.section_box(three_d, None)
+    mdi = tetragon_views.mdi()
+    mdi.setActiveSubWindow(three_d["window"])
+    three_d["window"].showMaximized()
+    Gui.activeDocument().activeView().viewIsometric()
+    Gui.SendMsgToActiveView("ViewFit")
+    settle(1500)
+    screenshot(three_d, "ui-model-line-3d")
+    result["ok"] = True
+
+
+try:
+    run()
+except Exception:
+    result["error"] = traceback.format_exc()
+finally:
+    (OUTPUT / "result.json").write_text(json.dumps(result, indent=2))
+    try:
+        tetragon_place.finish()
+    except Exception:
+        pass
+    tetragon_live.shutdown()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    if _saved:
+        main = Gui.getMainWindow()
+        main.restoreState(_saved["state"])
+        main.showNormal()
+        box = [int(v) for v in _saved["geometry"].split()]
+        if len(box) == 4:
+            main.setGeometry(*box)
+        if _saved["maximized"]:
+            main.showMaximized()
+        settle(1500)
+    QtCore.QTimer.singleShot(500, QtCore.QCoreApplication.quit)

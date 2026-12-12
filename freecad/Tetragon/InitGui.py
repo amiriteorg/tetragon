@@ -11,9 +11,10 @@ class TetragonWorkbench(globals()["Workbench"]):
     ToolTip = "Source-aware building models, architectural families and drawings"
 
     def Initialize(self):
-        from tetragon.workbench import register, register_view
+        from tetragon.workbench import bare_toolbars, register, register_view
 
         # Revit's ribbon carries the buttons (tetragon_ribbon); the menus list every command.
+        bare_toolbars(self)
         commands = register()
         self.appendMenu("Tetragon", commands)
         self.appendMenu(["Tetragon", "View"], register_view())

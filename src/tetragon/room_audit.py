@@ -160,10 +160,16 @@ def audit_rooms(project, slice_above_floor_mm=1000, tolerance_mm2=1):
             rows.extend(dict(id=r["id"], issues=["no_walls"], proposed_outline=None) for r in rooms)
             continue
         envelope, regions, b, z = found
+        import Part  # FreeCAD is bootstrapped by enclosed_regions
+
+        walls = envelope.childShapes()
         assignments = {}
         for room in rooms:
             polygon = prism([(x, y, z) for x, y in room["outline"]], (0, 0, 1))
-            overlap = polygon.common(envelope).Volume
+            # Only the walls whose boxes meet the room's can cross it: the rest add nothing,
+            # and the boolean with the level's whole envelope was the audit's slowest part.
+            near = [w for w in walls if w.BoundBox.intersect(polygon.BoundBox)]
+            overlap = polygon.common(Part.makeCompound(near)).Volume if near else 0.0
             ranked = sorted(
                 [(s.common(polygon).Volume, i) for i, s in enumerate(regions)], reverse=True
             )

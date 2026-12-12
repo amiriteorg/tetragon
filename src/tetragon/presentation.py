@@ -9,6 +9,8 @@ import html
 import itertools
 import math
 
+from tetragon.wall_arcs import host_for
+
 # Light galvanised zinc, the presentation default for gutters, downpipes and zinc cladding.
 ZINC = "#a8aeb1"
 # Frosted (matteret) glass, e.g. a privacy screen: a light panel that hides what stands behind it.
@@ -154,7 +156,8 @@ def _solid_material(spec, index, count, style):
     }.get(kind, ("#77796d", None))
 
 
-def solid_material(spec, index, count, style):
+def solid_material(spec, index, count, style, host=None):
+    """A solid's colour and pattern in a presentation drawing. `host`: a curtain system's form."""
     from tetragon.render_mesh import material_role, opening_parts
 
     if spec["kind"] == "dormer":
@@ -169,7 +172,7 @@ def solid_material(spec, index, count, style):
     )
     if index == arch or own:
         return _solid_material(spec, index, count, style)
-    role = material_role(spec, index, count)
+    role = material_role(spec, index, count, host)
     if role == "soffit":
         return "#ffffff", None
     if role == "concrete" and spec["kind"] == "balcony":
@@ -723,7 +726,9 @@ def coloured_faces(objects, specs, drawing, paper, path, styles=None):
     for id, obj in objects.items():
         parts, count = solid_parts(obj)  # a solid's index keeps its material, cropped or not
         for index, solid in parts:
-            color, material = solid_material(specs[id], index, count, style)
+            color, material = solid_material(
+                specs[id], index, count, style, specs.get(specs[id].get("host"))
+            )
             for face in solid.Faces:
                 normal = facing_normal(face, toward)
                 if normal is None:
@@ -827,7 +832,7 @@ def coloured_faces(objects, specs, drawing, paper, path, styles=None):
         if planar and material == "stik" and style["surface_patterns"]:
             # A head arch's bricks stand on end: joints radial to the arch centre, on its front
             # face only, each run on past the face and clipped to its outline as drawn.
-            host = specs[specs[id]["host"]]
+            host = host_for(specs, specs[id])
             frame = stik_joints(specs[id], host, [p for r in rings for p in r], normal)
             if frame:
                 origin, axis, up = vector(frame[0]), vector(frame[1]), vector((0, 0, 1))
@@ -892,7 +897,9 @@ def raster_model(objects, specs, drawing, paper):
     for id, obj in objects.items():
         parts, count = solid_parts(obj)  # a solid's index keeps its material, cropped or not
         for index, solid in parts:
-            color, material = solid_material(specs[id], index, count, style)
+            color, material = solid_material(
+                specs[id], index, count, style, specs.get(specs[id].get("host"))
+            )
             rgb = np.array([int(color[i : i + 2], 16) for i in (1, 3, 5)], dtype=float)
             for face in solid.Faces:
                 vertices, indices = face.tessellate(3)

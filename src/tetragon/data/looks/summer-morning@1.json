@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "summer-morning",
+  "version": 1,
+  "title": "Summer morning",
+  "intent": "Clear summer morning light raking across the facade from the east, under a physical sky with a light haze: the light for fronts facing north-east to south-east, which no afternoon or evening sun reaches; its contrast chosen per scene (agx_look auto).",
+  "profile": "daylight_street",
+  "sun": {
+    "elevation_deg": [
+      12,
+      30
+    ],
+    "months": [
+      6,
+      7,
+      8
+    ],
+    "fallback_months": [
+      5,
+      9
+    ],
+    "prefer": "morning",
+    "facade_incidence_deg": [
+      30,
+      65
+    ]
+  },
+  "options": {
+    "photoreal": true,
+    "glass_preset": "double_low_e",
+    "room_brightness": 2.2,
+    "exposure": "auto",
+    "tone_mapping": "agx",
+    "agx_look": "auto",
+    "surface_detail": true,
+    "zinc_finish": "patinated",
+    "weathering": 0.3,
+    "occlusion": 0.4,
+    "edge_bevel_mm": 3,
+    "film_grain": 0.015,
+    "vignette": 0.08,
+    "bloom": 0.05,
+    "chromatic_aberration": 0.002,
+    "context_roof_albedo": 0.55,
+    "sky_dust": 1.5,
+    "sky": "physical"
+  }
+}

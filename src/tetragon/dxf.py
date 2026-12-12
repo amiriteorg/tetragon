@@ -46,14 +46,24 @@ CATEGORY_LAYERS = {
     "gutter": "A-ROOF-GUTR",
     "railing": "A-FLOR-HRAL",
     "ceiling": "A-CLNG",
+    "model_text": "A-GENM",  # Revit's Generic Models
+    "form": "A-GENM",
+    "curtain_system": "A-GLAZ-CWMG",  # curtain wall mullions and glass
+    "toposurface": "C-TOPO",  # Revit's Topography
+    "paint": "A-WALL-FINI",  # a wall's finish
+    "fixture": "A-FLOR-CASE",  # what plans cut of fixtures is their casework (CUT_FIXTURES)
 }
 # What a plan cuts as one: its walls joined, its interior walls (architectural_drawings).
 CUT_GROUPS = {"joined-walls": "wall", "interior-walls": "wall"}
 # Everything else, by the class it is drawn with (its own, or the nearest group's).
 CLASS_LAYERS = {
     "material-hatch": "A-WALL-PATT",
+    "earth-hatch": "A-WALL-PATT",
+    "cut-outline": "A-WALL",
     "door-swing": "A-DOOR",
+    "door-leaf": "A-DOOR",
     "window-sill": "A-GLAZ",
+    "opening-above": "A-GLAZ",
     "opening-tag": "A-ANNO-TEXT",
     "dimension": "A-ANNO-DIMS",
     "dimension-label": "A-ANNO-DIMS",
@@ -67,6 +77,7 @@ CLASS_LAYERS = {
     "grid-head": "S-GRID",
     "grid-name": "S-GRID",
     "level": "A-ANNO-LEVL",
+    "level-head": "A-ANNO-LEVL",
     "level-label": "A-ANNO-LEVL",
     "annotation-level": "A-ANNO-LEVL",
     "stair-below": "A-FLOR-STRS",
@@ -102,6 +113,7 @@ CLASS_LAYERS = {
     "ceiling-grid": "A-CLNG-GRID",
     "ceiling-tag": "A-CLNG-IDEN",
     "callout": "A-ANNO-SYMB",
+    "ground-line": "A-ELEV-OTLN",
 }
 # Projected lines: one layer for the view's kind.
 PROJECTION_LAYERS = {"plan": "A-FLOR-OTLN", "site": "A-FLOR-OTLN", "section": "A-SECT-OTLN"}
@@ -113,7 +125,19 @@ LAYER_COLORS = {  # AutoCAD colour index, by layer name's first parts
     "A-ANNO-LEVL": 1, "A-ANNO-SYMB": 1, "A-ANNO-REVS": 1, "A-ANNO-LGND": 7, "S-GRID": 1,
     "A-AREA-IDEN": 7, "A-AREA-BNDY": 6, "A-AREA-PATT": 8, "A-DETL": 7, "A-DETL-PATT": 8,
     "A-SECT-OTLN": 8, "A-ELEV-OTLN": 7, "C-PROP-LINE": 1, "A-FLOR-HRAL": 5, "A-CLNG": 4,
-    "A-CLNG-GRID": 8, "A-CLNG-IDEN": 7,
+    "A-CLNG-GRID": 8, "A-CLNG-IDEN": 7, "A-FLOR-CASE": 2, "A-GRND": 7,
+}  # fmt: skip
+# ISO 128-20 lineweights in 1/100 mm (DXF group code 370), by AIA layer base.
+LAYER_LINEWEIGHTS = {
+    "A-WALL": 50, "A-GRND": 50,
+    "A-FLOR": 35, "A-ROOF": 35, "A-ROOF-DORM": 35, "A-COLS": 35, "A-ELEV-OTLN": 35,
+    "A-DOOR": 25, "A-FLOR-STRS": 25, "A-BALC": 25, "A-FLOR-CASE": 25, "A-WALL-TRIM": 25,
+    "A-GLAZ": 18, "A-FLOR-HRAL": 18, "A-CLNG": 18, "A-SECT-OTLN": 18, "A-ROOF-GUTR": 18,
+    "A-DETL": 18,
+    "A-WALL-PATT": 13, "A-FLOR-PATT": 13, "A-FLOR-OTLN": 13, "A-ANNO-DIMS": 13,
+    "A-ANNO-TEXT": 13, "A-ANNO-LEVL": 13, "A-ANNO-SYMB": 13, "A-ANNO-REVS": 13,
+    "A-ANNO-LGND": 13, "S-GRID": 13, "A-AREA-IDEN": 13, "A-AREA-BNDY": 13, "A-AREA-PATT": 13,
+    "A-DETL-PATT": 13, "A-CLNG-GRID": 13, "A-CLNG-IDEN": 13, "C-PROP-LINE": 13,
 }  # fmt: skip
 SKIPPED = {"defs", "pattern", "clipPath", "mask", "symbol", "marker", "title", "desc", "style",
            "linearGradient", "radialGradient", "image", "use", "metadata"}  # fmt: skip
@@ -603,11 +627,14 @@ class Writer:
                     (72, 65), (73, len(dashes)), (40, sum(dashes))]  # fmt: skip
             out += [(49, d if k % 2 == 0 else -d) for k, d in enumerate(dashes)]
         out += [(0, "ENDTAB"), (0, "TABLE"), (2, "LAYER"), (70, len(self.layers) + 1),
-                (0, "LAYER"), (2, "0"), (70, 0), (62, 7), (6, "CONTINUOUS")]  # fmt: skip
+                (0, "LAYER"), (2, "0"), (70, 0), (62, 7), (6, "CONTINUOUS"), (370, 25)]  # fmt: skip
         for name in sorted(self.layers):
             base = name.removesuffix("-E").removesuffix("-D")
             color = 8 if name.endswith("-E") else LAYER_COLORS.get(base, 7)
-            out += [(0, "LAYER"), (2, name), (70, 0), (62, color), (6, "CONTINUOUS")]
+            weight = LAYER_LINEWEIGHTS.get(base, 18)
+            out += [
+                (0, "LAYER"), (2, name), (70, 0), (62, color), (6, "CONTINUOUS"), (370, weight),
+            ]  # fmt: skip
         out += [(0, "ENDTAB"), (0, "TABLE"), (2, "STYLE"), (70, 1),
                 (0, "STYLE"), (2, "STANDARD"), (70, 0), (40, 0.0), (41, 1.0), (50, 0.0),
                 (71, 0), (42, 2.5), (3, "arial.ttf"), (4, ""),

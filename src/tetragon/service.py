@@ -12,6 +12,7 @@ from uuid import UUID
 
 from tetragon.config import Settings
 from tetragon.engine import build
+from tetragon.errors import HostInUse, UnknownIds
 from tetragon.google_maps import GoogleMaps
 from tetragon.models import (
     Calibration,
@@ -32,6 +33,29 @@ from tetragon.storage import ConflictError, Workspace, atomic_json, contained
 
 ATTRIBUTION = "Indeholder data fra Styrelsen for Dataforsyning og Infrastruktur / Datafordeler"
 DIRECTIONS = ("north", "east", "south", "west", "nadir")
+# Where an oblique Skråfoto camera looks, as a compass bearing: it sees the facades facing the
+# other way (a "north" photo looks north, at south-facing walls).
+LOOKING = {"north": 0.0, "east": 90.0, "south": 180.0, "west": 270.0}
+
+
+def facing_photos(choices, facing_deg, limit=3, least=0.25):
+    """The oblique photos of _skraafoto_choices that see a facade facing `facing_deg` (its
+    exterior normal's compass bearing), most squarely first, the newest first among those
+    looking the same way: [photo + {"facing": cosine, 1 square on}]. Photos seeing it at a
+    glance (cosine under `least`), from behind or from above (nadir) are left out."""
+    seen = []
+    for photo in choices:
+        looking = LOOKING.get(photo.get("direction"))
+        if looking is None:
+            continue
+        facing = math.cos(math.radians(facing_deg - (looking + 180.0)))
+        if facing >= least:
+            seen.append({**photo, "facing": round(facing, 3)})
+    order = {id(p): i for i, p in enumerate(seen)}  # choices come newest first per direction
+    seen.sort(key=lambda p: (-p["facing"], order[id(p)]))
+    return seen[:limit]
+
+
 SLAB_MM = 200
 ROOF_MM = 200  # Roof.thickness_mm's default, which outline_project's roofs keep
 # BBR code lists (byg021, byg032, byg033). Unlisted codes are reported as "BBR code N".
@@ -767,6 +791,139 @@ def _mitred_corners(ring, wall_mm):
     return ring, cut, filled
 
 
+def _unknown(kind, ids):
+    return f"Cannot remove unknown {kind} IDs: {', '.join(sorted(ids))}"
+
+
+def merged_batch(
+    data: dict,
+    *,
+    storeys=None,
+    elements=None,
+    drawings=None,
+    rooms=None,
+    sheets=None,
+    grids=None,
+    room_separators=None,
+    trees=None,
+    plantings=None,
+    view_filters=None,
+    scope_boxes=None,
+    remove_scope_boxes=None,
+    model_lines=None,
+    remove_model_lines=None,
+    detail_families=None,
+    remove_elements=None,
+    remove_drawings=None,
+    remove_sheets=None,
+    remove_grids=None,
+    remove_room_separators=None,
+    remove_rooms=None,
+    remove_trees=None,
+    remove_plantings=None,
+    notes=None,
+) -> dict:
+    """A project's JSON with a batch applied: whole records upserted by id, then removals. Not
+    validated; unknown ids to remove and duplicate ids in the batch are refused."""
+    for name, incoming in [
+        ("storeys", storeys),
+        ("elements", elements),
+        ("drawings", drawings),
+        ("rooms", rooms),
+        ("sheets", sheets),
+        ("grids", grids),
+        ("room_separators", room_separators),
+        ("trees", trees),
+        ("plantings", plantings),
+        ("view_filters", view_filters),
+        ("scope_boxes", scope_boxes),
+        ("model_lines", model_lines),
+        ("detail_families", detail_families),
+    ]:
+        if incoming is not None:
+            indexed = {row["id"]: row for row in data.get(name, [])}
+            if len({row["id"] for row in incoming}) != len(incoming):
+                raise ValueError(f"Duplicate {name} IDs in batch")
+            indexed.update({row["id"]: row for row in incoming})
+            data[name] = list(indexed.values())
+    if drawings:  # dependent views follow their parent, whichever way it is saved
+        from tetragon.scope_boxes import dependents_following
+
+        followers = {row["id"]: row for row in dependents_following(data["drawings"], drawings)}
+        data["drawings"] = [followers.get(row["id"], row) for row in data["drawings"]]
+    if remove_model_lines:
+        missing = set(remove_model_lines) - {row["id"] for row in data.get("model_lines", [])}
+        if missing:
+            raise UnknownIds("model line", missing, _unknown("model line", missing))
+        data["model_lines"] = [row for row in data.get("model_lines", [])
+                               if row["id"] not in remove_model_lines]  # fmt: skip
+    if remove_scope_boxes:
+        missing = set(remove_scope_boxes) - {row["id"] for row in data.get("scope_boxes", [])}
+        if missing:
+            raise UnknownIds("scope box", missing, _unknown("scope box", missing))
+        data["scope_boxes"] = [row for row in data.get("scope_boxes", [])
+                               if row["id"] not in remove_scope_boxes]  # fmt: skip
+    if remove_elements:
+        missing = set(remove_elements) - {row["id"] for row in data["elements"]}
+        if missing:
+            raise UnknownIds("element", missing, _unknown("element", missing))
+        data["elements"] = [row for row in data["elements"] if row["id"] not in remove_elements]
+        # An opening or dormer can't stand without its host (as validation would refuse).
+        orphans = {}
+        for row in data["elements"]:
+            if row.get("host") in remove_elements:
+                orphans.setdefault(row["host"], []).append(row["id"])
+        if orphans:
+            raise HostInUse(orphans)
+    if remove_drawings:
+        missing = set(remove_drawings) - {row["id"] for row in data["drawings"]}
+        if missing:
+            raise UnknownIds("drawing", missing, _unknown("drawing", missing))
+        # A view's callouts and dependents go with it, as Revit deletes them with their parent.
+        removed, grown = set(remove_drawings), True
+        while grown:
+            callouts = {row["id"] for row in data["drawings"]
+                        if row.get("callout_of") in removed
+                        or row.get("dependent_of") in removed}  # fmt: skip
+            grown = not callouts <= removed
+            removed |= callouts
+        remove_drawings = removed
+        data["drawings"] = [row for row in data["drawings"] if row["id"] not in remove_drawings]
+        # A deleted view leaves the sheets it was placed on, as Revit's does; a sheet left
+        # without views stays, empty.
+        for sheet in data.get("sheets", []):
+            sheet["views"] = [v for v in sheet["views"] if v["drawing"] not in remove_drawings]
+    if remove_sheets:
+        missing = set(remove_sheets) - {row["id"] for row in data.get("sheets", [])}
+        if missing:
+            raise UnknownIds("sheet", missing, _unknown("sheet", missing))
+        data["sheets"] = [row for row in data["sheets"] if row["id"] not in remove_sheets]
+    if remove_grids:
+        missing = set(remove_grids) - {row["id"] for row in data.get("grids", [])}
+        if missing:
+            raise UnknownIds("grid", missing, _unknown("grid", missing))
+        data["grids"] = [row for row in data["grids"] if row["id"] not in remove_grids]
+    if remove_room_separators:
+        rows = data.get("room_separators", [])
+        if missing := set(remove_room_separators) - {row["id"] for row in rows}:
+            raise UnknownIds("room separator", missing, _unknown("room separator", missing))
+        data["room_separators"] = [r for r in rows if r["id"] not in remove_room_separators]
+    if remove_rooms:
+        if missing := set(remove_rooms) - {row["id"] for row in data["rooms"]}:
+            raise UnknownIds("room", missing, _unknown("room", missing))
+        data["rooms"] = [row for row in data["rooms"] if row["id"] not in remove_rooms]
+    for name, label, removed in (("trees", "tree", remove_trees),
+                                 ("plantings", "planting", remove_plantings)):  # fmt: skip
+        if removed:
+            rows = data.get(name, [])
+            if missing := set(removed) - {row["id"] for row in rows}:
+                raise UnknownIds(label, missing, _unknown(label, missing))
+            data[name] = [row for row in rows if row["id"] not in removed]
+    if notes is not None:
+        data["notes"] = notes
+    return data
+
+
 class Tetragon:
     def __init__(self, settings: Settings | None = None):
         self.settings = settings or Settings()
@@ -789,75 +946,624 @@ class Tetragon:
         sheets=None,
         grids=None,
         room_separators=None,
+        trees=None,
+        plantings=None,
+        view_filters=None,
+        scope_boxes=None,
+        remove_scope_boxes=None,
+        model_lines=None,
+        remove_model_lines=None,
+        detail_families=None,
         remove_elements=None,
         remove_drawings=None,
         remove_sheets=None,
         remove_grids=None,
         remove_room_separators=None,
         remove_rooms=None,
+        remove_trees=None,
+        remove_plantings=None,
         notes=None,
     ) -> Project:
         project = self.workspace.load(project_id)
-        data = project.model_dump(mode="json")
-        for name, incoming in [
-            ("storeys", storeys),
-            ("elements", elements),
-            ("drawings", drawings),
-            ("rooms", rooms),
-            ("sheets", sheets),
-            ("grids", grids),
-            ("room_separators", room_separators),
-        ]:
-            if incoming is not None:
-                indexed = {row["id"]: row for row in data.get(name, [])}
-                if len({row["id"] for row in incoming}) != len(incoming):
-                    raise ValueError(f"Duplicate {name} IDs in batch")
-                indexed.update({row["id"]: row for row in incoming})
-                data[name] = list(indexed.values())
-        if remove_elements:
-            missing = set(remove_elements) - {row["id"] for row in data["elements"]}
-            if missing:
-                raise ValueError("Cannot remove unknown element IDs")
-            data["elements"] = [row for row in data["elements"] if row["id"] not in remove_elements]
-        if remove_drawings:
-            missing = set(remove_drawings) - {row["id"] for row in data["drawings"]}
-            if missing:
-                raise ValueError("Cannot remove unknown drawing IDs")
-            # A view's callouts go with it, as Revit deletes them with their parent view.
-            removed, grown = set(remove_drawings), True
-            while grown:
-                callouts = {row["id"] for row in data["drawings"]
-                            if row.get("callout_of") in removed}  # fmt: skip
-                grown = not callouts <= removed
-                removed |= callouts
-            remove_drawings = removed
-            data["drawings"] = [row for row in data["drawings"] if row["id"] not in remove_drawings]
-            # A deleted view leaves the sheets it was placed on, as Revit's does; a sheet left
-            # without views stays, empty.
-            for sheet in data.get("sheets", []):
-                sheet["views"] = [v for v in sheet["views"] if v["drawing"] not in remove_drawings]
-        if remove_sheets:
-            missing = set(remove_sheets) - {row["id"] for row in data.get("sheets", [])}
-            if missing:
-                raise ValueError("Cannot remove unknown sheet IDs")
-            data["sheets"] = [row for row in data["sheets"] if row["id"] not in remove_sheets]
-        if remove_grids:
-            missing = set(remove_grids) - {row["id"] for row in data.get("grids", [])}
-            if missing:
-                raise ValueError("Cannot remove unknown grid IDs")
-            data["grids"] = [row for row in data["grids"] if row["id"] not in remove_grids]
-        if remove_room_separators:
-            rows = data.get("room_separators", [])
-            if set(remove_room_separators) - {row["id"] for row in rows}:
-                raise ValueError("Cannot remove unknown room separator IDs")
-            data["room_separators"] = [r for r in rows if r["id"] not in remove_room_separators]
-        if remove_rooms:
-            if set(remove_rooms) - {row["id"] for row in data["rooms"]}:
-                raise ValueError("Cannot remove unknown room IDs")
-            data["rooms"] = [row for row in data["rooms"] if row["id"] not in remove_rooms]
-        if notes is not None:
-            data["notes"] = notes
+        data = merged_batch(
+            project.model_dump(mode="json"),
+            storeys=storeys,
+            elements=elements,
+            drawings=drawings,
+            rooms=rooms,
+            sheets=sheets,
+            grids=grids,
+            room_separators=room_separators,
+            trees=trees,
+            plantings=plantings,
+            view_filters=view_filters,
+            scope_boxes=scope_boxes,
+            remove_scope_boxes=remove_scope_boxes,
+            model_lines=model_lines,
+            remove_model_lines=remove_model_lines,
+            detail_families=detail_families,
+            remove_elements=remove_elements,
+            remove_drawings=remove_drawings,
+            remove_sheets=remove_sheets,
+            remove_grids=remove_grids,
+            remove_room_separators=remove_room_separators,
+            remove_rooms=remove_rooms,
+            remove_trees=remove_trees,
+            remove_plantings=remove_plantings,
+            notes=notes,
+        )
         return self.workspace.save(Project.model_validate(data), expected_revision)
+
+    def preview_apply(self, project_id: str, expected_revision: int, **batch) -> dict:
+        """apply() without saving: whether the batch would validate, its errors, and what it
+        would change (tetragon.changes.summary). A stale revision is still refused."""
+        from pydantic import ValidationError
+
+        from tetragon.changes import summary
+        from tetragon.errors import validation_errors
+
+        project = self.workspace.load(project_id)
+        if project.revision != expected_revision:
+            raise ConflictError(
+                f"Revision conflict: expected {expected_revision}, the project is at "
+                f"{project.revision}; reload the project before changing it"
+            )
+        old = project.model_dump(mode="json")
+        result = {"dry_run": True, "valid": True, "errors": []}
+        try:
+            new = Project.model_validate(merged_batch(project.model_dump(mode="json"), **batch))
+        except ValidationError as error:
+            return {**result, "project_id": project_id, "revision": project.revision,
+                    "valid": False, "errors": validation_errors(error)}  # fmt: skip
+        except ValueError as error:
+            return {**result, "project_id": project_id, "revision": project.revision,
+                    "valid": False, "errors": [{"loc": [], "msg": str(error)}]}  # fmt: skip
+        return {**result, **summary(old, new.model_dump(mode="json"), new.quality_notes())}
+
+    # ---------------------------------------------------------------- editing by what changes
+
+    def _editing(self, project_id, expected_revision):
+        """The project, refused as a conflict unless it is at `expected_revision`."""
+        project = self.workspace.load(project_id)
+        if project.revision != expected_revision:
+            raise ConflictError("Revision conflict; reload the project before changing it")
+        return project
+
+    def _save_edit(
+        self, project, expected_revision, elements=(), remove=(), drawings=(), grids=(),
+        dry_run=False, **extras,
+    ) -> dict:  # fmt: skip
+        """Save an edit (tetragon.edits.batch: pins, phases, gutters following their roof),
+        or with `dry_run` say what it would change. Records equal to the project's are left
+        out; an edit that changes nothing saves nothing (`unchanged`). Returns {"project",
+        **notes, **extras}, or the dry run's result (preview_apply) with the same extras."""
+        from tetragon.changes import summary
+        from tetragon.edits import batch
+
+        data = project.model_dump(mode="json")
+
+        def new(records, current):
+            by_id = {r["id"]: r for r in current}
+            return [r for r in records if by_id.get(r["id"]) != r]
+
+        elements = new(elements, data["elements"])
+        drawings = new(drawings, data["drawings"])
+        grids = new(grids, data.get("grids", []))
+        if not (elements or remove or drawings or grids):
+            if dry_run:
+                return {"dry_run": True, "valid": True, "errors": [], "unchanged": True,
+                        **summary(data, data, project.quality_notes()), **extras}  # fmt: skip
+            return {"project": data, "unchanged": True, **extras}
+        changes, notes = batch(data, elements, remove, drawings, grids)
+        if dry_run:
+            preview = self.preview_apply(project.id, expected_revision, **changes)
+            return {**preview, **notes, **extras}
+        saved = self.apply(project.id, expected_revision, **changes)
+        return {"project": saved.model_dump(mode="json"), **notes, **extras}
+
+    def set_parameters(
+        self, project_id, expected_revision, ids, values, evidence=None, dry_run=False
+    ):
+        """Set named fields on elements without resending their records (tetragon.edits
+        .parameters_set), as Revit's Properties palette sets them."""
+        from tetragon.edits import parameters_set
+
+        project = self._editing(project_id, expected_revision)
+        if evidence is not None:
+            evidence = Evidence.model_validate(evidence).model_dump(mode="json")
+        records = parameters_set(project.model_dump(mode="json"), ids, values, evidence)
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run)
+
+    def cut_shaft(self, project_id, expected_revision, outline, base_level, top_level,
+                  dry_run=False):  # fmt: skip
+        """Revit's Shaft Opening: the outline cut as an opening into the floors and ceilings
+        between two levels (tetragon.placing.shaft_cut)."""
+        from tetragon.placing import shaft_cut
+
+        project = self._editing(project_id, expected_revision)
+        records = shaft_cut(project.model_dump(mode="json"), outline, base_level, top_level)
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run,
+                               cut=[r["id"] for r in records])  # fmt: skip
+
+    def stack_stair(self, project_id, expected_revision, stair_id, top_level, railings=True,
+                    dry_run=False):  # fmt: skip
+        """Revit's Multistory Stairs: the stair (and its railings) repeated on each level up to
+        the top level (tetragon.placing.stacked_stairs)."""
+        from tetragon.placing import stacked_stairs
+
+        project = self._editing(project_id, expected_revision)
+        records = stacked_stairs(project.model_dump(mode="json"), stair_id, top_level, railings)
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run,
+                               added=[r["id"] for r in records])  # fmt: skip
+
+    def add_ramp(self, project_id, expected_revision, storey_id, start, end, width_mm=1200.0,
+                 rise_mm=None, railings=True, dry_run=False, via=None, max_flight_mm=None,
+                 landing_mm=1500.0, arc_centre=None, arc_clockwise=False):  # fmt: skip
+        """Revit's Ramp by its runs: a sloped floor and its railings (tetragon.placing.ramp),
+        or, turning at `via` or split by `max_flight_mm`, flights with flat landings between
+        them (tetragon.placing.ramp_run), or along the arc about `arc_centre`
+        (tetragon.placing.curved_ramp)."""
+        from tetragon.placing import curved_ramp, ramp, ramp_run
+
+        project = self._editing(project_id, expected_revision)
+        data = project.model_dump(mode="json")
+        if arc_centre is not None:
+            if via or max_flight_mm is not None:
+                raise ValueError("A curved ramp is one arc: no via or max_flight_mm")
+            records, notes = curved_ramp(data, storey_id, start, end, arc_centre,
+                                         arc_clockwise, width_mm, rise_mm,
+                                         railings=railings)  # fmt: skip
+        elif via or max_flight_mm is not None:
+            points = [start, *(via or []), end]
+            records, notes = ramp_run(data, storey_id, points, width_mm, rise_mm,
+                                      railings=railings, max_flight_mm=max_flight_mm,
+                                      landing_mm=landing_mm)  # fmt: skip
+        else:
+            records, notes = ramp(data, storey_id, start, end, width_mm, rise_mm,
+                                  railings=railings)  # fmt: skip
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run,
+                               added=[r["id"] for r in records], ramp_notes=notes)  # fmt: skip
+
+    def cut_roof_opening(self, project_id, expected_revision, roof_id, outline=None,
+                         cut="vertical", remove=None, dry_run=False):  # fmt: skip
+        """Revit's roof opening (tetragon.placing.roof_opened): a plan outline cut through a
+        roof, vertical or by face, or its opening number `remove` (from 1) taken away."""
+        from tetragon.placing import roof_opened
+
+        project = self._editing(project_id, expected_revision)
+        roof = next((e for e in project.model_dump(mode="json")["elements"]
+                     if e["id"] == roof_id and e["kind"] == "roof"), None)  # fmt: skip
+        if roof is None:
+            raise ValueError(f"There is no roof {roof_id}")
+        if remove is not None:
+            openings = roof.get("openings", [])
+            if not 1 <= remove <= len(openings):
+                raise ValueError(
+                    f"Roof {roof_id} has {len(openings)} openings: no opening {remove}"
+                )
+            record = {**roof, "openings": openings[: remove - 1] + openings[remove:]}
+            if not record["openings"]:
+                record.pop("openings")
+        else:
+            if not outline:
+                raise ValueError("Give the opening's plan outline, or remove=n")
+            record = roof_opened(roof, outline, cut)
+        return self._save_edit(project, expected_revision, [record], dry_run=dry_run,
+                               openings=len(record.get("openings", [])))  # fmt: skip
+
+    def cut_wall_opening(self, project_id, expected_revision, wall_id, offset_mm=None,
+                         width_mm=None, sill_mm=0.0, height_mm=2100.0, remove=None,
+                         dry_run=False):  # fmt: skip
+        """Revit's Wall Opening (tetragon.placing.wall_cut): a rectangular hole cut in a wall,
+        or its opening number `remove` (from 1) taken away."""
+        from tetragon.placing import wall_cut
+
+        project = self._editing(project_id, expected_revision)
+        wall = next((e for e in project.model_dump(mode="json")["elements"]
+                     if e["id"] == wall_id and e["kind"] == "wall"), None)  # fmt: skip
+        if wall is None:
+            raise ValueError(f"There is no wall {wall_id}")
+        if remove is not None:
+            cuts = wall.get("cuts", [])
+            if not 1 <= remove <= len(cuts):
+                raise ValueError(f"Wall {wall_id} has {len(cuts)} openings: no opening {remove}")
+            record = {**wall, "cuts": cuts[: remove - 1] + cuts[remove:]}
+            if not record["cuts"]:
+                record.pop("cuts")
+        else:
+            record = wall_cut(wall, sill_mm=sill_mm, height_mm=height_mm, offset_mm=offset_mm,
+                              width_mm=width_mm)  # fmt: skip
+        return self._save_edit(project, expected_revision, [record], dry_run=dry_run,
+                               cuts=len(record.get("cuts", [])))  # fmt: skip
+
+    def add_wall_reveal(self, project_id, expected_revision, wall_ids, z_mm, height_mm=20.0,
+                        depth_mm=20.0, side="exterior", remove=False, dry_run=False,
+                        direction="horizontal", offset_mm=None, profile="rectangular"):  # fmt: skip
+        """Revit's Wall Reveal, horizontal along each of the walls or vertical at an offset
+        along each (tetragon.placing.wall_revealed), or, with `remove`, their reveals taken
+        away."""
+        from tetragon.placing import wall_revealed
+
+        project = self._editing(project_id, expected_revision)
+        walls = {e["id"]: e for e in project.model_dump(mode="json")["elements"]
+                 if e["kind"] == "wall"}  # fmt: skip
+        missing = [w for w in wall_ids if w not in walls]
+        if missing:
+            raise ValueError(f"No walls {missing}")
+        records = []
+        for wall_id in wall_ids:
+            wall = walls[wall_id]
+            if remove:
+                records.append({k: v for k, v in wall.items() if k != "reveals"})
+            else:
+                records.append(wall_revealed(wall, z_mm, height_mm, depth_mm, side, direction,
+                                             offset_mm, profile))  # fmt: skip
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run,
+                               walls=[r["id"] for r in records])  # fmt: skip
+
+    def add_extruded_roof(self, project_id, expected_revision, storey_id, start, end, eaves_mm,
+                          shape="barrel", span_mm=None, rise_mm=None, line=None,
+                          thickness_mm=200.0, material=None, dry_run=False):  # fmt: skip
+        """Revit's Roof by Extrusion (tetragon.placing.extruded_roof): a preset shape's line
+        (barrel, gable, shed over span_mm rising rise_mm) or a given `line`, run start→end."""
+        from tetragon.placing import extruded_roof, roof_line
+
+        if line is None:
+            if not span_mm or not rise_mm:
+                raise ValueError("Give span_mm and rise_mm for a shape, or the roof's line")
+            line = roof_line(shape, span_mm, rise_mm)
+        project = self._editing(project_id, expected_revision)
+        extra = {"material": material} if material else {}
+        record = extruded_roof(project.model_dump(mode="json"), storey_id, start, end, line,
+                               eaves_mm, thickness_mm, **extra)  # fmt: skip
+        return self._save_edit(project, expected_revision, [record], dry_run=dry_run,
+                               added=[record["id"]])  # fmt: skip
+
+    def list_model_groups(self, project_id):
+        """Revit's Model Groups in a project (tetragon.model_groups.summary): each group's
+        name and instances, their placements and member counts."""
+        from tetragon.model_groups import summary
+
+        return {
+            "groups": summary(self.workspace.load(project_id).model_dump(mode="json")["elements"])
+        }
+
+    def list_detail_groups(self, project_id):
+        """Revit's Detail Groups in a project (tetragon.detail_groups.summary): each group's
+        name and instances, their views, placements and member counts."""
+        from tetragon.detail_groups import summary
+
+        return {"groups": summary(self.workspace.load(project_id).model_dump(mode="json"))}
+
+    def detail_group(self, project_id, expected_revision, action, *, drawing_id=None, ids=None,
+                     name=None, origin=None, group_id=None, at=None, rotation_deg=0.0,
+                     instance_id=None, source_instance=None, dry_run=False):  # fmt: skip
+        """Revit's Detail Groups (tetragon.detail_groups): "create" a group of a view's
+        detailing, "place" an instance of it in a view seen the same way, "sync" its other
+        instances from one, or "ungroup" one."""
+        from tetragon import detail_groups as dg
+
+        def needs(**given):
+            missing = [k for k, v in given.items() if v in (None, [], "")]
+            if missing:
+                raise ValueError(f"A detail group's {action} needs {', '.join(missing)}")
+
+        project = self._editing(project_id, expected_revision)
+        data = project.model_dump(mode="json")
+        if action == "create":
+            needs(drawing_id=drawing_id, ids=ids, name=name)
+            data, membership = dg.grouped(data, drawing_id, ids, name, origin)
+            extras = {"group_id": membership["id"], "instance_id": membership["instance"],
+                      "members": list(dict.fromkeys(ids))}  # fmt: skip
+        elif action == "place":
+            needs(group_id=group_id, drawing_id=drawing_id, at=at)
+            data, instance = dg.placed(data, group_id, drawing_id, at, rotation_deg,
+                                       source_instance)  # fmt: skip
+            extras = {"instance_id": instance}
+        elif action == "sync":
+            needs(instance_id=instance_id)
+            data, rebuilt = dg.synced(data, instance_id)
+            extras = {"rebuilt": rebuilt}
+        elif action == "ungroup":
+            needs(instance_id=instance_id)
+            data, members = dg.ungrouped(data, instance_id)
+            extras = {"ungrouped": members}
+        else:
+            raise ValueError("action is create, place, sync or ungroup")
+        return self._save_edit(project, expected_revision, drawings=data["drawings"],
+                               dry_run=dry_run, **extras)  # fmt: skip
+
+    def create_model_group(self, project_id, expected_revision, ids, name, origin=None,
+                           dry_run=False):  # fmt: skip
+        """Revit's Create Group (tetragon.model_groups.grouped): `ids`, with what their walls
+        and roofs host, made a model group named `name`, its first instance."""
+        from tetragon.model_groups import grouped
+
+        project = self._editing(project_id, expected_revision)
+        records = grouped(project.model_dump(mode="json")["elements"], ids, name, origin)
+        membership = records[0]["group"]
+        return self._save_edit(
+            project, expected_revision, records, dry_run=dry_run, group_id=membership["id"],
+            instance_id=membership["instance"], members=[r["id"] for r in records],
+        )  # fmt: skip
+
+    def place_model_group(self, project_id, expected_revision, group_id, at, rotation_deg=0.0,
+                          source=None, dry_run=False):  # fmt: skip
+        """Revit's Place Model Group (tetragon.model_groups.placed): a new instance of a group
+        at a plan point, turned, copied from one of its instances."""
+        from tetragon.model_groups import placed
+
+        project = self._editing(project_id, expected_revision)
+        records = placed(project.model_dump(mode="json")["elements"], group_id, at,
+                         rotation_deg, source)  # fmt: skip
+        return self._save_edit(
+            project, expected_revision, records, dry_run=dry_run,
+            instance_id=records[0]["group"]["instance"], members=[r["id"] for r in records],
+        )  # fmt: skip
+
+    def sync_model_group(self, project_id, expected_revision, instance_id, dry_run=False):
+        """Revit's Finish Edit Group (tetragon.model_groups.synced): the group's other
+        instances rebuilt from `instance_id` as it is now, each at its own placement; what
+        their old members hosted and the annotations on them go with them (edits.deleted)."""
+        from tetragon.edits import deleted
+        from tetragon.model_groups import synced
+
+        project = self._editing(project_id, expected_revision)
+        data = project.model_dump(mode="json")
+        made, remove = synced(data["elements"], instance_id)
+        if not remove:
+            return self._save_edit(project, expected_revision, dry_run=dry_run, rebuilt=[])
+        found = deleted(data, remove)
+        gone = set(found["remove"])
+        changed = [r for r in found["elements"] if r["id"] not in gone]
+        return self._save_edit(
+            project, expected_revision, [*changed, *made], found["remove"], found["drawings"],
+            dry_run=dry_run, removed=found["remove"], members=[r["id"] for r in made],
+            annotations_removed=found["annotations"],
+        )  # fmt: skip
+
+    def ungroup_model_group(self, project_id, expected_revision, instance_id, dry_run=False):
+        """Revit's Ungroup (tetragon.model_groups.ungrouped): an instance's members as plain
+        elements."""
+        from tetragon.model_groups import ungrouped
+
+        project = self._editing(project_id, expected_revision)
+        records = ungrouped(project.model_dump(mode="json")["elements"], instance_id)
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run,
+                               ungrouped=[r["id"] for r in records])  # fmt: skip
+
+    def join_geometry(self, project_id, expected_revision, first, second, action="join",
+                      dry_run=False):  # fmt: skip
+        """Revit's Join Geometry, Unjoin Geometry and Switch Join Order on two elements
+        (tetragon.model_joins): `first` cuts `second` where they meet."""
+        from tetragon import model_joins
+
+        project = self._editing(project_id, expected_revision)
+        elements = project.model_dump(mode="json")["elements"]
+        actions = {"join": model_joins.joined, "unjoin": model_joins.unjoined,
+                   "switch": model_joins.switched}  # fmt: skip
+        if action not in actions:
+            raise ValueError(f"action is one of {', '.join(actions)}")
+        records = actions[action](elements, first, second)
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run,
+                               changed=[r["id"] for r in records])  # fmt: skip
+
+    def add_paint(self, project_id, expected_revision, wall_ids, face="exterior",
+                  material="Painted render", display_color=None, region_mm=None, dry_run=False,
+                  outline_mm=None):  # fmt: skip
+        """Revit's Paint (and Split Face with a wall's `region_mm` or a floor's, roof's or
+        ceiling's plan `outline_mm`) on a face of each host (tetragon.placing.painted)."""
+        from tetragon.placing import painted
+
+        project = self._editing(project_id, expected_revision)
+        data = project.model_dump(mode="json")
+        records = []
+        for wall_id in wall_ids:
+            record = painted({**data, "elements": [*data["elements"], *records]}, wall_id, face,
+                             material, display_color, region_mm, outline_mm)  # fmt: skip
+            records.append(record)
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run,
+                               added=[r["id"] for r in records])  # fmt: skip
+
+    def toposurface_from_dhm(self, project_id, expected_revision, storey_id, margin_m=20.0,
+                             spacing_m=2.0, depth_mm=500.0, dry_run=False):  # fmt: skip
+        """Revit's Toposurface from imported survey data: the ground round the project's
+        elements, `margin_m` clear of them, sampled every `spacing_m` from Danmarks
+        Højdemodel's terrain model (bare earth, DVR90) at the georeferenced site, as a
+        toposurface on `storey_id` (tetragon.topography.sampled_points)."""
+        from tetragon.coordinates import model_to_map
+        from tetragon.placing import toposurface
+        from tetragon.topography import sampled_points, survey_box
+
+        project = self._editing(project_id, expected_revision)
+        data = project.model_dump(mode="json")
+        storey = next((s for s in data["storeys"] if s["id"] == storey_id), None)
+        if storey is None:
+            raise ValueError(f"There is no level {storey_id}")
+        if not 0.4 <= spacing_m <= 10:
+            raise ValueError("Sample the terrain every 0.4 to 10 m")
+        box = survey_box(data["elements"], margin_m * 1000)
+        corners = [model_to_map(project.site, (x, y, 0.0))
+                   for x in (box[0], box[2]) for y in (box[1], box[3])]  # fmt: skip
+        bbox = [min(c[0] for c in corners) - spacing_m, min(c[1] for c in corners) - spacing_m,
+                max(c[0] for c in corners) + spacing_m, max(c[1] for c in corners) + spacing_m]  # fmt: skip
+        fetched = self.data.elevation_grid(bbox, "terrain", min(spacing_m, 2.0))
+        points = sampled_points(project.site, fetched["grid"].at, box, spacing_m * 1000,
+                                storey["elevation_mm"])  # fmt: skip
+        record = toposurface(data, storey_id, points, depth_mm)
+        source = fetched["provenance"]
+        record["evidence"] = {
+            "status": "estimated",
+            "note": (f"Sampled every {spacing_m:g} m from {source['provider']} "
+                     f"({source['dataset']}, {source['height_datum']}), retrieved "
+                     f"{source['retrieved_at'][:10]}"),
+        }  # fmt: skip
+        return self._save_edit(project, expected_revision, [record], dry_run=dry_run,
+                               added=[record["id"]], points=len(points),
+                               provenance=source)  # fmt: skip
+
+    def add_toposurface(self, project_id, expected_revision, storey_id, points, depth_mm=500.0,
+                        contour_interval_mm=500.0, dry_run=False):  # fmt: skip
+        """Revit's Toposurface (tetragon.placing.toposurface): the site's ground from points."""
+        from tetragon.placing import toposurface
+
+        project = self._editing(project_id, expected_revision)
+        record = toposurface(project.model_dump(mode="json"), storey_id, points, depth_mm,
+                             contour_interval_mm)  # fmt: skip
+        return self._save_edit(project, expected_revision, [record], dry_run=dry_run,
+                               added=[record["id"]])  # fmt: skip
+
+    def add_model_text(self, project_id, expected_revision, storey_id, position, text,
+                       height_mm=300.0, depth_mm=20.0, rotation_deg=0.0,
+                       orientation="vertical", align="left", base_mm=0.0, dry_run=False):  # fmt: skip
+        """Revit's Model Text (tetragon.placing.model_text): letters built in 3D."""
+        from tetragon.placing import model_text
+
+        project = self._editing(project_id, expected_revision)
+        record = model_text(project.model_dump(mode="json"), storey_id, position, text,
+                            height_mm, depth_mm, rotation_deg, orientation, align, base_mm)  # fmt: skip
+        return self._save_edit(project, expected_revision, [record], dry_run=dry_run,
+                               added=[record["id"]])  # fmt: skip
+
+    def add_in_place_form(self, project_id, expected_revision, storey_id, outline=None,
+                          height_mm=1000.0, base_mm=0.0, material="Concrete",
+                          dry_run=False, void=False, top_outline=None, profile=None,
+                          axis=None, mass=False):  # fmt: skip
+        """Revit's Model In-Place: an Extrusion (tetragon.placing.in_place_form), a Blend with
+        `top_outline` (in_place_blend) or a Revolve with `profile` and `axis`
+        (in_place_revolution); a void cuts what it meets (tetragon.placing.void_cuts)."""
+        from tetragon.placing import (
+            in_place_blend,
+            in_place_form,
+            in_place_revolution,
+            void_cuts,
+        )
+
+        project = self._editing(project_id, expected_revision)
+        data = project.model_dump(mode="json")
+        if profile is not None or axis is not None:
+            if profile is None or axis is None or top_outline is not None:
+                raise ValueError("A revolve takes its profile and axis, and no top_outline")
+            record = in_place_revolution(data, storey_id, axis, profile, base_mm, material, void,
+                                         mass)  # fmt: skip
+        elif outline is None:
+            raise ValueError("Give the form's outline (or a revolve's profile and axis)")
+        elif top_outline is not None:
+            record = in_place_blend(data, storey_id, outline, top_outline, height_mm, base_mm,
+                                    material, void, mass)  # fmt: skip
+        else:
+            record = in_place_form(data, storey_id, outline, height_mm, base_mm, material, void,
+                                   mass)  # fmt: skip
+        cut = void_cuts(data, record) if void else []
+        return self._save_edit(project, expected_revision, [record, *cut], dry_run=dry_run,
+                               added=[record["id"]], cut=[r["id"] for r in cut])  # fmt: skip
+
+    def add_curtain_system(self, project_id, expected_revision, form_id, faces,
+                           u_spacing_mm=1500.0, v_spacing_mm=1500.0, mullion_width_mm=60.0,
+                           panel_mm=24.0, depth_mm=150.0, dry_run=False):  # fmt: skip
+        """Revit's Curtain System by Face (tetragon.placing.curtain_system_by_face)."""
+        from tetragon.placing import curtain_system_by_face
+
+        project = self._editing(project_id, expected_revision)
+        record = curtain_system_by_face(project.model_dump(mode="json"), form_id, faces,
+                                        u_spacing_mm, v_spacing_mm, mullion_width_mm, panel_mm,
+                                        depth_mm)  # fmt: skip
+        return self._save_edit(project, expected_revision, [record], dry_run=dry_run,
+                               added=[record["id"]])  # fmt: skip
+
+    def update_to_face(self, project_id, expected_revision, element_ids, dry_run=False):
+        """Revit's Update to Face (tetragon.placing.updated_to_face)."""
+        from tetragon.placing import updated_to_face
+
+        project = self._editing(project_id, expected_revision)
+        records = updated_to_face(project.model_dump(mode="json"), element_ids)
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run,
+                               updated=[r["id"] for r in records])  # fmt: skip
+
+    def add_by_face(self, project_id, expected_revision, form_id, element, faces=None,
+                    like_id=None, location="finish-exterior", dry_run=False):  # fmt: skip
+        """Revit's Model by Face: walls on a form's sides (tetragon.placing.walls_by_face),
+        floors at the levels it spans (floors_by_face) or a roof on its top (roofs_by_face: one
+        per tier of a stepped revolution), of `like_id`'s type if given."""
+        from tetragon.placing import floors_by_face, roofs_by_face, walls_by_face
+
+        project = self._editing(project_id, expected_revision)
+        data = project.model_dump(mode="json")
+        like = None
+        if like_id is not None:
+            like = next((e for e in data["elements"] if e["id"] == like_id), None)
+            wanted = {"wall": "wall", "floor": "slab", "roof": "roof"}.get(element)
+            if like is None or like["kind"] != wanted:
+                raise ValueError(f"{like_id} is no {element} to take the type of")
+        if element == "wall":
+            records = walls_by_face(data, form_id, faces or [], like, location)
+        elif element == "floor":
+            if faces:
+                raise ValueError("Floors by face go in at the levels a form spans: no faces")
+            records = floors_by_face(data, form_id, like)
+        elif element == "roof":
+            records = roofs_by_face(data, form_id, like, faces)
+        else:
+            raise ValueError("Model by Face makes walls, floors or roofs (curtain systems: "
+                             "add_curtain_system)")  # fmt: skip
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run,
+                               added=[r["id"] for r in records])  # fmt: skip
+
+    def flip_elements(self, project_id, expected_revision, ids, which, dry_run=False):
+        """Revit's Flip Hand and Flip Facing (tetragon.placing.flipped): doors' hinges or
+        swing, windows' panes, walls turned round with their doors and windows."""
+        from tetragon.placing import flipped
+
+        project = self._editing(project_id, expected_revision)
+        records = flipped(project.model_dump(mode="json")["elements"], ids, which)
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run)
+
+    def change_type(
+        self, project_id, expected_revision, ids, source_id=None, family_id=None, dry_run=False
+    ):
+        """Revit's Type Selector: elements switched to another element's type or a family's,
+        keeping their instance values (tetragon.edits.type_switched)."""
+        from tetragon.edits import type_switched
+
+        project = self._editing(project_id, expected_revision)
+        if (source_id is None) == (family_id is None):
+            raise ValueError("Give exactly one of source_id (an element) or family_id")
+        family = self.families.instantiate(family_id) if family_id is not None else None
+        data = project.model_dump(mode="json")
+        records = type_switched(data, ids, source_id=source_id, family_record=family)
+        return self._save_edit(project, expected_revision, records, dry_run=dry_run)
+
+    def delete_elements(self, project_id, expected_revision, ids, dry_run=True):
+        """Delete elements with what they host and the annotations on them, as Revit deletes
+        a wall with its windows (tetragon.edits.deleted). A dry run (the default) lists the
+        cascade and saves nothing."""
+        from tetragon.edits import deleted
+
+        project = self._editing(project_id, expected_revision)
+        found = deleted(project.model_dump(mode="json"), ids)
+        return self._save_edit(
+            project, expected_revision, found["elements"], found["remove"], found["drawings"],
+            dry_run=dry_run, removed=found["remove"], hosted=found["hosted"],
+            annotations_removed=found["annotations"],
+        )  # fmt: skip
+
+    def modify_elements(self, project_id, expected_revision, operation, dry_run=False):
+        """One of Modify's operations (move, copy, copy_to_levels, rotate, mirror, array,
+        offset_wall, split, align, trim_to_corner: tetragon.edits.Operation), as the
+        workbench's tools make it."""
+        from pydantic import TypeAdapter
+
+        from tetragon.edits import Operation, modified
+
+        project = self._editing(project_id, expected_revision)
+        if isinstance(operation, dict):
+            operation = TypeAdapter(Operation).validate_python(operation)
+        found = modified(project.model_dump(mode="json"), operation)
+        return self._save_edit(
+            project, expected_revision, found["elements"], found["remove"], found["drawings"],
+            found["grids"], dry_run=dry_run, operation=operation.op, created=found["created"],
+            skipped=found["skipped"],
+        )  # fmt: skip
 
     # ---------------------------------------------------------------- the saved family library
 
@@ -892,6 +1598,42 @@ class Tetragon:
         family = self.families.capture(
             element, family_id, name, extends, description, tags, expected_revision
         )
+        return family.model_dump(mode="json")
+
+    def profile_family_from_view(self, project_id, view_id, ids, insertion_point, family_id,
+                                 name, kind="sweep", material="", expected_revision=None):  # fmt: skip
+        """Revit's profile family sketched in a view: the view's detail lines and filled
+        regions `ids` joined into a closed profile (and its voids) about `insertion_point`
+        (tetragon.profiles.profile_from_detailing), saved to the library as a sweep, cornice
+        or gutter family. The project is not changed."""
+        from tetragon.library import Family
+        from tetragon.profiles import profile_from_detailing
+        from tetragon.studio import profile_family_payload
+
+        project = self.workspace.load(project_id).model_dump(mode="json")
+        drawing = next((d for d in project["drawings"] if d["id"] == view_id), None)
+        if drawing is None:
+            raise ValueError(f"Unknown view: {view_id}")
+        profile, voids = profile_from_detailing(drawing, list(ids), insertion_point)
+        payload = profile_family_payload(family_id, name, kind, profile, voids, material)
+        family = self.families.save(Family.model_validate(payload), expected_revision)
+        return family.model_dump(mode="json")
+
+    def form_family_from_view(self, project_id, view_id, ids, insertion_point, family_id, name,
+                              height_mm=None, material="", expected_revision=None,
+                              shape="extrusion"):  # fmt: skip
+        """Revit's Generic Model family sketched in a plan (studio.form_family_payload),
+        saved to the library. The project is not changed."""
+        from tetragon.library import Family
+        from tetragon.studio import form_family_payload
+
+        project = self.workspace.load(project_id).model_dump(mode="json")
+        drawing = next((d for d in project["drawings"] if d["id"] == view_id), None)
+        if drawing is None:
+            raise ValueError(f"Unknown view: {view_id}")
+        payload = form_family_payload(family_id, name, drawing, list(ids), insertion_point,
+                                      height_mm, material, shape)  # fmt: skip
+        family = self.families.save(Family.model_validate(payload), expected_revision)
         return family.model_dump(mode="json")
 
     def place_family(self, project_id, expected_revision, family_id, instances, replace=False):
@@ -1124,6 +1866,147 @@ class Tetragon:
             if outline["roof_z"] and _inside(easting, northing, outline["ring"]):
                 return _roof_height(outline)
         return 10.0
+
+    def render_from_photo(self, project_id, build_id, collection, item_id, size_m=None,
+                          samples=32, progress=None):  # fmt: skip
+        """A photo-matched render (tetragon.photo_match): the build rendered from a Skråfoto
+        oblique's own camera, under the sun at the photo's date and time, beside a crop of the
+        photo round the building's middle, and their difference."""
+        from tetragon.coordinates import map_to_model, model_to_map
+        from tetragon.imagery import Camera
+        from tetragon.model_groups import plan_points
+        from tetragon.photo_match import (
+            edge_alignment,
+            in_metres,
+            luma_difference,
+            matched_camera,
+            overlay,
+        )
+        from tetragon.render_compare import compare_render_to_photo
+        from tetragon.rendering import render
+
+        project = self.workspace.load(project_id)
+        site = project.site
+        if site.origin_easting_m is None:
+            raise ValueError("A photo-matched render needs the project's site origin")
+        data = project.model_dump(mode="json")
+        # The building's middle: its walls' (site plantings and toposurfaces reach further).
+        walls = [p for e in data["elements"] if e["kind"] == "wall" for p in plan_points(e)]
+        points = walls or [p for e in data["elements"] for p in plan_points(e)]
+        if not points:
+            raise ValueError("The project has no elements to render")
+        xs, ys = [p[0] for p in points], [p[1] for p in points]
+        bottom = min(s["elevation_mm"] for s in data["storeys"]) if data["storeys"] else 0.0
+        top = max((s["elevation_mm"] + s["height_mm"] for s in data["storeys"]), default=6000.0)
+        middle = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, (bottom + top) / 2)
+        target_map = model_to_map(site, middle)
+        reach = max(max(xs) - min(xs), max(ys) - min(ys), top - bottom) / 1000
+        size = float(size_m) if size_m is not None else min(500.0, max(20.0, 1.6 * reach))
+        view = self.skraafoto_view(collection, item_id, *target_map, size_m=size)
+        camera = Camera.from_item(self.data.skraafoto_item(collection, item_id))
+        matched = matched_camera(camera, target_map, view["window_px"])
+        if not view.get("datetime"):
+            raise ValueError("The photo has no date and time to place the sun")
+        from tetragon.geodesy import from_utm32
+
+        latitude, longitude = from_utm32(site.origin_easting_m, site.origin_northing_m)
+        location = [v / 1000 for v in map_to_model(site, camera.centre)]
+        width = 1280
+        options = {
+            "photoreal": True, "site_reference": True, "context": "studio",
+            "camera_location_m": location,
+            "camera_target_m": [v / 1000 for v in middle],
+            # Past 200 mm, a 200 mm lens on a narrower sensor: the same angle.
+            "camera_lens_mm": min(200.0, matched["lens_mm"]),
+            "camera_sensor_mm": (
+                None if matched["lens_mm"] <= 200 else round(36.0 * 200 / matched["lens_mm"], 3)
+            ),
+            "vertical_lines": "converging",
+            "width": width, "height": max(240, min(2160, round(width * matched["aspect"]))),
+            "samples": samples, "exposure": "auto", "tone_mapping": "agx", "sky": "physical",
+            "sun": {"time": view["datetime"], "latitude_deg": latitude,
+                    "longitude_deg": longitude},
+            "keep_scene": False, "gates": "off",
+        }  # fmt: skip
+        rendered = render(self.workspace, project_id, build_id, options, progress=progress)
+        render_id = Path(rendered["image"]).parent.name
+        blended = overlay(rendered["image"], view["image"],
+                          Path(rendered["image"]).parent / "photo-overlay.jpg",
+                          matched["roll_deg"])  # fmt: skip
+        compared = compare_render_to_photo(self.workspace, project_id, render_id, view["image"])
+        return {
+            "project_id": project_id,
+            "photo": {
+                "collection": collection,
+                "item_id": item_id,
+                "image": view["image"],
+                "datetime": view["datetime"],
+                "direction": view["direction"],
+                "window_px": view["window_px"],
+                "size_m": size,
+            },
+            "render": {
+                "render_id": render_id,
+                "image": rendered["image"],
+                "overlay": str(blended),
+            },  # fmt: skip
+            "camera": {**matched, "location_m": [round(v, 2) for v in location]},
+            "luma_difference": luma_difference(rendered["image"], view["image"]),
+            "edges": in_metres(
+                edge_alignment(rendered["image"], view["image"], matched["roll_deg"]), matched
+            ),
+            "comparison": compared,
+            "note": "The render stands level: the photo's roll (camera.roll_deg) isn't "
+            "rendered; the overlay and edges turn the render by it. edges.shift_m is how far "
+            "the model stands from where the photo shows it (right, down in the photo), "
+            "edges.median_m how far its edges then lie from the photo's. Compare shapes and "
+            "tones, not single pixels.",
+        }
+
+    def photos_of_element(self, project_id, element_id, limit=3, size_m=None, max_px=1280):
+        """The Skråfoto obliques that see a wall's exterior (or a door's or window's), most
+        squarely first, each cropped on its middle: Revit has no such thing; it is how a
+        facade is read from the photos, wall by wall."""
+        from tetragon.coordinates import model_to_map
+
+        project = self.workspace.load(project_id).model_dump(mode="json")
+        specs = {e["id"]: e for e in project["elements"]}
+        element = specs.get(element_id)
+        if element is None:
+            raise ValueError(f"There is no element {element_id}")
+        wall, along, z = element, None, None
+        if element["kind"] in ("window", "door"):
+            wall = specs[element["host"]]
+            along = element["offset_mm"] + element["width_mm"] / 2
+            z = element.get("sill_mm", 0) + element["height_mm"] / 2
+        if wall["kind"] != "wall" or wall.get("arc_mm"):
+            raise ValueError(f"{element_id}: photos are found for straight walls and their "
+                             "doors and windows")  # fmt: skip
+        (x0, y0), (x1, y1) = wall["start"][:2], wall["end"][:2]
+        length = math.dist((x0, y0), (x1, y1))
+        ux, uy = (x1 - x0) / length, (y1 - y0) / length
+        along = length / 2 if along is None else along
+        z = wall["height_mm"] / 2 if z is None else z
+        level = next(s["elevation_mm"] for s in project["storeys"] if s["id"] == wall["storey"])
+        site = self.workspace.load(project_id).site
+        # Its exterior face (Tetragon's: right of start to end), on the map.
+        out = wall["thickness_mm"] / 2
+        point = (x0 + ux * along + uy * out, y0 + uy * along - ux * out,
+                 level + wall.get("base_mm", 0) + z)  # fmt: skip
+        easting, northing, elevation = model_to_map(site, point)
+        a = math.radians(site.north_angle_deg)
+        nx, ny = uy, -ux
+        east, north = math.cos(a) * nx - math.sin(a) * ny, math.sin(a) * nx + math.cos(a) * ny
+        facing = math.degrees(math.atan2(east, north)) % 360
+        photos = facing_photos(self._skraafoto_choices(easting, northing, elevation),
+                               facing, limit)  # fmt: skip
+        size = size_m or max(20.0, round(length / 1000 * 1.4, 1))
+        for photo in photos:
+            photo.update(self.skraafoto_view(photo["collection"], photo["item_id"], easting,
+                                             northing, elevation, size, max_px))  # fmt: skip
+        return {"element_id": element_id, "wall_id": wall["id"],
+                "point_map": [round(easting, 2), round(northing, 2), round(elevation, 2)],
+                "facing_deg": round(facing, 1), "photos": photos}  # fmt: skip
 
     def skraafoto_view(
         self, collection, item_id, easting, northing, height_m=None, size_m=60, max_px=1280
@@ -1390,6 +2273,155 @@ class Tetragon:
             },
             "attribution": ATTRIBUTION,
         }
+
+    def _in_model(self, project_id, result, items):
+        """`result` with a "model" copy of `items` (each with centre, angle_deg and, where
+        given, z): their centres and heights in the project's model millimetres, their angles
+        from its x axis (tetragon.coordinates.map_to_model)."""
+        from tetragon.coordinates import map_to_model
+
+        site = self.workspace.load(project_id).site
+        if site.origin_easting_m is None:
+            raise ValueError(f"{project_id}'s site origin has not been georeferenced")
+        turn = site.north_angle_deg or 0.0
+        model = []
+        for item in items:
+            z = item.get("z", item.get("ground_z", site.origin_elevation_m))
+            x, y, h = map_to_model(site, (*item["centre"], z))
+            angle = (item["angle_deg"] - turn + 180) % 360 - 180
+            model.append({**item, "centre_mm": [round(x), round(y)], "z_mm": round(h),
+                          "angle_deg": round(angle, 1)})  # fmt: skip
+        return {**result, "model": model}
+
+    def tower_from_dhm(self, easting=None, northing=None, project_id=None, search_m=15.0,
+                       band_m=1.0, dar_id=None):  # fmt: skip
+        """A tower read from Danmarks Højdemodel (tetragon.dhm_parts.tower): its top, and its
+        plan band by band down to the roof round it, in map metres and, with a project, in
+        its model's millimetres. From the highest cell within search_m of a point, or, with
+        `dar_id`, inside that address building's GeoDanmark outline."""
+        from tetragon.dhm_parts import tower
+        from tetragon.heights import open_ring
+
+        if not (1 <= search_m <= 60) or not (0.2 <= band_m <= 10):
+            raise ValueError("search_m is 1-60 m and band_m 0.2-10 m")
+        ring = None
+        if dar_id is not None:
+            _, outline, _ = self._address_outline(dar_id)
+            ring = open_ring(outline["ring"])
+            xs, ys = [p[0] for p in ring], [p[1] for p in ring]
+            bbox = [min(xs) - 40, min(ys) - 40, max(xs) + 40, max(ys) + 40]
+        elif easting is not None and northing is not None:
+            reach = search_m + 40
+            bbox = [easting - reach, northing - reach, easting + reach, northing + reach]
+        else:
+            raise ValueError("Pass an easting and northing, or a DAR address ID")
+        grids = {model: self.data.elevation_grid(bbox, model) for model in ("surface", "terrain")}
+        found = tower(grids["surface"]["grid"], None if ring else (easting, northing), search_m,
+                      band_m, within=ring)  # fmt: skip
+        ground = grids["terrain"]["grid"].at(*found["seed"])
+        result = {
+            **found,
+            "ground_z": None if ground is None else round(ground, 2),
+            "height_m": None if ground is None else round(found["top_z"] - ground, 2),
+            "provenance": {m: grids[m]["provenance"] for m in grids},
+            "attribution": ATTRIBUTION,
+            "note": "Measured from the laser scan's surface: a spire's tip, a lightning rod or "
+            "a crane stands in it too. Each band holds the cells above its z.",
+        }
+        if project_id:
+            result = self._in_model(project_id, result, found["bands"])
+        return result
+
+    def courtyard_from_dhm(self, dar_id=None, easting=None, northing=None, project_id=None,
+                           rise_m=2.0, min_area_m2=20.0):  # fmt: skip
+        """A building's open courtyards read from Danmarks Højdemodel
+        (tetragon.dhm_parts.courtyards): its GeoDanmark outline's cells whose surface stands
+        within rise_m of the terrain, in joined groups, largest first; with a project, in its
+        model's millimetres too."""
+        from tetragon.dhm_parts import courtyards
+        from tetragon.heights import open_ring
+
+        if dar_id is not None:
+            _, outline, _ = self._address_outline(dar_id)
+        elif easting is not None and northing is not None:
+            found = self.data.building_outlines(
+                [easting - 60, northing - 60, easting + 60, northing + 60], limit=500
+            )
+            outline = next(
+                (o for o in found["features"] if _inside(easting, northing, o["ring"])), None
+            )
+            if outline is None:
+                raise ValueError("No GeoDanmark building outline contains the point")
+        else:
+            raise ValueError("Pass a DAR address ID or an easting and northing")
+        if not (0.2 <= rise_m <= 20) or not (1 <= min_area_m2 <= 100000):
+            raise ValueError("rise_m is 0.2-20 m and min_area_m2 1-100000")
+        ring = open_ring(outline["ring"])
+        xs, ys = [x for x, _ in ring], [y for _, y in ring]
+        bbox = [min(xs) - 2, min(ys) - 2, max(xs) + 2, max(ys) + 2]
+        grids = {model: self.data.elevation_grid(bbox, model) for model in ("surface", "terrain")}
+        found = courtyards(grids["surface"]["grid"], grids["terrain"]["grid"], ring, rise_m,
+                           min_area_m2)  # fmt: skip
+        result = {
+            "geodanmark_id": outline["id"],
+            "courtyards": found,
+            "provenance": {m: grids[m]["provenance"] for m in grids},
+            "attribution": ATTRIBUTION,
+        }
+        if project_id:
+            result = self._in_model(project_id, result, found)
+        return result
+
+    def wing_roofs_from_dhm(self, wings, project_id=None):
+        """Each wing's roof read from Danmarks Højdemodel (tetragon.heights.building_heights on
+        its footprint): ground, eave, ridge, pitch, roof form, fit and a suggested roof. The
+        other wings and the neighbouring buildings count as neighbours, so an edge a wing
+        shares is a party wall, not an eave. `wings` [{"name", "ring"}]: rings in the project's
+        model millimetres with `project_id`, else EPSG:25832 metres."""
+        from tetragon.coordinates import map_to_model, model_to_map
+        from tetragon.heights import building_heights, open_ring
+
+        if not 1 <= len(wings) <= 20:
+            raise ValueError("Give 1-20 wings")
+        site = self.workspace.load(project_id).site if project_id else None
+        if site is not None and site.origin_easting_m is None:
+            raise ValueError(f"{project_id}'s site origin has not been georeferenced")
+        rings = []
+        for wing in wings:
+            ring = wing.get("ring") or []
+            if len(ring) < 3:
+                raise ValueError(f"Wing {wing.get('name', len(rings))} needs at least 3 points")
+            if site is not None:
+                ring = [model_to_map(site, (p[0], p[1], 0.0))[:2] for p in ring]
+            rings.append(open_ring(ring))
+        xs = [p[0] for r in rings for p in r]
+        ys = [p[1] for r in rings for p in r]
+        bbox = [min(xs) - 6, min(ys) - 6, max(xs) + 6, max(ys) + 6]
+        grids = {model: self.data.elevation_grid(bbox, model) for model in ("surface", "terrain")}
+        others = self.data.building_outlines(bbox, limit=500)["features"]
+        measured = []
+        for i, (wing, ring) in enumerate(zip(wings, rings, strict=True)):
+            # Neighbouring buildings: outlines not round this wing's own middle.
+            cx, cy = sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring)
+            neighbours = [r for j, r in enumerate(rings) if j != i]
+            neighbours += [o["ring"] for o in others if not _inside(cx, cy, o["ring"])]
+            heights = building_heights(ring, grids["surface"]["grid"], grids["terrain"]["grid"],
+                                       neighbours=neighbours)  # fmt: skip
+            row = {"name": wing.get("name", f"wing {i + 1}"), **heights}
+            if site is not None:
+                row["model"] = {
+                    key.replace("_z", "_mm"): round(
+                        map_to_model(
+                            site, (site.origin_easting_m, site.origin_northing_m, row[key])
+                        )[2]
+                    )  # fmt: skip
+                    for key in ("ground_z", "eave_z", "ridge_z", "roof_top_z")
+                    if row.get(key) is not None
+                }
+            measured.append(row)
+        return {"wings": measured,
+                "provenance": {m: grids[m]["provenance"] for m in grids},
+                "attribution": ATTRIBUTION}  # fmt: skip
 
     def outline_project(
         self,
@@ -2167,7 +3199,9 @@ class Tetragon:
             result["warnings"] = [n for n in (corners_note, parcel_warning, planning_warning) if n]
         return result
 
-    def inspect(self, project_id: str):
+    def inspect(self, project_id: str, detail: str = "full"):
+        """The project, its warnings, layout check and latest build; detail="summary" gives
+        counts and ids in place of the records (inspect_summary)."""
         project = self.workspace.load(project_id)
         directory = self.workspace.project_dir(project_id)
         pointer = contained(self.workspace.root, directory / "latest-build.json")
@@ -2191,14 +3225,93 @@ class Tetragon:
                 **json.loads(path.read_text()),
                 "is_current_revision": latest["revision"] == project.revision,
             }
+        if detail == "summary":
+            return self.inspect_summary(project_id, result)
         return result
 
-    def build(self, project_id: str, formats=None, design=None):
+    def _latest_audit(self, project_id, build_id):
+        """The newest clash audit of a build: {status, clash_count, audit_path}, or None."""
+        audits = contained(self.workspace.root, self.workspace.project_dir(project_id) / "audits")
+        found = sorted(audits.glob(f"{build_id}-*.json"), key=lambda p: p.stat().st_mtime)
+        for path in reversed(found):
+            try:
+                scan = json.loads(path.read_text()).get("intersection_scan") or {}
+            except (ValueError, OSError):
+                continue
+            return {
+                "status": scan.get("status", "unknown"),
+                "storey": scan.get("storey"),
+                "clash_count": len(scan.get("findings") or []),
+                "audit_path": path.name,
+            }
+        return None
+
+    def inspect_summary(self, project_id, inspected):
+        """inspect()'s answer in counts and ids, a few KB however large the project."""
+        from collections import Counter
+
+        from tetragon.changes import counts
+
+        data = inspected["project"]
+        elements = data["elements"]
+        build = inspected["build"]
+        layout = inspected["layout"]
+        return {
+            "project_id": data["id"],
+            "name": data["name"],
+            "revision": data["revision"],
+            "site": data["site"],
+            "counts": counts(data),
+            "storeys": [
+                {k: s[k] for k in ("id", "name", "elevation_mm", "height_mm")}
+                for s in data["storeys"]
+            ],
+            "drawings": [{k: d.get(k) for k in ("id", "title", "kind")} for d in data["drawings"]],
+            "sheets": [
+                {"id": s["id"], "number": s["number"], "name": s["name"], "views": len(s["views"])}
+                for s in data.get("sheets", [])
+            ],
+            "option_sets": [
+                {
+                    "id": s["id"],
+                    "name": s["name"],
+                    "primary": s["primary"],
+                    "options": [o["id"] for o in s["options"]],
+                }
+                for s in data.get("option_sets", [])
+            ],  # fmt: skip
+            "revisions": [
+                {k: r.get(k) for k in ("id", "number", "date", "issued")}
+                for r in data.get("revisions", [])
+            ],
+            "phases": {
+                "created_new": sum(e.get("phase_created") == "new" for e in elements),
+                "demolished": sum(e.get("phase_demolished") == "new" for e in elements),
+            },
+            "evidence": dict(Counter(e.get("evidence", {}).get("status") for e in elements)),
+            "layout": {
+                "valid": layout["valid"],
+                "issue_count": len(layout["issues"]),
+                "issues": layout["issues"][:10],
+            },
+            "build": build
+            and {
+                "build_id": build["build_id"],
+                "project_revision": build.get("project_revision"),
+                "is_current_revision": build["is_current_revision"],
+                "exports": build.get("exports", []),
+                "audit": self._latest_audit(project_id, build["build_id"]),
+            },
+            "warnings": inspected["warnings"],
+        }
+
+    def build(self, project_id: str, formats=None, design=None, progress=None):
         """A build of the project's current revision: the main model and each option set's
         primary option, or the options `design` ({set id: option id}) chooses."""
         return build(
-            self.settings, self.workspace, self.workspace.load(project_id), formats, design
-        )
+            self.settings, self.workspace, self.workspace.load(project_id), formats, design,
+            progress=progress,
+        )  # fmt: skip
 
     def package(
         self,
@@ -2209,6 +3322,7 @@ class Tetragon:
         paper: str = "A3",
         render: bool = False,
         design: dict | None = None,
+        progress=None,
     ):
         """A proposal package of the project's current revision: one folder and its zip, of
         one design (each option set's primary option, or those `design` chooses).
@@ -2221,6 +3335,8 @@ class Tetragon:
         the site, every source with its hash (sources are listed, not copied), how many
         elements are measured, documented or estimated, the model's warnings, the clash audit,
         the data attribution and every file's SHA-256. Nothing in it is a survey.
+        `progress(message)`, if given, hears each stage (and the build's and render's) as it
+        starts.
         """
         import shutil
         import zipfile
@@ -2228,16 +3344,22 @@ class Tetragon:
         from tetragon import __version__, schedules
         from tetragon.documentation import building_schedule
 
+        stage = progress or (lambda message: None)
+        # The build's and render's own stages, passed only when asked for.
+        staged = {"progress": progress} if progress else {}
         project = self.workspace.load(project_id)
         if sheets and not project.drawings and project.elements:
+            stage("Adding the standard views")
             scales = scale or _fitting_scales(project, paper)
             self.create_sheets(project_id, project.revision, scale=scales, paper=paper)
             project = self.workspace.load(project_id)
         formats = ["fcstd", "ifc"] + (["pdf"] if project.drawings else [])
         if render:
             formats.append("mesh")
-        built = self.build(project_id, formats, design)
+        built = self.build(project_id, formats, design, **staged)
+        stage("Auditing clashes")
         audit = self.audit_build(project_id, build_id=built["build_id"])
+        stage("Writing the schedules")
         directory = contained(
             self.workspace.root,
             self.workspace.project_dir(project_id) / "packages" / built["build_id"],
@@ -2276,7 +3398,7 @@ class Tetragon:
         )
         atomic_json(directory / "building-schedule.json", building_schedule(proposed))
         if render:
-            image = Path(self.render(project_id, built["build_id"])["image"])
+            image = Path(self.render(project_id, built["build_id"], **staged)["image"])
             shutil.copyfile(image, directory / "render.png")
         for path in sorted(directory.rglob("*")):
             if path.is_file():
@@ -2306,6 +3428,7 @@ class Tetragon:
                     key: data.get(key, []) for key in ("local_plans", "municipal_frameworks")
                 }
                 planning["note"] = (data.get("provenance") or {}).get("note")
+        stage("Writing the manifest and zip")
         manifest = {
             "package": built["build_id"],
             **(
@@ -2392,10 +3515,10 @@ class Tetragon:
             "warnings": manifest["warnings"],
         }
 
-    def render(self, project_id: str, build_id: str, options=None):
+    def render(self, project_id: str, build_id: str, options=None, progress=None):
         from tetragon.rendering import render
 
-        return render(self.workspace, project_id, build_id, options)
+        return render(self.workspace, project_id, build_id, options, progress=progress)
 
     def inspect_sources(self, project_id):
         from tetragon.source_review import inspect_sources
@@ -3122,6 +4245,74 @@ class Tetragon:
 
     # ---------------------------------------------------------------- design options
 
+    def detail_family(self, project_id, expected_revision, action, family_id, *, name=None,
+                      drawing_id=None, annotation_ids=None, insertion_point=None,
+                      insertion="centre", geometry=None, replace=False):  # fmt: skip
+        """Revit's Detail Item families made in the project (Project.detail_families): "save"
+        one drawn from a view's detail lines and filled regions about an insertion point
+        (detail_components.family_from_detailing), or from its geometry {size_mm, lines,
+        solids, hatches}; "delete" one no view uses."""
+        from tetragon.detail_components import family_from_detailing
+
+        data = self._at_revision(project_id, expected_revision)
+        families = list(data.get("detail_families", []))
+        exists = any(f["id"] == family_id for f in families)
+        if action == "delete":
+            if not exists:
+                raise ValueError(f"There is no detail family {family_id}")
+            users = sorted({f"{d['id']}:{a['id']}" for d in data["drawings"]
+                            for a in d.get("annotations", [])
+                            if a.get("component") == family_id
+                            or any(e.get("component") == family_id
+                                   for e in a.get("entries", []))})  # fmt: skip
+            if users:
+                raise ValueError(f"Detail family {family_id} is used by {', '.join(users)}: "
+                                 "delete those first")  # fmt: skip
+            data["detail_families"] = [f for f in families if f["id"] != family_id]
+        elif action == "save":
+            if exists and not replace:
+                raise ValueError(f"There is already a detail family {family_id}: pass "
+                                 "replace=true to redraw it")  # fmt: skip
+            if not name:
+                raise ValueError("A detail family needs a name")
+            if drawing_id is not None:
+                drawing = next((d for d in data["drawings"] if d["id"] == drawing_id), None)
+                if drawing is None:
+                    raise ValueError(f"There is no view {drawing_id}")
+                if insertion_point is None:
+                    raise ValueError("A detail family drawn from a view needs its insertion_point")
+                family = family_from_detailing(drawing, annotation_ids or [], family_id, name,
+                                               insertion_point, insertion)  # fmt: skip
+            elif geometry is not None:
+                family = {**geometry, "id": family_id, "name": name, "insertion": insertion}
+            else:
+                raise ValueError("A detail family is drawn from a view's detailing (drawing_id, "
+                                 "annotation_ids, insertion_point) or given its geometry")  # fmt: skip
+            data["detail_families"] = [family if f["id"] == family_id else f for f in families]
+            if not exists:
+                data["detail_families"].append(family)
+        else:
+            raise ValueError("action is save or delete")
+        return self.workspace.save(Project.model_validate(data), expected_revision)
+
+    def apply_facade_spec(self, project_id, expected_revision, spec, dry_run=False):
+        """A declarative facade (tetragon.facade_spec) compiled into hosted windows and doors
+        and saved in one batch: {"project", "added", "removed", "bays"}; with `dry_run` the
+        records it would add, saving nothing."""
+        from tetragon.facade_spec import compiled
+
+        project = self.workspace.load(project_id)
+        if project.revision != expected_revision:
+            raise ConflictError("Revision conflict; reload the project before changing it")
+        made = compiled(project.model_dump(mode="json"), spec)
+        extras = {"added": [e["id"] for e in made["elements"]], "removed": made["remove"],
+                  "bays": made["bays"]}  # fmt: skip
+        if dry_run:
+            return {**extras, "elements": made["elements"], "dry_run": True}
+        saved = self.apply(project_id, expected_revision, elements=made["elements"],
+                           remove_elements=made["remove"])  # fmt: skip
+        return {"project": saved, **extras}
+
     def set_revisions(self, project_id, expected_revision, revisions=(), remove_ids=()):
         """Revit's Sheet Issues/Revisions (tetragon.revisions): revisions added or changed, in
         sequence (a new one after the last), and removed. A revision still clouded on a view
@@ -3137,6 +4328,283 @@ class Tetragon:
             rows.pop(revision_id)
         data["revisions"] = list(rows.values())
         return self.workspace.save(Project.model_validate(data), expected_revision)
+
+    def set_view_template(self, project_id, expected_revision, template_id=None, name=None,
+                          hidden_categories=None, halftone_categories=None,
+                          from_drawing_id=None, remove=False):  # fmt: skip
+        """Revit's view templates (tetragon.view_graphics): one added from a view's
+        Visibility/Graphics (Create Template from Current View) or from categories, changed,
+        or removed (the views assigned to it keep its categories as their own). Returns
+        (the saved project, the template's id)."""
+        from tetragon import view_graphics
+
+        data = self._at_revision(project_id, expected_revision)
+        rows = {t["id"]: t for t in data.get("view_templates", [])}
+        if remove:
+            template = rows.pop(template_id, None)
+            if template is None:
+                raise ValueError(f"No view template {template_id}")
+            for drawing in data["drawings"]:
+                if drawing.get("view_template") == template_id:
+                    drawing.pop("view_template")
+                    drawing["hidden_categories"] = list(template["hidden_categories"])
+                    drawing["halftone_categories"] = list(template["halftone_categories"])
+        elif template_id in rows:
+            row = dict(rows[template_id])
+            for key, value in (("name", name), ("hidden_categories", hidden_categories),
+                               ("halftone_categories", halftone_categories)):  # fmt: skip
+                if value is not None:
+                    row[key] = value
+            rows[template_id] = row
+        else:
+            if not name:
+                raise ValueError("A new view template needs a name")
+            if from_drawing_id is not None:
+                row = view_graphics.template_from(data, from_drawing_id, name)
+            else:
+                row = {"id": view_graphics.template_id(data, name), "name": name,
+                       "hidden_categories": list(hidden_categories or []),
+                       "halftone_categories": list(halftone_categories or [])}  # fmt: skip
+            if template_id:
+                row["id"] = template_id
+            template_id = row["id"]
+            rows[template_id] = row
+        data["view_templates"] = list(rows.values())
+        return self.workspace.save(Project.model_validate(data), expected_revision), template_id
+
+    def add_model_line(self, project_id, expected_revision, storey_id, points,
+                       line_style="thin"):  # fmt: skip
+        """Revit's Model Line (tetragon.model_lines.placed). Returns (the saved project, its
+        id)."""
+        from tetragon.model_lines import placed
+
+        data = self._at_revision(project_id, expected_revision)
+        record = placed(data, storey_id, points, line_style)
+        saved = self.apply(project_id, expected_revision, model_lines=[record])
+        return saved, record["id"]
+
+    def remove_model_lines(self, project_id, expected_revision, ids):
+        """Model lines deleted by id."""
+        return self.apply(project_id, expected_revision, remove_model_lines=list(ids))
+
+    def place_matchlines(self, project_id, expected_revision, view_id, dry_run=False):
+        """Revit's Matchlines on a parent view where its dependents meet (tetragon.matchlines),
+        replacing those it had; its dependents show them."""
+        from tetragon.matchlines import placed
+
+        project = self._editing(project_id, expected_revision)
+        parent, lines = placed(project.model_dump(mode="json"), view_id)
+        return self._save_edit(project, expected_revision, drawings=[parent], dry_run=dry_run,
+                               matchlines=[{"id": a["id"], "views": a["matched_views"]}
+                                           for a in lines])  # fmt: skip
+
+    def set_keynote_table(self, project_id, expected_revision, table_text=None, entries=None):
+        """Revit's Keynoting Settings: the project's keynote table replaced, from Revit's keynote
+        file (`table_text`, tetragon.keynotes.parsed) or `entries` ({key, text, parent}).
+        Refused while an element's Keynote or a view's keynote names a key it drops."""
+        from pydantic import ValidationError
+
+        from tetragon.keynotes import parsed
+        from tetragon.placing import refusal
+
+        data = self._at_revision(project_id, expected_revision)
+        if (table_text is None) == (entries is None):
+            raise ValueError("Give the keynote table as text (Revit's keynote file) or entries")
+        data["keynotes"] = (
+            parsed(table_text) if table_text is not None else [dict(e) for e in entries]
+        )
+        try:
+            project = Project.model_validate(data)
+        except ValidationError as exc:
+            raise ValueError(refusal(exc)) from None
+        return self.workspace.save(project, expected_revision)
+
+    def keynote_table(self, project_id):
+        """The project's keynote table, as rows and as Revit's keynote file, and what uses each
+        key: the elements whose Keynote it is and the views keynoting it."""
+        from tetragon.keynotes import table_text
+
+        data = self.workspace.load(project_id).model_dump(mode="json")
+        rows = data.get("keynotes", [])
+        used = {}
+        for element in data["elements"]:
+            if element.get("keynote"):
+                used.setdefault(element["keynote"], {"elements": [], "views": []})
+                used[element["keynote"]]["elements"].append(element["id"])
+        elements = {e["id"]: e for e in data["elements"]}
+        from tetragon.keynotes import key_of
+
+        for drawing in data["drawings"]:
+            for a in drawing.get("annotations", []):
+                key = key_of(a, elements) if a["kind"] == "keynote" else None
+                if key:
+                    views = used.setdefault(key, {"elements": [], "views": []})["views"]
+                    if drawing["id"] not in views:
+                        views.append(drawing["id"])
+        return {"keynotes": rows, "table_text": table_text(rows), "used": used}
+
+    def add_keynote(self, project_id, expected_revision, drawing_id, point, element_id=None,
+                    key=None, leader_end=None, display="key", dry_run=False):  # fmt: skip
+        """Revit's Keynote in a view: an Element keynote of `element_id` or a User keynote of
+        `key` (tetragon.keynotes.placed)."""
+        from tetragon import keynotes
+
+        project = self._editing(project_id, expected_revision)
+        data = project.model_dump(mode="json")
+        drawing = next((d for d in data["drawings"] if d["id"] == drawing_id), None)
+        if drawing is None:
+            raise ValueError(f"There is no view {drawing_id}")
+        if key is not None and key not in keynotes.texts(data):
+            raise ValueError(f"{key} is not in the keynote table (set_keynote_table)")
+        changed = keynotes.placed(drawing, data["elements"], point, element_id=element_id,
+                                  key=key, leader_end=leader_end, display=display,
+                                  z=float(drawing.get("position_mm", 0.0)))  # fmt: skip
+        annotation = changed["annotations"][-1]
+        shows = keynotes.key_of(annotation, {e["id"]: e for e in data["elements"]})
+        return self._save_edit(project, expected_revision, drawings=[changed], dry_run=dry_run,
+                               annotation_id=annotation["id"], key=shows)  # fmt: skip
+
+    def add_wall_dimensions(self, project_id, expected_revision, drawing_id, wall_ids=None,
+                            openings="widths", intersecting=True, offset_mm=1000.0,
+                            dry_run=False):  # fmt: skip
+        """Revit's Aligned Dimension by Entire Walls on a floor plan: a string along each wall
+        (tetragon.placing.walls_dimensioned), its exterior walls by default."""
+        from tetragon.placing import walls_dimensioned
+
+        project = self._editing(project_id, expected_revision)
+        data = project.model_dump(mode="json")
+        drawing = next((d for d in data["drawings"] if d["id"] == drawing_id), None)
+        if drawing is None:
+            raise ValueError(f"There is no view {drawing_id}")
+        changed, added = walls_dimensioned(data, drawing, wall_ids, openings, intersecting,
+                                           offset_mm)  # fmt: skip
+        return self._save_edit(project, expected_revision, drawings=[changed], dry_run=dry_run,
+                               annotation_ids=added)  # fmt: skip
+
+    def add_keynote_legend(self, project_id, expected_revision, drawing_id, point,
+                           title="Keynote Legend", dry_run=False):  # fmt: skip
+        """Revit's Keynote Legend in a view (tetragon.keynotes.legend_placed)."""
+        from tetragon import keynotes
+
+        project = self._editing(project_id, expected_revision)
+        data = project.model_dump(mode="json")
+        drawing = next((d for d in data["drawings"] if d["id"] == drawing_id), None)
+        if drawing is None:
+            raise ValueError(f"There is no view {drawing_id}")
+        changed = keynotes.legend_placed(drawing, point, title,
+                                         z=float(drawing.get("position_mm", 0.0)))  # fmt: skip
+        return self._save_edit(project, expected_revision, drawings=[changed], dry_run=dry_run,
+                               annotation_id=changed["annotations"][-1]["id"])  # fmt: skip
+
+    def set_scope_box(self, project_id, expected_revision, box=None, remove_id=None):
+        """Revit's Scope Box (tetragon.scope_boxes): one added or changed (`box`; the views on
+        it cropped to it again) or deleted (`remove_id`; its views keep their crop). Returns
+        (the saved project, the box's id)."""
+        from tetragon import scope_boxes
+
+        data = self._at_revision(project_id, expected_revision)
+        if (box is None) == (remove_id is None):
+            raise ValueError("Give a scope box to add or change, or remove_id")
+        if remove_id is not None:
+            boxes, views = scope_boxes.box_removed(data, remove_id)
+            box_id = remove_id
+        else:
+            boxes, views, record = scope_boxes.box_set(data, box)
+            box_id = record["id"]
+        data["scope_boxes"] = boxes
+        changed = {v["id"]: v for v in views}
+        data["drawings"] = [changed.get(d["id"], d) for d in data["drawings"]]
+        return self.workspace.save(Project.model_validate(data), expected_revision), box_id
+
+    def assign_scope_box(self, project_id, expected_revision, view_ids, box_id=None,
+                         dry_run=False):  # fmt: skip
+        """Views put on a scope box (cropped to it), or taken off theirs with `box_id` None
+        (tetragon.scope_boxes.box_assigned)."""
+        from tetragon.scope_boxes import box_assigned
+
+        project = self._editing(project_id, expected_revision)
+        views = box_assigned(project.model_dump(mode="json"), view_ids, box_id)
+        return self._save_edit(project, expected_revision, drawings=views, dry_run=dry_run,
+                               views=[v["id"] for v in views])  # fmt: skip
+
+    def duplicate_dependent(self, project_id, expected_revision, view_id, box_id=None,
+                            dry_run=False):  # fmt: skip
+        """Revit's Duplicate as Dependent (tetragon.scope_boxes.dependent_duplicated), on a
+        scope box with `box_id`."""
+        from tetragon.scope_boxes import cropped_to, dependent_duplicated
+
+        project = self._editing(project_id, expected_revision)
+        data = project.model_dump(mode="json")
+        view = dependent_duplicated(data, view_id)
+        if box_id is not None:
+            box = next((b for b in data.get("scope_boxes", []) if b["id"] == box_id), None)
+            if box is None:
+                raise ValueError(f"There is no scope box {box_id}")
+            view = cropped_to(view, box)
+        return self._save_edit(project, expected_revision, drawings=[view], dry_run=dry_run,
+                               view_id=view["id"])  # fmt: skip
+
+    def set_view_filter(self, project_id, expected_revision, filter_id=None, name=None,
+                        categories=None, rules=None, remove=False):  # fmt: skip
+        """Revit's view filters (tetragon.view_graphics.filter_set): one added, changed or
+        removed (and taken out of the views using it). Returns (the saved project, its id)."""
+        from tetragon import view_graphics
+
+        data = self._at_revision(project_id, expected_revision)
+        filters, views, filter_id = view_graphics.filter_set(data, filter_id, name, categories,
+                                                             rules, remove)  # fmt: skip
+        data["view_filters"] = filters
+        changed = {v["id"]: v for v in views}
+        data["drawings"] = [changed.get(d["id"], d) for d in data["drawings"]]
+        return self.workspace.save(Project.model_validate(data), expected_revision), filter_id
+
+    def set_site_landscape(self, project_id, expected_revision, trees=(), plantings=(),
+                           remove_ids=()):  # fmt: skip
+        """The site's trees, hedges and lawns (tetragon.landscape): added or changed by id,
+        and removed."""
+        data = self._at_revision(project_id, expected_revision)
+        rows = {key: {r["id"]: r for r in data.get(key, [])} for key in ("trees", "plantings")}
+        unknown = sorted(set(remove_ids) - rows["trees"].keys() - rows["plantings"].keys())
+        if unknown:
+            raise ValueError(f"No trees or plantings {unknown}")
+        for key, given in (("trees", trees), ("plantings", plantings)):
+            for row in given:
+                rows[key][row["id"]] = {**rows[key].get(row["id"], {}), **row}
+        for id in remove_ids:
+            rows["trees"].pop(id, None)
+            rows["plantings"].pop(id, None)
+        data["trees"], data["plantings"] = (
+            list(rows["trees"].values()),
+            list(rows["plantings"].values()),
+        )
+        return self.workspace.save(Project.model_validate(data), expected_revision)
+
+    def graphical_schedule(self, project_id, kind):
+        """Vectorworks' and Revit's graphical door or window schedule
+        (tetragon.graphical_schedule): its A3 SVG sheets written to the project's
+        schedules folder. Returns {"kind", "types", "sheets": [paths]}. It schedules what the
+        other schedules do (tetragon.schedules.scheduled: the proposal, each option set's
+        primary option), marked as the project's sheets and browser mark them."""
+        from tetragon.graphical_schedule import sheets, types
+        from tetragon.live import opening_marks
+        from tetragon.schedules import scheduled
+        from tetragon.storage import contained
+
+        stored = self.workspace.load(project_id).model_dump(mode="json")
+        marks = opening_marks(stored)
+        project = scheduled(stored)
+        pages = sheets(project, kind, marks)
+        directory = contained(
+            self.workspace.root, self.workspace.project_dir(project_id) / "schedules"
+        )
+        directory.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for number, svg in enumerate(pages, 1):
+            path = directory / f"{kind}-schedule-{number}.svg"
+            path.write_text(svg, encoding="utf-8")
+            paths.append(str(path))
+        return {"kind": kind, "types": len(types(project, kind, marks)), "sheets": paths,
+                "revision": project["revision"]}  # fmt: skip
 
     def set_option_set(self, project_id, expected_revision, set_id, name, options, primary=None):
         """Revit's design options for agents (tetragon.design_options): an option set added or
@@ -3314,6 +4782,161 @@ class Tetragon:
             "truncated": len(findings) > 50,
             "reuse": report.get("reuse"),
             "room_audit": report.get("room_audit"),
+        }
+
+    def get_audit_findings(
+        self,
+        project_id: str,
+        *,
+        build_id: str | None = None,
+        severity: str | None = None,
+        category: str | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> dict:
+        """Read the latest (or named build's) geometry audit JSON on disk and paginate past
+        the 50-finding cap, optionally filtering by severity and category."""
+        import hashlib
+
+        self.workspace.load(project_id)
+        directory = self.workspace.project_dir(project_id)
+        audits_dir = contained(self.workspace.root, directory / "audits")
+
+        latest_build_id = None
+        pointer = contained(self.workspace.root, directory / "latest-build.json")
+        if pointer.is_file():
+            try:
+                latest_build_id = json.loads(pointer.read_text()).get("build_id")
+            except (OSError, ValueError):
+                latest_build_id = None
+
+        candidates = []
+        if build_id is not None:
+            if not build_id or "/" in build_id or "\\" in build_id or ".." in build_id:
+                raise ValueError("Invalid build_id")
+            contained(audits_dir, audits_dir / f"{build_id}.json")
+            if audits_dir.is_dir():
+                candidates = sorted(
+                    audits_dir.glob(f"{build_id}-*.json"),
+                    key=lambda p: (p.stat().st_mtime, p.name),
+                )
+                exact = audits_dir / f"{build_id}.json"
+                if not candidates and exact.is_file():
+                    candidates = [exact]
+            if not candidates:
+                raise ValueError(
+                    f"No geometry audit found for build {build_id}; run audit_build_geometry first"
+                )
+        else:
+            if audits_dir.is_dir():
+                if latest_build_id:
+                    candidates = sorted(
+                        audits_dir.glob(f"{latest_build_id}-*.json"),
+                        key=lambda p: (p.stat().st_mtime, p.name),
+                    )
+                    exact = audits_dir / f"{latest_build_id}.json"
+                    if not candidates and exact.is_file():
+                        candidates = [exact]
+                if not candidates:
+                    candidates = sorted(
+                        audits_dir.glob("*.json"),
+                        key=lambda p: (p.stat().st_mtime, p.name),
+                    )
+            if not candidates:
+                raise ValueError("No geometry audit found; run audit_build_geometry first")
+
+        audit_path = None
+        report = None
+        for cand in reversed(candidates):
+            try:
+                report = json.loads(cand.read_text())
+                audit_path = cand
+                break
+            except (OSError, ValueError):
+                continue
+        if audit_path is None or report is None:
+            raise ValueError("No readable geometry audit JSON found")
+
+        resolved_build_id = report.get("build_id") or build_id or latest_build_id or audit_path.stem
+        rows: list[dict] = []
+        scan = report.get("intersection_scan")
+        if isinstance(scan, dict):
+            for row in scan.get("findings") or []:
+                if isinstance(row, dict):
+                    rows.append(
+                        {
+                            "category": row.get("category", "intersection"),
+                            "severity": row.get("severity", "error"),
+                            **row,
+                        }
+                    )
+        elif isinstance(report.get("findings"), list):
+            for row in report["findings"]:
+                if isinstance(row, dict):
+                    rows.append(
+                        {
+                            "category": row.get("category", "intersection"),
+                            "severity": row.get("severity", "error"),
+                            **row,
+                        }
+                    )
+
+        room_audit = report.get("room_audit")
+        if isinstance(room_audit, dict):
+            for room in room_audit.get("rooms") or []:
+                if isinstance(room, dict) and room.get("issues"):
+                    rows.append(
+                        {
+                            "category": "room",
+                            "severity": "warning",
+                            "room_id": room.get("id"),
+                            "issues": room["issues"],
+                            **{k: v for k, v in room.items() if k not in ("id", "issues")},
+                        }
+                    )
+
+        connections = report.get("connections")
+        if isinstance(connections, dict):
+            for chk in connections.get("checks") or []:
+                if isinstance(chk, dict) and not chk.get("passed", True):
+                    rows.append({"category": "connection", "severity": "error", **chk})
+
+        if severity is not None:
+            wanted_sev = severity.lower()
+            rows = [r for r in rows if str(r.get("severity", "")).lower() == wanted_sev]
+        if category is not None:
+            wanted_cat = category.lower()
+            rows = [r for r in rows if str(r.get("category", "")).lower() == wanted_cat]
+
+        limit = max(1, min(int(limit), 1000))
+        key = hashlib.sha256(
+            json.dumps([audit_path.name, severity, category, limit]).encode()
+        ).hexdigest()[:10]
+        start = 0
+        if cursor:
+            try:
+                cur_key, cur_offset = cursor.split(":", 1)
+                start = int(cur_offset)
+            except ValueError:
+                raise ValueError(
+                    "Invalid cursor; pass next_cursor from the previous page"
+                ) from None
+            if cur_key != key:
+                raise ValueError(
+                    "This cursor belongs to another audit query; start again without a cursor"
+                )
+            start = max(0, start)
+
+        page = rows[start : start + limit]
+        end = start + len(page)
+        return {
+            "project_id": project_id,
+            "build_id": resolved_build_id,
+            "audit_path": audit_path.name,
+            "total": len(rows),
+            "count": len(page),
+            "next_cursor": f"{key}:{end}" if end < len(rows) else None,
+            "findings": page,
         }
 
     def prepare_site_reference(self, project_id, *, fetch_live=False, context_radius_m=None):

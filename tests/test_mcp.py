@@ -310,7 +310,7 @@ async def test_architectural_detail_and_qa_tools_over_stdio(tmp_path):
         assert {
             "list_profile_generators",
             "generate_sweep_profile",
-            "add_facade_mouldings",
+            "add_sweep_along_walls",
             "add_window_hoods",
             "add_entrance_portals",
             "add_roof_furniture",
@@ -381,15 +381,14 @@ async def test_architectural_detail_and_qa_tools_over_stdio(tmp_path):
         )
         moulded = payload(
             await client.call_tool(
-                "add_facade_mouldings",
+                "add_sweep_along_walls",
                 {
                     "project_id": "arch",
                     "expected_revision": 1,
-                    "prefix": "corn_u",
-                    "storey": "f0",
-                    "z_mm": 2950,
-                    "profile_name": "classical-cornice",
-                    "perimeter_xy": [[0, 4000], [0, 0], [10000, 0], [10000, 4000]],
+                    "wall_ids": ["w_s"],
+                    "height_mm": 2950,
+                    "profile": prof["profile"],
+                    "sweep_id": "corn_u",
                 },
             )
         )
@@ -418,42 +417,12 @@ async def test_architectural_detail_and_qa_tools_over_stdio(tmp_path):
             )
         )
         assert portaled["project"]["revision"] == 4 and "w_s" in portaled["clear_zones"]
-        gut = payload(
-            await client.call_tool(
-                "add_roof_furniture",
-                {
-                    "project_id": "arch",
-                    "expected_revision": 4,
-                    "kind": "gutter",
-                    "params": {
-                        "gutter_id": "g_s",
-                        "storey": "f0",
-                        "wall_start_xy": [10000, -200],
-                        "wall_end_xy": [0, -200],
-                        "eave_z_mm": 3500,
-                        "pitch_deg": 40,
-                        "overhang_mm": 300,
-                    },
-                },
-            )
+        # Gutters went from add_roof_furniture in 0.8.0: add_roof_rainwater makes them.
+        gutter = await client.call_tool(
+            "add_roof_furniture",
+            {"project_id": "arch", "expected_revision": 4, "kind": "gutter", "params": {}},
         )
-        assert gut["revision"] == 5
-        drained = payload(
-            await client.call_tool(
-                "connect_gutter_downpipes",
-                {
-                    "project_id": "arch",
-                    "expected_revision": 5,
-                    "gutter_id": "g_s",
-                    "offsets_mm": [1000],
-                    "terrain_mm": 0,
-                    "setback_mm": -320,
-                    "add_fittings": True,
-                },
-            )
-        )
-        assert drained["revision"] == 6
-        assert any(e["id"].startswith("dboot_") for e in drained["elements"])
+        assert gutter.isError
 
 
 async def test_readme_and_agent_guide_name_every_tool_and_only_tools(tmp_path):
@@ -476,10 +445,58 @@ async def test_readme_and_agent_guide_name_every_tool_and_only_tools(tmp_path):
     root = Path(__file__).resolve().parents[1]
     readme = (root / "README.md").read_text()
     section = readme[readme.index("## Connect MCP") : readme.index("## Family and drawing")]
+    from tetragon.server import TOOLSETS
+
     listed = set(re.findall(r"`([a-z_]+)(?:\(|`)", section)) - {"expected_revision", "tetragon"}
+    listed -= set(TOOLSETS)  # the toolsets' names, beside their tools
     assert listed == tools | prompts
     guide = (root / "docs" / "agents.md").read_text()
     named = {n for n in re.findall(r"`([a-z_]+)(?:\(|`)", guide) if "_" in n}
     arguments = {"expected_revision", "from_easting", "from_northing", "storey_height_mm",
                  "gable_wall_ids", "under_roof_id"}  # fmt: skip
     assert named - arguments <= tools | prompts
+
+
+async def test_every_tool_has_a_title_and_annotations(tmp_path):
+    """Clients read the hints to decide what needs confirmation: reads change nothing, writes
+    are never idempotent (a repeated expected_revision is a conflict), removals are
+    destructive, and the provider tools reach the open world."""
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "tetragon.server"],
+        env={**os.environ, "TETRAGON_WORKSPACE": str(tmp_path)},
+    )  # fmt: skip
+
+    def payload(result):
+        assert not result.isError, result.content
+        return json.loads("".join(c.text for c in result.content if hasattr(c, "text")))
+
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        initialized = await client.initialize()
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        kinds = tools["get_family_schema"].inputSchema["properties"]["kind"]["enum"]
+        schemas = {k: payload(await client.call_tool("get_family_schema", {"kind": k}))
+                   for k in ("column", "railing", "ceiling", "fixture")}  # fmt: skip
+    for name, tool in tools.items():
+        hints = tool.annotations
+        assert tool.title and hints is not None and hints.title == tool.title, name
+        assert hints.readOnlyHint is not None and hints.openWorldHint is not None, name
+        if not hints.readOnlyHint:
+            assert hints.idempotentHint is False and hints.destructiveHint is not None, name
+    read_only = {n for n, t in tools.items() if t.annotations.readOnlyHint}
+    assert {"inspect_project", "get_opening_schedule", "search_addresses"} <= read_only
+    assert not {"apply_building_changes", "build_project", "create_project"} & read_only
+    destructive = {n for n, t in tools.items() if t.annotations.destructiveHint}
+    assert {"apply_building_changes", "accept_primary_option", "delete_design_option",
+            "add_roof_rainwater", "create_proposal_package"} <= destructive  # fmt: skip
+    assert not {"set_phase", "demolish", "restore_revision"} & destructive
+    open_world = {n for n, t in tools.items() if t.annotations.openWorldHint}
+    assert {"search_addresses", "building_heights", "create_project_from_outline"} <= open_world
+    assert not {"inspect_project", "build_project", "render_project"} & open_world
+    # The guidance names the current routes, not the superseded ones.
+    instructions = initialized.instructions
+    assert "add_roof_rainwater" in instructions and "add_sweep_along_walls" in instructions
+    assert "connect_gutter_downpipes" not in instructions
+    assert {"column", "railing", "ceiling", "fixture"} <= set(kinds)
+    assert {k: s["model"] for k, s in schemas.items()} == {
+        "column": "Column", "railing": "Railing", "ceiling": "Ceiling", "fixture": "Fixture",
+    }  # fmt: skip

@@ -8,8 +8,12 @@ import time
 import zlib
 from pathlib import Path
 
-import bpy
-from mathutils import Vector
+try:
+    import bpy
+    from mathutils import Vector
+except ImportError:  # pure-Python helper tests outside Blender
+    bpy = None
+    Vector = None
 
 
 def material(name, color, roughness=0.65, metal=0):
@@ -1066,13 +1070,55 @@ def inward_positive(pos_reach, neg_reach):
     return max(pos_reach) < max(neg_reach)
 
 
+def twilight_interior_scale(sun_elevation_deg):
+    """Smooth attenuation of lit-room emission below +2 deg sun elevation so twilight
+    auto-exposure (+4..+8 EV at blue hour) leaves lit windows warm amber instead of clipping
+    to pure white. Daylight (>= 2 deg or unset) keeps emission unchanged (1.0)."""
+    if sun_elevation_deg is None or sun_elevation_deg >= 2.0:
+        return 1.0
+    drop = 2.0 - float(sun_elevation_deg)
+    return max(0.001, 2.0 ** (-1.0 * drop))
+
+
+def sill_lamp_emission(lights_on):
+    """The windowsills' opal table lamps' emission: off by day, lit when rooms have their
+    lights on (RenderOptions.lights_on), as at dusk."""
+    return 3.2 if lights_on > 0 else 0.0
+
+
+def apply_twilight_interior_scale(sun_elevation_deg):
+    """Update every tagged lit-interior material's emission strength for the current sun
+    elevation (called when building interiors and whenever a series shot changes the sun)."""
+    scale = twilight_interior_scale(sun_elevation_deg)
+    for mat in bpy.data.materials:
+        base = mat.get("TetragonBaseEmission")
+        if base is None or not mat.use_nodes:
+            continue
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            bsdf.inputs["Emission Strength"].default_value = float(base) * scale
+    return scale
+
+
 def build_window_interiors(
-    cad, context, scene, seed, lib=None, lights_on=0.0, floodlights=False, ground=0.0
+    cad,
+    context,
+    scene,
+    seed,
+    lib=None,
+    lights_on=0.0,
+    floodlights=False,
+    ground=0.0,
+    room_brightness=1.0,
+    sun_elevation_deg=None,
+    plain_ids=(),
 ):
     """Automatically build real 3D recessed Scandinavian room interiors & matte-white window
     reveals behind every glass pane in the CAD model, and disable opaque glass shadows so real
     Cycles sunlight pours through the dark mullions onto bright white reveals, proud windowsills,
-    wooden floors, framed artwork, and subtle windowsill plants/lamps (no curtains or blinds)."""
+    wooden floors, framed artwork, and subtle windowsill plants/lamps (no curtains or blinds).
+    The windows of `plain_ids` (RenderOptions.plain_interior_ids: a stair's or a hall's) get the
+    room box only, unfurnished; every other window is furnished as before."""
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     rng = random.Random(seed * 41 + 7)
@@ -1081,10 +1127,14 @@ def build_window_interiors(
     ceil_mat = material("Illustrative interior ceiling", (0.52, 0.50, 0.47), 0.88)
     floor_mat = material("Illustrative interior oak floor", (0.14, 0.085, 0.045), 0.48)
     frame_mat = material("Illustrative interior art frame", (0.06, 0.05, 0.04), 0.52)
+    twilight_scale = twilight_interior_scale(sun_elevation_deg)
     opal_mat = material("Illustrative interior opal lamp", (0.98, 0.90, 0.74), 0.25)
+    opal_mat["TetragonBaseEmission"] = sill_lamp_emission(lights_on)
     opal_bsdf = opal_mat.node_tree.nodes.get("Principled BSDF")
     opal_bsdf.inputs["Emission Color"].default_value = (1.0, 0.84, 0.58, 1.0)
-    opal_bsdf.inputs["Emission Strength"].default_value = 3.2
+    opal_bsdf.inputs["Emission Strength"].default_value = (
+        sill_lamp_emission(lights_on) * twilight_scale
+    )
     wall_mats = [
         material(f"Illustrative interior wall {i}", c, 0.90)
         for i, c in enumerate(
@@ -1108,35 +1158,33 @@ def build_window_interiors(
             ]
         )
     ]
-    # Varied interior luminance so rooms break up uniform window rows (-2.5 to -5.5 EV vs sun).
+    # Varied interior luminance so rooms break up uniform window rows (-2.5 to -5.5 EV vs sun),
+    # scaled by room_brightness (RenderOptions; 1 keeps these).
     for i, wm in enumerate(wall_mats):
         wbsdf = wm.node_tree.nodes.get("Principled BSDF")
         wbsdf.inputs["Emission Color"].default_value = wbsdf.inputs["Base Color"].default_value[:]
         wbsdf.inputs["Emission Strength"].default_value = (
-            0.028,
-            0.005,
-            0.012,
-            0.022,
-            0.007,
-            0.003,
-        )[i]
+            room_brightness * (0.028, 0.005, 0.012, 0.022, 0.007, 0.003)[i]
+        )
     ceil_bsdf = ceil_mat.node_tree.nodes.get("Principled BSDF")
     ceil_bsdf.inputs["Emission Color"].default_value = (0.65, 0.62, 0.58, 1.0)
-    ceil_bsdf.inputs["Emission Strength"].default_value = 0.014
+    ceil_bsdf.inputs["Emission Strength"].default_value = 0.014 * room_brightness
 
     # A room with its lights on: a warm (about 2700 K) ceiling light that fills the room box,
     # so the window glows at dusk, bright against the sky. RenderOptions.lights_on is the
     # share of rooms lit; their pick has its own seed, so the rooms themselves don't change.
     lit_mat = material("Illustrative interior ceiling light", (0.9, 0.86, 0.8), 0.6)
+    lit_mat["TetragonBaseEmission"] = 20.0
     lit_bsdf = lit_mat.node_tree.nodes.get("Principled BSDF")
-    # 2700 K, and dim enough that blue hour's raised exposure (about +3 stops) leaves it amber:
-    # brighter, AgX takes clipped highlights to white and the rooms read as white sheets.
+    # 2700 K, scaled by twilight_interior_scale so blue hour's auto-exposure leaves lit rooms
+    # warm amber instead of clipping to pure white.
     lit_bsdf.inputs["Emission Color"].default_value = (1.0, 0.56, 0.24, 1.0)
-    lit_bsdf.inputs["Emission Strength"].default_value = 20.0
+    lit_bsdf.inputs["Emission Strength"].default_value = 20.0 * twilight_scale
     lit_wall = material("Illustrative interior lit wall", (0.55, 0.50, 0.44), 0.9)
+    lit_wall["TetragonBaseEmission"] = 2.0
     lit_wall_bsdf = lit_wall.node_tree.nodes.get("Principled BSDF")
     lit_wall_bsdf.inputs["Emission Color"].default_value = (1.0, 0.58, 0.28, 1.0)
-    lit_wall_bsdf.inputs["Emission Strength"].default_value = 2.0
+    lit_wall_bsdf.inputs["Emission Strength"].default_value = 2.0 * twilight_scale
     lit_rng = random.Random(seed * 59 + 3)
     all_mats = [
         reveal_mat,
@@ -1309,6 +1357,11 @@ def build_window_interiors(
         )
         add_quad(pt(-bw, bz0, depth), pt(bw, bz0, depth), pt(bw, bz0, d1), pt(-bw, bz0, d1), 3)
 
+        # A stair's or hall's window (plain_ids): the box above, unfurnished. Its furnishing's
+        # random draws are still made, so every other room stays as it was.
+        furnish = obj.get("TetragonElementId") not in plain_ids
+        deco_box = add_box if furnish else (lambda *a, **k: None)
+        deco_quad = add_quad if furnish else (lambda *a, **k: None)
         # Subtle lived-in Scandinavian room details (no curtains or blinds!):
         # 1. Framed minimalist art on the back wall (~42% of wider windows).
         if rw >= 0.34 and rng.random() < 0.42:
@@ -1316,8 +1369,8 @@ def build_window_interiors(
             ah = min(0.38, hh * 0.45)
             ac_z = (rh_bot + rh_top) * 0.5 + rng.uniform(-0.08, 0.10)
             ac_u = rng.uniform(-rw * 0.25, rw * 0.25)
-            add_box(pt(ac_u, ac_z, depth - 0.02), right, in_dir, aw + 0.025, 0.018, ah + 0.025, 4)
-            add_quad(
+            deco_box(pt(ac_u, ac_z, depth - 0.02), right, in_dir, aw + 0.025, 0.018, ah + 0.025, 4)
+            deco_quad(
                 pt(ac_u - aw, ac_z - ah, depth - 0.042),
                 pt(ac_u + aw, ac_z - ah, depth - 0.042),
                 pt(ac_u + aw, ac_z + ah, depth - 0.042),
@@ -1330,7 +1383,8 @@ def build_window_interiors(
             sill_u = rng.choice((-1.0, 1.0)) * min(rw * 0.52, rw - 0.14)
             sill_pt = pt(sill_u, rh_bot + 0.005, 0.15)
             if lib is not None and rng.random() < 0.65:
-                lib.instance(
+                plant = lib.instance if furnish else (lambda *a, **k: None)
+                plant(
                     "potted_plant_04",
                     f"Illustrative windowsill plant {win_idx}",
                     tuple(sill_pt),
@@ -1341,16 +1395,16 @@ def build_window_interiors(
                 )
             else:
                 # Minimalist Danish opal mushroom/dome table lamp silhouette on the bright sill.
-                add_box(pt(sill_u, rh_bot + 0.09, 0.15), right, in_dir, 0.032, 0.032, 0.085, 1)
-                add_box(pt(sill_u, rh_bot + 0.22, 0.15), right, in_dir, 0.085, 0.085, 0.060, 5)
+                deco_box(pt(sill_u, rh_bot + 0.09, 0.15), right, in_dir, 0.032, 0.032, 0.085, 1)
+                deco_box(pt(sill_u, rh_bot + 0.22, 0.15), right, in_dir, 0.085, 0.085, 0.060, 5)
 
         # 3. Minimalist Nordic pendant lamp hanging inside ~22% of rooms.
         if rw >= 0.30 and rng.random() < 0.22:
             p_d = rng.uniform(0.75, 1.20)
             p_u = rng.uniform(-rw * 0.22, rw * 0.22)
             p_z = bz1 - 0.34
-            add_box(pt(p_u, (bz1 + p_z) * 0.5, p_d), right, in_dir, 0.006, 0.006, 0.17, 4)
-            add_box(pt(p_u, p_z, p_d), right, in_dir, 0.13, 0.13, 0.085, 5)
+            deco_box(pt(p_u, (bz1 + p_z) * 0.5, p_d), right, in_dir, 0.006, 0.006, 0.17, 4)
+            deco_box(pt(p_u, p_z, p_d), right, in_dir, 0.13, 0.13, 0.085, 5)
         win_idx += 1
 
     if faces:
@@ -1556,25 +1610,30 @@ def floodlight_facades(
     return uplights, [lamp for _, lamp in washers]
 
 
-def build_ortho_ground(image_path, extent_m, bounds, ground, collection, street_collar_m=14.0):
+def build_ortho_ground(image_path, extent_m, bounds, ground, collection, street_collar_m=14.0,
+                       delight=0.0):  # fmt: skip
     """Lay a model-aligned georeferenced orthophoto plane outside the immediate building + street
     corridor so foreground 3D asphalt, kerbs & paving stay razor-sharp while distant surroundings
-    match real Danish aerial context."""
+    match real Danish aerial context. `street_collar_m` None: one plane over its whole extent,
+    for a scene with no 3D street (the studio context), the building standing on it."""
     path = Path(image_path)
     if not path.is_file():
         return
     ex0, ey0, ex1, ey1 = extent_m
-    bx0, by0, _, bx1, by1, _ = bounds
-    ix0 = max(ex0, bx0 - street_collar_m)
-    iy0 = max(ey0, by0 - street_collar_m)
-    ix1 = min(ex1, bx1 + street_collar_m)
-    iy1 = min(ey1, by1 + street_collar_m)
-    strips = [
-        (ex0, ey0, ex1, iy0),  # south strip
-        (ex0, iy1, ex1, ey1),  # north strip
-        (ex0, iy0, ix0, iy1),  # west strip
-        (ix1, iy0, ex1, iy1),  # east strip
-    ]
+    if street_collar_m is None:
+        strips = [(ex0, ey0, ex1, ey1)]
+    else:
+        bx0, by0, _, bx1, by1, _ = bounds
+        ix0 = max(ex0, bx0 - street_collar_m)
+        iy0 = max(ey0, by0 - street_collar_m)
+        ix1 = min(ex1, bx1 + street_collar_m)
+        iy1 = min(ey1, by1 + street_collar_m)
+        strips = [
+            (ex0, ey0, ex1, iy0),  # south strip
+            (ex0, iy1, ex1, ey1),  # north strip
+            (ex0, iy0, ix0, iy1),  # west strip
+            (ix1, iy0, ex1, iy1),  # east strip
+        ]
     verts, faces, uvs = [], [], []
     z = ground - 0.025
     for sx0, sy0, sx1, sy1 in strips:
@@ -1598,7 +1657,22 @@ def build_ortho_ground(image_path, extent_m, bounds, ground, collection, street_
     tex.extension = "EXTEND"
     coord = nodes.new("ShaderNodeTexCoord")
     links.new(coord.outputs["UV"], tex.inputs["Vector"])
-    links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    colour = tex.outputs["Color"]
+    if delight > 0:
+        # De-lit (RenderOptions.ortho_ground_delight): 0.4^s * photo^(1 - s/2), saturation
+        # raised by 0.3 s, so the render's own sun and shadows light it.
+        curve = nodes.new("ShaderNodeGamma")
+        curve.inputs["Gamma"].default_value = 1.0 - 0.5 * delight
+        links.new(colour, curve.inputs["Color"])
+        scale = nodes.new("ShaderNodeVectorMath")
+        scale.operation = "SCALE"
+        scale.inputs["Scale"].default_value = 0.4**delight
+        links.new(curve.outputs["Color"], scale.inputs[0])
+        vivid = nodes.new("ShaderNodeHueSaturation")
+        vivid.inputs["Saturation"].default_value = 1.0 + 0.3 * delight
+        links.new(scale.outputs["Vector"], vivid.inputs["Color"])
+        colour = vivid.outputs["Color"]
+    links.new(colour, bsdf.inputs["Base Color"])
     mesh_object("Illustrative orthophoto ground", verts, faces, mat, collection, uvs=uvs)
 
 
@@ -2324,7 +2398,8 @@ def weather(mat, amount, ground, north, photoreal=False):
     if role not in WEATHERED:
         return
     if role == "glass":
-        interiors(mat, amount, photoreal=photoreal)
+        if not mat.get("TetragonGlassPreset"):  # a preset varies its own rooms (glass_shader)
+            interiors(mat, amount, photoreal=photoreal)
         return
     w = Weathering(mat, ao_samples=1 if photoreal else 8)
     bsdf = w.nodes.get("Principled BSDF")
@@ -2597,6 +2672,259 @@ def interiors(mat, amount, photoreal=False):
     w.links.new(w.vector("SCALE", tone, room), bsdf.inputs["Base Color"])
 
 
+# Glass presets (RenderOptions.glass_preset). A pane is a solid, so light crossing it passes two
+# thin-wall faces: `transmittance` is the whole pane's, each face takes its square root. The
+# coat stands for the reflections of a unit's inner faces; `shadow` is the share of sunlight a
+# face lets through to the rooms (see interiors); `wave` the drawn glass's waviness.
+GLASS_PRESETS = {
+    "clear_single": dict(
+        transmittance=0.88,
+        tint=(0.95, 1.0, 0.965),
+        coat=0.0,
+        tilt_deg=0.6,
+        pillow_mm=0.0,
+        wave=1.0,
+        shadow=0.45,
+    ),
+    "double_low_e": dict(
+        transmittance=0.76,
+        tint=(1.0, 1.0, 0.99),
+        coat=0.6,
+        tilt_deg=0.35,
+        pillow_mm=1.5,
+        wave=0.0,
+        shadow=0.28,
+    ),
+    "reflective": dict(
+        transmittance=0.5,
+        tint=(0.86, 0.94, 1.0),
+        coat=1.0,
+        tilt_deg=0.25,
+        pillow_mm=2.0,
+        wave=0.0,
+        shadow=0.16,
+    ),
+}
+
+
+def tag_panes(obj, seed):
+    """Give each pane of a glass object its own random value and coordinates across it, as
+    point attributes: "tetragon_pane" (0..1) and "tetragon_pane_uv" (-1..1 from its centre to
+    its edges, in the plane of its largest face). A pane is a connected piece of the mesh,
+    vertices at one position joined (a CAD tessellation repeats an edge's points on each face
+    it bounds), so a pane's two faces and its edges share one value. Returns the panes found."""
+    import numpy
+
+    mesh = obj.data
+    count = len(mesh.vertices)
+    if not count or not mesh.polygons:
+        return 0
+    co = numpy.empty(count * 3)
+    mesh.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3) @ numpy.array(obj.matrix_world.to_3x3()).T + numpy.array(
+        obj.matrix_world.translation
+    )
+    starts = numpy.empty(len(mesh.polygons), dtype=numpy.int64)
+    totals = numpy.empty(len(mesh.polygons), dtype=numpy.int64)
+    mesh.polygons.foreach_get("loop_start", starts)
+    mesh.polygons.foreach_get("loop_total", totals)
+    corners = numpy.empty(len(mesh.loops), dtype=numpy.int64)
+    mesh.loops.foreach_get("vertex_index", corners)
+    first = corners[starts]
+    owner = numpy.repeat(numpy.arange(len(starts)), totals)
+    edges = [numpy.stack([first[owner], corners], axis=1)]
+    _, same = numpy.unique(numpy.round(co / 1e-4).astype(numpy.int64), axis=0, return_inverse=True)
+    lead = numpy.full(same.max() + 1, count, dtype=numpy.int64)
+    numpy.minimum.at(lead, same.ravel(), numpy.arange(count))
+    edges.append(numpy.stack([lead[same.ravel()], numpy.arange(count)], axis=1))
+    edges = numpy.concatenate(edges)
+    label = numpy.arange(count)
+    while True:
+        low = numpy.minimum(label[edges[:, 0]], label[edges[:, 1]])
+        nxt = label.copy()
+        numpy.minimum.at(nxt, edges[:, 0], low)
+        numpy.minimum.at(nxt, edges[:, 1], low)
+        nxt = nxt[nxt]
+        if numpy.array_equal(nxt, label):
+            break
+        label = nxt
+    areas = numpy.empty(len(starts))
+    normals = numpy.empty(len(starts) * 3)
+    mesh.polygons.foreach_get("area", areas)
+    mesh.polygons.foreach_get("normal", normals)
+    normals = normals.reshape(-1, 3) @ numpy.array(obj.matrix_world.to_3x3()).T
+    value = numpy.zeros(count, dtype=numpy.float32)
+    across = numpy.zeros((count, 3), dtype=numpy.float32)
+    panes = numpy.unique(label)
+    pane_of_polygon = label[first]
+    for pane in panes:
+        members = numpy.nonzero(label == pane)[0]
+        faces = numpy.nonzero(pane_of_polygon == pane)[0]
+        n = normals[faces[numpy.argmax(areas[faces])]]
+        n = n / (numpy.linalg.norm(n) or 1)
+        right = (
+            numpy.array([1.0, 0, 0])
+            if abs(n[2]) > 0.9
+            else numpy.cross([0.0, 0, 1], n) / numpy.linalg.norm(numpy.cross([0.0, 0, 1], n))
+        )
+        up = numpy.cross(n, right)
+        points = co[members]
+        s, t = points @ right, points @ up
+        half_s = max((s.max() - s.min()) / 2, 1e-3)
+        half_t = max((t.max() - t.min()) / 2, 1e-3)
+        across[members, 0] = (s - (s.max() + s.min()) / 2) / half_s
+        across[members, 1] = (t - (t.max() + t.min()) / 2) / half_t
+        centre = numpy.round(points.mean(axis=0), 3)
+        key = f"{seed}:{obj.name}:{centre[0]:.3f},{centre[1]:.3f},{centre[2]:.3f}"
+        value[members] = zlib.crc32(key.encode()) / 2**32
+    for name in ("tetragon_pane", "tetragon_pane_uv"):
+        if name in mesh.attributes:
+            mesh.attributes.remove(mesh.attributes[name])
+    mesh.attributes.new("tetragon_pane", "FLOAT", "POINT").data.foreach_set("value", value)
+    mesh.attributes.new("tetragon_pane_uv", "FLOAT_VECTOR", "POINT").data.foreach_set(
+        "vector", across.ravel()
+    )
+    return len(panes)
+
+
+class GlassNodes(Weathering):
+    """Weathering's node arithmetic, its nodes named "Tetragon glass ..."."""
+
+    def add(self, kind, inputs=(), **settings):
+        node = super().add(kind, inputs, **settings)
+        node.name = "Tetragon glass " + kind.removeprefix("ShaderNode")
+        return node
+
+
+def glass_shader(mat, preset, tilt_deg=None, pillow_mm=None):
+    """Photoreal glazing of a GLASS_PRESETS preset on a glass material: thin-wall faces of the
+    preset's tint and transmittance, fully transmissive (no diffuse share, which reads as
+    paint), a coat for the unit's inner reflections, and each pane (tag_panes) tilted at random
+    by up to `tilt_deg` and bowed `pillow_mm` at its centre, so neighbouring panes reflect
+    different slices of the street and each pane's reflection bends across it. The rooms seen
+    through it vary per window (Object Info), lighter or darker, warmer or cooler; shadow rays
+    pass the preset's share of sunlight to them (interiors). No curtains or blinds."""
+    spec = GLASS_PRESETS[preset]
+    tilt = math.radians(spec["tilt_deg"] if tilt_deg is None else tilt_deg)
+    pillow = (spec["pillow_mm"] if pillow_mm is None else pillow_mm) / 1000
+    g = GlassNodes(mat)
+    bsdf = g.nodes.get("Principled BSDF")
+    random = g.add("ShaderNodeObjectInfo").outputs["Random"]
+    room = g.math(
+        "ADD", g.math("MULTIPLY", g.math("FRACT", g.math("MULTIPLY", random, 13.0)), 0.2), 0.86
+    )
+    warmth = g.mix(
+        g.math("FRACT", g.math("MULTIPLY", random, 7.0)), (1.03, 1.0, 0.96, 1), (0.96, 1.0, 1.03, 1)
+    )
+    face = math.sqrt(spec["transmittance"])
+    tone = g.vector("MULTIPLY", tuple(face * c for c in spec["tint"]), warmth)
+    g.links.new(
+        g.vector("MINIMUM", g.vector("SCALE", tone, room), (1.0, 1.0, 1.0)),
+        bsdf.inputs["Base Color"],
+    )
+    bsdf.inputs["Thin Wall"].default_value = True
+    bsdf.inputs["Transmission Weight"].default_value = 1.0
+    bsdf.inputs["Metallic"].default_value = 0.0
+    bsdf.inputs["Roughness"].default_value = 0.004
+    bsdf.inputs["IOR"].default_value = 1.52
+    bsdf.inputs["Specular IOR Level"].default_value = 0.5
+    bsdf.inputs["Coat Weight"].default_value = spec["coat"]
+    bsdf.inputs["Coat IOR"].default_value = 1.52
+    bsdf.inputs["Coat Roughness"].default_value = 0.003
+    normal = g.add("ShaderNodeNewGeometry").outputs["Normal"]
+    if tilt:
+        pane = g.add(
+            "ShaderNodeAttribute", attribute_type="GEOMETRY", attribute_name="tetragon_pane"
+        )
+        dice = g.add(
+            "ShaderNodeTexWhiteNoise", {"W": pane.outputs["Factor"]}, noise_dimensions="1D"
+        )
+        # Three angles in [-tilt, tilt]: the pane's normal leans up to about `tilt` any way.
+        angles = g.vector(
+            "SCALE", g.vector("SUBTRACT", dice.outputs["Color"], (0.5, 0.5, 0.5)), 2 * tilt
+        )
+        normal = g.add(
+            "ShaderNodeVectorRotate",
+            {"Vector": normal, "Rotation": angles},
+            rotation_type="EULER_XYZ",
+        ).outputs["Vector"]
+    if pillow:
+        across = g.add(
+            "ShaderNodeAttribute", attribute_type="GEOMETRY", attribute_name="tetragon_pane_uv"
+        ).outputs["Vector"]
+        uv = g.add("ShaderNodeSeparateXYZ", (across,)).outputs
+        # A paraboloid over the pane: 0 at its edges, 1 at its centre.
+        bow = g.math(
+            "MULTIPLY",
+            g.math("SUBTRACT", 1.0, g.math("MULTIPLY", uv["X"], uv["X"])),
+            g.math("SUBTRACT", 1.0, g.math("MULTIPLY", uv["Y"], uv["Y"])),
+        )
+        normal = g.add(
+            "ShaderNodeBump", {"Strength": 1.0, "Distance": pillow, "Height": bow, "Normal": normal}
+        ).outputs["Normal"]
+    if spec["wave"]:
+        position = g.add("ShaderNodeNewGeometry").outputs["Position"]
+        normal = g.add(
+            "ShaderNodeBump",
+            {
+                "Strength": 0.24 * spec["wave"],
+                "Distance": 0.0022,
+                "Height": g.noise(position, 0.72, detail=1.5, roughness=0.4),
+                "Normal": normal,
+            },
+        ).outputs["Normal"]
+    g.links.new(normal, bsdf.inputs["Normal"])
+    g.links.new(normal, bsdf.inputs["Coat Normal"])
+    out = next(n for n in g.nodes if n.type == "OUTPUT_MATERIAL")
+    light_path = g.add("ShaderNodeLightPath")
+    through = g.add("ShaderNodeBsdfTransparent")
+    through.inputs["Color"].default_value = (spec["shadow"],) * 3 + (1.0,)
+    mix = g.add("ShaderNodeMixShader")
+    g.links.new(light_path.outputs["Is Shadow Ray"], mix.inputs["Fac"])
+    g.links.new(bsdf.outputs["BSDF"], mix.inputs[1])
+    g.links.new(through.outputs["BSDF"], mix.inputs[2])
+    g.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+    mat["TetragonGlassPreset"] = preset
+
+
+def overcast_sky(nodes, links, strength=1.0):
+    """The CIE standard overcast sky (Moon and Spencer) as the world: radiance
+    Lz (1 + 2 sin g) / 3 at elevation g, so the zenith is three times the horizon, a faintly
+    cool white, and the ground below the horizon a tenth of the zenith. No sun."""
+    coordinates = nodes.new("ShaderNodeTexCoord")
+    direction = nodes.new("ShaderNodeVectorMath")
+    direction.operation = "NORMALIZE"
+    links.new(coordinates.outputs["Generated"], direction.inputs[0])
+    z = nodes.new("ShaderNodeSeparateXYZ")
+    links.new(direction.outputs["Vector"], z.inputs[0])
+    up = nodes.new("ShaderNodeMath")
+    up.operation = "MAXIMUM"
+    up.inputs[1].default_value = 0.0
+    links.new(z.outputs["Z"], up.inputs[0])
+    gradient = nodes.new("ShaderNodeMapRange")  # (1 + 2 z) / 3 for z in 0..1
+    gradient.inputs["From Min"].default_value = 0.0
+    gradient.inputs["From Max"].default_value = 1.0
+    gradient.inputs["To Min"].default_value = 1 / 3
+    gradient.inputs["To Max"].default_value = 1.0
+    links.new(up.outputs[0], gradient.inputs["Value"])
+    above = nodes.new("ShaderNodeMath")
+    above.operation = "GREATER_THAN"
+    above.inputs[1].default_value = 0.0
+    links.new(z.outputs["Z"], above.inputs[0])
+    radiance = nodes.new("ShaderNodeMix")
+    radiance.data_type = "FLOAT"
+    radiance.inputs[2].default_value = 0.1
+    links.new(above.outputs[0], radiance.inputs[0])
+    links.new(gradient.outputs["Result"], radiance.inputs[3])
+    background = nodes.get("Background")
+    background.inputs["Color"].default_value = (0.93, 0.96, 1.0, 1.0)
+    scale = nodes.new("ShaderNodeMath")
+    scale.operation = "MULTIPLY"
+    scale.inputs[1].default_value = strength
+    links.new(radiance.outputs[0], scale.inputs[0])
+    links.new(scale.outputs[0], background.inputs["Strength"])
+
+
 def hdri_sun(image):
     """The sun in an equirectangular HDRI: the direction towards it in the image's own frame
     (Cycles: column u at the angle 2 pi (0.5 - u) from +X, rows from the nadir up), the luminance
@@ -2733,6 +3061,35 @@ def street_reflections(world, directory, assets, options):
     world["TetragonReflectionHDRI"] = name
 
 
+def haze_airlight_rgb(sun_elevation_deg, sky_kind="auto"):
+    """Sky-matched linear horizon airlight RGB for Koschmieder aerial haze:
+    overcast returns neutral cool grey, golden hour (0 <= sun_el < 10) warm amber-gold,
+    daylight (sun_el >= 10 or unset) clean cool sky blue, and twilight (sun_el < 0) deep
+    twilight blue scaled to Blender's physical twilight horizon radiance. `sky_kind="physical"`
+    scales daylight/golden-hour radiance to match Blender's MULTIPLE_SCATTERING sky."""
+    if sky_kind == "overcast":
+        return (0.34, 0.36, 0.38)
+    physical = sky_kind == "physical"
+    if sun_elevation_deg is None or sun_elevation_deg >= 10.0:
+        return (2.35, 3.45, 4.65) if physical else (0.62, 0.82, 1.08)
+    el = float(sun_elevation_deg)
+    if el < 0.0:
+        scale = max(0.015, 2.0 ** (0.65 * el))
+        return (round(0.10 * scale, 5), round(0.22 * scale, 5), round(0.52 * scale, 5))
+    t = el / 10.0
+    if physical:
+        return (
+            round(0.95 + t * (2.10 - 0.95), 5),
+            round(0.62 + t * (1.85 - 0.62), 5),
+            round(0.38 + t * (1.45 - 0.38), 5),
+        )
+    return (
+        round(0.92 + t * (0.84 - 0.92), 5),
+        round(0.58 + t * (0.74 - 0.58), 5),
+        round(0.30 + t * (0.60 - 0.30), 5),
+    )
+
+
 def photo_finish(
     scene,
     vignette,
@@ -2743,16 +3100,51 @@ def photo_finish(
     aerial_haze=0,
     film_grain=0,
     photoreal=False,
+    visibility_km=None,
+    airlight_rgb=None,
 ):
-    """Compositor: physical aerial perspective haze (Cycles Mist pass), colour saturation,
-    optical highlight bloom, lens distortion & chromatic aberration, radial vignetting, and
-    subtle full-frame camera sensor micro-grain."""
+    """Compositor: physical aerial perspective haze (Koschmieder Depth pass when visibility_km
+    is set, or legacy Cycles Mist pass), colour saturation, optical highlight bloom, lens
+    distortion & chromatic aberration, radial vignetting, and subtle full-frame camera sensor
+    micro-grain."""
     tree = bpy.data.node_groups.new("Tetragon photographic finish", "CompositorNodeTree")
     tree.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
     nodes, links = tree.nodes, tree.links
     rl = nodes.new("CompositorNodeRLayers")
     image = rl.outputs["Image"]
-    if aerial_haze and "Mist" in rl.outputs:
+    if visibility_km is not None and "Depth" in rl.outputs:
+        # Koschmieder aerial perspective: T = exp(-3.912 * Z / (visibility_km * 1000.0)),
+        # gated to geometry only (Cycles writes 1e10 to Depth on background/sky rays).
+        beta = 3.912 / (float(visibility_km) * 1000.0)
+        is_geo = nodes.new("ShaderNodeMath")
+        is_geo.operation = "LESS_THAN"
+        is_geo.inputs[1].default_value = 1e8
+        links.new(rl.outputs["Depth"], is_geo.inputs[0])
+        neg_tau = nodes.new("ShaderNodeMath")
+        neg_tau.operation = "MULTIPLY"
+        neg_tau.inputs[1].default_value = -beta
+        links.new(rl.outputs["Depth"], neg_tau.inputs[0])
+        trans = nodes.new("ShaderNodeMath")
+        trans.operation = "EXPONENT"
+        links.new(neg_tau.outputs[0], trans.inputs[0])
+        veil = nodes.new("ShaderNodeMath")
+        veil.operation = "SUBTRACT"
+        veil.use_clamp = True
+        veil.inputs[0].default_value = 1.0
+        links.new(trans.outputs[0], veil.inputs[1])
+        haze_fac = nodes.new("ShaderNodeMath")
+        haze_fac.operation = "MULTIPLY"
+        links.new(veil.outputs[0], haze_fac.inputs[0])
+        links.new(is_geo.outputs[0], haze_fac.inputs[1])
+        haze_mix = nodes.new("ShaderNodeMix")
+        haze_mix.data_type = "RGBA"
+        haze_mix.clamp_factor = True
+        links.new(haze_fac.outputs[0], haze_mix.inputs[0])
+        links.new(image, haze_mix.inputs[6])
+        rgb = airlight_rgb if airlight_rgb is not None else (0.56, 0.74, 0.96)
+        haze_mix.inputs[7].default_value = (rgb[0], rgb[1], rgb[2], 1.0)
+        image = haze_mix.outputs[2]
+    elif aerial_haze and "Mist" in rl.outputs:
         haze_amt = nodes.new("ShaderNodeMath")
         haze_amt.operation = "MULTIPLY"
         haze_amt.inputs[1].default_value = aerial_haze
@@ -2827,6 +3219,351 @@ def photo_finish(
         image = g_mul.outputs[2]
     links.new(image, nodes.new("NodeGroupOutput").inputs[0])
     scene.compositing_node_group = tree
+
+
+# Object pass indices for the look gates' mask (RenderOptions.gates): the sky is 0, the CAD
+# model 1, the illustrative context 2 (neighbours, streets, trees, people, traffic, rooms),
+# and each glass object of the model GATE_GLASS + its number, so windows can be told apart.
+GATE_SUBJECT, GATE_CONTEXT, GATE_GLASS = 1, 2, 100
+
+
+def gate_mask_output(scene, directory, cad, context):
+    """Write the object index pass beside the render as mask.exr, from the compositor (a
+    pass-through one when the render has no finish), for image_metrics: the pass indices of
+    GATE_SUBJECT and the rest. Set up after the scene is saved, so its .blend has none of it;
+    returns a function that takes it all down again after the render."""
+    tagged, windows = [], 0
+    for obj in cad.all_objects:
+        mat = obj.active_material
+        if mat is not None and mat.get("TetragonRole") == "glass":
+            obj.pass_index = GATE_GLASS + windows % 32000
+            windows += 1
+        else:
+            obj.pass_index = GATE_SUBJECT
+        tagged.append(obj)
+    for obj in context.all_objects:
+        obj.pass_index = GATE_CONTEXT
+        tagged.append(obj)
+    layer = scene.view_layers[0]
+    had_pass = layer.use_pass_object_index
+    layer.use_pass_object_index = True
+    tree = scene.compositing_node_group
+    created = tree is None
+    if created:
+        tree = bpy.data.node_groups.new("Tetragon look-gate mask", "CompositorNodeTree")
+        tree.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+        layers = tree.nodes.new("CompositorNodeRLayers")
+        tree.links.new(layers.outputs["Image"], tree.nodes.new("NodeGroupOutput").inputs[0])
+        scene.compositing_node_group = tree
+    layers = next(n for n in tree.nodes if n.bl_idname == "CompositorNodeRLayers")
+    added = []
+    output = tree.nodes.new("CompositorNodeOutputFile")
+    added.append(output)
+    output.name = "Tetragon look-gate mask"
+    output.directory = str(directory) + "/"
+    output.file_name = "mask"
+    output.save_as_render = False
+    output.format.media_type = "MULTI_LAYER_IMAGE"
+    output.format.file_format = "OPEN_EXR_MULTILAYER"
+    output.format.exr_codec = "ZIP"
+    output.file_output_items.new("FLOAT", "IndexOB")
+    source = layers.outputs["Object Index"]
+    lens = next((n for n in tree.nodes if n.bl_idname == "CompositorNodeLensdist"), None)
+    if lens is not None:  # the image's lens distortion, so the mask lies on the image
+        bend = tree.nodes.new("CompositorNodeLensdist")
+        added.append(bend)
+        for socket in lens.inputs:
+            if socket.name not in ("Image", "Dispersion") and hasattr(socket, "default_value"):
+                bend.inputs[socket.name].default_value = socket.default_value
+        tree.links.new(source, bend.inputs["Image"])
+        source = bend.outputs["Image"]
+    tree.links.new(source, output.inputs["IndexOB"])
+
+    def take_down():
+        for obj in tagged:
+            obj.pass_index = 0
+        layer.use_pass_object_index = had_pass
+        if created:
+            scene.compositing_node_group = None
+            bpy.data.node_groups.remove(tree)
+        else:
+            for node in added:
+                tree.nodes.remove(node)
+
+    return take_down
+
+
+def metered_luma(rgb, index, weights):
+    """The weighted median Y' of an 8-bit sRGB image (rgb as 0..1 floats) for exposure
+    metering: each of sky, model (with its glass) and context weighs `weights[class]` in all,
+    however much of the frame it fills; classes not in the frame give their weight up to those
+    that are. Without an index, the plain median."""
+    import numpy
+
+    luma = (numpy.asarray(rgb, dtype=numpy.float64)[..., :3] @ [0.2126, 0.7152, 0.0722]).ravel()
+    if index is None:
+        return float(numpy.median(luma))
+    index = numpy.rint(numpy.asarray(index)).astype(numpy.int64).ravel()
+    classes = {
+        "sky": index == 0,
+        "subject": (index == GATE_SUBJECT) | (index >= GATE_GLASS),
+        "context": index == GATE_CONTEXT,
+    }
+    weight = numpy.zeros(luma.shape)
+    for name, members in classes.items():
+        count = members.sum()
+        if count and weights.get(name, 0) > 0:
+            weight[members] = weights[name] / count
+    if not weight.any():
+        return float(numpy.median(luma))
+    order = numpy.argsort(luma)
+    cumulative = numpy.cumsum(weight[order])
+    return float(luma[order][numpy.searchsorted(cumulative, cumulative[-1] / 2)])
+
+
+AUTO_CONTRAST_START = "medium_high_contrast"  # agx_look "auto" before its probe chooses
+
+
+def agx_look_name(look):
+    """Blender's name for an AgX look ("auto" starts as AUTO_CONTRAST_START)."""
+    look = AUTO_CONTRAST_START if look == "auto" else look
+    return "AgX - " + look.replace("_", " ").title()
+
+
+def chosen_contrast(trials, target_range, clip_ceiling):
+    """agx_look "auto"'s choice among probe trials ({"look", "range", "clip_high", ...}, least
+    contrast first): the first that reaches `target_range` without clipping past
+    `clip_ceiling`; else the widest range of those that don't clip; else the first."""
+    clean = [t for t in trials if clip_ceiling is None or t["clip_high"] <= clip_ceiling]
+    reaching = [t for t in clean if t["range"] >= target_range]
+    if reaching:
+        return reaching[0]
+    if clean:
+        return max(clean, key=lambda t: t["range"])
+    return trials[0]
+
+
+def meter_exposure(scene, directory, cad, context, meter, base_ev, iterations=10):
+    """Exposure metered on a probe render in this run (photoreal render packs, step 3): the
+    scene rendered small (at most 480 pixels wide, 16 samples) through its own compositor
+    finish, with the look-gate mask (gate_mask_output), then saved again and again with
+    the scene's view transform, look and white balance at trial exposures, bisecting over
+    the whole -8..8 EV (a sun below the horizon needs about +6) towards the EV whose
+    metered_luma, weighted by meter["weights"], reads meter["target"]. Sets the scene's
+    exposure and returns the record for the report. Cycles keeps its scene data (use_persistent_data) for the final render."""
+    import OpenImageIO as oiio
+
+    render = scene.render
+    kept = (
+        render.resolution_x,
+        render.resolution_y,
+        render.resolution_percentage,
+        scene.cycles.samples,
+    )
+    width = min(480, render.resolution_x)
+    height = max(1, round(render.resolution_y * width / render.resolution_x))
+    render.resolution_x, render.resolution_y = width, height
+    render.resolution_percentage = 100
+    scene.cycles.samples = 16
+    render.use_persistent_data = True
+    probe = Path(directory) / "probe"
+    probe.mkdir(exist_ok=True)
+    take_down = gate_mask_output(scene, probe, cad, context)
+    try:
+        started = time.monotonic()
+        bpy.ops.render.render(write_still=False)
+        rendered = time.monotonic() - started
+        masks = sorted(probe.glob("mask*.exr"))
+        index = oiio.ImageBuf(str(masks[0])).get_pixels(oiio.FLOAT)[..., 0] if masks else None
+        result = bpy.data.images["Render Result"]
+        trial = probe / "trial.png"
+        image_settings = render.image_settings
+        image_settings.file_format = "PNG"
+
+        def reads(ev):
+            scene.view_settings.exposure = ev
+            result.save_render(str(trial), scene=scene)
+            rgb = oiio.ImageBuf(str(trial)).get_pixels(oiio.FLOAT)
+            return metered_luma(rgb, index, meter["weights"])
+
+        target = meter["target"]
+
+        def solve():
+            low, high = -8.0, 8.0
+            if reads(low) >= target:
+                return low, "dark"
+            if reads(high) <= target:
+                return high, "bright"
+            for _ in range(iterations):
+                middle = (low + high) / 2
+                low, high = (middle, high) if reads(middle) < target else (low, middle)
+            return (low + high) / 2, None
+
+        ev, clamped = solve()
+        contrast = None
+        wanted = meter.get("contrast")
+        if wanted:
+            # agx_look "auto": each look metered to the target in turn, its probe measured.
+            trials = []
+            for name in wanted["looks"]:
+                scene.view_settings.look = agx_look_name(name)
+                look_ev, look_clamped = solve()
+                reads(look_ev)
+                frame = image_metrics(oiio.ImageBuf(str(trial)).get_pixels(oiio.FLOAT))["frame"]
+                trials.append({"look": name, "ev": round(look_ev, 3), "range": frame["range"],
+                               "clip_high": frame["clip_high"], "clamped": look_clamped})  # fmt: skip
+            chosen = chosen_contrast(trials, wanted["range"], wanted["clip_high"])
+            scene.view_settings.look = agx_look_name(chosen["look"])
+            ev, clamped = chosen["ev"], chosen["clamped"]
+            contrast = {"look": chosen["look"], "target_range": wanted["range"],
+                        "clip_high": wanted["clip_high"], "trials": trials}  # fmt: skip
+        metered = reads(ev)
+    finally:
+        take_down()
+        render.resolution_x, render.resolution_y, render.resolution_percentage = kept[:3]
+        scene.cycles.samples = kept[3]
+        for leftover in probe.iterdir():
+            leftover.unlink()
+        probe.rmdir()
+    return {
+        "mode": "auto",
+        "ev": round(ev, 3),
+        "base_ev": base_ev,
+        "target": target,
+        "metered": round(metered, 4),
+        "profile": meter.get("profile"),
+        "weights": meter["weights"],
+        "clamped": clamped,
+        "probe": {"width": width, "height": height, "samples": 16, "render_s": round(rendered, 2)},
+        "mask": index is not None,
+        **({"contrast": contrast} if contrast else {}),
+    }
+
+
+def image_metrics(rgb, index=None):
+    """Look-gate metrics of an 8-bit sRGB image, `rgb` (height, width, 3) as 0..1 floats in
+    top-down rows: Rec. 709 luma (Y') mean and percentiles, clipped highlights (any channel at
+    0.995 or more) and crushed shadows (Y' 0.02 or less), mean HSV saturation, Hasler and
+    Suesstrunk's colourfulness M (on a 0-255 scale) and the pale share (brightest channel over
+    0.75 at saturation under 0.12). With `index` (the object index pass, see GATE_SUBJECT),
+    also the same tone statistics over all but the sky (ground), the shares of sky, model and
+    glass, the model's own luma and clipping, and the glass:
+    each window's mean Y' (windows of 24 pixels or more), the median window over the median of
+    the model's other surfaces (ratio), the spread of window means left over a plane across
+    the frame, in x and y (spread), and the share of windows whose own pixels vary by a standard
+    deviation of 0.04 or more (structure). A window's pixels are those whose four neighbours
+    are of the same window, clear of its frame's antialiased edge. Shares are fractions."""
+    import numpy
+
+    rgb = numpy.asarray(rgb, dtype=numpy.float64)[..., :3]
+    luma = rgb @ numpy.array([0.2126, 0.7152, 0.0722])
+    high, low = rgb.max(axis=-1), rgb.min(axis=-1)
+    saturation = numpy.where(high > 0, (high - low) / numpy.maximum(high, 1e-9), 0.0)
+
+    def r(value):
+        return round(float(value), 4)
+
+    def tones(chosen):
+        """The tone statistics of the pixels `chosen` (a boolean mask, or all)."""
+        c_rgb, c_luma, c_high = rgb[chosen], luma[chosen], high[chosen]
+        c_sat = saturation[chosen]
+        p5, p50, p95 = numpy.percentile(c_luma, (5, 50, 95))
+        rg = 255 * (c_rgb[..., 0] - c_rgb[..., 1])
+        yb = 255 * (0.5 * (c_rgb[..., 0] + c_rgb[..., 1]) - c_rgb[..., 2])
+        colourfulness = math.hypot(rg.std(), yb.std()) + 0.3 * math.hypot(rg.mean(), yb.mean())
+        return {
+            "mean_luma": r(c_luma.mean()),
+            "p5": r(p5),
+            "p50": r(p50),
+            "p95": r(p95),
+            "range": r(p95 - p5),
+            "clip_high": r((c_high >= 0.995).mean()),
+            "clip_low": r((c_luma <= 0.02).mean()),
+            "mean_saturation": r(c_sat.mean()),
+            "colourfulness": round(float(colourfulness), 2),
+            "pale": r(((c_high > 0.75) & (c_sat < 0.12)).mean()),
+        }
+
+    out = {"frame": tones(numpy.ones(luma.shape, dtype=bool))}
+    if index is None:
+        return out
+    index = numpy.rint(numpy.asarray(index)).astype(numpy.int64)
+    # The frame less its sky: what a view looking down shows, as the obliques the aerial
+    # gates are calibrated on (look_gates.SOURCES).
+    if (index != 0).sum() >= 100:
+        out["ground"] = tones(index != 0)
+    glass = index >= GATE_GLASS
+    subject = glass | (index == GATE_SUBJECT)
+    wall = index == GATE_SUBJECT
+    out["shares"] = {
+        "sky": r((index == 0).mean()),
+        "subject": r(subject.mean()),
+        "glass": r(glass.mean()),
+    }
+    if subject.any():
+        out["subject"] = {
+            "mean_luma": r(luma[subject].mean()),
+            "clip_high": r((high[subject] >= 0.995).mean()),
+        }
+    inner = glass.copy()
+    for axis in (0, 1):
+        for shift in (1, -1):
+            inner &= numpy.roll(index, shift, axis=axis) == index
+    inner[[0, -1], :] = False
+    inner[:, [0, -1]] = False
+    if inner.any() and wall.sum() >= 100:
+        ids, inverse = numpy.unique(index[inner], return_inverse=True)
+        count = numpy.bincount(inverse)
+        total = numpy.bincount(inverse, luma[inner])
+        squares = numpy.bincount(inverse, luma[inner] ** 2)
+        rows, columns = numpy.nonzero(inner)
+        across = numpy.bincount(inverse, columns) / count / inner.shape[1]
+        down = numpy.bincount(inverse, rows) / count / inner.shape[0]
+        keep = count >= 24
+        means = total[keep] / count[keep]
+        stds = numpy.sqrt(numpy.maximum(squares[keep] / count[keep] - means**2, 0))
+        glass_out = {"windows": int(keep.sum())}
+        if keep.any():
+            glass_out["ratio"] = r(numpy.median(means) / max(numpy.median(luma[wall]), 1e-6))
+            glass_out["structure"] = r((stds >= 0.04).mean())
+            glass_out["mean_luma"] = r(means.mean())
+        if keep.sum() >= 3:
+            # A plane across the frame (storeys mirror different heights of sky): what is
+            # left is the variation from window to window.
+            plane = numpy.stack([numpy.ones(keep.sum()), across[keep], down[keep]], axis=1)
+            fit = numpy.linalg.lstsq(plane, means, rcond=None)[0]
+            glass_out["spread"] = r(numpy.std(means - plane @ fit))
+        out["glass"] = glass_out
+    return out
+
+
+def measure_render(directory, supersample):
+    """image_metrics of the published render.png, with the mask.exr gate_mask_output wrote
+    (taken at every supersample-th pixel to the render's size), which is then deleted."""
+    import numpy
+
+    masks = sorted(Path(directory).glob("mask*.exr"))
+    try:
+        import OpenImageIO as oiio
+
+        rgb = oiio.ImageBuf(str(Path(directory) / "render.png")).get_pixels(oiio.FLOAT)
+        index = None
+        if masks:
+            index = oiio.ImageBuf(str(masks[0])).get_pixels(oiio.FLOAT)[..., 0]
+            index = index[::supersample, ::supersample]
+            if index.shape != rgb.shape[:2]:
+                index = None
+    except ImportError:  # Blender without OpenImageIO: the whole frame only
+        image = bpy.data.images.load(str(Path(directory) / "render.png"))
+        width, height = image.size
+        pixels = numpy.empty(width * height * 4, numpy.float32)
+        image.pixels.foreach_get(pixels)
+        rgb, index = pixels.reshape(height, width, 4)[::-1], None
+        bpy.data.images.remove(image)
+    finally:
+        for mask in masks:
+            mask.unlink()
+    return image_metrics(rgb, index)
 
 
 def downsample(source, target, factor):
@@ -3359,6 +4096,48 @@ def street_surfaces(pieces, bounds, ground, mats, collection, photoreal=False, l
         s_rm.inputs["To Max"].default_value = 0.92
         s_links.new(s_rn.outputs["Fac"], s_rm.inputs["Value"])
         s_links.new(s_rm.outputs["Result"], s_bsdf.inputs["Roughness"])
+        # A used pavement, not a new one: broad dirt and damp mottling across the slabs (about
+        # 0.72-1.06 of their tone), and now and then a dark stain or a trodden-in gum spot.
+        # The tint (a paving swatch) keeps this light and dark detail.
+        s_mottle = s_nodes.new("ShaderNodeTexNoise")
+        s_mottle.inputs["Scale"].default_value = 0.35
+        s_mottle.inputs["Detail"].default_value = 5.0
+        s_links.new(s_geom.outputs["Position"], s_mottle.inputs["Vector"])
+        s_dirt = s_nodes.new("ShaderNodeMapRange")
+        s_dirt.inputs["From Min"].default_value = 0.3
+        s_dirt.inputs["From Max"].default_value = 0.7
+        s_dirt.inputs["To Min"].default_value = 0.72
+        s_dirt.inputs["To Max"].default_value = 1.06
+        s_links.new(s_mottle.outputs["Fac"], s_dirt.inputs["Value"])
+        s_spots = s_nodes.new("ShaderNodeTexVoronoi")
+        s_spots.inputs["Scale"].default_value = 7.0
+        s_links.new(s_geom.outputs["Position"], s_spots.inputs["Vector"])
+        s_spot = s_nodes.new("ShaderNodeMapRange")
+        s_spot.inputs["From Min"].default_value = 0.025
+        s_spot.inputs["From Max"].default_value = 0.06
+        s_spot.inputs["To Min"].default_value = 0.55
+        s_spot.inputs["To Max"].default_value = 1.0
+        s_links.new(s_spots.outputs["Distance"], s_spot.inputs["Value"])
+        s_rare = s_nodes.new("ShaderNodeMapRange")  # only some cells hold a spot
+        s_rare.inputs["From Min"].default_value = 0.07
+        s_rare.inputs["From Max"].default_value = 0.08
+        s_rare.inputs["To Min"].default_value = 0.0
+        s_rare.inputs["To Max"].default_value = 1.0
+        s_links.new(s_spots.outputs["Color"], s_rare.inputs["Value"])
+        s_stain = s_nodes.new("ShaderNodeMix")
+        s_stain.data_type = "FLOAT"
+        s_links.new(s_rare.outputs["Result"], s_stain.inputs[0])
+        s_links.new(s_spot.outputs["Result"], s_stain.inputs[2])
+        s_stain.inputs[3].default_value = 1.0
+        s_wear = s_nodes.new("ShaderNodeMath")
+        s_wear.operation = "MULTIPLY"
+        s_links.new(s_dirt.outputs["Result"], s_wear.inputs[0])
+        s_links.new(s_stain.outputs[0], s_wear.inputs[1])
+        s_used = s_nodes.new("ShaderNodeVectorMath")
+        s_used.operation = "SCALE"
+        s_links.new(s_bsdf.inputs["Base Color"].links[0].from_socket, s_used.inputs[0])
+        s_links.new(s_wear.outputs[0], s_used.inputs["Scale"])
+        s_links.new(s_used.outputs["Vector"], s_bsdf.inputs["Base Color"])
 
     setts = None
     if photoreal:
@@ -3682,6 +4461,40 @@ def street_surfaces(pieces, bounds, ground, mats, collection, photoreal=False, l
                 )
                 g_obj.location = (px, py, top_z)
                 g_obj.rotation_euler.z = ang
+            # Round cast-iron manhole lids in the traffic lane, about every 35 m between the
+            # gullies, 3 mm proud in a lighter, worn ring of patched asphalt.
+            lid_iron = bpy.data.materials.get("Illustrative manhole iron") or material(
+                "Illustrative manhole iron", (0.05, 0.05, 0.048), 0.5, 0.65
+            )
+            patch = bpy.data.materials.get("Illustrative manhole patch") or material(
+                "Illustrative manhole patch", (0.085, 0.085, 0.082), 0.85
+            )
+            if not lid_iron.node_tree.nodes.get("Tetragon lid pattern"):
+                l_nodes, l_links = lid_iron.node_tree.nodes, lid_iron.node_tree.links
+                l_pattern = l_nodes.new("ShaderNodeTexChecker")
+                l_pattern.name = "Tetragon lid pattern"
+                l_pattern.inputs["Scale"].default_value = 18.0
+                l_links.new(l_nodes.new("ShaderNodeNewGeometry").outputs["Position"],
+                            l_pattern.inputs["Vector"])  # fmt: skip
+                l_bump = l_nodes.new("ShaderNodeBump")
+                l_bump.inputs["Distance"].default_value = 0.003
+                l_bump.inputs["Strength"].default_value = 0.6
+                l_links.new(l_pattern.outputs["Fac"], l_bump.inputs["Height"])
+                l_links.new(l_bump.outputs["Normal"], l_nodes["Principled BSDF"].inputs["Normal"])
+            for mi in range(int(elen // 35.0)):
+                t = (mi + 0.75) / max(1, int(elen // 35.0))
+                mx = ax + (bx - ax) * t + nx * 2.4
+                my = ay + (by - ay) * t + ny * 2.4
+                lv, lf = [], []
+                _capped_tube(
+                    lv, lf, (mx, my, top_z - 0.004), (mx, my, top_z - 0.001), 0.48, 0.48, 28
+                )
+                mesh_object(f"Illustrative manhole patch {k_idx}.{mi}", lv, lf, patch, collection)
+                lv, lf = [], []
+                _capped_tube(
+                    lv, lf, (mx, my, top_z - 0.004), (mx, my, top_z + 0.002), 0.32, 0.32, 28
+                )
+                mesh_object(f"Illustrative manhole lid {k_idx}.{mi}", lv, lf, lid_iron, collection)
 
 
 def street_context(
@@ -3811,6 +4624,511 @@ def recoloured(mat, color, cache, scale=1.0):
                 node.inputs[0].default_value = rgb
         cache[key] = copy
     return cache[key]
+
+
+# ---- Real neighbours: the layout, in plain Python (seeded per building, tested outside Blender) --
+
+NEIGHBOUR_FACADES = ("red_brick", "yellow_brick", "light_render", "dark_render")
+# Copenhagen's 1900-1930 blocks in scene-linear light: red and yellow facing brick (the joints
+# lighten them further), and a light and a dark lime render.
+NEIGHBOUR_COLOURS = {
+    "red_brick": (0.2, 0.05, 0.03),
+    "yellow_brick": (0.42, 0.29, 0.135),
+    "light_render": (0.5, 0.455, 0.37),
+    "dark_render": (0.16, 0.145, 0.125),
+}
+NEIGHBOUR_ROOFS = {
+    "tile": ((0.17, 0.048, 0.026), (0.13, 0.044, 0.028), (0.2, 0.062, 0.032), (0.11, 0.05, 0.036)),
+    "slate": ((0.036, 0.04, 0.046), (0.05, 0.052, 0.056), (0.042, 0.045, 0.05)),
+}
+
+
+def facade_kind(swatch):
+    """The facade a colour (#rrggbb, sRGB) reads as: a grey is a light or dark render, a warm
+    colour red brick below a hue of 26 degrees and yellow brick above it."""
+    r, g, b = (int(swatch[i : i + 2], 16) for i in (1, 3, 5))
+    high, low = max(r, g, b), min(r, g, b)
+    light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+    if high == 0 or (high - low) / high < 0.12:
+        return "light_render" if light > 0.42 else "dark_render"
+    if high != r:
+        return "light_render" if light > 0.42 else "dark_render"
+    hue = 60 * (g - b) / (high - low)
+    return "red_brick" if hue < 26 else "yellow_brick"
+
+
+def neighbour_style(building):
+    """A neighbour's character, the same every render: its facade (ContextHints' material, else
+    the kind its colour reads as, else drawn: red brick 42 %, yellow brick 28 %, light render
+    20 %, dark render 10 %), its roof, ground floor (a shop for 55 %), storey heights,
+    window size and frame colour, karnapper (40 %) and balconies (35 % of street faces, 55 % of
+    yard faces). ContextHints' colour is the facade's exactly; a wall_color (a photo's mean,
+    shade and haze in it) picks the kind and tints the kind's own colour a fifth of the way to it."""
+    hints = building.get("hints") or {}
+    rng = random.Random(f"{building['id']}:style")
+    draws = [rng.random() for _ in range(8)]
+    colour = hints.get("color")
+    tint = building.get("wall_color")
+    kind = hints.get("material") or (facade_kind(colour or tint) if colour or tint else None)
+    if kind is None:
+        kind = NEIGHBOUR_FACADES[(draws[0] >= 0.42) + (draws[0] >= 0.7) + (draws[0] >= 0.9)]
+    roof = hints.get("roof")
+    if roof is None and building.get("roof_color"):
+        r, g, b = (int(building["roof_color"][i : i + 2], 16) for i in (1, 3, 5))
+        roof = "tile" if r > g + 12 and r > b + 12 else "slate"
+    roof = roof or ("tile" if draws[1] < 0.62 else "slate")
+    shop = hints.get("shop_ground_floor")
+    shop = draws[2] < 0.55 if shop is None else shop
+    bays = hints.get("bays")
+    bays = draws[3] < 0.4 if bays is None else bays
+    return dict(
+        kind=kind,
+        colour=colour,
+        tint=tint,
+        roof=roof,
+        roof_index=int(draws[5] * len(NEIGHBOUR_ROOFS[roof])),
+        shop=shop,
+        bays=bays,
+        balcony_draw=draws[6],
+        storeys=hints.get("storeys"),
+        ground_floor=rng.uniform(3.4, 4.0) if shop else rng.uniform(3.0, 3.45),
+        storey=rng.uniform(2.85, 3.15),
+        plinth=rng.uniform(0.45, 0.8),
+        pitch=rng.uniform(2.6, 3.2),
+        window_w=rng.uniform(1.0, 1.25),
+        window_h=rng.uniform(1.55, 1.85),
+        reveal=rng.uniform(0.16, 0.24),
+        dark_frames=rng.random() < 0.22,
+        mullion=rng.random() < 0.8,
+        transom=rng.random() < 0.7,
+        cornice="corbel" if kind.endswith("brick") else "moulded",
+        door=rng.randrange(4),
+        upper_band=rng.random() < 0.5,
+    )
+
+
+def facade_rgb(style):
+    """A neighbour's facade colour in scene-linear RGB (see neighbour_style)."""
+    if style["colour"]:
+        return hex_linear(style["colour"])
+    own = NEIGHBOUR_COLOURS[style["kind"]]
+    if style["tint"]:
+        return tuple(0.8 * a + 0.2 * b for a, b in zip(own, hex_linear(style["tint"]), strict=True))
+    return own
+
+
+def storey_levels(style, ground, top):
+    """The floor levels from the ground floor up, under a 0.7 m cornice zone: the style's
+    ground floor, then equal storeys near its storey height (or ContextHints' storey count)."""
+    height = top - ground
+    gf = min(style["ground_floor"], max(height - 0.7, 2.4))
+    rest = height - gf - 0.7
+    if style.get("storeys"):
+        upper = max(style["storeys"] - 1, 0)
+        if upper and rest / upper < 2.4:
+            upper = max(int(rest / 2.4), 0)
+    else:
+        upper = max(int(rest / style["storey"] + 0.5), 0)
+    if upper and rest / upper < 2.4:
+        upper -= 1
+    storey = rest / upper if upper else 0.0
+    return [ground] + [ground + gf + k * storey for k in range(upper)] + [top - 0.7]
+
+
+def wall_pieces(length, z0, z1, openings):
+    """A wall face from 0 to `length` along and z0 to z1 up, less the openings ((u0, u1, za, zb),
+    not overlapping): the solid rectangles left, banded at every opening's top and bottom."""
+    cuts = sorted({z0, z1} | {z for o in openings for z in o[2:] if z0 < z < z1})
+    pieces = []
+    for za, zb in zip(cuts, cuts[1:], strict=False):
+        across = sorted((o[0], o[1]) for o in openings if o[2] <= za and o[3] >= zb)
+        u = 0.0
+        for u0, u1 in across:
+            if u0 - u > 1e-6:
+                pieces.append((u, u0, za, zb))
+            u = max(u, u1)
+        if length - u > 1e-6:
+            pieces.append((u, length, za, zb))
+    return pieces
+
+
+def facade_plan(
+    style, length, ground, top, street, seed, ends=(False, False), upper_only=False, levels_top=None
+):
+    """One dressed wall of a real neighbour, `length` m long from the ground to its eave (top):
+    its window axes and openings, karnapper and balconies, downpipes and bands, all seeded.
+    `street` faces get a shop ground floor (glazing per axis, a fascia, a shop door each two or
+    three axes) or a house's (windows and an entrance door with a fanlight); yard faces a back
+    door. `ends`: whether each end turns a free corner (else it meets a party wall).
+    `upper_only` (a bay registered apart) keeps only the upper storeys' windows, on the storeys
+    of a wall up to `levels_top` (its parent's eave). None for a wall too small to dress."""
+    if length < 2.2 or top - ground < 3.5:
+        return None
+    rng = random.Random(seed)
+    levels = storey_levels(style, ground, levels_top or top)
+    floors = levels[:-1]
+    margin = 0.35 if upper_only else max(0.85, style["pitch"] * 0.38)
+    span = length - 2 * margin
+    axes = int(span / style["pitch"] + 0.5) if span > style["window_w"] + 0.3 else 0
+    if not axes and length >= style["window_w"] + 0.7:
+        axes, margin, span = 1, (length - style["window_w"] - 0.4) / 2, style["window_w"] + 0.4
+    pitch = span / axes if axes else 0.0
+    width = min(style["window_w"], pitch - 0.45) if axes else 0.0
+    centres = [margin + (i + 0.5) * pitch for i in range(axes)]
+    plan = dict(
+        levels=levels,
+        centres=centres,
+        width=width,
+        openings=[],
+        bays=[],
+        balconies=[],
+        fascias=[],
+        pipes=[],
+        bands=[] if upper_only else [levels[1] if len(levels) > 2 else None],
+        plinth=None if upper_only else ground + style["plinth"],
+    )
+    plan["bands"] = [b for b in plan["bands"] if b is not None]
+    if style["upper_band"] and len(floors) > 3 and not upper_only:
+        plan["bands"].append(floors[-1])
+    if width < 0.55:
+        plan["centres"], centres = [], []
+    # Karnapper on street faces of three storeys or more and three axes or more: one over the
+    # middle axis, or two a fifth in from the ends; from the first floor to the eave.
+    bay_axes = set()
+    if street and style["bays"] and not upper_only and len(centres) >= 3 and len(floors) >= 3:
+        if len(centres) < 6:
+            bay_axes = {len(centres) // 2}
+        else:
+            k = max(1, round(len(centres) * 0.2))
+            bay_axes = {k, len(centres) - 1 - k}
+        depth = rng.uniform(0.55, 0.85)
+        for i in sorted(bay_axes):
+            half = width / 2 + 0.25 + depth
+            plan["bays"].append(
+                (centres[i] - half, centres[i] + half, depth, floors[1] - 0.35, top)
+            )
+    # Balconies: one or two axes clear of the karnapper and the ends, every upper storey.
+    balcony_axes = set()
+    share = 0.35 if street else 0.55
+    free = [i for i in range(1, len(centres) - 1) if i not in bay_axes]
+    if style["balcony_draw"] < share and free and len(floors) >= 2 and not upper_only:
+        count = 1 if len(free) < 4 else 2
+        picks = [free[len(free) // 2]] if count == 1 else [free[0], free[-1]]
+        depth = rng.uniform(0.9, 1.1) if street else rng.uniform(1.0, 1.3)
+        for i in picks:
+            balcony_axes.add(i)
+            for z in floors[1:]:
+                plan["balconies"].append(
+                    (centres[i] - width / 2 - 0.45, centres[i] + width / 2 + 0.45, z, depth)
+                )
+    # Upper storeys: a window per axis (a door on a balcony), none behind a karnap.
+    for k, z in enumerate(floors[1:], start=1):
+        nxt = levels[k + 1]
+        sill = z + (0.8 if k == 1 else 0.85)
+        head = min(sill + style["window_h"], nxt - 0.35)
+        if head - sill < 0.9:
+            continue
+        for i, c in enumerate(centres):
+            if i in bay_axes:
+                continue
+            kind, bottom = ("balcony_door", z + 0.05) if i in balcony_axes else ("window", sill)
+            plan["openings"].append((kind, c - width / 2, c + width / 2, bottom, head))
+    if upper_only:
+        plan["pipes"] = []
+        return plan
+    if not centres:
+        return _with_pipes(plan, length, ground, top, ends, rng)
+    # The ground floor.
+    gf_top = levels[1] if len(levels) > 2 else top - 0.7
+    plinth = plan["plinth"]
+    if street and style["shop"]:
+        # Shops of two or three axes, each with its door in the middle and a signless fascia
+        # over its glazing; the stair's entrance door at one axis.
+        unit, units = [], []
+        for i in range(len(centres)):
+            unit.append(i)
+            if len(unit) == (2 if rng.random() < 0.5 else 3) or i == len(centres) - 1:
+                units.append(unit)
+                unit = []
+        entrance = rng.randrange(len(centres))
+        head = gf_top - 0.75
+        for unit in units:
+            shop_door = unit[len(unit) // 2] if len(unit) > 1 else None
+            for i in unit:
+                c, half = centres[i], pitch / 2 - 0.28
+                if i == entrance:
+                    plan["openings"].append(("entrance", c - 0.62, c + 0.62, ground + 0.12, head))
+                elif i == shop_door:
+                    plan["openings"].append(("shop_door", c - 0.55, c + 0.55, ground + 0.1, head))
+                else:
+                    plan["openings"].append(("shop", c - half, c + half, plinth, head))
+            u0 = centres[unit[0]] - pitch / 2 + 0.15
+            u1 = centres[unit[-1]] + pitch / 2 - 0.15
+            plan["fascias"].append((u0, u1, gf_top - 0.68, gf_top - 0.3))
+    else:
+        doors = max(1, int(length / 14.0)) if length >= 6.0 else 0
+        picks = {int((k + 0.5) * len(centres) / doors) for k in range(doors)} if doors else set()
+        sill = max(plinth + 0.45, ground + 1.05)
+        head = min(sill + style["window_h"], gf_top - 0.35)
+        for i, c in enumerate(centres):
+            if i in picks:
+                kind = "entrance" if street else "back_door"
+                plan["openings"].append(
+                    (kind, c - 0.6, c + 0.6, ground + 0.12, min(ground + 2.95, gf_top - 0.45))
+                )
+            elif head - sill >= 0.9:
+                plan["openings"].append(("window", c - width / 2, c + width / 2, sill, head))
+    return _with_pipes(plan, length, ground, top, ends, rng)
+
+
+def _with_pipes(plan, length, ground, top, ends, rng):
+    """Downpipes: by each free corner and at the start (where it meets its neighbour), and one
+    between axes every 14-18 m along a long wall."""
+    pipes = [0.3]
+    if ends[1]:
+        pipes.append(length - 0.3)
+    centres = plan["centres"]
+    if len(centres) >= 2:
+        every = rng.uniform(14.0, 18.0)
+        mids = [(a + b) / 2 for a, b in zip(centres, centres[1:], strict=False)]
+        last = 0.3
+        for u in mids:
+            if u - last >= every and length - u >= 4.0:
+                pipes.append(u)
+                last = u
+    taken = [(b[0] - 0.15, b[1] + 0.15) for b in plan["bays"]]
+    taken += [(b[0] - 0.15, b[1] + 0.15) for b in plan["balconies"]]
+    plan["pipes"] = [u for u in pipes if not any(a < u < b for a, b in taken)]
+    return plan
+
+
+def roof_plan(style, length, top, ridge, run, street, seed, centres=(), ends=(False, False)):
+    """Dormers and skylights on one roof slope over a dressed wall, `run` m deep to its ridge
+    line: dormers over every second window axis on most street slopes (half the yard ones),
+    two metres or more from the ends; a few skylights between them. A free end (`ends`) is
+    hipped, so nothing comes nearer it than its own depth up the slope (the hip runs in at 45
+    degrees in plan); a party end is a gable. Each dormer (u0, u1, depth of its face into the
+    slope, its height); each skylight (u0, u1, s0, s1) up the slope."""
+    rise = ridge - top
+    if rise < 1.8 or run < 1.5 or length < 6.0:
+        return dict(dormers=[], skylights=[])
+    rng = random.Random(seed)
+    slope = rise / run
+
+    def clear_of_hips(u0, u1, depth):
+        return u0 >= (depth + 0.3 if ends[0] else 0.5) and u1 <= length - (
+            depth + 0.3 if ends[1] else 0.5
+        )
+
+    dormers = []
+    if rng.random() < (0.75 if street else 0.45) and rise >= 2.4:
+        width = rng.uniform(1.3, 1.6)
+        height = min(rng.uniform(1.45, 1.75), rise * 0.6)
+        inset = rng.uniform(0.5, 0.8)
+        back = (inset * slope + height) / slope + 0.25  # where its roof meets the slope
+        axes = [c for c in centres if 2.0 <= c <= length - 2.0][::2] or (
+            [length / 2] if length >= 8 else []
+        )
+        for c in axes:
+            u0, u1 = c - width / 2, c + width / 2
+            if (inset + 0.3) * slope + height < rise - 0.4 and clear_of_hips(u0, u1, back):
+                dormers.append((u0, u1, inset, height))
+    skylights = []
+    across = 0.98 / math.sqrt(1 + slope * slope)  # a 0.98 m skylight's plan depth
+    for _ in range(rng.randint(0, 3)):
+        u = rng.uniform(1.5, length - 1.5)
+        s0 = rng.uniform(0.9, max(0.9, run - 0.5 - across))
+        clear = not any(d[0] - 0.8 < u < d[1] + 0.8 for d in dormers) and not any(
+            s[0] - 0.8 < u < s[1] + 0.8 for s in skylights
+        )
+        if clear and s0 + across < run - 0.3 and clear_of_hips(u - 0.28, u + 0.28, s0 + across):
+            skylights.append((u - 0.28, u + 0.28, s0, s0 + across))
+    return dict(dormers=dormers, skylights=skylights)
+
+
+def _ring_area(ring):
+    return (
+        sum(ring[i - 1][0] * ring[i][1] - ring[i][0] * ring[i - 1][1] for i in range(len(ring))) / 2
+    )
+
+
+def _segment_gap(p, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = dx * dx + dy * dy
+    t = (
+        0.0
+        if length < 1e-12
+        else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length))
+    )
+    return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+
+def _touching(a, b, gap=0.5):
+    """Whether two rings touch: a corner of either within `gap` of an edge of the other."""
+    for ring, other in ((a, b), (b, a)):
+        for p in ring:
+            if any(_segment_gap(p, other[i - 1], other[i]) < gap for i in range(len(other))):
+                return True
+    return False
+
+
+def _ring_box(ring, pad=0.0):
+    xs, ys = [p[0] for p in ring], [p[1] for p in ring]
+    return (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+
+
+def _boxes_meet(a, b):
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
+def bay_parts(buildings):
+    """Bays registered as buildings of their own (GeoDanmark outlines a karnap apart): a small
+    outline, under 35 m2 and under 1.8 m deep, touching a building three times its area or
+    more along a party edge. Returns {its id: the parent's id}, so it is built as the parent's
+    karnap (from its first floor, in its finish) rather than a box standing proud of it."""
+    areas = {b["id"]: abs(_ring_area(b["ring"])) for b in buildings}
+    boxes = {b["id"]: _ring_box(b["ring"], 0.5) for b in buildings}
+    out = {}
+    for b in buildings:
+        ring, n = b["ring"], len(b["ring"])
+        area = areas[b["id"]]
+        longest = max(math.dist(ring[i], ring[(i + 1) % n]) for i in range(n))
+        if area >= 35.0 or area / max(longest, 1e-6) >= 1.8 or not any(b["party"]):
+            continue
+        parents = [
+            o
+            for o in buildings
+            if o["id"] != b["id"]
+            and areas[o["id"]] >= 3 * area
+            and _boxes_meet(boxes[o["id"]], boxes[b["id"]])
+            and _touching(ring, o["ring"], 0.35)
+        ]
+        if parents:
+            out[b["id"]] = max(parents, key=lambda o: areas[o["id"]])["id"]
+    return out
+
+
+def open_behind_bays(buildings, parts):
+    """The buildings with the party flags behind their own registered bays (bay_parts) cleared:
+    the wall behind a karnap is the parent's street wall, dressed below the karnap, not a
+    party wall."""
+    rings = {}
+    for child, parent in parts.items():
+        rings.setdefault(parent, []).append(next(b for b in buildings if b["id"] == child)["ring"])
+    out = []
+    for b in buildings:
+        bays = rings.get(b["id"])
+        if not bays:
+            out.append(b)
+            continue
+        ring, n = b["ring"], len(b["ring"])
+        party = list(b["party"])
+        for i in range(n):
+            a, c = ring[i], ring[(i + 1) % n]
+            mid = ((a[0] + c[0]) / 2, (a[1] + c[1]) / 2)
+            if party[i] and any(
+                min(_segment_gap(mid, r[k - 1], r[k]) for k in range(len(r))) < 0.35 for r in bays
+            ):
+                party[i] = False
+        out.append({**b, "party": party})
+    return out
+
+
+def street_faces(buildings, subject_box=None, only=None, rays=24, reach=150.0):
+    """Which walls face a street rather than a yard, per building {id: [bool per ring edge]}:
+    from a point a metre out from the wall's middle, rays in `rays` directions; a yard is
+    walled in by its own block (the buildings touching it, and the subject if it touches them),
+    so 75 % or more of the rays meet the block within `reach` m; a street opens onto other
+    blocks or the distance. Party walls and walls under 2.2 m are neither (False). `only`
+    (ids) limits the answer to those buildings; every building still walls in or blocks."""
+    ids = [b["id"] for b in buildings]
+    boxes = {b["id"]: _ring_box(b["ring"]) for b in buildings}
+    parent = {i: i for i in ids}
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for k, a in enumerate(buildings):
+        for b in buildings[k + 1 :]:
+            if _boxes_meet(_ring_box(a["ring"], 0.5), boxes[b["id"]]) and _touching(
+                a["ring"], b["ring"]
+            ):
+                parent[root(a["id"])] = root(b["id"])
+    subject_blocks = set()
+    obstacles = [(b["id"], boxes[b["id"]], b["ring"]) for b in buildings]
+    if subject_box is not None:
+        x0, y0, x1, y1 = subject_box
+        ring = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        for b in buildings:
+            if _boxes_meet(_ring_box(b["ring"], 0.6), (x0, y0, x1, y1)):
+                subject_blocks.add(root(b["id"]))
+        obstacles.append((None, (x0, y0, x1, y1), ring))
+    directions = [
+        (math.cos(2 * math.pi * k / rays), math.sin(2 * math.pi * k / rays)) for k in range(rays)
+    ]
+
+    def first(p, d):
+        best, who = reach, False
+        for owner, box, ring in obstacles:
+            # Slab test against the box before its edges.
+            t0, t1 = 0.0, best
+            hit = True
+            for axis in (0, 1):
+                if abs(d[axis]) < 1e-12:
+                    if not box[axis] <= p[axis] <= box[axis + 2]:
+                        hit = False
+                        break
+                    continue
+                ta, tb = (box[axis] - p[axis]) / d[axis], (box[axis + 2] - p[axis]) / d[axis]
+                t0, t1 = max(t0, min(ta, tb)), min(t1, max(ta, tb))
+                if t0 > t1:
+                    hit = False
+                    break
+            if not hit:
+                continue
+            for i in range(len(ring)):
+                (ax, ay), (bx, by) = ring[i - 1], ring[i]
+                ex, ey = bx - ax, by - ay
+                den = d[0] * ey - d[1] * ex
+                if abs(den) < 1e-12:
+                    continue
+                t = ((ax - p[0]) * ey - (ay - p[1]) * ex) / den
+                s = ((ax - p[0]) * d[1] - (ay - p[1]) * d[0]) / den
+                if 1e-6 < t < best and 0.0 <= s <= 1.0:
+                    best, who = t, owner
+        return who
+
+    out = {}
+    for b in buildings:
+        if only is not None and b["id"] not in only:
+            continue
+        ring, n = b["ring"], len(b["ring"])
+        ccw = _ring_area(ring) > 0
+        block = root(b["id"])
+        flags = []
+        for i in range(n):
+            (ax, ay), (bx, by) = ring[i], ring[(i + 1) % n]
+            length = math.hypot(bx - ax, by - ay)
+            if b["party"][i] or length < 2.2:
+                flags.append(False)
+                continue
+            tx, ty = (bx - ax) / length, (by - ay) / length
+            nx, ny = (ty, -tx) if ccw else (-ty, tx)
+            p = ((ax + bx) / 2 + nx, (ay + by) / 2 + ny)
+            own = 0
+            for d in directions:
+                who = first(p, d)
+                if who is not False and (
+                    (who is None and block in subject_blocks)
+                    or (who is not None and root(who) == block)
+                ):
+                    own += 1
+            flags.append(own < 0.75 * rays)
+        out[b["id"]] = flags
+    return out
 
 
 def massing_materials(ground, windows, photoreal=False):
@@ -4139,88 +5457,218 @@ def massing_materials(ground, windows, photoreal=False):
     return wall, gable, roof
 
 
-def context_massing(
-    buildings, ground, collection, windows, photoreal=False, subject_bounds=None, roof_albedo=1.0
-):
-    """Neighbouring buildings as plain volumes (see tetragon.rendering.ContextBuilding): walls
-    from just below the ground to the eave, a flat top there, and the roof from its outline up
-    to the inset cap. When photoreal & windows are enabled, nearby neighbours automatically get
-    real 3D architectural relief (eave cornices, plinth bands, protruding window sills, slim
-    multi-pane frames, and reflective glass) integrated into each neighbour's mesh so cut-aways
-    keep working cleanly. Illustrative context, not surveyed."""
-    wall, gable, roof = massing_materials(ground, windows, photoreal=photoreal)
-    trim_mat = frame_mat = ctx_glass = dark_frame_mat = plinth_mat = awning_mat = None
-    if photoreal and windows:
-        trim_mat = material("Context massing 3D trim - illustrative", (0.30, 0.28, 0.25), 0.85)
-        trim_mat["TetragonRole"] = "stone"
-        frame_mat = material(
-            "Context massing 3D window frame - illustrative", (0.34, 0.33, 0.30), 0.42
-        )
-        dark_frame_mat = material(
-            "Context massing 3D dark window frame - illustrative", (0.045, 0.05, 0.052), 0.4
-        )
-        plinth_mat = material("Context massing 3D plinth - illustrative", (0.14, 0.14, 0.135), 0.88)
-        plinth_mat["TetragonRole"] = "concrete"
-        ctx_glass = material(
-            "Context massing 3D glass - illustrative", (0.028, 0.036, 0.042), 0.025
-        )
-        g_nodes, g_links = ctx_glass.node_tree.nodes, ctx_glass.node_tree.links
-        g_bsdf = g_nodes.get("Principled BSDF")
-        g_bsdf.inputs["Specular IOR Level"].default_value = 1.0
-        g_bsdf.inputs["Coat Weight"].default_value = 1.0
-        g_bsdf.inputs["Coat IOR"].default_value = 1.56
-        g_bsdf.inputs["Coat Roughness"].default_value = 0.012
-        # Per-window Voronoi interior shade variance (dark rooms vs soft backlit curtains) + float-glass wave!
-        g_geom = g_nodes.new("ShaderNodeNewGeometry")
-        g_cell = g_nodes.new("ShaderNodeTexVoronoi")
-        g_cell.inputs["Scale"].default_value = 0.52
-        g_cell.inputs["Randomness"].default_value = 0.08
-        g_links.new(g_geom.outputs["Position"], g_cell.inputs["Vector"])
-        g_var = g_nodes.new("ShaderNodeTexNoise")
-        g_var.inputs["Scale"].default_value = 0.65
-        g_var.inputs["Detail"].default_value = 2.0
-        g_links.new(g_geom.outputs["Position"], g_var.inputs["Vector"])
-        g_ramp = g_nodes.new("ShaderNodeValToRGB")
-        g_ramp.color_ramp.elements[0].position = 0.25
-        g_ramp.color_ramp.elements[0].color = (0.012, 0.016, 0.020, 1.0)
-        e_mid = g_ramp.color_ramp.elements.new(0.72)
-        e_mid.color = (0.048, 0.056, 0.062, 1.0)
-        g_ramp.color_ramp.elements[2].position = 0.90
-        g_ramp.color_ramp.elements[2].color = (0.14, 0.135, 0.125, 1.0)  # occasional sheer curtain
-        g_links.new(g_cell.outputs["Color"], g_ramp.inputs[0])
-        g_links.new(g_ramp.outputs["Color"], g_bsdf.inputs["Base Color"])
-        g_wb = g_nodes.new("ShaderNodeBump")
-        g_wb.inputs["Distance"].default_value = 0.0025
-        g_wb.inputs["Strength"].default_value = 0.26
-        g_links.new(g_var.outputs["Fac"], g_wb.inputs["Height"])
-        g_links.new(g_wb.outputs["Normal"], g_bsdf.inputs["Coat Normal"])
-        # Historic Copenhagen ground-floor canvas shopfront awning palette (seeded per building).
-        awning_mat = material("Context massing 3D awning - illustrative", (0.06, 0.12, 0.08), 0.86)
-        an_n, an_l = awning_mat.node_tree.nodes, awning_mat.node_tree.links
-        an_pal = an_n.new("ShaderNodeValToRGB")
-        an_pal.color_ramp.interpolation = "CONSTANT"
-        aw_cols = [
-            (0.032, 0.082, 0.052),  # classic Copenhagen forest green
-            (0.145, 0.028, 0.034),  # deep historic burgundy
-            (0.030, 0.048, 0.088),  # midnight navy
-            (0.052, 0.054, 0.056),  # weathered charcoal canvas
-            (0.28, 0.24, 0.18),  # warm weathered cream canvas
-        ]
-        ae = an_pal.color_ramp.elements
-        ae[0].color, ae[1].position = (*aw_cols[0], 1), 1 / len(aw_cols)
-        ae[1].color = (*aw_cols[1], 1)
-        for ia, ac in enumerate(aw_cols[2:], start=2):
-            ae.new(ia / len(aw_cols)).color = (*ac, 1)
-        an_l.new(an_n.new("ShaderNodeObjectInfo").outputs["Random"], an_pal.inputs["Fac"])
-        an_l.new(an_pal.outputs["Color"], an_n.get("Principled BSDF").inputs["Base Color"])
+class _Graph:
+    """Shader-node arithmetic for a neighbour's finish: numbers set inputs, sockets link them."""
 
-    def add_3d_box(verts, faces, idxs, origin, tang, out_n, u0, u1, z0, z1, d0, d1, m_idx):
-        off = len(verts)
+    def __init__(self, mat):
+        self.nodes, self.links = mat.node_tree.nodes, mat.node_tree.links
+        self.bsdf = self.nodes.get("Principled BSDF")
+
+    def feed(self, socket, value):
+        if isinstance(value, bpy.types.NodeSocket):
+            self.links.new(value, socket)
+        elif value is not None:
+            socket.default_value = value
+
+    def add(self, kind, inputs=(), **settings):
+        node = self.nodes.new(kind)
+        node.name = "Tetragon neighbour " + kind.removeprefix("ShaderNode")
+        for key, value in settings.items():
+            setattr(node, key, value)
+        for key, value in inputs.items() if isinstance(inputs, dict) else enumerate(inputs):
+            self.feed(node.inputs[key], value)
+        return node
+
+    def math(self, operation, a, b=0.0, c=None):
+        node = self.add("ShaderNodeMath", (a, b) if c is None else (a, b, c), operation=operation)
+        return node.outputs[0]
+
+    def vector(self, operation, a, b):
+        node = self.add("ShaderNodeVectorMath", operation=operation)
+        self.feed(node.inputs[0], a)
+        self.feed(node.inputs[3] if operation == "SCALE" else node.inputs[1], b)
+        return node.outputs["Vector"]
+
+    def ramp(self, value, low, high, to_low=0.0, to_high=1.0):
+        node = self.add("ShaderNodeMapRange", (value, low, high, to_low, to_high))
+        node.interpolation_type = "SMOOTHSTEP"
+        return node.outputs["Result"]
+
+    def noise(self, vector, scale, detail=2.0, roughness=0.5):
+        node = self.add("ShaderNodeTexNoise", {"Vector": vector, "Scale": scale})
+        node.inputs["Detail"].default_value = detail
+        node.inputs["Roughness"].default_value = roughness
+        return node.outputs["Fac"]
+
+    def mix(self, factor, a, b):
+        node = self.add("ShaderNodeMix", data_type="RGBA", clamp_factor=True)
+        for index, value in ((0, factor), (6, a), (7, b)):
+            self.feed(node.inputs[index], value)
+        return node.outputs[2]
+
+    def blend(self, factor, a, b):
+        node = self.add("ShaderNodeMix", data_type="FLOAT", clamp_factor=True)
+        for index, value in ((0, factor), (2, a), (3, b)):
+            self.feed(node.inputs[index], value)
+        return node.outputs[0]
+
+    def bricks(self, vector, colours, mortar, width, row, joint, offset=0.5, frequency=2):
+        node = self.add(
+            "ShaderNodeTexBrick",
+            {
+                "Vector": vector,
+                "Color1": colours[0],
+                "Color2": colours[1],
+                "Mortar": mortar,
+                "Scale": 1.0,
+                "Mortar Size": joint,
+                "Mortar Smooth": 0.15,
+                "Bias": 0.0,
+                "Brick Width": width,
+                "Row Height": row,
+            },
+            offset=offset,
+            offset_frequency=frequency,
+        )
+        return node.outputs["Color"], node.outputs["Fac"]
+
+    def bump(self, height, distance, strength=1.0):
+        node = self.add("ShaderNodeBump", {"Height": height})
+        node.inputs["Distance"].default_value = distance
+        node.inputs["Strength"].default_value = strength
+        self.links.new(node.outputs["Normal"], self.bsdf.inputs["Normal"])
+
+
+def neighbour_facade(kind, rgb, ground, cache):
+    """A real neighbour's wall finish (scene-linear `rgb`), one per kind and colour: brick in
+    an English (block) bond, 240 x 54 mm bricks in 12 mm lime joints sunk 4 mm, each brick its
+    own shade, or lime render with a fine grain; every building a shade lighter or darker by
+    its object's random number. Weathered in the shader whatever RenderOptions.weathering is:
+    soot patches, rain streaks down the wall and a darker, mottled splash zone up to a metre."""
+    key = ("facade", kind, tuple(round(v, 4) for v in rgb))
+    if key in cache:
+        return cache[key]
+    mat = material(f"Context neighbour {kind.replace('_', ' ')} - illustrative", rgb, 0.88)
+    mat["TetragonRole"] = "plaster"
+    g = _Graph(mat)
+    uv = g.add("ShaderNodeTexCoord").outputs["UV"]
+    position = g.add("ShaderNodeNewGeometry").outputs["Position"]
+    z = g.add("ShaderNodeSeparateXYZ", (position,)).outputs["Z"]
+    # Each building a shade lighter or darker, and a little warmer or cooler, than its kind.
+    random_ = g.add("ShaderNodeObjectInfo").outputs["Random"]
+    tone = g.math("MULTIPLY_ADD", random_, 0.26, 0.87)
+    hue = g.mix(
+        g.math("FRACT", g.math("MULTIPLY", random_, 7.3)),
+        (1.07, 0.96, 0.9, 1),
+        (0.93, 1.03, 1.08, 1),
+    )
+    base = g.vector("MULTIPLY", g.vector("SCALE", rgb, tone), hue)
+    grain = g.ramp(g.noise(position, 38.0, 4.0), 0.3, 0.7, 0.94, 1.06)
+    if kind.endswith("brick"):
+        row, joint = 0.066, 0.012
+        light, dark = g.vector("SCALE", base, 1.14), g.vector("SCALE", base, 0.8)
+        mortar = (0.17, 0.16, 0.14, 1.0)
+        # Stretcher courses (240 mm) under header courses (120 mm, set a quarter brick over).
+        s_colour, s_joint = g.bricks(uv, (light, dark), mortar, 0.24, row, joint, 0.0, 2)
+        h_colour, h_joint = g.bricks(uv, (dark, light), mortar, 0.12, row, joint, 0.5, 1)
+        v = g.add("ShaderNodeSeparateXYZ", (uv,)).outputs["Y"]
+        course = g.math("FLOORED_MODULO", g.math("FLOOR", g.math("DIVIDE", v, row)), 2.0)
+        colour = g.mix(course, s_colour, h_colour)
+        joints = g.blend(course, s_joint, h_joint)
+        colour = g.vector("SCALE", colour, grain)
+        g.feed(g.bsdf.inputs["Roughness"], g.blend(joints, 0.86, 0.95))
+        g.bump(g.math("MULTIPLY_ADD", joints, -1.0, g.math("MULTIPLY", grain, 0.4)), 0.004, 0.7)
+    else:
+        colour = g.vector("SCALE", base, grain)
+        g.bump(g.noise(position, 22.0, 5.0), 0.0025, 0.45)
+    # Weathering: broad soot patches, streaks run down from every ledge, and a damp, splashed
+    # foot of the wall.
+    patches = g.ramp(g.noise(position, 0.14, 3.0), 0.3, 0.75, 0.84, 1.06)
+    colour = g.vector("SCALE", colour, patches)
+    stretched = g.vector("MULTIPLY", position, (4.5, 4.5, 0.28))
+    streaks = g.ramp(g.noise(stretched, 1.0, 3.0, 0.6), 0.5, 0.78)
+    colour = g.mix(
+        g.math("MULTIPLY", streaks, 0.32), colour, g.vector("MULTIPLY", colour, (0.6, 0.58, 0.55))
+    )
+    splash = g.math(
+        "MULTIPLY",
+        g.ramp(z, ground + 0.1, ground + 1.0, 1.0, 0.0),
+        g.ramp(g.noise(position, 3.5, 4.0), 0.3, 0.7, 0.45, 1.0),
+    )
+    colour = g.mix(
+        g.math("MULTIPLY", splash, 0.5), colour, g.vector("MULTIPLY", colour, (0.55, 0.53, 0.5))
+    )
+    g.feed(g.bsdf.inputs["Base Color"], colour)
+    cache[key] = mat
+    return mat
+
+
+def neighbour_roof(kind, rgb, cache):
+    """A real neighbour's roof (scene-linear `rgb`): clay tiles 215 mm wide in 320 mm courses or
+    slates 260 x 170 mm, each its own shade, half-bond, in metre UVs up the slope; each course
+    lies over the one below (its lip a step in bump, a shadow beneath it), and soot and moss
+    patch the roof. Every building a shade lighter or darker by its object's random number."""
+    key = ("roof", kind, tuple(round(v, 4) for v in rgb))
+    if key in cache:
+        return cache[key]
+    mat = material(f"Context neighbour {kind} roof - illustrative", rgb, 0.75)
+    mat["TetragonRole"] = "tile"
+    g = _Graph(mat)
+    uv = g.add("ShaderNodeTexCoord").outputs["UV"]
+    position = g.add("ShaderNodeNewGeometry").outputs["Position"]
+    tone = g.math("MULTIPLY_ADD", g.add("ShaderNodeObjectInfo").outputs["Random"], 0.26, 0.87)
+    base = g.vector("SCALE", rgb, tone)
+    width, row = (0.215, 0.32) if kind == "tile" else (0.26, 0.17)
+    light, dark = g.vector("SCALE", base, 1.08), g.vector("SCALE", base, 0.72)
+    colour, gaps = g.bricks(uv, (light, dark), (0.01, 0.009, 0.008, 1.0), width, row, 0.008)
+    v = g.add("ShaderNodeSeparateXYZ", (uv,)).outputs
+    course = g.math("FRACT", g.math("DIVIDE", v["Y"], row))
+    # The next course's lip shades the top of each course; each course thickens to its lip.
+    lip = g.ramp(course, 0.78, 1.0, 1.0, 0.5)
+    colour = g.vector("SCALE", colour, lip)
+    height = g.math("SUBTRACT", 1.0, course)
+    if kind == "tile":  # the pantile's wave across each tile
+        wave = g.math("SINE", g.math("MULTIPLY", v["X"], 2 * math.pi / width))
+        height = g.math("MULTIPLY_ADD", wave, 0.25, height)
+    height = g.math("MULTIPLY_ADD", gaps, -0.6, height)
+    patches = g.ramp(g.noise(position, 0.2, 4.0), 0.3, 0.75, 0.78, 1.12)
+    colour = g.vector("SCALE", colour, g.ramp(g.noise(position, 0.045, 3.0), 0.3, 0.7, 0.8, 1.08))
+    colour = g.vector("SCALE", colour, patches)
+    moss = g.ramp(g.noise(position, 1.6, 5.0, 0.6), 0.62, 0.78, 0.0, 0.35)
+    colour = g.mix(moss, colour, g.vector("MULTIPLY", colour, (0.55, 0.75, 0.45)))
+    g.feed(g.bsdf.inputs["Base Color"], colour)
+    g.bsdf.inputs["Roughness"].default_value = 0.78 if kind == "tile" else 0.6
+    g.bsdf.inputs["Specular IOR Level"].default_value = 0.35
+    g.bump(height, 0.025, 0.8)
+    cache[key] = mat
+    return mat
+
+
+class NeighbourMesh:
+    """A real neighbour's polygons in one mesh: quads, boxes and pipes in a wall's frame (its
+    origin, `tang` along it, `out` away from it; u along, z up, d out), each with its material
+    slot (CONTEXT_SLOTS)."""
+
+    def __init__(self, vertices, faces, indices):
+        self.vertices, self.faces, self.indices = vertices, faces, indices
+
+    def poly(self, points, normal, slot):
+        a, b, c = (Vector(q) for q in points[:3])
+        if (b - a).cross(c - a).dot(normal) < 0:
+            points = points[::-1]
+        start = len(self.vertices)
+        self.vertices.extend(tuple(q) for q in points)
+        self.faces.append(tuple(range(start, start + len(points))))
+        self.indices.append(slot)
+
+    def box(self, frame, u0, u1, z0, z1, d0, d1, slot):
+        orig, tang, out = frame
+        start = len(self.vertices)
         for z in (z0, z1):
             for d in (d0, d1):
                 for u in (u0, u1):
-                    p = origin + tang * u + out_n * d + Vector((0, 0, z))
-                    verts.append((p.x, p.y, p.z))
+                    p = orig + tang * u + out * d
+                    self.vertices.append((p.x, p.y, z))
         for q in (
             (0, 2, 3, 1),
             (4, 5, 7, 6),
@@ -4229,336 +5677,467 @@ def context_massing(
             (0, 4, 6, 2),
             (1, 3, 7, 5),
         ):
-            faces.append(tuple(off + k for k in q))
-            idxs.append(m_idx)
+            self.faces.append(tuple(start + k for k in q))
+            self.indices.append(slot)
 
-    def add_quad(verts, faces, idxs, pts, normal, m_idx):
-        """A quad wound so its normal agrees with `normal` (shading and occlusion read it)."""
-        a, b, c = (Vector(q) for q in pts[:3])
-        if (b - a).cross(c - a).dot(normal) < 0:
-            pts = pts[::-1]
-        off = len(verts)
-        verts.extend(tuple(q) for q in pts)
-        faces.append(tuple(range(off, off + 4)))
-        idxs.append(m_idx)
-
-    def facade(verts, faces, idxs, building, orig, tang, out_n, elen, base, top):
-        """One street or yard wall of a near neighbour, in the manner of the subject's: the wall
-        plane holed for a seeded window grid (plinth, storeys, bays), each opening with real
-        reveals, recessed glass, a light or dark frame with mullion and transom, and an outer
-        stone sill; a stepped eave cornice, a belt course over the ground floor and a darker
-        plinth. Seeded per building, so a neighbour keeps one rhythm on every wall and view."""
-        rng_b = random.Random(f"{building['id']}:facade")
-        bay = rng_b.uniform(2.55, 3.15)
-        win_w = rng_b.uniform(1.05, 1.3)
-        win_h = rng_b.uniform(1.55, 1.85)
-        reveal = rng_b.uniform(0.16, 0.24)
-        plinth_h = rng_b.uniform(0.7, 1.1)
-        storey = rng_b.uniform(2.85, 3.15)
-        frame_idx = 6 if rng_b.random() < 0.35 else 4
-        mullion, transom = rng_b.random() < 0.75, rng_b.random() < 0.7
-        up = Vector((0, 0, 1))
-
-        def at(u, z, d):
-            q = orig + tang * u + out_n * d
-            return (q.x, q.y, z)
-
-        def wall_rect(u0, u1, z0, z1):
-            if u1 - u0 > 1e-3 and z1 - z0 > 1e-3:
-                add_quad(
-                    verts,
-                    faces,
-                    idxs,
-                    [at(u0, z0, 0), at(u1, z0, 0), at(u1, z1, 0), at(u0, z1, 0)],
-                    out_n,
-                    1,
+    def pipe(self, frame, u, d, z0, z1, radius, slot):
+        """An eight-sided pipe, its axis plumb at (u, d)."""
+        orig, tang, out = frame
+        centre = orig + tang * u + out * d
+        start = len(self.vertices)
+        for z in (z0, z1):
+            for k in range(8):
+                a = 2 * math.pi * (k + 0.5) / 8
+                self.vertices.append(
+                    (centre.x + radius * math.cos(a), centre.y + radius * math.sin(a), z)
                 )
+        for k in range(8):
+            j = (k + 1) % 8
+            self.faces.append((start + k, start + j, start + 8 + j, start + 8 + k))
+            self.indices.append(slot)
 
-        zf0 = ground + plinth_h
-        usable = top - zf0 - 0.55
-        floors = max(1, int(usable / storey + 0.5))
-        hs = usable / floors
-        margin = max(0.7, bay * 0.35)
-        span = elen - 2 * margin
-        n_bays = int(span / bay + 0.5) if span > win_w + 0.4 else 0
-        bay_w = span / n_bays if n_bays else 0.0
-        win_w = min(win_w, bay_w - 0.5) if n_bays else 0.0
-        rows = []
-        if n_bays and win_w >= 0.6 and hs >= 2.3:
-            for k in range(floors):
-                sill = zf0 + k * hs + (0.75 if k == 0 else 0.85)
-                head = min(sill + win_h, zf0 + (k + 1) * hs - 0.35, top - 0.6)
-                if head - sill >= 0.9:
-                    rows.append((sill, head))
-        if not rows:
-            wall_rect(0.0, elen, base, top)
-        else:
-            cols = [
-                (margin + (i + 0.5) * bay_w - win_w / 2, margin + (i + 0.5) * bay_w + win_w / 2)
-                for i in range(n_bays)
-            ]
-            z = base
-            for sill, head in rows:
-                wall_rect(0.0, elen, z, sill)
-                edges_u = [0.0] + [u for c in cols for u in c] + [elen]
-                for j in range(0, len(edges_u), 2):
-                    wall_rect(edges_u[j], edges_u[j + 1], sill, head)
-                z = head
-                for u0, u1 in cols:
-                    # Reveals: jambs, head and the inner sill, back to the glass.
-                    add_quad(
-                        verts,
-                        faces,
-                        idxs,
-                        [
-                            at(u0, sill, 0),
-                            at(u0, sill, -reveal),
-                            at(u0, head, -reveal),
-                            at(u0, head, 0),
-                        ],
-                        tang,
-                        1,
-                    )
-                    add_quad(
-                        verts,
-                        faces,
-                        idxs,
-                        [
-                            at(u1, sill, 0),
-                            at(u1, head, 0),
-                            at(u1, head, -reveal),
-                            at(u1, sill, -reveal),
-                        ],
-                        -tang,
-                        1,
-                    )
-                    add_quad(
-                        verts,
-                        faces,
-                        idxs,
-                        [
-                            at(u0, head, 0),
-                            at(u0, head, -reveal),
-                            at(u1, head, -reveal),
-                            at(u1, head, 0),
-                        ],
-                        -up,
-                        1,
-                    )
-                    add_quad(
-                        verts,
-                        faces,
-                        idxs,
-                        [
-                            at(u0, sill, 0),
-                            at(u1, sill, 0),
-                            at(u1, sill, -reveal),
-                            at(u0, sill, -reveal),
-                        ],
-                        up,
-                        3,
-                    )
-                    # Glass set back in the opening, the frame just in front of it.
-                    dg = -reveal * 0.72
-                    add_quad(
-                        verts,
-                        faces,
-                        idxs,
-                        [at(u0, sill, dg), at(u1, sill, dg), at(u1, head, dg), at(u0, head, dg)],
-                        out_n,
-                        5,
-                    )
-                    fd0, fd1 = dg, dg + 0.045
-                    add_3d_box(
-                        verts,
-                        faces,
-                        idxs,
-                        orig,
-                        tang,
-                        out_n,
-                        u0,
-                        u0 + 0.065,
-                        sill,
-                        head,
-                        fd0,
-                        fd1,
-                        frame_idx,
-                    )
-                    add_3d_box(
-                        verts,
-                        faces,
-                        idxs,
-                        orig,
-                        tang,
-                        out_n,
-                        u1 - 0.065,
-                        u1,
-                        sill,
-                        head,
-                        fd0,
-                        fd1,
-                        frame_idx,
-                    )
-                    add_3d_box(
-                        verts,
-                        faces,
-                        idxs,
-                        orig,
-                        tang,
-                        out_n,
-                        u0,
-                        u1,
-                        head - 0.065,
-                        head,
-                        fd0,
-                        fd1,
-                        frame_idx,
-                    )
-                    add_3d_box(
-                        verts,
-                        faces,
-                        idxs,
-                        orig,
-                        tang,
-                        out_n,
-                        u0,
-                        u1,
-                        sill,
-                        sill + 0.065,
-                        fd0,
-                        fd1,
-                        frame_idx,
-                    )
-                    if mullion:
-                        uc = (u0 + u1) / 2
-                        add_3d_box(
-                            verts,
-                            faces,
-                            idxs,
-                            orig,
-                            tang,
-                            out_n,
-                            uc - 0.03,
-                            uc + 0.03,
-                            sill,
-                            head,
-                            fd0,
-                            fd1 - 0.005,
-                            frame_idx,
-                        )
-                    if transom:
-                        zt = head - (head - sill) * 0.3
-                        add_3d_box(
-                            verts,
-                            faces,
-                            idxs,
-                            orig,
-                            tang,
-                            out_n,
-                            u0,
-                            u1,
-                            zt - 0.03,
-                            zt + 0.03,
-                            fd0,
-                            fd1 - 0.005,
-                            frame_idx,
-                        )
-                    # Outer stone sill, proud of the wall.
-                    add_3d_box(
-                        verts,
-                        faces,
-                        idxs,
-                        orig,
-                        tang,
-                        out_n,
-                        u0 - 0.06,
-                        u1 + 0.06,
-                        sill - 0.07,
-                        sill,
-                        -0.02,
-                        0.075,
-                        3,
-                    )
-            wall_rect(0.0, elen, z, top)
-            # Subtle understated ground-floor shopfront awnings on ~22% of street-facing neighbours.
-            if rows and rng_b.random() < 0.22 and elen >= 8.0:
-                aw_z_top = rows[0][1] + 0.14
-                aw_z_bot = aw_z_top - 0.36
-                aw_proj = 1.08
-                for u0, u1 in cols:
-                    ua, ub = u0 - 0.22, u1 + 0.22
-                    # Sloped canvas canopy + short vertical front valance (slot 8 = awning_mat).
-                    add_quad(
-                        verts,
-                        faces,
-                        idxs,
-                        [
-                            at(ua, aw_z_top, 0.0),
-                            at(ub, aw_z_top, 0.0),
-                            at(ub, aw_z_bot, aw_proj),
-                            at(ua, aw_z_bot, aw_proj),
-                        ],
-                        (out_n * 0.35 + up).normalized(),
-                        8,
-                    )
-                    add_3d_box(
-                        verts,
-                        faces,
-                        idxs,
-                        orig,
-                        tang,
-                        out_n,
-                        ua,
-                        ub,
-                        aw_z_bot - 0.18,
-                        aw_z_bot,
-                        aw_proj - 0.03,
-                        aw_proj,
-                        8,
-                    )
-        # Stepped eave cornice and plinth, run past both ends by their projection so corners close.
-        for z0, z1, proj in (
-            (top - 0.44, top - 0.3, 0.05),
-            (top - 0.3, top - 0.15, 0.14),
-            (top - 0.15, top + 0.02, 0.26),
+    def at(self, frame, u, z, d):
+        orig, tang, out = frame
+        p = orig + tang * u + out * d
+        return (p.x, p.y, z)
+
+    def beam(self, p0, p1, width, height, slot):
+        """A box `width` wide and `height` deep lying along p0-p1 (a ridge or hip), its top
+        `height` above the line."""
+        p0, p1 = Vector(p0), Vector(p1)
+        axis = (p1 - p0).normalized()
+        side = axis.cross(Vector((0, 0, 1)))
+        if side.length < 1e-6:
+            return
+        side.normalize()
+        lift = side.cross(axis).normalized()
+        start = len(self.vertices)
+        for p in (p0, p1):
+            for h in (-0.3 * height, 0.7 * height):
+                for w in (-width / 2, width / 2):
+                    q = p + side * w + lift * h
+                    self.vertices.append((q.x, q.y, q.z))
+        for q in (
+            (0, 2, 3, 1),
+            (4, 5, 7, 6),
+            (0, 1, 5, 4),
+            (2, 6, 7, 3),
+            (0, 4, 6, 2),
+            (1, 3, 7, 5),
         ):
-            add_3d_box(
-                verts, faces, idxs, orig, tang, out_n, -proj, elen + proj, z0, z1, -0.01, proj, 3
-            )
-        if rows and floors > 1:
-            zb = zf0 + hs
-            add_3d_box(
-                verts,
-                faces,
-                idxs,
-                orig,
-                tang,
-                out_n,
-                -0.06,
-                elen + 0.06,
-                zb - 0.06,
-                zb + 0.08,
-                -0.01,
-                0.06,
-                3,
-            )
-        add_3d_box(
-            verts,
-            faces,
-            idxs,
-            orig,
-            tang,
-            out_n,
-            -0.04,
-            elen + 0.04,
-            ground - 0.1,
-            zf0 - 0.05,
-            -0.01,
-            0.04,
-            7,
-        )
+            self.faces.append(tuple(start + k for k in q))
+            self.indices.append(slot)
 
-    def chimneys(verts, faces, idxs, building, top, ridge, cap):
+
+# Material slots of a real neighbour's mesh.
+CONTEXT_SLOTS = (
+    "facade", "gable", "roof", "trim", "frame", "glass", "dark", "plinth", "door", "zinc",
+    "rail", "accent", "chimney",
+)  # fmt: skip
+SLOT = {name: i for i, name in enumerate(CONTEXT_SLOTS)}
+
+
+def dress_opening(mesh, frame, kind, u0, u1, z0, z1, style):
+    """An opening's reveals, glass, frames and sill or door, set back in a holed wall, and its
+    lintel: a light stone sill and a brick-on-end (or moulded render) lintel over a window."""
+    orig, tang, out = frame
+    up = Vector((0, 0, 1))
+    at = mesh.at
+    shop = kind in ("shop", "shop_door")
+    door = kind in ("entrance", "shop_door", "back_door")
+    r = 0.13 if shop else 0.24 if door else style["reveal"]
+    reveal = SLOT["facade"]
+    mesh.poly(
+        [at(frame, u0, z0, 0), at(frame, u0, z0, -r), at(frame, u0, z1, -r), at(frame, u0, z1, 0)],
+        tang,
+        reveal,
+    )
+    mesh.poly(
+        [at(frame, u1, z0, 0), at(frame, u1, z1, 0), at(frame, u1, z1, -r), at(frame, u1, z0, -r)],
+        -tang,
+        reveal,
+    )
+    mesh.poly(
+        [at(frame, u0, z1, 0), at(frame, u0, z1, -r), at(frame, u1, z1, -r), at(frame, u1, z1, 0)],
+        -up,
+        reveal,
+    )
+    mesh.poly(
+        [at(frame, u0, z0, 0), at(frame, u1, z0, 0), at(frame, u1, z0, -r), at(frame, u0, z0, -r)],
+        up,
+        SLOT["plinth"] if door or shop else SLOT["trim"],
+    )
+    frame_slot = SLOT["dark"] if shop or style["dark_frames"] else SLOT["frame"]
+    dg = -r * 0.7
+    bar = 0.085 if shop else 0.06
+    leaf_top = z1
+    if door:
+        # A panelled leaf (glazed in a shop) under a fanlight.
+        leaf_top = z0 + min(2.25, z1 - z0 - 0.45) if z1 - z0 > 2.7 else z1
+        leaf = SLOT["dark"] if kind == "shop_door" else SLOT["door"]
+        dl = -r * 0.85
+        mesh.poly(
+            [
+                at(frame, u0, z0, dl),
+                at(frame, u1, z0, dl),
+                at(frame, u1, leaf_top, dl),
+                at(frame, u0, leaf_top, dl),
+            ],
+            out,
+            leaf,
+        )
+        if kind == "shop_door":
+            mesh.box(
+                frame,
+                u0 + 0.1,
+                u1 - 0.1,
+                z0 + 0.9,
+                leaf_top - 0.12,
+                dl + 0.005,
+                dl + 0.012,
+                SLOT["glass"],
+            )
+        else:
+            half = (u1 - u0) / 2
+            for a, b in ((u0, u0 + half), (u0 + half, u1)):
+                for c, e in ((z0 + 0.2, z0 + 0.95), (z0 + 1.1, leaf_top - 0.15)):
+                    if e - c > 0.2:
+                        mesh.box(frame, a + 0.1, b - 0.1, c, e, dl, dl + 0.025, leaf)
+            mesh.box(frame, u0 + half - 0.02, u0 + half + 0.02, z0, leaf_top, dl, dl + 0.03, leaf)
+        if z1 - leaf_top > 0.2:
+            mesh.box(frame, u0, u1, leaf_top, leaf_top + 0.08, dl - 0.01, dl + 0.04, frame_slot)
+            mesh.poly(
+                [
+                    at(frame, u0, leaf_top, dg),
+                    at(frame, u1, leaf_top, dg),
+                    at(frame, u1, z1, dg),
+                    at(frame, u0, z1, dg),
+                ],
+                out,
+                SLOT["glass"],
+            )
+            for k in (1, 2):
+                uc = u0 + (u1 - u0) * k / 3
+                mesh.box(frame, uc - 0.02, uc + 0.02, leaf_top, z1, dg, dg + 0.035, frame_slot)
+        mesh.box(frame, u0, u0 + 0.07, z0, z1, dl - 0.01, dl + 0.04, frame_slot)
+        mesh.box(frame, u1 - 0.07, u1, z0, z1, dl - 0.01, dl + 0.04, frame_slot)
+    else:
+        mesh.poly(
+            [
+                at(frame, u0, z0, dg),
+                at(frame, u1, z0, dg),
+                at(frame, u1, z1, dg),
+                at(frame, u0, z1, dg),
+            ],
+            out,
+            SLOT["glass"],
+        )
+        fd0, fd1 = dg, dg + 0.045
+        for a, b, c, e in (
+            (u0, u0 + bar, z0, z1),
+            (u1 - bar, u1, z0, z1),
+            (u0, u1, z1 - bar, z1),
+            (u0, u1, z0, z0 + bar),
+        ):
+            mesh.box(frame, a, b, c, e, fd0, fd1, frame_slot)
+        if shop:
+            panes = max(1, round((u1 - u0) / 1.4))
+            for k in range(1, panes):
+                uc = u0 + (u1 - u0) * k / panes
+                mesh.box(frame, uc - 0.035, uc + 0.035, z0, z1, fd0, fd1, frame_slot)
+            if z1 - z0 > 1.6:
+                zt = z1 - 0.42
+                mesh.box(frame, u0, u1, zt - 0.035, zt + 0.035, fd0, fd1, frame_slot)
+        else:
+            if style["mullion"] or kind == "balcony_door":
+                uc = (u0 + u1) / 2
+                mesh.box(frame, uc - 0.03, uc + 0.03, z0, z1, fd0, fd1 - 0.005, frame_slot)
+            if style["transom"] or kind == "balcony_door":
+                zt = z1 - min(0.5, (z1 - z0) * 0.3)
+                mesh.box(frame, u0, u1, zt - 0.03, zt + 0.03, fd0, fd1 - 0.005, frame_slot)
+        if kind == "window":
+            mesh.box(frame, u0 - 0.06, u1 + 0.06, z0 - 0.07, z0, -0.02, 0.07, SLOT["trim"])
+    if not shop:
+        brick = style["kind"].endswith("brick")
+        mesh.box(
+            frame, u0 - 0.1, u1 + 0.1, z1, z1 + (0.14 if brick else 0.12),
+            -0.01, 0.02 if brick else 0.05, SLOT["accent"] if brick else SLOT["trim"],
+        )  # fmt: skip
+
+
+def dress_wall(mesh, frame, length, base, top, plan, style, ends, pitched, cornice=True):
+    """A real neighbour's wall from `base` to `top` (its eave) as its plan has it: the wall
+    holed for its openings, each dressed; a dark plinth (broken by doors); belt courses; shop
+    fascias; a corbelled brick or moulded render eave cornice, run past a free corner; under a
+    pitched roof a zinc gutter on the cornice, and zinc downpipes to the ground; its
+    karnapper and balconies."""
+    openings = [(o[1], o[2], o[3], o[4]) for o in plan["openings"]]
+    for u0, u1, za, zb in wall_pieces(length, base, top, openings):
+        mesh.poly(
+            [
+                mesh.at(frame, u0, za, 0),
+                mesh.at(frame, u1, za, 0),
+                mesh.at(frame, u1, zb, 0),
+                mesh.at(frame, u0, zb, 0),
+            ],
+            frame[2],
+            SLOT["facade"],
+        )
+    for kind, u0, u1, z0, z1 in plan["openings"]:
+        dress_opening(mesh, frame, kind, u0, u1, z0, z1, style)
+    if plan["plinth"] is not None:
+        u = 0.0
+        low = sorted((o[1], o[2]) for o in plan["openings"] if o[3] < plan["plinth"])
+        for a, b in [*low, (length, length)]:
+            if a - u > 0.05:
+                mesh.box(frame, u, a, base + 0.2, plan["plinth"], -0.01, 0.04, SLOT["plinth"])
+            u = max(u, b)
+    e0 = 0.06 if ends[0] else 0.0
+    e1 = 0.06 if ends[1] else 0.0
+    for z in plan["bands"]:
+        mesh.box(frame, -e0, length + e1, z - 0.06, z + 0.08, -0.01, 0.06, SLOT["trim"])
+    for u0, u1, z0, z1 in plan["fascias"]:
+        mesh.box(frame, u0, u1, z0, z1, -0.01, 0.07, SLOT["dark"])
+        mesh.box(frame, u0 - 0.03, u1 + 0.03, z1, z1 + 0.04, -0.01, 0.1, SLOT["trim"])
+    if cornice:
+        if style["cornice"] == "corbel":
+            steps = ((0.6, 0.48, 0.04), (0.48, 0.36, 0.09), (0.24, 0.12, 0.17), (0.12, -0.02, 0.24))
+            slot = SLOT["facade"]
+            u = 0.14
+            while u < length - 0.25:  # dentils between the corbel courses
+                mesh.box(frame, u, u + 0.12, top - 0.36, top - 0.24, -0.01, 0.13, slot)
+                u += 0.28
+        else:
+            steps = ((0.72, 0.58, 0.05), (0.58, 0.42, 0.12), (0.42, 0.2, 0.22), (0.2, -0.02, 0.34))
+            slot = SLOT["trim"]
+        for below, above, proj in steps:
+            a, b = (proj if ends[0] else 0.0), (proj if ends[1] else 0.0)
+            mesh.box(frame, -a, length + b, top - below, top - above, -0.01, proj, slot)
+        reach = steps[-1][2]
+        if pitched:
+            a, b = (reach + 0.13 if ends[0] else 0.0), (reach + 0.13 if ends[1] else 0.0)
+            mesh.box(
+                frame, -a, length + b, top - 0.05, top + 0.09, reach, reach + 0.13, SLOT["zinc"]
+            )
+        for u in plan["pipes"]:
+            mesh.pipe(frame, u, 0.09, base + 0.3, top - 0.24, 0.045, SLOT["zinc"])
+            mesh.box(
+                frame, u - 0.04, u + 0.04, top - 0.3, top - 0.2, 0.05, reach + 0.1, SLOT["zinc"]
+            )
+            mesh.box(frame, u - 0.06, u + 0.06, base + 0.3, base + 0.45, 0.03, 0.2, SLOT["zinc"])
+    for bay in plan["bays"]:
+        karnap(mesh, frame, bay, plan, style)
+    for u0, u1, z, depth in plan["balconies"]:
+        mesh.box(frame, u0, u1, z - 0.14, z + 0.02, 0.0, depth, SLOT["trim"])
+        rail, top_z = SLOT["rail"], z + 1.02
+        mesh.box(frame, u0, u1, top_z - 0.04, top_z, depth - 0.05, depth - 0.01, rail)
+        mesh.box(frame, u0, u0 + 0.04, top_z - 0.04, top_z, 0.0, depth, rail)
+        mesh.box(frame, u1 - 0.04, u1, top_z - 0.04, top_z, 0.0, depth, rail)
+        mesh.box(frame, u0, u1, z + 0.1, z + 0.13, depth - 0.045, depth - 0.02, rail)
+        u = u0 + 0.06
+        while u < u1 - 0.05:
+            mesh.box(frame, u, u + 0.016, z + 0.02, top_z - 0.04, depth - 0.04, depth - 0.024, rail)
+            u += 0.12
+        d = 0.08
+        while d < depth - 0.06:
+            mesh.box(frame, u0 + 0.012, u0 + 0.028, z + 0.02, top_z - 0.04, d, d + 0.016, rail)
+            mesh.box(frame, u1 - 0.028, u1 - 0.012, z + 0.02, top_z - 0.04, d, d + 0.016, rail)
+            d += 0.12
+
+
+def karnap(mesh, frame, bay, plan, style):
+    """A canted bay (karnap) from its corbel at z0 to the eave: three faces at 45 degrees,
+    each holed for a window per storey as its wall's, banded at its foot and capped in zinc."""
+    u0, u1, depth, z0, z1 = bay
+    orig, tang, out = frame
+    plan_points = [(u0, 0.0), (u0 + depth, depth), (u1 - depth, depth), (u1, 0.0)]
+    world = [orig + tang * u + out * d for u, d in plan_points]
+    inner = orig + tang * ((u0 + u1) / 2) - out
+    levels = plan["levels"]
+    for a, b in zip(world, world[1:], strict=False):
+        length = (b - a).length
+        t = (b - a) / length
+        n = Vector((t.y, -t.x, 0.0))
+        if n.dot((a + b) / 2 - inner) < 0:
+            n = -n
+        face = (a, t, n)
+        openings = []
+        width = min(plan["width"], length - 0.4)
+        for k in range(1, len(levels) - 1):
+            sill = levels[k] + (0.8 if k == 1 else 0.85)
+            head = min(sill + style["window_h"], levels[k + 1] - 0.35)
+            if width >= 0.4 and head - sill >= 0.9 and sill > z0 + 0.2:
+                openings.append(
+                    ("window", length / 2 - width / 2, length / 2 + width / 2, sill, head)
+                )
+        for p0, p1, za, zb in wall_pieces(length, z0, z1, [o[1:] for o in openings]):
+            mesh.poly(
+                [
+                    mesh.at(face, p0, za, 0),
+                    mesh.at(face, p1, za, 0),
+                    mesh.at(face, p1, zb, 0),
+                    mesh.at(face, p0, zb, 0),
+                ],
+                n,
+                SLOT["facade"],
+            )
+        for kind, p0, p1, za, zb in openings:
+            dress_opening(mesh, face, kind, p0, p1, za, zb, style)
+        mesh.box(face, -0.02, length + 0.02, z0, z0 + 0.16, -0.01, 0.05, SLOT["trim"])
+        mesh.box(face, -0.06, length + 0.06, z1 - 0.06, z1 + 0.05, -0.01, 0.12, SLOT["zinc"])
+    bottom = [(p.x, p.y, z0) for p in world]
+    mesh.poly(bottom, Vector((0, 0, -1)), SLOT["trim"])
+    mesh.poly([(p.x, p.y, z1) for p in world], Vector((0, 0, 1)), SLOT["zinc"])
+
+
+def dress_roof(mesh, frame, length, top, ridge, run, roof):
+    """A real neighbour's dormers and skylights on the slope over one dressed wall (`run` m in
+    plan from its eave line to the ridge): zinc-clad dormers, each a window in a light frame
+    under a zinc roof, their backs buried in the slope; skylights lying on it."""
+    slope = (ridge - top) / run
+    up = Vector((0, 0, 1))
+    orig, tang, out = frame
+    for u0, u1, inset, height in roof["dormers"]:
+        z_top = top + inset * slope + height
+        back = min((z_top - top) / slope + 0.25, run)
+        mesh.box(frame, u0, u1, top, z_top, -back, -inset, SLOT["zinc"])
+        zb = top + inset * slope + 0.12
+        d = -inset + 0.012
+        mesh.poly(
+            [
+                mesh.at(frame, u0 + 0.14, zb, d),
+                mesh.at(frame, u1 - 0.14, zb, d),
+                mesh.at(frame, u1 - 0.14, z_top - 0.14, d),
+                mesh.at(frame, u0 + 0.14, z_top - 0.14, d),
+            ],
+            out,
+            SLOT["glass"],
+        )
+        for a, b, c, e in (
+            (u0 + 0.1, u0 + 0.16, zb, z_top - 0.1),
+            (u1 - 0.16, u1 - 0.1, zb, z_top - 0.1),
+            ((u0 + u1) / 2 - 0.03, (u0 + u1) / 2 + 0.03, zb, z_top - 0.1),
+            (u0 + 0.1, u1 - 0.1, z_top - 0.16, z_top - 0.1),
+            (u0 + 0.1, u1 - 0.1, zb - 0.04, zb + 0.02),
+        ):
+            mesh.box(frame, a, b, c, e, d - 0.01, d + 0.04, SLOT["frame"])
+        mesh.box(frame, u0 - 0.1, u1 + 0.1, z_top, z_top + 0.08, -back, -inset + 0.14, SLOT["zinc"])
+    for u0, u1, s0, s1 in roof["skylights"]:
+        normal = (out * slope + up).normalized()
+        for lift, grow, slot in ((0.05, 0.05, SLOT["dark"]), (0.075, 0.0, SLOT["glass"])):
+            corners = [
+                (u0 - grow, s0 - grow),
+                (u1 + grow, s0 - grow),
+                (u1 + grow, s1 + grow),
+                (u0 - grow, s1 + grow),
+            ]
+            mesh.poly(
+                [mesh.at(frame, u, top + s * slope + lift, -s) for u, s in corners], normal, slot
+            )
+
+
+def slope_run(frame, length, cap, roof_ring, top):
+    """How far in plan the slope over a wall runs to its ridge (the cap's nearest corner
+    standing over the wall, inward), or None when no roof edge lies along the wall."""
+    orig, tang, out = frame
+    mid = orig + tang * (length / 2)
+    if not any(
+        _segment_gap((mid.x, mid.y), roof_ring[i - 1], roof_ring[i]) < 0.35
+        for i in range(len(roof_ring))
+    ):
+        return None
+    best = None
+    for x, y in cap:
+        rel = Vector((x, y, 0.0)) - orig
+        u, s = rel.dot(tang), -rel.dot(out)
+        if -0.5 <= u <= length + 0.5 and s > 0.3:
+            best = s if best is None else min(best, s)
+    return best
+
+
+def linear_hex(rgb):
+    """Scene-linear RGB as an sRGB hex swatch (the inverse of hex_linear)."""
+    out = []
+    for v in rgb:
+        v = max(0.0, min(1.0, v))
+        s = v * 12.92 if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
+        out.append(round(s * 255))
+    return "#{:02x}{:02x}{:02x}".format(*out)
+
+
+def context_massing(
+    buildings,
+    ground,
+    collection,
+    windows,
+    photoreal=False,
+    subject_bounds=None,
+    roof_albedo=1.0,
+    style="real",
+    detail_m=90.0,
+):
+    """Neighbouring buildings (see tetragon.rendering.ContextBuilding): walls from just below
+    the ground to the eave, a flat top there, and the roof from its outline up to the inset
+    cap. In a photoreal render with `style` "real", those within `detail_m` of the subject's
+    plan bounds are built as real buildings (neighbour_style, facade_plan, roof_plan: holed and
+    dressed street and yard walls, karnapper, balconies, rainwater, dormers, skylights and
+    chimneys, in per-building brick or render and tile or slate), a bay GeoDanmark registers
+    apart as its parent's karnap; the rest stay massing with painted windows and the real
+    roofs. Otherwise plain massing, with painted windows when `windows`. Illustrative context,
+    not surveyed."""
+    wall, gable, roof = massing_materials(
+        ground, windows or (photoreal and style == "real"), photoreal=photoreal
+    )
+    real = photoreal and style == "real"
+    cache = {}
+    recolour_cache = {}
+    slots = None
+    if real:
+        trim = material("Context neighbour stone - illustrative", (0.34, 0.32, 0.29), 0.8)
+        trim["TetragonRole"] = "stone"
+        white = material("Context neighbour window frame - illustrative", (0.6, 0.6, 0.58), 0.4)
+        dark = material("Context neighbour dark frame - illustrative", (0.03, 0.032, 0.033), 0.4)
+        plinth = material("Context neighbour plinth - illustrative", (0.075, 0.074, 0.07), 0.85)
+        plinth["TetragonRole"] = "concrete"
+        zinc = material("Context neighbour zinc - illustrative", (0.1, 0.106, 0.11), 0.5, 0.3)
+        zinc["TetragonRole"] = "zinc"
+        rail = material("Context neighbour railing - illustrative", (0.018, 0.02, 0.022), 0.45, 0.6)
+        doors = [
+            material(f"Context neighbour door {name} - illustrative", rgb, 0.5)
+            for name, rgb in (
+                ("oak", (0.05, 0.028, 0.016)),
+                ("green", (0.02, 0.045, 0.03)),
+                ("oxblood", (0.07, 0.018, 0.016)),
+                ("blue", (0.015, 0.02, 0.032)),
+            )
+        ]
+        glass = material("Context neighbour glass - illustrative", (0.028, 0.036, 0.042), 0.025)
+        g_nodes, g_links = glass.node_tree.nodes, glass.node_tree.links
+        g_bsdf = g_nodes.get("Principled BSDF")
+        g_bsdf.inputs["Specular IOR Level"].default_value = 1.0
+        g_bsdf.inputs["Coat Weight"].default_value = 1.0
+        g_bsdf.inputs["Coat IOR"].default_value = 1.56
+        g_bsdf.inputs["Coat Roughness"].default_value = 0.012
+        # Rooms behind the glass, dark and lighter by window, and the float glass's waviness.
+        g_cell = g_nodes.new("ShaderNodeTexVoronoi")
+        g_cell.inputs["Scale"].default_value = 0.52
+        g_cell.inputs["Randomness"].default_value = 0.08
+        g_links.new(
+            g_nodes.new("ShaderNodeNewGeometry").outputs["Position"], g_cell.inputs["Vector"]
+        )
+        g_ramp = g_nodes.new("ShaderNodeValToRGB")
+        g_ramp.color_ramp.elements[0].position = 0.25
+        g_ramp.color_ramp.elements[0].color = (0.012, 0.016, 0.02, 1.0)
+        g_ramp.color_ramp.elements.new(0.72).color = (0.048, 0.056, 0.062, 1.0)
+        g_ramp.color_ramp.elements[2].position = 0.9
+        g_ramp.color_ramp.elements[2].color = (0.14, 0.135, 0.125, 1.0)
+        g_links.new(g_cell.outputs["Color"], g_ramp.inputs[0])
+        g_links.new(g_ramp.outputs["Color"], g_bsdf.inputs["Base Color"])
+        chimney = neighbour_facade("red_brick", NEIGHBOUR_COLOURS["red_brick"], ground, cache)
+        slots = dict(trim=trim, white=white, dark=dark, plinth=plinth, zinc=zinc, rail=rail)
+        slots.update(doors=doors, glass=glass, chimney=chimney)
+
+    def chimneys(mesh, building, top, ridge, cap):
         """One to three chimney stacks with a cap slab along the ridge line, seeded per building."""
         if ridge - top < 1.2 or len(cap) < 2:
             return
@@ -4572,141 +6151,55 @@ def context_massing(
             return
         tang = Vector(((b[0] - a[0]) / length, (b[1] - a[1]) / length, 0.0))
         side = Vector((-tang.y, tang.x, 0.0))
-        orig = Vector((a[0], a[1], 0.0)) - side * 0.3
+        frame = (Vector((a[0], a[1], 0.0)) - side * 0.3, tang, side)
         for _ in range(rng_c.randint(1, 3)):
             u = length * rng_c.uniform(0.15, 0.85)
             h = rng_c.uniform(0.8, 1.3)
-            add_3d_box(
-                verts,
-                faces,
-                idxs,
-                orig,
-                tang,
-                side,
-                u - 0.45,
-                u + 0.45,
-                ridge - 0.8,
-                ridge + h,
-                0.0,
-                0.6,
-                1,
-            )
-            add_3d_box(
-                verts,
-                faces,
-                idxs,
-                orig,
-                tang,
-                side,
-                u - 0.52,
-                u + 0.52,
-                ridge + h,
-                ridge + h + 0.08,
-                -0.07,
-                0.67,
-                3,
+            mesh.box(frame, u - 0.45, u + 0.45, ridge - 0.8, ridge + h, 0.0, 0.6, SLOT["chimney"])
+            mesh.box(
+                frame, u - 0.52, u + 0.52, ridge + h, ridge + h + 0.08, -0.07, 0.67, SLOT["trim"]
             )
 
-    def roof_dormers(verts, faces, idxs, building, orig, tang, out_n, elen, top, ridge):
-        """Rhythmic Copenhagen pitched roof dormers along sloped neighbour eaves."""
-        if ridge - top < 2.0 or elen < 7.5:
-            return
-        rng_d = random.Random(f"{building['id']}:dormers")
-        spacing = rng_d.uniform(5.2, 7.0)
-        n_d = max(1, int((elen - 3.6) / spacing))
-        step = (elen - 3.6) / max(1, n_d)
-        dw, dh = 1.38, min(1.65, (ridge - top) * 0.62)
-        inset = -0.85
-        for di in range(n_d):
-            uc = 1.8 + (di + 0.5) * step
-            # Dormer cheeks & rear housing set into the roof slope (slot 2 = roof material).
-            add_3d_box(
-                verts,
-                faces,
-                idxs,
-                orig,
-                tang,
-                out_n,
-                uc - dw / 2,
-                uc + dw / 2,
-                top + 0.10,
-                top + 0.10 + dh,
-                inset - 1.4,
-                inset,
-                2,
+    parts = bay_parts(buildings) if real else {}
+    if parts:
+        buildings = open_behind_bays(buildings, parts)
+    by_id = {b["id"]: b for b in buildings}
+    near = {}
+    for building in buildings:
+        ring = building["ring"]
+        cx = sum(p[0] for p in ring) / len(ring)
+        cy = sum(p[1] for p in ring) / len(ring)
+        if subject_bounds is None:
+            distance = 0.0
+        else:
+            distance = math.hypot(
+                max(subject_bounds[0] - cx, 0.0, cx - subject_bounds[3]),
+                max(subject_bounds[1] - cy, 0.0, cy - subject_bounds[4]),
             )
-            # Overhanging stone/zinc dormer cap pediment (slot 3 = trim_mat).
-            add_3d_box(
-                verts,
-                faces,
-                idxs,
-                orig,
-                tang,
-                out_n,
-                uc - dw / 2 - 0.12,
-                uc + dw / 2 + 0.12,
-                top + 0.10 + dh,
-                top + 0.24 + dh,
-                inset - 1.45,
-                inset + 0.16,
-                3,
-            )
-            # Recessed dormer window glass (slot 5) & slim vertical mullion (slot 4).
-            add_3d_box(
-                verts,
-                faces,
-                idxs,
-                orig,
-                tang,
-                out_n,
-                uc - dw * 0.38,
-                uc + dw * 0.38,
-                top + 0.26,
-                top + dh - 0.12,
-                inset - 0.02,
-                inset + 0.03,
-                5,
-            )
-            add_3d_box(
-                verts,
-                faces,
-                idxs,
-                orig,
-                tang,
-                out_n,
-                uc - 0.035,
-                uc + 0.035,
-                top + 0.24,
-                top + dh - 0.10,
-                inset + 0.01,
-                inset + 0.06,
-                4,
-            )
+        near[building["id"]] = real and distance <= detail_m
+    dressed = {k for k, v in near.items() if v}
+    box = None if subject_bounds is None else (
+        subject_bounds[0], subject_bounds[1], subject_bounds[3], subject_bounds[4]
+    )  # fmt: skip
+    streets = street_faces(buildings, box, only=dressed) if dressed else {}
 
     objects = []
-    recolour_cache = {}
     for building in buildings:
         ring, top = building["ring"], building["eave_m"]
         roof_ring, cap, ridge = building["roof"], building["cap"], building["ridge_m"]
         n, m = len(ring), len(roof_ring)
+        parent = by_id.get(parts.get(building["id"]))
+        is_near = near[building["id"]]
+        look = neighbour_style(parent or building) if real else None
         base = ground - 0.3
+        if is_near and parent is not None:
+            # A karnap registered apart: from its parent's first floor, a corbel under it.
+            levels = storey_levels(look, ground, parent["eave_m"])
+            base = (levels[1] - 0.35) if len(levels) > 2 else ground + 3.0
+            base = min(base, top - 1.0)
         vertices = [(x, y, base) for x, y in ring] + [(x, y, top) for x, y in ring]
         vertices += [(x, y, top) for x, y in roof_ring] + [(x, y, ridge) for x, y in cap]
-        # Nearby photoreal neighbours (measured from the subject's perimeter AABB so large civic
-        # buildings still dress across-the-street neighbours) use real 3D windows/cornices!
-        bx_c = sum(p[0] for p in ring) / n
-        by_c = sum(p[1] for p in ring) / n
-        if subject_bounds is None:
-            near_dist = 0.0
-        else:
-            dx_s = max(subject_bounds[0] - bx_c, 0.0, bx_c - subject_bounds[3])
-            dy_s = max(subject_bounds[1] - by_c, 0.0, by_c - subject_bounds[4])
-            near_dist = math.hypot(dx_s, dy_s)
-        near_3d = bool(photoreal and windows and near_dist < 125.0)
-        area2 = sum(
-            ring[i][0] * ring[(i + 1) % n][1] - ring[(i + 1) % n][0] * ring[i][1] for i in range(n)
-        )
-        ccw = area2 > 0
+        ccw = _ring_area(ring) > 0
 
         def edge_frame(i, ring=ring, ccw=ccw, n=n):
             (ax, ay), (bx, by) = ring[i], ring[(i + 1) % n]
@@ -4715,63 +6208,128 @@ def context_massing(
                 return None
             tang = Vector(((bx - ax) / elen, (by - ay) / elen, 0.0))
             out_n = Vector((tang.y, -tang.x, 0.0)) if ccw else Vector((-tang.y, tang.x, 0.0))
-            return Vector((ax, ay, 0.0)), tang, out_n, elen
+            return (Vector((ax, ay, 0.0)), tang, out_n), elen
 
-        # Near neighbours' street and yard walls are built as holed facades (below); every other
-        # wall stays one plain face from just below the ground to the eave.
-        dressed = {
-            i
-            for i in range(n)
-            if near_3d
-            and not building["party"][i]
-            and top - ground >= 3.5
-            and (f := edge_frame(i)) is not None
-            and f[3] >= 2.2
-        }
-        faces = [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n) if i not in dressed]
-        indices = [
-            1 if (building["party"][i] or near_3d) else 0 for i in range(n) if i not in dressed
-        ]
+        plans = {}
+        if is_near:
+            facing = streets.get(building["id"], [False] * n)
+            for i in range(n):
+                f = edge_frame(i)
+                if building["party"][i] or f is None:
+                    continue
+                frame, elen = f
+                ends = (not building["party"][i - 1], not building["party"][(i + 1) % n])
+                plan = facade_plan(
+                    look, elen, ground, top, facing[i] and parent is None,
+                    f"{building['id']}:{i}", ends, upper_only=parent is not None,
+                    levels_top=parent["eave_m"] if parent else None,
+                )  # fmt: skip
+                if plan is not None:
+                    plans[i] = (frame, elen, ends, plan)
+        faces = [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n) if i not in plans]
+        if is_near:
+            indices = [SLOT["gable"]] * len(faces)
+        else:
+            indices = [1 if building["party"][i] else 0 for i in range(n) if i not in plans]
         faces.append(tuple(range(n, 2 * n)))  # flat at the eave (bays; under the roof)
-        indices.append(2)
+        indices.append(SLOT["zinc"] if is_near and parent is not None else 2)
         r, c = 2 * n, 2 * n + m
         if ridge > top:
             faces += [(r + i, r + (i + 1) % m, c + (i + 1) % m, c + i) for i in range(m)]
             faces.append(tuple(range(c, c + m)))
-            indices += [2] * (m + 1)
+            indices += [2] * m
+            # A real Copenhagen roof's flat top is zinc or roofing felt, not tile.
+            indices.append(SLOT["zinc"] if is_near else 2)
+        if is_near and parent is not None:
+            faces.append(tuple(range(n)))  # the karnap's soffit
+            indices.append(SLOT["trim"])
 
-        if near_3d:
-            for i in sorted(dressed):
-                orig, tang, out_n, elen = edge_frame(i)
-                facade(vertices, faces, indices, building, orig, tang, out_n, elen, base, top)
-                roof_dormers(
-                    vertices, faces, indices, building, orig, tang, out_n, elen, top, ridge
+        if is_near:
+            mesh = NeighbourMesh(vertices, faces, indices)
+            pitched = ridge - top > 0.5
+            for i, (frame, elen, ends, plan) in sorted(plans.items()):
+                dress_wall(mesh, frame, elen, base, top, plan, look, ends, pitched)
+                run = slope_run(frame, elen, cap, roof_ring, top) if pitched else None
+                if run:
+                    features = roof_plan(
+                        look, elen, top, ridge, run, streets[building["id"]][i],
+                        f"{building['id']}:{i}:roof", plan["centres"], ends,
+                    )  # fmt: skip
+                    dress_roof(mesh, frame, elen, top, ridge, run, features)
+            if parent is None:
+                chimneys(mesh, building, top, ridge, cap)
+                if pitched and m == len(cap):
+                    # Ridge and hip tiles: along the cap's edges and up each hip.
+                    for k in range(m):
+                        a, b = cap[k], cap[(k + 1) % m]
+                        if math.dist(a, b) > 0.3:
+                            mesh.beam((*a, ridge), (*b, ridge), 0.26, 0.14, SLOT["roof"])
+                        run_k = math.dist(roof_ring[k], cap[k])
+                        if run_k > 0.3:
+                            # From 0.25 m in, so its end stays over the walls at the corner.
+                            t = min(0.25 / run_k, 0.3)
+                            (x0, y0), (x1, y1) = roof_ring[k], cap[k]
+                            start = (
+                                x0 + (x1 - x0) * t,
+                                y0 + (y1 - y0) * t,
+                                top + (ridge - top) * t,
+                            )
+                            mesh.beam(start, (*cap[k], ridge), 0.24, 0.12, SLOT["roof"])
+
+        if real:
+            rgb = facade_rgb(look)
+            roof_rgb = (
+                tuple(v * roof_albedo for v in hex_linear(building["roof_color"]))
+                if building.get("roof_color")
+                else NEIGHBOUR_ROOFS[look["roof"]][look["roof_index"]]
+            )
+            own_roof = neighbour_roof(look["roof"], roof_rgb, cache)
+            if is_near:
+                facade = neighbour_facade(look["kind"], rgb, ground, cache)
+                accent = (
+                    neighbour_facade(look["kind"], tuple(v * 0.7 for v in rgb), ground, cache)
+                    if look["kind"] == "red_brick"
+                    else neighbour_facade(
+                        "red_brick", NEIGHBOUR_COLOURS["red_brick"], ground, cache
+                    )
+                    if look["kind"] == "yellow_brick"
+                    else slots["trim"]
                 )
-            chimneys(vertices, faces, indices, building, top, ridge, cap)
-
-        # A neighbour's own colours (its roof read from the orthophoto, say) replace the
-        # seeded palette in copies of its wall, gable and roof finishes.
-        own_wall, own_gable, own_roof = wall, gable, roof
-        if building.get("wall_color"):
-            own_wall = recoloured(wall, building["wall_color"], recolour_cache)
-            own_gable = recoloured(gable, building["wall_color"], recolour_cache)
-        if building.get("roof_color"):
-            own_roof = recoloured(roof, building["roof_color"], recolour_cache, roof_albedo)
+                frames = slots["dark"] if look["dark_frames"] else slots["white"]
+                materials = [
+                    facade, facade, own_roof, slots["trim"], frames, slots["glass"],
+                    slots["dark"], slots["plinth"], slots["doors"][look["door"]], slots["zinc"],
+                    slots["rail"], accent, slots["chimney"],
+                ]  # fmt: skip
+            else:
+                swatch = linear_hex(rgb)
+                materials = [
+                    recoloured(wall, swatch, recolour_cache),
+                    recoloured(gable, swatch, recolour_cache),
+                    own_roof,
+                ]
+        else:
+            own_wall, own_gable, own_roof = wall, gable, roof
+            if building.get("wall_color"):
+                own_wall = recoloured(wall, building["wall_color"], recolour_cache)
+                own_gable = recoloured(gable, building["wall_color"], recolour_cache)
+            if building.get("roof_color"):
+                own_roof = recoloured(roof, building["roof_color"], recolour_cache, roof_albedo)
+            materials = [own_wall, own_gable, own_roof]
         obj = mesh_object(
-            "Context massing " + building["id"], vertices, faces, own_wall, collection
+            "Context massing " + building["id"], vertices, faces, materials[0], collection
         )
-        obj.data.materials.append(own_gable)
-        obj.data.materials.append(own_roof)
-        if near_3d:
-            obj.data.materials.append(trim_mat)
-            obj.data.materials.append(frame_mat)
-            obj.data.materials.append(ctx_glass)
-            obj.data.materials.append(dark_frame_mat)
-            obj.data.materials.append(plinth_mat)
-            obj.data.materials.append(awning_mat)
+        for mat in materials[1:]:
+            obj.data.materials.append(mat)
         obj.data.polygons.foreach_set("material_index", indices)
         obj["GeoDanmarkId"] = building["id"]
-        obj["ContextStatus"] = "Illustrative massing from GeoDanmark roof-edge outlines"
+        obj["ContextStatus"] = (
+            "Illustrative real building on GeoDanmark roof-edge outlines (not surveyed)"
+            if is_near
+            else "Illustrative massing from GeoDanmark roof-edge outlines"
+        )
+        if parent is not None and is_near:
+            obj["ContextBayOf"] = parent["id"]
         objects.append((obj, building))
     return objects
 
@@ -4873,6 +6431,23 @@ def balcony_visibility(scene, camera, boxes, skip):
             seen += obj is None or obj.get("TetragonElementId") == name
         shares[name] = round(seen / len(points), 3)
     return shares
+
+
+def smooth_ground(obj):
+    """A toposurface's top shaded smooth, as ground reads, not as its survey's triangles: its
+    triangles (each tessellated apart) joined at their shared corners, the faces facing up
+    smooth and its plumb sides and bottom flat, so its edges stay crisp."""
+    import bmesh
+
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.0005)
+    bm.normal_update()
+    for face in bm.faces:
+        face.smooth = face.normal.z > 0.3
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
 
 
 def lawn_material(materials, photoreal=False, lib=None):
@@ -6966,13 +8541,21 @@ def spray_points(tree, habit, rng, variants):
 
 
 def build_trees(
-    layout, ground, collection, seed, photoreal=True, lib=None, camera=None, north=(0.0, 1.0)
+    layout,
+    ground,
+    collection,
+    seed,
+    photoreal=True,
+    lib=None,
+    camera=None,
+    north=(0.0, 1.0),
+    heroes=8,
 ):
     """Procedural European street and park trees (rendering.Tree): linden, elm, plane, birch
     and blossoming cherry, each grown by space colonisation (grow_tree) to its species' habit,
     with a flared, buttressed trunk in its species' bark (bark_material) and leaves on sprays
     (spray_shapes) at its twigs, instanced; in a granite-kerbed pit with a cast-iron grate and
-    a few fallen leaves. The eight trees nearest `camera` (x, y, z; the first eight without
+    a few fallen leaves. The `heroes` (eight) trees nearest `camera` (x, y, z; the first ones without
     one) grow their own skeletons; the rest share five per species, scaled and turned, each with
     its own tints. Returns the number of leaves."""
     import numpy
@@ -7085,7 +8668,7 @@ def build_trees(
         )
     else:
         order = list(range(len(layout)))
-    heroes = set(order[:8])
+    heroes = set(order[:heroes])
     sizes = {}
     for spec in layout:
         sizes.setdefault(kind_of(spec), []).append((spec["height_m"], spec["crown_radius_m"]))
@@ -7460,10 +9043,10 @@ _FACE = {
     (3, 28): (0, -0.012),  # the mouth's corners
     (4, 0): (0, 0.012),  # upper lip
     (4, 45): (0, -0.008),
-    (5, 0): (0, 0.105),  # nose tip
-    (5, 14): (0, 0.04),  # nostrils
+    (5, 0): (0, 0.135),  # nose tip
+    (5, 14): (0, 0.05),  # nostrils
     (5, 45): (0, -0.01),
-    (6, 0): (0, 0.07),
+    (6, 0): (0, 0.095),
     (6, 14): (0, 0.01),
     (6, 45): (0.01, 0.012),  # cheekbones
     (6, 65): (0.012, 0),
@@ -7475,6 +9058,13 @@ _FACE = {
     (8, 28): (0, 0.028),
     (8, 45): (0, 0.014),
 }
+# The eyes' column on the head: 63-70 mm apart on an adult, as people's are (at 28 degrees
+# they stood 85 mm apart). The skin shader draws the eyes, lids, brows, lips and nostrils
+# about them in the head's own frame (FACE_FEATURES, the "Face" UV map); the eyeballs sit
+# behind the lids.
+_EYE_DEG = 21.0
+# Where a vertex off the face lies in the "Face" UV map: far from every feature.
+_OFF_FACE = (9.0, 9.0)
 
 
 class _Cage:
@@ -7486,16 +9076,17 @@ class _Cage:
 
     def __init__(self):
         self.co, self.rgba, self.bone, self.faces, self.slots = [], [], [], [], []
+        self.face = []  # each vertex's place in the face's frame (the "Face" UV map)
         self.creases, self.soles = [], []
         self.parts = {}
         self.n = 0
 
-    def loft(self, rings, slot, rgba, bone, caps=(True, True), name=None):
+    def loft(self, rings, slot, rgba, bone, caps=(True, True), name=None, face=_OFF_FACE):
         """Rings (R, S, 3), each a closed loop, into a tube: quads between neighbours, each end
         capped by one face (True), by a strip of quads across a crescent ("strip", see
-        _crescent) or left open (False). rgba broadcasts to (R, S, 4) and bone to (R, S, 3) or
-        (R, S, 5). A `name` records the part's vertices. Returns the vertices' indices,
-        (R, S), in the order given."""
+        _crescent) or left open (False). rgba broadcasts to (R, S, 4), bone to (R, S, 3) or
+        (R, S, 5) and face (the "Face" UV map) to (R, S, 2). A `name` records the part's
+        vertices. Returns the vertices' indices, (R, S), in the order given."""
         import numpy as np
 
         rings = np.asarray(rings, float)
@@ -7505,16 +9096,18 @@ class _Cage:
         if bone.shape[-1] == 3:  # no third bone: bone a again, weightless
             bone = np.concatenate([bone, bone[..., :1], 0 * bone[..., :1]], -1)
         bone = np.broadcast_to(bone, (n_rings, n_side, 5))
+        face = np.broadcast_to(np.asarray(face, float), (n_rings, n_side, 2))
         # Each loop runs counter-clockwise about the tube's run, so the faces look outwards.
         first = rings[0] - rings[0].mean(0)
         winding = np.cross(first, np.roll(first, -1, 0)).sum(0)
         flip = winding @ (rings[-1].mean(0) - rings[0].mean(0)) < 0
         if flip:
-            rings, rgba, bone = rings[:, ::-1], rgba[:, ::-1], bone[:, ::-1]
+            rings, rgba, bone, face = rings[:, ::-1], rgba[:, ::-1], bone[:, ::-1], face[:, ::-1]
         idx = self.n + np.arange(n_rings * n_side).reshape(n_rings, n_side)
         self.co.append(rings.reshape(-1, 3))
         self.rgba.append(rgba.reshape(-1, 4))
         self.bone.append(bone.reshape(-1, 5))
+        self.face.append(face.reshape(-1, 2))
         if name:
             self.parts.setdefault(name, []).append((self.n, self.n + n_rings * n_side))
         self.n += n_rings * n_side
@@ -8150,9 +9743,16 @@ def _dressed(rng, look):
         zs = np.concatenate([[z0], skirt, tz[(tz > z0 + 1e-6) & (tz < z1 - 1e-6)], [z1]])
         cols = [np.interp(zs, tz, col) for col in (thw, tfront, tback, ty, tpower)]
         below = np.clip(tz[0] - zs, 0, None)
-        hw = np.where(zs < tz[0], thw[seat] * 1.02, cols[0]) + ease + flare * below / 0.3
-        fr = np.where(zs < tz[0], tfront[seat] * 1.05, cols[1]) + ease + flare * below / 0.3
-        bk = np.where(zs < tz[0], tback[seat], cols[2]) + ease + 0.5 * flare * below / 0.3
+        # Below the crotch a garment goes round both legs at the seat's girth; one hanging
+        # past it (a coat, a skirt) keeps that girth from the seat down, not drawn in to the
+        # crotch's narrow section, where a stride or a weight shift put the thighs through it.
+        hangs = zs <= tz[seat] if z0 < tz[0] - 1e-6 else zs < tz[0]
+        hw = np.where(hangs, thw[seat] * 1.02, cols[0]) + ease + flare * below / 0.3
+        fr = np.where(hangs, tfront[seat] * 1.05, cols[1]) + ease + flare * below / 0.3
+        bk = np.where(hangs, tback[seat], cols[2]) + ease + 0.5 * flare * below / 0.3
+        if z0 < tz[0] - 1e-6:
+            room = np.where(hangs & (zs >= tz[0]), 0.006, 0.0)
+            hw, fr, bk = hw + room, fr + room, bk + room
         if drape:
             hang = zs < tz[6]
             drop = np.clip(tz[6] - zs, 0, None)
@@ -8199,6 +9799,14 @@ def _dressed(rng, look):
         bone = np.concatenate([bone, bone[..., :1], 0 * bone[..., :1]], -1)
         return np.broadcast_to(bone, shape[:2] + (5,)).copy()
 
+    def thigh_led(rings, weights, z_hem):
+        """Weights (R, S, 5) of a coat hanging to z_hem, or of the shirt under it, led by
+        the thighs from the iliac crest down (skirt_bones): from the seat down, the front of
+        a thigh swung forward showed through it at the hip."""
+        low = rings[..., 2] < tz[3]
+        weights[low] = skirt_bones(rings, tz[3], z_hem)[low]
+        return weights
+
     # The top: a T-shirt, knitwear or a shirt (a collar), or a dress's bodice.
     bottom_z = zmap(0.585 if "skirt" in look else 0.485 if top["kind"] == "shirt" else 0.5) * H
     if top["kind"] == "dress":
@@ -8238,6 +9846,9 @@ def _dressed(rng, look):
     )
     rings = np.concatenate([hem_lip, rings, *collar, neck_lip])
     bone = np.concatenate([bone[:1], bone, *(bone[-1:] for _ in collar), bone[-1:]])
+    if outer and not tucked and zmap(outer["hem"]) * H < tz[0]:
+        # Under a long coat its hem goes with the coat's, or shows through it in a stride.
+        bone = thigh_led(rings, padded(bone, rings.shape), zmap(outer["hem"]) * H)
     cage.loft(rings, SLOT_CLOTH, top_colour, bone, caps=(False, False))
 
     # The outer layer, worn open or closed: open, its fronts part a little at the hem and wide
@@ -8279,11 +9890,9 @@ def _dressed(rng, look):
             caps = (False, False)
         weights = padded(bone, rings.shape)
         if z_hem < tz[0]:
-            # From the seat down it follows the thighs more and more, so a stride or a weight
+            # From the hips down it follows the thighs more and more, so a stride or a weight
             # shift does not push a leg through it.
-            low = rings[..., 2] < tz[2]
-            skirt = skirt_bones(rings, tz[2], z_hem)
-            weights[low] = skirt[low]
+            weights = thigh_led(rings, weights, z_hem)
         cage.loft(rings, outer["slot"], colour, weights, caps, "outer")
 
     # Sleeves and arms. A sleeve ends at the wrist, or above the elbow on a T-shirt; the
@@ -8538,25 +10147,27 @@ def _dressed(rng, look):
             scale = nose if r in (5, 6, 7) and col <= 14 else 1.0
             pts[r, j, 0] += np.sign(c) * out_
             pts[r, j, 1] += fwd * scale
-    lips = (0.9, 0.6, 0.58)
-    for c in (0, 14, -14):
-        colour[3, int(np.flatnonzero(cols == c)[0])] = skin * lips
     for c in (45, -45):
         colour[6, int(np.flatnonzero(cols == c)[0])] = skin * (1.04, 0.9, 0.88)
-    brow = 0.45 if not child else 0.3
-    for c in (14, 28, 45, -14, -28, -45):
-        colour[8, int(np.flatnonzero(cols == c)[0])] = skin * (1 - brow) + hair * brow
-    for c in (28, -28):
-        colour[7, int(np.flatnonzero(cols == c)[0])] = skin * 0.76
     if not fem and not child and not look["beard"] and rng.random() < 0.5:  # stubble
         jawline = (np.abs(cols) <= 115)[None, :] & (rings[:, 0] <= 0.26)[:, None]
         colour[jawline] = skin * 0.8 + hair * 0.2
     head_rings = to_rest(pts)
+    # The face's frame: each vertex where it lies on the plain head (across and up, in head
+    # heights), whatever this head's width, jaw and nose, so the skin shader draws the eyes,
+    # lids, brows, lips and nostrils alike on every head; the back of the head off the face.
+    plain = _head_point(rings[:, 0][:, None], cols[None, :], 0.0)
+    face = np.stack([plain[..., 0], plain[..., 2] + 5.0 * (np.abs(cols) >= 90)[None, :]], -1)
+    # The brows' strength rides on the colour's alpha: dark brows over fair skin, faint ones
+    # in fair hair or a child's.
+    lum = np.array((0.2126, 0.7152, 0.0722))
+    brows = np.clip(1.0 - (hair @ lum) / max(skin @ lum, 1e-3), 0.2, 0.75) * (0.6 if child else 1)
     cage.loft(
         head_rings,
         SLOT_BODY,
-        np.concatenate([colour, np.zeros(colour.shape[:2] + (1,))], -1),
+        np.concatenate([colour, np.full(colour.shape[:2] + (1,), brows)], -1),
         bones(_HEAD),
+        face=face,
     )
     for side in (1, -1):  # ears
         us = np.array((0.3, 0.35, 0.45, 0.53))
@@ -8572,7 +10183,8 @@ def _dressed(rng, look):
         )
         ear[:, :, 0] += side * np.array((0.0, 0.01, 0.014, 0.006))[:, None]
         cage.loft(to_rest(ear), SLOT_BODY, rgba(skin * 0.97), bones(_HEAD))
-        eye = _head_point(0.45, 28 * side, -0.05, wide)[None]
+        eye = _head_point(0.45, _EYE_DEG * side, 0.0, wide)[None]
+        eye[0, 1] -= 0.1  # behind the lids the shader draws, straight back
         orb = _oval(
             eye[0, 2] + np.array((-0.04, -0.02, 0.02, 0.04)),
             (0.03, 0.05, 0.05, 0.03),
@@ -8586,7 +10198,7 @@ def _dressed(rng, look):
             np.array((0.1, 0.085, 0.075, 0.0)), orb.shape[:2] + (4,)
         ).copy()
         eye_colour[1:3, 1:4] = (0.02, 0.014, 0.01, 0.0)  # iris and pupil, looking ahead
-        cage.loft(to_rest(orb), SLOT_GLOSS, eye_colour, bones(_HEAD))
+        cage.loft(to_rest(orb), SLOT_GLOSS, eye_colour, bones(_HEAD), name="eye")
 
     # Hair: a shell over the scalp from the hairline up, thicker on top; long styles hang a
     # sheet behind the shoulders, a bob to the jaw; a bun or a ponytail at the back.
@@ -8607,8 +10219,13 @@ def _dressed(rng, look):
         "bun": 0.035,
         "ponytail": 0.03,
     }[style]
-    line = np.interp(np.abs(cols), (0, 45, 90, 180), hairline)
-    steps = np.array((0.0, 0.18, 0.4, 0.62, 0.82))[:, None]
+    # The hairline rises a little at the temples before the sideburns come down, as people's
+    # does (swept straight down from the middle it read as a helmet's rim).
+    front, side, low, back = hairline
+    line = np.interp(np.abs(cols), (0, 35, 60, 90, 180), (front, front + 0.02, side, low, back))
+    # Up to the crown: the cap's top face is small, so subdivision can't sink it into the
+    # scalp (closed one ring lower, at 0.82, a bald spot showed through on top).
+    steps = np.array((0.0, 0.18, 0.4, 0.62, 0.82, 0.94, 0.99))[:, None]
     us = line[None, :] + (0.97 - line[None, :]) * steps
     # Thin at the hairline and over the ears, fullest on top and at the crown.
     out = thick * np.clip(steps / 0.35, 0.12, 1.0) * (0.75 + 0.25 * steps)
@@ -8617,14 +10234,22 @@ def _dressed(rng, look):
         + 0.003
     )
     if style == "curly":
-        out = out * np.array([[rng.uniform(0.85, 1.15) for _ in cols] for _ in steps])
+        # Drawn for the first five rings only (the crown's two repeat the fifth's), so the
+        # crown's rings don't change the rest of a seeded crowd.
+        jitter = [[rng.uniform(0.85, 1.15) for _ in cols] for _ in range(5)]
+        out = out * np.array(jitter + jitter[-1:] * (len(steps) - 5))
     cap = _head_point(us, cols[None, :], out, wide)
     edge = _head_point(line[None, :] - 0.012, cols[None, :], 0.003, wide)
     hair_rgba = rgba(hair)
-    fade = np.array((0.5, 0.78, 1, 1, 1, 1))[:, None, None]  # hair thins to skin at the hairline
-    cap_rgba = np.concatenate([fade * hair + (1 - fade) * skin, np.zeros((6, 1, 1))], -1)
+    fade = np.array((0.3, 0.6, 0.88, 1, 1, 1, 1, 1))[:, None, None]  # thins to skin at the hairline
+    cap_rgba = np.concatenate([fade * hair + (1 - fade) * skin, np.zeros((len(fade), 1, 1))], -1)
     cage.loft(
-        to_rest(np.concatenate([edge, cap])), SLOT_LOCKS, cap_rgba, bones(_HEAD), (False, True)
+        to_rest(np.concatenate([edge, cap])),
+        SLOT_LOCKS,
+        cap_rgba,
+        bones(_HEAD),
+        (False, True),
+        "hair",
     )
     if style in ("long", "shoulder", "bob"):
         if style == "bob":
@@ -8741,22 +10366,26 @@ def _dressed(rng, look):
             cage.loft(to_rest(brim), SLOT_CLOTH, rgba(hat["colour"], 0.0), bones(_HEAD))
     # Sunglasses: two dark lenses before the eyes on a bridge, their arms back to the ears.
     if look.get("sunglasses"):
+        # Lenses about 50 x 35 mm (0.21 x 0.15 head heights) centred on the eyes, deep
+        # enough that the render's smoothing keeps their size; the bridge between them.
         lens_y = float(_head_point(0.53, 28.0, 0.0, wide)[1]) + 0.05
+        reach = 0.105
         for side in (1, -1):
-            centre_x = float(_head_point(0.45, 28.0 * side, 0.0, wide)[0])
+            centre_x = float(_head_point(0.45, _EYE_DEG * side, 0.0, wide)[0])
             lens = _oval(
-                np.array((0.405, 0.43, 0.48, 0.5)),
-                np.array((0.045, 0.075, 0.075, 0.05)),
-                0.008,
-                0.008,
+                np.array((0.38, 0.41, 0.5, 0.53)),
+                np.array((0.075, reach, reach, 0.08)),
+                0.012,
+                0.012,
                 8,
                 centre_x,
                 lens_y,
             )
-            cage.loft(to_rest(lens), SLOT_GLOSS, rgba((0.01, 0.01, 0.012)), bones(_HEAD))
+            cage.loft(to_rest(lens), SLOT_GLOSS, rgba((0.01, 0.01, 0.012)), bones(_HEAD),
+                      name="lens")  # fmt: skip
             arm = np.array(
                 (
-                    (side * 0.24, lens_y - 0.01, 0.48),
+                    (side * (abs(centre_x) + reach), lens_y - 0.01, 0.48),
                     (side * 0.33, lens_y - 0.2, 0.47),
                     (side * 0.36, -0.1, 0.45),
                 )
@@ -8767,8 +10396,9 @@ def _dressed(rng, look):
                 rgba((0.01, 0.01, 0.012)),
                 bones(_HEAD),
             )
+        inner = abs(float(_head_point(0.45, 28.0, -0.05, wide)[0])) - reach + 0.01
         bridge = np.array(
-            ((-0.08, lens_y, 0.47), (0.0, lens_y + 0.012, 0.485), (0.08, lens_y, 0.47))
+            ((-inner, lens_y, 0.48), (0.0, lens_y + 0.012, 0.49), (inner, lens_y, 0.48))
         )
         cage.loft(
             to_rest(_sweep(bridge, 0.012, 0.008, (0, 1, 0), 4)),
@@ -8994,6 +10624,31 @@ def _skinned(co, bone, joints, rot, pos):
     return va + (vb - va) * bone[:, 2:3] + (vc - va) * bone[:, 4:5]
 
 
+def _drape_on_the_thighs(bone, co, joints, pos):
+    """Weights (N, 5, see _Cage) with a coat's or a skirt's middle, led by both thighs
+    (skirt_bones), draped from the leading thigh in front and the trailing one behind as
+    they part in a stride (`pos`, the posed joints): led half by each, its middle folded in
+    between them and showed the leading thigh's inner side through it."""
+    import numpy as np
+
+    right, left = _LEG[1][0], _LEG[-1][0]
+    both = (bone[:, 1] == left) & (bone[:, 3] == right) & (bone[:, 2] > 0) & (bone[:, 4] > 0)
+    ahead = pos[_LEG[1][1], 1] - pos[_LEG[-1][1], 1]  # the right knee ahead of the left
+    part = min(abs(ahead) / 0.05, 1.0)
+    if not both.any() or part == 0:
+        return bone
+    bone = bone.copy()
+    w = bone[both][:, [2, 4]]
+    total = w.sum(1)
+    lead = 1 if ahead > 0 else 0
+    f = w[:, lead] / total
+    s = np.clip((co[both, 1] - joints[_PELVIS][1]) / 0.06, -1, 1) * part * 4 * f * (1 - f)
+    f = np.where(s > 0, f + s * (1 - f), f * (1 + s))
+    w[:, lead], w[:, 1 - lead] = f * total, (1 - f) * total
+    bone[both, 2], bone[both, 4] = w[:, 0], w[:, 1]
+    return bone
+
+
 def human_figure(rng, walking=True, child=False, pose=None, look=None, company=False):
     """One passer-by in local metres, facing +y: the control cage (_Cage) of a person in
     proportion for their sex, age and build (figure_look), dressed and posed, smoothed at
@@ -9036,7 +10691,9 @@ def human_figure(rng, walking=True, child=False, pose=None, look=None, company=F
             pose = stand_pose(rng, rng.choice((1, -1)), arms, hand, rng.uniform(-12, 12))
     cage, joints = _dressed(rng, look)
     rot, pos = _posed(joints, pose)
-    co = _skinned(np.concatenate(cage.co), np.concatenate(cage.bone), joints, rot, pos)
+    rest = np.concatenate(cage.co)
+    bone = _drape_on_the_thighs(np.concatenate(cage.bone), rest, joints, pos)
+    co = _skinned(rest, bone, joints, rot, pos)
     if not pose.get("seated"):
         # A creased outline smooths to (previous + 4 x vertex + next) / 6, a little above the
         # cage's lowest corner as a heel lands or lifts: that rests on the ground, the corner
@@ -9054,7 +10711,7 @@ def _crowd_object(name, figures, collection, mats):
     (one level in the viewport, two at render)."""
     import numpy as np
 
-    co, rgba, loops, sizes, slots, creases, ids = [], [], [], [], [], [], []
+    co, rgba, loops, sizes, slots, creases, ids, frames = [], [], [], [], [], [], [], []
     offset = 0
     for index, (x, y, z, heading, verts, cage) in enumerate(figures):
         turn = heading - math.pi / 2  # local +y onto the heading
@@ -9070,6 +10727,7 @@ def _crowd_object(name, figures, collection, mats):
             )
         )
         rgba.append(np.concatenate(cage.rgba))
+        frames.append(np.concatenate(cage.face))
         for face in cage.faces:
             loops.append((face + offset).ravel())
             sizes.append(np.full(len(face), face.shape[1]))
@@ -9107,6 +10765,9 @@ def _crowd_object(name, figures, collection, mats):
         sharp = np.isin(key(edges), key(np.concatenate(creases))).astype(np.float32)
         mesh.attributes.new("crease_edge", "FLOAT", "EDGE").data.foreach_set("value", sharp)
     mesh.uv_layers.new(name="Metre coordinates").data.foreach_set("uv", metre_uvs(mesh).ravel())
+    mesh.uv_layers.new(name="Face").data.foreach_set(
+        "uv", np.concatenate(frames)[loops].astype(np.float32).ravel()
+    )
     obj = bpy.data.objects.new(name, mesh)
     collection.objects.link(obj)
     for mat in mats:
@@ -9117,6 +10778,120 @@ def _crowd_object(name, figures, collection, mats):
     # Subdivided, not pushed to the limit surface: a tenth of the time for the same look.
     smooth.use_limit_surface = False
     return obj
+
+
+# The face's features in the head's own frame (the "Face" UV map: across and up from the chin,
+# in head heights of about 235 mm; see _dressed): the eyes, each a sclera, an iris and a
+# pupil under an upper lid's lash line and crease; the brows' arches; the lips and the line
+# between them; the nostrils. Drawn by the skin shader at any distance, not by the cage's
+# 18 columns, which smoothing blurred to two beads, a smudge and no mouth.
+FACE_FEATURES = {
+    "eye": (0.45, 0.06, 0.0185),  # height, half-width and half-height of the opening
+    "iris": 0.024,
+    "pupil": 0.009,
+    "brow": (0.085, 0.011),  # its arch's height over the eye, half its thickness
+    "mouth": (0.205, 0.098),  # the line's height and half-width
+    "lips": (0.03, 0.04),  # the upper and lower lips' depth at the middle
+    "nostril": (0.032, 0.29, 0.009),  # across, up, radius
+}
+
+
+def _face_features(mat, node, colour, brows):
+    """The skin's colour, roughness and subsurface weight with the face drawn on it from the
+    "Face" UV map (FACE_FEATURES): sclera, iris and pupil, glossy and without subsurface;
+    the lash line and the lid's crease above; the brows, darkening the skin by `brows` (the
+    colour's alpha); redder lips, the line between them; the nostrils. Returns three
+    sockets."""
+    import numpy as np
+
+    def m(op, a, b=None, c=None):
+        inputs = {0: a}
+        if b is not None:
+            inputs[1] = b
+        if c is not None:
+            inputs[2] = c
+        return node(mat, "ShaderNodeMath", inputs, operation=op).outputs[0]
+
+    def band(value, lo, hi):  # 0 below lo rising smoothly to 1 above hi
+        return node(
+            mat,
+            "ShaderNodeMapRange",
+            {"Value": value, "From Min": lo, "From Max": hi},
+            interpolation_type="SMOOTHSTEP",
+        ).outputs["Result"]
+
+    def inside(value, edge, soft):  # 1 well below edge, 0 above it
+        return m("SUBTRACT", 1.0, band(value, edge - soft, edge))
+
+    def ellipse(ax, u, cx, cu, a, b):  # 1 on the ellipse's outline
+        return m(
+            "ADD",
+            m("POWER", m("DIVIDE", m("SUBTRACT", ax, cx), a), 2.0),
+            m("POWER", m("DIVIDE", m("SUBTRACT", u, cu), b), 2.0),
+        )
+
+    def mix(fac, a, b, blend="MIX"):
+        mixed = node(mat, "ShaderNodeMix", {0: fac}, data_type="RGBA", blend_type=blend)
+        for socket, value in ((6, a), (7, b)):
+            if hasattr(value, "is_output"):
+                mat.node_tree.links.new(value, mixed.inputs[socket])
+            else:
+                mixed.inputs[socket].default_value = (*value, 1.0)
+        return mixed.outputs[2]
+
+    uv = node(mat, "ShaderNodeUVMap", uv_map="Face").outputs["UV"]
+    xyz = node(mat, "ShaderNodeSeparateXYZ", {0: uv}).outputs
+    ax, u = m("ABSOLUTE", xyz[0]), xyz[1]
+    plain = _head_point(np.array(FACE_FEATURES["eye"][0]), np.array(_EYE_DEG))
+    xe, (ue, a, b) = float(plain[0]), FACE_FEATURES["eye"]
+    soft = 0.004
+    # The eye: its opening, an iris and a pupil looking ahead, a little under the upper lid.
+    eye = ellipse(ax, u, xe, ue, a, b)
+    opening = inside(eye, 1.0, 0.25)
+    r = m("SQRT", ellipse(ax, u, xe, ue - 0.004, 1.0, 1.0))
+    iris = inside(r, FACE_FEATURES["iris"], soft)
+    pupil = inside(r, FACE_FEATURES["pupil"], soft * 0.6)
+    eyeball = mix(iris, (0.25, 0.225, 0.21), (0.045, 0.03, 0.022))
+    eyeball = mix(pupil, eyeball, (0.008, 0.007, 0.007))
+    # The lash line along the upper lid, the lid's crease above and the socket's shade.
+    above = band(u, ue - 0.006, ue + 0.004)
+    lashes = m("MULTIPLY", m("SUBTRACT", band(eye, 0.75, 0.95), band(eye, 1.35, 1.9)), above)
+    crease = ellipse(ax, u, xe, ue + 0.012, a * 1.2, b * 2.6)
+    socket = m("MULTIPLY", inside(crease, 1.0, 0.45), m("SUBTRACT", 1.0, opening))
+    # The brow: an arch over the eye, thickest at its inner end.
+    rise, half = FACE_FEATURES["brow"]
+    reach = m("SUBTRACT", ax, xe + 0.012)
+    arch = m("SUBTRACT", ue + rise, m("MULTIPLY", m("POWER", reach, 2.0), 3.0))
+    thick = m("SUBTRACT", half, m("MULTIPLY", reach, 0.06))
+    across = m("MULTIPLY", band(ax, xe - 0.075, xe - 0.055), inside(ax, xe + 0.085, 0.025))
+    brow = m(
+        "MULTIPLY",
+        inside(m("DIVIDE", m("ABSOLUTE", m("SUBTRACT", u, arch)), thick), 1.0, 0.5),
+        across,
+    )
+    # The lips and the line between them, its corners a touch lower.
+    um, w = FACE_FEATURES["mouth"]
+    upper, lower = FACE_FEATURES["lips"]
+    line = m("SUBTRACT", um, m("MULTIPLY", m("POWER", m("DIVIDE", ax, w), 2.0), 0.008))
+    to_line = m("SUBTRACT", u, line)
+    depth = m("ADD", m("MULTIPLY", band(to_line, -0.001, 0.001), upper - lower), lower)
+    lips = inside(
+        m("ADD", m("POWER", m("DIVIDE", ax, w), 2.0),
+          m("POWER", m("DIVIDE", to_line, depth), 2.0)), 1.0, 0.35)  # fmt: skip
+    mouth = m("MULTIPLY", inside(m("ABSOLUTE", to_line), 0.006, 0.004), inside(ax, w, 0.02))
+    nx, nu, nr = FACE_FEATURES["nostril"]
+    nostril = inside(m("SQRT", ellipse(ax, u, nx, nu, 1.0, 0.6)), nr, 0.006)
+    # Laid on the skin's colour: lips, then shades, then the eyes over all.
+    skin = mix(lips, colour, mix(1.0, colour, (0.86, 0.58, 0.56), "MULTIPLY"))
+    for fac, shade in ((socket, 0.86), (nostril, 0.6), (mouth, 0.42)):
+        skin = mix(fac, skin, mix(1.0, skin, (shade,) * 3, "MULTIPLY"))
+    skin = mix(m("MULTIPLY", brow, brows), skin, mix(1.0, skin, (0.2, 0.16, 0.14), "MULTIPLY"))
+    skin = mix(lashes, skin, (0.02, 0.016, 0.014))
+    skin = mix(opening, skin, eyeball)
+    roughness = m(
+        "SUBTRACT", 0.44, m("ADD", m("MULTIPLY", opening, 0.3), m("MULTIPLY", lips, 0.06))
+    )
+    return skin, roughness, m("SUBTRACT", 1.0, opening)
 
 
 def _figure_materials():
@@ -9181,12 +10956,12 @@ def _figure_materials():
     # Skin: subsurface scattering with a fine mottle and pores.
     mat, bsdf, attr, pos = shader("Illustrative passer-by skin", 0.44, 0.45)
     links = mat.node_tree.links
-    links.new(
-        scaled(mat, attr.outputs["Color"], noise(mat, pos, 45, 3), 0.92, 1.06),
-        bsdf.inputs["Base Color"],
-    )
+    toned = scaled(mat, attr.outputs["Color"], noise(mat, pos, 45, 3), 0.92, 1.06)
+    colour, roughness, glossy = _face_features(mat, node, toned, attr.outputs["Alpha"])
+    links.new(colour, bsdf.inputs["Base Color"])
+    links.new(roughness, bsdf.inputs["Roughness"])
+    links.new(glossy, bsdf.inputs["Subsurface Weight"])
     bsdf.subsurface_method = "RANDOM_WALK_SKIN"
-    bsdf.inputs["Subsurface Weight"].default_value = 1.0
     bsdf.inputs["Subsurface Radius"].default_value = (1.0, 0.4, 0.22)
     bsdf.inputs["Subsurface Scale"].default_value = 0.0045
     bsdf.inputs["IOR"].default_value = 1.4
@@ -11122,20 +12897,28 @@ def _traffic_object(name, placed, mats, collection):
     return obj
 
 
+# A parking bay along a parking lane, and how near an explicit camera a parked car may stand.
+PARKED_BAY_M, PARKED_CLEAR_M = 5.8, 12.0
+
+
 def build_traffic(layout, ground, collection, seed, lights_on=0.0, blockers=(), camera=None):
     """Illustrative traffic (rendering.TrafficLane): for each lane, vehicles along its centre
     line, heading from its first point to its last, about per_100_m of them every 100 m (at
     most 200), a car at least 8 m from the next and a bike 3 m, each a little off the line and
     on open, level road (see _open_floor), none within 25 m of `camera` (x, y, z). A "car"
     lane has hatchbacks, saloons, estates and crossovers; a "mixed" lane cars and vans and, if
-    it is 80 m or more, one city bus 11 m clear of the rest; a "bike" lane cyclists. Each car
-    and van model is built once and shared; one mesh per lane. Returns how many cars, bikes,
-    vans and buses were placed."""
+    it is 80 m or more, one city bus 11 m clear of the rest; a "bike" lane cyclists. A parked
+    lane parks cars (and vans, on a "mixed" lane) nose to tail in seeded bays, within 0.06 m of
+    its line, unlit at dusk and none within PARKED_CLEAR_M of `camera`. Each car and van model
+    is built once and shared; one mesh per lane. Returns how many cars, bikes, vans and buses
+    were placed."""
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     scene = bpy.context.scene
     blockers = set(blockers)
-    mats = _crowd_materials() + _traffic_materials(lights_on)
+    riders = _crowd_materials()
+    mats = riders + _traffic_materials(lights_on)
+    unlit = None  # parked cars' materials at dusk: their lights off
     counts = {"car": 0, "bike": 0, "van": 0, "bus": 0}
     models = {}
 
@@ -11145,6 +12928,11 @@ def build_traffic(layout, ground, collection, seed, lights_on=0.0, blockers=(), 
             models[body, variant] = _vehicle_template(body, rng)
         return models[body, variant]
 
+    def extent(body, variant):
+        """A model's length and the middle of it along its local +y."""
+        ys = model(body, variant)["verts"][:, 1]
+        return float(ys.max() - ys.min()), float(ys.max() + ys.min()) / 2
+
     for index, lane in enumerate(layout):
         rng = random.Random(seed * 89 + lane.get("seed", 0) * 151 + index * 13 + 3)
         points = [Vector((x, y, 0.0)) for x, y in lane["points_m"]]
@@ -11153,15 +12941,37 @@ def build_traffic(layout, ground, collection, seed, lights_on=0.0, blockers=(), 
         kind = lane["kind"]
         gap = 3.0 if kind == "bike" else 8.0
         want = min(200, round(total * lane.get("per_100_m", 2.0) / 100))
+        parked = bool(lane.get("parked"))
         stations = []
-        if kind == "mixed" and total >= 80.0 and want:
-            stations.append((rng.uniform(6.0, total - 6.0), "bus"))
-        for _ in range(want * 30):
-            if len(stations) >= want:
-                break
-            t = rng.uniform(0, total)
-            if all(abs(t - u) >= (11.0 if what == "bus" else gap) for u, what in stations):
-                stations.append((t, None))
+        if parked:
+            # Bays nose to tail from the lane's start, each taken (by the model chosen for it)
+            # or left empty, so that about per_100_m of every 100 m are taken.
+            taken = min(1.0, lane.get("per_100_m", 2.0) * PARKED_BAY_M / 100)
+            t = rng.uniform(0.2, 1.2)
+            while len(stations) < 200:
+                body = (
+                    "van"
+                    if kind == "mixed" and rng.random() < 0.16
+                    else rng.choices(VEHICLE_BODIES[:4], (30, 18, 20, 32))[0]
+                )
+                variant = rng.randrange(2 if body == "van" else 3)
+                length, middle = extent(body, variant)
+                if t + length > total:
+                    break
+                if rng.random() < taken:
+                    stations.append((t + length / 2 - middle, (body, variant)))
+                    t += length + rng.uniform(0.6, 1.4)
+                else:
+                    t += PARKED_BAY_M + rng.uniform(-0.3, 0.3)
+        else:
+            if kind == "mixed" and total >= 80.0 and want:
+                stations.append((rng.uniform(6.0, total - 6.0), "bus"))
+            for _ in range(want * 30):
+                if len(stations) >= want:
+                    break
+                t = rng.uniform(0, total)
+                if all(abs(t - u) >= (11.0 if what == "bus" else gap) for u, what in stations):
+                    stations.append((t, None))
         placed, spots, bodies = [], [], []
         for t, what in sorted(stations):
             leg = 0
@@ -11171,17 +12981,24 @@ def build_traffic(layout, ground, collection, seed, lights_on=0.0, blockers=(), 
             a, b, _ = legs[leg]
             direction = (b - a).normalized()
             across = Vector((-direction.y, direction.x, 0))
-            spot = a + direction * t + across * rng.uniform(-0.25, 0.25)
+            sway = 0.06 if parked else 0.25
+            spot = a + direction * t + across * rng.uniform(-sway, sway)
+            clear = PARKED_CLEAR_M if parked else 25.0
             if (
                 camera is not None
-                and (spot.x - camera[0]) ** 2 + (spot.y - camera[1]) ** 2 < 25.0**2
+                and (spot.x - camera[0]) ** 2 + (spot.y - camera[1]) ** 2 < clear**2
             ):
                 continue
             z = _open_floor(scene, depsgraph, spot.x, spot.y, ground, blockers)
             if z is None:
                 continue
             heading = math.atan2(direction.y, direction.x) + rng.uniform(-0.02, 0.02)
-            if kind == "bike":
+            if parked:
+                body, variant = what
+                shp = model(body, variant)
+                share = (1, 30, 4, 3, 2, 2, 1, 1, 0, 0) if body == "van" else CAR_PAINT_SHARE
+                paint = SLOT_PAINT + rng.choices(range(len(CAR_PAINTS)), share)[0]
+            elif kind == "bike":
                 shp, paint = cyclist(rng), 0
             else:
                 body = what or (
@@ -11200,7 +13017,13 @@ def build_traffic(layout, ground, collection, seed, lights_on=0.0, blockers=(), 
         if not placed:
             continue
         name = {"car": "cars", "bike": "cyclists", "mixed": "traffic"}[kind]
-        obj = _traffic_object(f"Illustrative {name} {index + 1}", placed, mats, collection)
+        lane_mats = mats
+        if parked:
+            name = "parked cars"
+            if lights_on > 0:
+                unlit = unlit or riders + _traffic_materials(0.0)
+                lane_mats = unlit
+        obj = _traffic_object(f"Illustrative {name} {index + 1}", placed, lane_mats, collection)
         obj["TetragonVehicles"] = len(placed)
         obj["TetragonVehicleSpots"] = spots  # x, y, z and heading (radians) of each
         obj["TetragonVehicleBodies"] = " ".join(bodies)
@@ -11512,6 +13335,8 @@ def build_courtyard_props(
                     for coll in list(globe.users_collection):
                         coll.objects.unlink(globe)
                     collection.objects.link(globe)
+            else:
+                street_lamp_post(idx, to_world, collection, lights_on)
 
         elif kind == "trash_can":
             if lib is not None:
@@ -11529,6 +13354,8 @@ def build_courtyard_props(
                         "metal_trash_can_lid",
                     ),
                 )
+            else:
+                street_bin(idx, to_world, rot, prop.get("width_m", 0.14), collection, rng)
 
         elif kind == "drain":
             # Flush cast-iron Danish courtyard stormwater drain grate.
@@ -12205,6 +14032,355 @@ def landscape(bounds, collection, rng, view, materials, terrain_elevation=None):
     grass_blades("Illustrative grass blades", 240000, sample, ground, rng, collection)
 
 
+def _capped_tube(verts, faces, a, b, r0, r1, segs=12):
+    """A tapered tube from a to b, closed at both ends."""
+    base = len(verts)
+    _append_tube(verts, faces, a, b, r0, r1, segs)
+    if len(verts) > base:
+        faces.append(tuple(base + i for i in reversed(range(segs))))
+        faces.append(tuple(base + segs + i for i in range(segs)))
+
+
+def _shared(name, color, roughness, metal=0.0):
+    return bpy.data.materials.get(name) or material(name, color, roughness, metal)
+
+
+def street_lamp_post(idx, to_world, collection, lights_on=0.0):
+    """A Copenhagen street lamp post, procedural: a tapered dark grey steel mast 5.8 m tall on a
+    collar, a short arm along local +x (over the street) and a flat round luminaire at its end,
+    its diffuser glowing with a warm light under it at dusk (lights_on)."""
+    steel = _shared("Illustrative lamp post steel", (0.055, 0.06, 0.062), 0.42, 0.55)
+    steel["TetragonRole"] = "metal"
+    lens = _shared("Illustrative lamp diffuser", (0.62, 0.62, 0.6), 0.25)
+    verts, faces = [], []
+    _capped_tube(verts, faces, to_world(0, 0, 0), to_world(0, 0, 0.55), 0.11, 0.095, 16)
+    _capped_tube(verts, faces, to_world(0, 0, 0.55), to_world(0, 0, 5.8), 0.07, 0.048, 16)
+    _capped_tube(verts, faces, to_world(0, 0, 5.72), to_world(0.62, 0, 5.84), 0.034, 0.03, 10)
+    _capped_tube(verts, faces, to_world(0.66, 0, 5.9), to_world(0.66, 0, 5.74), 0.27, 0.3, 24)
+    post = mesh_object(f"Illustrative street lamp {idx}", verts, faces, steel, collection)
+    for poly in post.data.polygons:
+        poly.use_smooth = True
+    verts, faces = [], []
+    _capped_tube(verts, faces, to_world(0.66, 0, 5.745), to_world(0.66, 0, 5.72), 0.27, 0.25, 24)
+    mesh_object(f"Illustrative street lamp diffuser {idx}", verts, faces, lens, collection)
+    if lights_on > 0:
+        bsdf = lens.node_tree.nodes.get("Principled BSDF")
+        bsdf.inputs["Emission Color"].default_value = (1.0, 0.8, 0.55, 1.0)
+        bsdf.inputs["Emission Strength"].default_value = 40.0
+        glow = bpy.data.lights.new(f"Illustrative street lamp light {idx}", "SPOT")
+        glow.energy, glow.color, glow.shadow_soft_size = 900.0, (1.0, 0.76, 0.5), 0.2
+        glow.spot_size, glow.spot_blend = math.radians(150), 0.6
+        light = bpy.data.objects.new(f"Illustrative street lamp light {idx}", glow)
+        light.location = to_world(0.66, 0, 5.68)
+        collection.objects.link(light)
+
+
+def street_bin(idx, to_world, rot, width, collection, rng):
+    """A bin, procedural: a Copenhagen street bin (a dark green barrel with a lid on a post),
+    or, `width` 0.6 m or more, a courtyard's wheeled refuse container that wide, its body in
+    grey or green under a black lid, on four small wheels."""
+    if width < 0.6:
+        steel = _shared("Illustrative street bin steel", (0.022, 0.045, 0.034), 0.5, 0.35)
+        verts, faces = [], []
+        _capped_tube(verts, faces, to_world(0, 0, 0), to_world(0, 0, 1.0), 0.035, 0.035, 10)
+        _capped_tube(verts, faces, to_world(0, -0.2, 0.36), to_world(0, -0.2, 0.98), 0.2, 0.21, 20)
+        _capped_tube(verts, faces, to_world(0, -0.2, 0.98), to_world(0, -0.2, 1.04), 0.225, 0.2, 20)
+        obj = mesh_object(f"Illustrative street bin {idx}", verts, faces, steel, collection)
+        for poly in obj.data.polygons:
+            poly.use_smooth = True
+        return
+    body = _shared(
+        "Illustrative refuse container green"
+        if rng.random() < 0.5
+        else "Illustrative refuse container grey",
+        (0.028, 0.07, 0.04) if rng.random() < 0.5 else (0.09, 0.095, 0.1),
+        0.55,
+    )
+    lid = _shared("Illustrative refuse container lid", (0.012, 0.012, 0.013), 0.45)
+    rubber = _shared("Illustrative refuse container wheel", (0.01, 0.01, 0.01), 0.8)
+    depth, height = 0.78, 1.12
+    for name, centre, size, mat in (
+        ("body", (0, 0, 0.12 + height / 2), (width, depth, height), body),
+        ("lid", (0, -0.02, 0.12 + height + 0.025), (width + 0.04, depth + 0.06, 0.05), lid),
+    ):
+        part = box(f"Illustrative refuse container {name} {idx}", (0, 0, 0), size, mat, collection)
+        part.location = to_world(*centre)
+        part.rotation_euler.z = rot
+        bevel = part.modifiers.new("Bevel", "BEVEL")
+        bevel.width, bevel.segments = 0.02, 2
+    verts, faces = [], []
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            x, y = sx * (width / 2 - 0.12), sy * (depth / 2 - 0.1)
+            _capped_tube(
+                verts,
+                faces,
+                to_world(x - 0.03, y, 0.07),
+                to_world(x + 0.03, y, 0.07),
+                0.07,
+                0.07,
+                12,
+            )
+    mesh_object(f"Illustrative refuse container wheels {idx}", verts, faces, rubber, collection)
+
+
+def _open_site(scene, depsgraph, x, y, radius, ground, blockers):
+    """Whether (x, y) is open, level ground for something `radius` wide standing on it: rays
+    down at its centre and four points `radius` round it land on level surfaces within 3 cm of
+    each other and 1.2 m of the street's level, and nothing of the building (`blockers`)
+    stands over it."""
+    heights = []
+    for dx, dy in ((0, 0), (radius, 0), (-radius, 0), (0, radius), (0, -radius)):
+        hit, point, normal, _i, _obj, _m = scene.ray_cast(
+            depsgraph, Vector((x + dx, y + dy, ground + 3.0)), Vector((0, 0, -1)), distance=6.0
+        )
+        if not hit or normal.z < 0.95:
+            return False
+        heights.append(point.z)
+    if max(heights) - min(heights) > 0.03 or not ground - 1.0 <= heights[0] <= ground + 1.2:
+        return False
+    hit, _p, _n, _i, obj, _m = scene.ray_cast(
+        depsgraph, Vector((x, y, heights[0] + 0.05)), Vector((0, 0, 1)), distance=80.0
+    )
+    return not (hit and obj is not None and obj.name in blockers)
+
+
+def _crown_clear(scene, depsgraph, x, y, crown, height, ground):
+    """Whether a crown `crown` wide over (x, y), up to `height`, has open sky over it: nothing
+    (the building, a balcony, an eave, a neighbour) above its middle or eight points round it."""
+    for k in range(9):
+        r = 0.0 if k == 8 else crown
+        a = 2 * math.pi * k / 8
+        hit, *_ = scene.ray_cast(
+            depsgraph,
+            Vector((x + r * math.cos(a), y + r * math.sin(a), ground + 0.3)),
+            Vector((0, 0, 1)),
+            distance=height + 1.0,
+        )
+        if hit:
+            return False
+    return True
+
+
+# Street trees that grow their own skeleton (build_trees' heroes): the two nearest the camera.
+STREET_LIFE_HEROES = 2
+
+
+def build_street_life(life, ground, collection, cad, seed, photoreal=True, lib=None,
+                      lights_on=0.0, north=(0.0, 1.0), camera=None):  # fmt: skip
+    """The street life tetragon.street_life laid out (`life`): its trees and street furniture
+    where the ground is open and level and nothing of the building stands over them (a crown
+    needing open sky over all of it), then its passers-by, moving traffic and parked cars with
+    their own checks (build_crowds, build_traffic). All made here, by Tetragon's generators:
+    the furniture without the scanned asset library. Returns the groups clear_street_life may
+    leave out of a view (each a label, its kind's near field and its objects) and the counts."""
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    scene = bpy.context.scene
+    blockers = {o.name for o in cad.objects}
+    near = life.get("near_m", {})
+    trees = [
+        t
+        for t in life.get("trees", [])
+        if _open_site(scene, depsgraph, *t["position_m"], 0.45, ground, blockers)
+        and _crown_clear(
+            scene, depsgraph, *t["position_m"], t["crown_radius_m"], t["height_m"], ground
+        )
+    ]
+    props = [
+        p
+        for p in life.get("props", [])
+        if _open_site(scene, depsgraph, *p["position_m"], 0.2, ground, blockers)
+    ]
+    groups, counts = [], {}
+
+    def built(make):
+        before = set(collection.objects)
+        result = make()
+        return result, [o for o in collection.objects if o not in before]
+
+    def by_site(objects, sites, kind, reach):
+        """Each site's objects: those whose middle lies nearest it, within `reach`."""
+        bpy.context.view_layer.update()  # their matrices, after their locations were set
+        own = [[] for _ in sites]
+        for obj in objects:
+            corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+            mx = sum(c.x for c in corners) / 8
+            my = sum(c.y for c in corners) / 8
+            best = min(
+                range(len(sites)),
+                key=lambda i: (
+                    (sites[i]["position_m"][0] - mx) ** 2 + (sites[i]["position_m"][1] - my) ** 2
+                ),
+                default=None,
+            )
+            if best is not None and math.dist(sites[best]["position_m"], (mx, my)) <= reach:
+                own[best].append(obj)
+            else:
+                groups.append(
+                    dict(label=obj.name, kind=kind, near_m=near.get(kind, 6.0), objects=[obj])
+                )
+        for site, objects_ in zip(sites, own, strict=True):
+            if objects_:
+                label = f"{site.get('kind', 'tree')} at {site['position_m'][0]:.1f}, {site['position_m'][1]:.1f}"
+                groups.append(
+                    dict(label=label, kind=kind, near_m=near.get(kind, 6.0), objects=objects_)
+                )
+
+    if trees:
+        _, objects = built(
+            lambda: build_trees(
+                trees,
+                ground,
+                collection,
+                seed,
+                photoreal=photoreal,
+                lib=lib,
+                camera=camera,
+                north=north,
+                heroes=STREET_LIFE_HEROES,
+            )  # fmt: skip
+        )
+        by_site(objects, trees, "tree", 8.0)
+    if props:
+        _, objects = built(
+            lambda: build_courtyard_props(
+                props,
+                ground,
+                collection,
+                seed,
+                {},
+                photoreal=photoreal,
+                lib=None,
+                lights_on=lights_on,
+            )
+        )
+        by_site(objects, props, "prop", 2.5)
+    people, objects = built(
+        lambda: build_crowds(life.get("crowds", []), ground, collection, seed, blockers)
+    )
+    for obj in objects:
+        groups.append(
+            dict(label=obj.name, kind="person", near_m=near.get("person", 14.0), objects=[obj])
+        )
+    moving, objects = built(
+        lambda: build_traffic(
+            life.get("traffic", []), ground, collection, seed, lights_on, blockers
+        )
+    )
+    for obj in objects:
+        groups.append(
+            dict(label=obj.name, kind="vehicle", near_m=near.get("vehicle", 12.0), objects=[obj])
+        )
+    parked, objects = built(
+        lambda: build_traffic(
+            life.get("parked", []), ground, collection, seed + 1, lights_on, blockers
+        )
+    )
+    for obj in objects:
+        groups.append(
+            dict(label=obj.name, kind="vehicle", near_m=near.get("vehicle", 12.0), objects=[obj])
+        )
+    counts = {
+        "trees": len(trees),
+        "props": len(props),
+        "people": people,
+        "cars": moving["car"],
+        "bikes": moving["bike"],
+        "parked_cars": parked["car"],
+        "parked_vans": parked["van"],
+        "left_out_on_site": len(life.get("trees", []))
+        - len(trees)
+        + len(life.get("props", []))
+        - len(props),
+        "culled_out_of_view": life.get("culled", 0),
+    }
+    return groups, counts
+
+
+def clear_street_life(scene, camera, groups, boxes, skip=(), framed=()):
+    """Leave out of this view the street life (build_street_life's groups) that stands in its
+    near field (a group's objects nearer the camera, in plan, than its kind's near_m) or hides
+    any part of a balcony or of the framed elements that would be seen without it: the sight
+    lines to a 3 x 3 x 3 grid in each box of `boxes` (name -> bounds; "targets" the framed
+    elements' together), those in frame. `skip` passes through what is already left out (cut
+    away massing). Returns the record for the report (the groups left out, and each balcony's
+    visible share without the street life and with what is left of it, the same by
+    construction) and the objects left out."""
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    origin = camera.matrix_world.translation
+    owner = {obj: k for k, group in enumerate(groups) for obj in group["objects"]}
+    everything = set(owner)
+    for obj in everything:
+        obj.hide_render = False
+    left_out, reasons = set(), {}
+    for k, group in enumerate(groups):
+        for obj in group["objects"]:
+            corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+            xs, ys = [c.x for c in corners], [c.y for c in corners]
+            dx = max(min(xs) - origin.x, 0.0, origin.x - max(xs))
+            dy = max(min(ys) - origin.y, 0.0, origin.y - max(ys))
+            if math.hypot(dx, dy) < group["near_m"]:
+                left_out.add(k)
+                reasons[k] = "near"
+                break
+    points = {}
+    for name, (x0, y0, z0, x1, y1, z1) in boxes.items():
+        grid = [
+            Vector((x0 + fx * (x1 - x0), y0 + fy * (y1 - y0), z0 + fz * (z1 - z0)))
+            for fx in (0.05, 0.5, 0.95)
+            for fy in (0.05, 0.5, 0.95)
+            for fz in (0.05, 0.5, 0.95)
+        ]
+        grid = in_frame(scene, camera, grid)
+        if grid:
+            points[name] = grid
+    framed = set(framed)
+
+    def seen(name, hit):
+        if hit is None:
+            return True
+        element = hit.get("TetragonElementId")
+        return element == name or (name == "targets" and element in framed)
+
+    skip = set(skip)
+    clear = {
+        name: [
+            p for p in pts if seen(name, first_hit(scene, depsgraph, origin, p, skip | everything))
+        ]
+        for name, pts in points.items()
+    }
+    for _ in range(12):
+        hidden = {obj for k in left_out for obj in groups[k]["objects"]}
+        blocking = set()
+        for pts in clear.values():
+            for p in pts:
+                hit = first_hit(scene, depsgraph, origin, p, skip | hidden)
+                if hit in owner and owner[hit] not in left_out:
+                    blocking.add(owner[hit])
+        if not blocking:
+            break
+        left_out |= blocking
+        reasons.update({k: "view" for k in blocking})
+    hidden = {obj for k in left_out for obj in groups[k]["objects"]}
+    for obj in hidden:
+        obj.hide_render = True
+    without, with_life = {}, {}
+    for name, pts in points.items():
+        if name == "targets":
+            continue
+        without[name] = round(len(clear[name]) / len(pts), 3)
+        kept = sum(seen(name, first_hit(scene, depsgraph, origin, p, skip | hidden)) for p in pts)
+        with_life[name] = round(kept / len(pts), 3)
+    record = {
+        "groups": len(groups),
+        "left_out": sorted(f"{groups[k]['label']} ({reasons[k]})" for k in left_out),
+        "balcony_visibility_without": without,
+        "balcony_visibility": with_life,
+    }
+    return record, hidden
+
+
 def frame_camera(
     bounds,
     z0,
@@ -12276,6 +14452,357 @@ def framing_summary(groups, view):
     return summary
 
 
+def aim_camera(camera, location, target, lens, converging, aperture=None, focus=None, blades=0):
+    """An explicit perspective camera, as RenderOptions camera_location_m and camera_target_m
+    set one: level with the frame shifted onto the target (parallel verticals) or tilted onto
+    it (converging), with depth of field at `aperture` focused on the target or at `focus`."""
+    data = camera.data
+    data.type = "PERSP"
+    data.lens = lens
+    camera.location = location
+    target = Vector(target)
+    data.shift_y = 0.0
+    if not converging:
+        reach = (target - Vector(camera.location)).xy.length
+        tan_x = data.sensor_width / (2 * data.lens)
+        data.shift_y = (target.z - camera.location.z) / (2 * reach * tan_x)
+        target = Vector((target.x, target.y, camera.location.z))
+    camera.rotation_euler = (target - Vector(camera.location)).to_track_quat("-Z", "Y").to_euler()
+    data.dof.use_dof = bool(aperture)
+    if aperture:
+        data.sensor_fit = "HORIZONTAL"
+        data.sensor_width = 36.0
+        data.dof.aperture_fstop = aperture
+        if blades:
+            data.dof.aperture_blades = blades
+        data.dof.focus_distance = focus or (Vector(location) - Vector(target)).length
+
+
+def encode_video(frames, path, fps):
+    """An H.264 MP4 of the frames (8-bit sRGB PNGs, in order), through Blender's own video
+    sequencer, so no ffmpeg need be installed. The frames are already display-referred: the
+    sequencer scene's view transform is Standard."""
+    import shutil
+
+    folder = Path(path).parent / "video-frames"
+    folder.mkdir()
+    try:
+        for i, frame in enumerate(frames):
+            shutil.copyfile(frame, folder / f"{i:05d}.png")
+        first = bpy.data.images.load(str(folder / "00000.png"))
+        width, height = first.size
+        bpy.data.images.remove(first)
+        scene = bpy.data.scenes.new("Tetragon timelapse")
+        scene.render.resolution_x, scene.render.resolution_y = width, height
+        scene.render.resolution_percentage = 100
+        scene.render.fps = fps
+        editor = scene.sequence_editor_create()
+        strips = editor.strips if hasattr(editor, "strips") else editor.sequences
+        strip = strips.new_image("frames", str(folder / "00000.png"), 1, 1)
+        for i in range(1, len(frames)):
+            strip.elements.append(f"{i:05d}.png")
+        scene.frame_start, scene.frame_end = 1, len(frames)
+        settings = scene.render.image_settings
+        if "media_type" in settings.bl_rna.properties:
+            settings.media_type = "VIDEO"
+        settings.file_format = "FFMPEG"
+        scene.render.ffmpeg.format = "MPEG4"
+        scene.render.ffmpeg.codec = "H264"
+        scene.render.ffmpeg.constant_rate_factor = "HIGH"
+        scene.view_settings.view_transform = "Standard"
+        scene.render.filepath = str(path)
+        bpy.ops.render.render(animation=True, scene=scene.name)
+        bpy.data.scenes.remove(scene)
+    finally:
+        for frame in folder.iterdir():
+            frame.unlink()
+        folder.rmdir()
+    written = sorted(Path(path).parent.glob(Path(path).stem + "*.mp4"))
+    if written and written[0] != Path(path):
+        written[0].rename(path)  # Blender may add the frame range to the name
+    return {"file": Path(path).name, "frames": len(frames), "fps": fps}
+
+
+# A series shot rebuilds the world and sun when any of these differ from the shot before.
+SKY_KEYS = (
+    "sun_position",
+    "sky",
+    "sky_air",
+    "sky_dust",
+    "sky_ozone",
+    "environment_strength",
+    "environment_rotation_deg",
+    "sun_strength",
+    "street_reflections",
+    "reflection_rotation_deg",
+)
+
+
+def series_shots(shots, state):
+    """Shots 1.. of a series in the scene shot 0 built (photoreal render packs, step 6): for
+    each, the world and sun rebuilt when they change (build_sky), the camera aimed
+    (aim_camera, or kept), the context massing cut away again for its view, its tone, white
+    balance and exposure (a number, the default, metered on its own probe, or shot 0's with
+    the series lock), then rendered to series/NNN/render.png with its look-gate metrics.
+    Cycles keeps its scene data between shots (use_persistent_data). Returns each shot's
+    record for the report; `state` holds the scene's parts from main()."""
+    scene, camera, directory = state["scene"], state["camera"], state["directory"]
+    records = []
+    for index, shot in enumerate(shots, start=1):
+        started = time.monotonic()
+        folder = directory / "series" / f"{index:03d}"
+        folder.mkdir(parents=True)
+        sky_key = json.dumps({k: shot.get(k) for k in SKY_KEYS}, sort_keys=True, default=str)
+        if sky_key != state["sky_key"]:
+            old_world, old_lamp = scene.world, state["lamp_object"]
+            if old_lamp is not None:
+                light = old_lamp.data
+                bpy.data.objects.remove(old_lamp)
+                bpy.data.lights.remove(light)
+            world, lamp, source, lamp_object, _ = build_sky(
+                scene, directory, shot, state["assets"], shot.get("sun_position")
+            )
+            if state["mist"]:
+                world.mist_settings.start, world.mist_settings.depth = state["mist"]
+                world.mist_settings.falloff = "QUADRATIC"
+            if old_world is not None:
+                bpy.data.worlds.remove(old_world)
+            shot_sun = shot.get("sun_position")
+            apply_twilight_interior_scale(shot_sun["elevation_deg"] if shot_sun else None)
+            state.update(sky_key=sky_key, lamp=lamp, sun_source=source, lamp_object=lamp_object)
+        shot_sun = shot.get("sun_position")
+        shot_el = shot_sun["elevation_deg"] if shot_sun else None
+        shot_vis = shot.get("visibility_km")
+        shot_sky = shot.get("sky", "auto")
+        shot_twilight = bool(shot_sun) and shot_sun["elevation_deg"] < 0
+        shot_eff_sky = (
+            "overcast"
+            if shot_sky == "overcast"
+            else (
+                "auto"
+                if (state["assets"].get("environment") and not shot_twilight and shot_sky == "auto")
+                else "physical"
+            )
+        )
+        shot_haze = 0 if (shot_twilight or shot_vis is not None) else state["base_aerial_haze"]
+        haze_key = (
+            (shot_vis, haze_airlight_rgb(shot_el, shot_eff_sky))
+            if shot_vis is not None
+            else ("legacy", shot_haze)
+        )
+        if haze_key != state["haze_key"]:
+            scene.view_layers[0].use_pass_z = shot_vis is not None
+            scene.view_layers[0].use_pass_mist = bool(shot_haze)
+            if shot_haze and scene.world is not None:
+                scene.world.mist_settings.start = 14.0
+                scene.world.mist_settings.depth = 135.0
+                scene.world.mist_settings.falloff = "QUADRATIC"
+            old_tree = scene.compositing_node_group
+            scene.compositing_node_group = None
+            if old_tree is not None:
+                bpy.data.node_groups.remove(old_tree)
+            state["setup_finish"](shot_haze, shot_vis, shot_el, shot_eff_sky)
+            state["haze_key"] = haze_key
+            state["mist"] = (14.0, 135.0) if shot_haze else None
+        if shot.get("camera_location_m"):
+            aim_camera(
+                camera,
+                shot["camera_location_m"],
+                shot["camera_target_m"],
+                shot.get("camera_lens_mm") or 48,
+                shot.get("vertical_lines") == "converging",
+                shot.get("aperture_fstop"),
+                shot.get("focus_distance_m"),
+                shot.get("aperture_blades") or (9 if state["photoreal"] else 0),
+            )
+        view = scene.view_settings
+        view.look = agx_look_name(shot["agx_look"]) if shot.get("agx_look") else "None"
+        view.use_white_balance = shot.get("white_balance_kelvin") is not None
+        if view.use_white_balance:
+            view.white_balance_temperature = shot["white_balance_kelvin"]
+        bpy.context.view_layer.update()
+        groups = state["groups"](shot.get("frame_element_ids") or [])
+        from bpy_extras.object_utils import world_to_camera_view
+
+        framing = framing_summary(
+            groups, lambda p: tuple(world_to_camera_view(scene, camera, Vector(p)))
+        )
+        hidden, visibility, cut, life = [], {}, set(), None
+        if state["massing"]:
+            for obj, _ in state["massing"]:
+                obj.hide_render = False
+            samples = state["samples"](groups)
+            hidden, cut = cut_away(scene, camera, state["massing"], samples)
+        if state.get("street_life"):
+            # Left out again for this view: clear_street_life shows the rest first.
+            life, life_hidden = clear_street_life(
+                scene,
+                camera,
+                state["street_life"],
+                {k: v for k, v in groups.items() if k != "building"},
+                cut,
+                shot.get("frame_element_ids") or [],
+            )
+            cut = cut | life_hidden
+        if state["massing"]:
+            visibility = balcony_visibility(
+                scene, camera, {k: v for k, v in samples.items() if k != "targets"}, cut
+            )
+        exposure, metered = shot.get("exposure"), None
+        probe_started = time.monotonic()
+        if state["lock"] == "series":
+            view.exposure = state["series_ev"]
+        elif exposure == "auto":
+            try:
+                metered = meter_exposure(
+                    scene, folder, state["cad"], state["context"], shot["exposure_meter"],
+                    state["base_ev"],
+                )  # fmt: skip
+            except Exception as error:
+                view.exposure = state["base_ev"]
+                metered = {"mode": "auto", "ev": state["base_ev"], "error": str(error)}
+            metered["probe_s"] = round(time.monotonic() - probe_started, 2)
+        else:
+            view.exposure = state["base_ev"] if exposure is None else exposure
+        supersample = state["supersample"]
+        scene.render.filepath = str(
+            folder / ("render.png" if supersample == 1 else "render-full.png")
+        )
+        rendered_at = time.monotonic()
+        take_down = (
+            gate_mask_output(scene, folder, state["cad"], state["context"])
+            if state["gates"]
+            else None
+        )
+        bpy.ops.render.render(write_still=True)
+        if take_down:
+            take_down()
+        if supersample > 1:
+            downsample(folder / "render-full.png", folder / "render.png", supersample)
+        render_s = time.monotonic() - rendered_at
+        metrics = None
+        if state["gates"]:
+            try:
+                metrics = measure_render(folder, supersample)
+            except Exception as error:
+                metrics = {"error": f"{type(error).__name__}: {error}"}
+        record = {
+            "index": index,
+            "image": f"series/{index:03d}/render.png",
+            "framing": framing,
+            "exposure_ev": round(view.exposure, 3),
+            "camera_location_m": [round(v, 3) for v in camera.location],
+            **({"exposure": metered} if metered else {}),
+            **({"look_metrics": metrics} if metrics else {}),
+            **(
+                {"sun_lamp_irradiance": state["lamp"], "sun_source": state["sun_source"]}
+                if state["lamp"]
+                else {}
+            ),
+            **(
+                {"context_cut_away": hidden, "balcony_visibility": visibility}
+                if state["massing"]
+                else {}
+            ),
+            **({"street_life": life} if life else {}),
+            "timings_s": {
+                "setup_s": round(probe_started - started, 1),
+                **({"probe_s": metered["probe_s"]} if metered else {}),
+                "render_s": round(render_s, 1),
+            },
+        }
+        records.append(record)
+    return records
+
+
+def build_sky(scene, directory, options, assets, sun):
+    """The scene's world and sun for `sun` (a request's sun_position, or None): the asset
+    pack's HDRI with its own sun moved into a lamp, the physical sky (also at twilight) or the
+    overcast sky, and the street reflections. Returns the world, the lamp's irradiance and its
+    source, the lamp object and whether the sun is below the horizon (twilight)."""
+    lamp, sun_source, lamp_object = None, None, None
+    world = bpy.data.worlds.new("Danish daylight - illustrative")
+    world.use_nodes = True
+    scene.world = world
+    nodes, links = world.node_tree.nodes, world.node_tree.links
+    # A sun below the horizon (dusk, blue hour) has no daylight HDRI to stand for its sky: the
+    # physical sky is computed for it instead, its glow low where the sun has set.
+    twilight = bool(sun) and sun["elevation_deg"] < 0
+    sky_kind = options.get("sky", "auto")
+    if sky_kind == "overcast":
+        overcast_sky(nodes, links, options.get("environment_strength", 1))
+        world["TetragonSky"] = "CIE standard overcast"
+    elif assets.get("environment") and not twilight and sky_kind == "auto":
+        environment = nodes.new("ShaderNodeTexEnvironment")
+        environment.image = bpy.data.images.load(str(directory / "assets" / assets["environment"]))
+        environment.image.pack()
+        environment.image.filepath = "//assets/" + assets["environment"]
+        coordinates = nodes.new("ShaderNodeTexCoord")
+        mapping = nodes.new("ShaderNodeMapping")
+        mapping.inputs["Rotation"].default_value[2] = math.radians(
+            options.get("environment_rotation_deg", 0)
+        )
+        links.new(coordinates.outputs["Generated"], mapping.inputs["Vector"])
+        links.new(mapping.outputs["Vector"], environment.inputs["Vector"])
+        sky_colour = environment.outputs["Color"]
+        if sun:
+            # The HDRI's sun moves into a lamp at the asked position: its disc is clamped out
+            # of the sky, and the sky turns so its glow lies where the lamp shines from.
+            found = hdri_sun(environment.image)
+            sky_colour = clamp_sky(nodes, links, sky_colour, found["threshold"])
+            source, target = found["direction"], sun["direction"]
+            mapping.inputs["Rotation"].default_value[2] = math.atan2(
+                source.y, source.x
+            ) - math.atan2(target[1], target[0])
+            strength = options.get("environment_strength", 1)
+            strength *= options.get("sun_strength", 1)
+            lamp = found["irradiance"]
+            # An HDRI whose sun is hidden (low in haze, behind cloud) leaves almost nothing to
+            # move into the lamp: a clear sky's sun at the asked elevation stands in for it.
+            model = clear_sky_sun(sun["elevation_deg"], found["sky_horizontal"])
+            if luminance_of(lamp) < 0.1 * luminance_of(model):
+                lamp, sun_source = model, "clear-sky model"
+            else:
+                sun_source = "HDRI"
+            lamp = [v * strength for v in lamp]
+            lamp_object = sun_lamp(scene.collection, target, lamp)
+        links.new(sky_colour, nodes.get("Background").inputs["Color"])
+        nodes.get("Background").inputs["Strength"].default_value = options.get(
+            "environment_strength", 1
+        )
+        world["TetragonHDRI"] = assets["environment"]
+        world["Attribution"] = assets["attribution"]
+        world["License"] = assets["license"]
+    else:
+        sky = nodes.new("ShaderNodeTexSky")
+        sky_types = sky.bl_rna.properties["sky_type"].enum_items.keys()
+        sky.sky_type = "MULTIPLE_SCATTERING" if "MULTIPLE_SCATTERING" in sky_types else "NISHITA"
+        sky.sun_elevation = math.radians(32)
+        sky.sun_rotation = math.radians(225)
+        if sun:
+            # The sky's sun rotation is a bearing clockwise from +Y (measured in Blender 5.2).
+            sky.sun_elevation = math.radians(sun["elevation_deg"])
+            sky.sun_rotation = math.atan2(sun["direction"][0], sun["direction"][1])
+            sky.sun_intensity *= options.get("sun_strength", 1)
+        sky.sun_size = math.radians(0.7)
+        for key, prop in (
+            ("sky_air", "air_density"),
+            ("sky_dust", "aerosol_density"),
+            ("sky_ozone", "ozone_density"),
+        ):
+            if options.get(key) is not None and hasattr(sky, prop):
+                setattr(sky, prop, options[key])
+        links.new(sky.outputs["Color"], nodes.get("Background").inputs["Color"])
+        nodes.get("Background").inputs["Strength"].default_value = 0.35 * (
+            options.get("environment_strength", 1) if twilight else 1
+        )
+        if twilight:
+            world["TetragonSky"] = "physical twilight"
+    if options.get("street_reflections"):
+        street_reflections(world, directory, assets, options)
+    return world, lamp, sun_source, lamp_object, twilight
+
+
 def main(directory):
     started = time.monotonic()
     options = json.loads((directory / "request.json").read_text())
@@ -12321,6 +14848,8 @@ def main(directory):
         ),
         "plaster": material("Plaster", (0.76, 0.74, 0.68), 0.85),
         "soffit": material("White iBOND underside", (0.91, 0.91, 0.91), 0.45),
+        # A toposurface's ground; the look's lawn replaces it below.
+        "lawn": material("Grass topography", (0.10, 0.22, 0.05), 0.92),
     }
     assets = options.get("assets") or {}
     photoreal = bool(options.get("photoreal"))
@@ -12355,6 +14884,13 @@ def main(directory):
                     bpy.data.images.remove(banded)
             if not original.users:
                 bpy.data.images.remove(original)
+    # A toposurface is the site's ground: grass, as the garden's lawn. The flat context ground
+    # goes under it, at its lowest surveyed point, unless the render sets a terrain height.
+    lows = [e["terrain_low_m"] for e in data["meshes"] if "terrain_low_m" in e]
+    if lows:
+        mats["lawn"] = lawn_material(mats, photoreal=photoreal, lib=lib)
+        if options.get("terrain_elevation_m") is None:
+            options["terrain_elevation_m"] = round(min(lows) - 0.02, 4)
     if photoreal and lib is not None:
         # Upgrade plaster to real photo-scanned exterior painted_plaster_wall (replaces blotchy raw concrete).
         scanned_plaster = lib.load_pbr_material(
@@ -12569,6 +15105,22 @@ def main(directory):
         )
         obj["TetragonElementId"] = entry["element_id"]
         obj["GeometryAuthority"] = "FreeCAD tessellation 0.5 mm; coordinates in metres"
+        if entry["role"] == "lawn":
+            smooth_ground(obj)
+    glass_summary = None
+    if photoreal and options.get("glass_preset"):
+        # Photoreal glazing whatever the weathering: each pane tagged, then the preset's shader.
+        glazed, panes = {}, 0
+        for obj in cad.objects:
+            mat = obj.active_material
+            if mat is not None and mat.get("TetragonRole") == "glass":
+                panes += tag_panes(obj, options["seed"])
+                glazed[mat.name] = mat
+        for mat in glazed.values():
+            glass_shader(
+                mat, options["glass_preset"], options.get("pane_tilt_deg"), options.get("pillow_mm")
+            )
+        glass_summary = {"preset": options["glass_preset"], "panes": panes}
     points = [Vector(v) for entry in data["meshes"] for v in entry["vertices"]]
     bounds = [min(p[i] for p in points) for i in range(3)] + [
         max(p[i] for p in points) for i in range(3)
@@ -12589,6 +15141,8 @@ def main(directory):
         ]
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     span, height = max(x1 - x0, y1 - y0), z1 - z0
+    sun = options.get("sun_position")
+    sun_el = sun["elevation_deg"] if sun else None
     if photoreal:
         # Real 3D recessed rooms & sunlit matte-white reveals behind every window + 3D roof details.
         build_window_interiors(
@@ -12605,6 +15159,9 @@ def main(directory):
                 if options.get("terrain_elevation_m") is not None
                 else min(0, z0)
             ),
+            room_brightness=options.get("room_brightness", 1),
+            sun_elevation_deg=sun_el,
+            plain_ids=set(options.get("plain_interior_ids") or ()),
         )
         add_roof_3d_details(cad, context, terracotta_mats, mats)
     balcony_summary = []
@@ -12650,9 +15207,12 @@ def main(directory):
                 lib=lib,
             )
     else:
+        # Under an orthophoto ground the studio's own lies lower, so the photo shows; past the
+        # photo's edge it carries on.
+        drop = 0.1 if options.get("ortho_ground_image") else 0.0
         box(
             "Studio ground",
-            (cx, cy, z0 - 0.05),
+            (cx, cy, z0 - 0.05 - drop),
             (span * 20, span * 20, 0.1),
             material("Studio", (0.67, 0.66, 0.62), 0.9),
             context,
@@ -12669,6 +15229,11 @@ def main(directory):
             bounds,
             ground,
             context,
+            # With no ground of its own round the building (the studio), the photo runs up to it.
+            street_collar_m=(
+                14.0 if options["context"] in ("street", "courtyard", "garden") else None
+            ),
+            delight=float(options.get("ortho_ground_delight") or 0.0),
         )
     massing = (
         context_massing(
@@ -12679,6 +15244,8 @@ def main(directory):
             photoreal=photoreal,
             subject_bounds=bounds,
             roof_albedo=options.get("context_roof_albedo", 1.0),
+            style=options.get("context_style", "real"),
+            detail_m=options.get("context_detail_m", 90.0),
         )
         if options.get("context_buildings")
         else []
@@ -12742,6 +15309,21 @@ def main(directory):
         if options.get("traffic")
         else {"car": 0, "bike": 0, "van": 0, "bus": 0}
     )
+    life_groups, life_counts = [], None
+    if (options.get("street_life_layout") or {}).get("mode") in ("auto", "fixtures"):
+        north = math.radians(options.get("north_angle_deg") or 0)
+        life_groups, life_counts = build_street_life(
+            options["street_life_layout"],
+            ground,
+            context,
+            cad,
+            options["seed"],
+            photoreal=photoreal,
+            lib=lib,
+            lights_on=options.get("lights_on", 0),
+            north=(math.sin(north), math.cos(north)),
+            camera=options.get("camera_location_m"),
+        )
     paving = {
         obj.active_material
         for obj in context.objects
@@ -12770,75 +15352,9 @@ def main(directory):
             weather(
                 mat, weathering, ground, (math.sin(north), math.cos(north)), photoreal=photoreal
             )
-    sun, lamp, sun_source = options.get("sun_position"), None, None
-    world = bpy.data.worlds.new("Danish daylight - illustrative")
-    world.use_nodes = True
-    scene.world = world
-    nodes, links = world.node_tree.nodes, world.node_tree.links
-    # A sun below the horizon (dusk, blue hour) has no daylight HDRI to stand for its sky: the
-    # physical sky is computed for it instead, its glow low where the sun has set.
-    twilight = bool(sun) and sun["elevation_deg"] < 0
-    if assets.get("environment") and not twilight:
-        environment = nodes.new("ShaderNodeTexEnvironment")
-        environment.image = bpy.data.images.load(str(directory / "assets" / assets["environment"]))
-        environment.image.pack()
-        environment.image.filepath = "//assets/" + assets["environment"]
-        coordinates = nodes.new("ShaderNodeTexCoord")
-        mapping = nodes.new("ShaderNodeMapping")
-        mapping.inputs["Rotation"].default_value[2] = math.radians(
-            options.get("environment_rotation_deg", 0)
-        )
-        links.new(coordinates.outputs["Generated"], mapping.inputs["Vector"])
-        links.new(mapping.outputs["Vector"], environment.inputs["Vector"])
-        sky_colour = environment.outputs["Color"]
-        if sun:
-            # The HDRI's sun moves into a lamp at the asked position: its disc is clamped out
-            # of the sky, and the sky turns so its glow lies where the lamp shines from.
-            found = hdri_sun(environment.image)
-            sky_colour = clamp_sky(nodes, links, sky_colour, found["threshold"])
-            source, target = found["direction"], sun["direction"]
-            mapping.inputs["Rotation"].default_value[2] = math.atan2(
-                source.y, source.x
-            ) - math.atan2(target[1], target[0])
-            strength = options.get("environment_strength", 1)
-            strength *= options.get("sun_strength", 1)
-            lamp = found["irradiance"]
-            # An HDRI whose sun is hidden (low in haze, behind cloud) leaves almost nothing to
-            # move into the lamp: a clear sky's sun at the asked elevation stands in for it.
-            model = clear_sky_sun(sun["elevation_deg"], found["sky_horizontal"])
-            if luminance_of(lamp) < 0.1 * luminance_of(model):
-                lamp, sun_source = model, "clear-sky model"
-            else:
-                sun_source = "HDRI"
-            lamp = [v * strength for v in lamp]
-            sun_lamp(scene.collection, target, lamp)
-        links.new(sky_colour, nodes.get("Background").inputs["Color"])
-        nodes.get("Background").inputs["Strength"].default_value = options.get(
-            "environment_strength", 1
-        )
-        world["TetragonHDRI"] = assets["environment"]
-        world["Attribution"] = assets["attribution"]
-        world["License"] = assets["license"]
-    else:
-        sky = nodes.new("ShaderNodeTexSky")
-        sky_types = sky.bl_rna.properties["sky_type"].enum_items.keys()
-        sky.sky_type = "MULTIPLE_SCATTERING" if "MULTIPLE_SCATTERING" in sky_types else "NISHITA"
-        sky.sun_elevation = math.radians(32)
-        sky.sun_rotation = math.radians(225)
-        if sun:
-            # The sky's sun rotation is a bearing clockwise from +Y (measured in Blender 5.2).
-            sky.sun_elevation = math.radians(sun["elevation_deg"])
-            sky.sun_rotation = math.atan2(sun["direction"][0], sun["direction"][1])
-            sky.sun_intensity *= options.get("sun_strength", 1)
-        sky.sun_size = math.radians(0.7)
-        links.new(sky.outputs["Color"], nodes.get("Background").inputs["Color"])
-        nodes.get("Background").inputs["Strength"].default_value = 0.35 * (
-            options.get("environment_strength", 1) if twilight else 1
-        )
-        if twilight:
-            world["TetragonSky"] = "physical twilight"
-    if options.get("street_reflections"):
-        street_reflections(world, directory, assets, options)
+    world, lamp, sun_source, lamp_object, twilight = build_sky(
+        scene, directory, options, assets, sun
+    )
     camera_data = bpy.data.cameras.new("Architectural camera")
     camera = bpy.data.objects.new("Architectural camera", camera_data)
     scene.collection.objects.link(camera)
@@ -12866,6 +15382,9 @@ def main(directory):
             camera_data.shift_y = 0.06 if options["view"] == "detail" else 0.12
     if options.get("camera_lens_mm"):
         camera_data.lens = options["camera_lens_mm"]
+    if options.get("camera_sensor_mm"):
+        camera_data.sensor_fit = "HORIZONTAL"
+        camera_data.sensor_width = options["camera_sensor_mm"]
     if (options.get("frame_building") or target_bounds) and camera_data.type == "PERSP":
         camera.location, target, camera_data.shift_y = frame_camera(
             target_bounds or bounds,
@@ -12891,6 +15410,10 @@ def main(directory):
             camera_data.shift_y = (target.z - camera.location.z) / (2 * reach * tan_x)
             target = Vector((target.x, target.y, camera.location.z))
     camera.rotation_euler = (target - Vector(camera.location)).to_track_quat("-Z", "Y").to_euler()
+    # A far camera (a photo-matched oblique, a kilometre or two out) sees past the default clip.
+    camera_data.clip_end = max(
+        camera_data.clip_end, 2 * (target - Vector(camera.location)).length + 500
+    )
     if options.get("aperture_fstop") and camera_data.type == "PERSP":
         # Full-frame 36 mm architectural tilt-shift camera with physical aperture iris blades.
         camera_data.sensor_fit = "HORIZONTAL"
@@ -12903,10 +15426,23 @@ def main(directory):
         camera_data.dof.focus_distance = (
             options.get("focus_distance_m") or (target - Vector(camera.location)).length
         )
-    # The haze is daylight's pale horizon colour mixed in with depth: at twilight it would veil
-    # the scene in grey fog, so the clear dusk air takes none.
-    aerial_haze = 0 if twilight else options.get("aerial_haze", 0)
-    if aerial_haze:
+    # Koschmieder aerial perspective (visibility_km) uses the Depth pass with sky-matched
+    # airlight even at twilight. Without visibility_km, legacy aerial_haze stays off at twilight.
+    visibility_km = options.get("visibility_km")
+    sky_kind = options.get("sky", "auto")
+    effective_sky = (
+        "overcast"
+        if sky_kind == "overcast"
+        else (
+            "auto"
+            if (assets.get("environment") and not twilight and sky_kind == "auto")
+            else "physical"
+        )
+    )
+    aerial_haze = 0 if (twilight or visibility_km is not None) else options.get("aerial_haze", 0)
+    if visibility_km is not None:
+        scene.view_layers[0].use_pass_z = True
+    elif aerial_haze:
         scene.view_layers[0].use_pass_mist = True
         world.mist_settings.start = 14.0
         world.mist_settings.depth = 135.0
@@ -12949,54 +15485,67 @@ def main(directory):
     supersample = options.get("supersample") or 1
     scene.render.resolution_percentage = 100 * supersample
     scene.render.image_settings.file_format = "PNG"
-    scene.render.filepath = "//render.png" if supersample == 1 else "//render-full.png"
+    # Beside the request, not relative to the .blend: without keep_scene none is saved.
+    scene.render.filepath = str(
+        directory / ("render.png" if supersample == 1 else "render-full.png")
+    )
     lens = options.get("lens_distortion", 0), options.get("chromatic_aberration", 0)
     film_grain = options.get("film_grain", 0)
-    if (
-        options.get("vignette")
-        or options.get("bloom")
-        or options.get("saturation", 1) != 1
-        or any(lens)
-        or aerial_haze
-        or film_grain
-    ):
-        photo_finish(
-            scene,
-            options.get("vignette", 0),
-            options.get("bloom", 0),
-            options.get("saturation", 1),
-            *lens,
-            aerial_haze=aerial_haze,
-            film_grain=film_grain,
-            photoreal=photoreal,
-        )
+
+    def setup_finish(haze_amt, vis_km, el, sky_k):
+        if (
+            options.get("vignette")
+            or options.get("bloom")
+            or options.get("saturation", 1) != 1
+            or any(lens)
+            or haze_amt
+            or vis_km is not None
+            or film_grain
+        ):
+            photo_finish(
+                scene,
+                options.get("vignette", 0),
+                options.get("bloom", 0),
+                options.get("saturation", 1),
+                *lens,
+                aerial_haze=haze_amt,
+                film_grain=film_grain,
+                photoreal=photoreal,
+                visibility_km=vis_km,
+                airlight_rgb=haze_airlight_rgb(el, sky_k) if vis_km is not None else None,
+            )
+
+    setup_finish(aerial_haze, visibility_km, sun_el, effective_sky)
     scene.view_settings.view_transform = (
         "Khronos PBR Neutral" if options.get("tone_mapping") == "neutral" else "AgX"
     )
     if options.get("agx_look"):
-        scene.view_settings.look = "AgX - " + options["agx_look"].replace("_", " ").title()
+        scene.view_settings.look = agx_look_name(options["agx_look"])
     if options.get("white_balance_kelvin") is not None:
         scene.view_settings.use_white_balance = True
         scene.view_settings.white_balance_temperature = options["white_balance_kelvin"]
     exposure = options.get("exposure")
-    scene.view_settings.exposure = (
-        exposure if exposure is not None else (0 if assets.get("environment") else -2.3)
-    )
+    base_ev = 0 if assets.get("environment") else -2.3
+    scene.view_settings.exposure = base_ev if exposure in (None, "auto") else exposure
     from bpy_extras.object_utils import world_to_camera_view
 
     # Camera matrices are only current after a depsgraph update.
     bpy.context.view_layer.update()
-    groups = {"building": bounds}
-    if target_bounds:
-        groups["targets"] = target_bounds
-    for balcony in data.get("balconies", []):
-        if balcony["id"] in element_bounds:
-            groups[balcony["id"]] = element_bounds[balcony["id"]]
-    framing = framing_summary(
-        groups, lambda p: tuple(world_to_camera_view(scene, camera, Vector(p)))
-    )
-    hidden, visibility = [], {}
-    if massing:
+
+    def view_groups(frame_ids):
+        groups = {"building": bounds}
+        if frame_ids:
+            boxes = [element_bounds[t] for t in frame_ids if t in element_bounds]
+            if boxes:
+                groups["targets"] = [min(b[i] for b in boxes) for i in range(3)] + [
+                    max(b[i] for b in boxes) for i in range(3, 6)
+                ]
+        for balcony in data.get("balconies", []):
+            if balcony["id"] in element_bounds:
+                groups[balcony["id"]] = element_bounds[balcony["id"]]
+        return groups
+
+    def view_samples(groups):
         # The view of every balcony (its box's corners, drawn in 5 %, and centre) and of the
         # framed targets must stay clear.
         samples = {}
@@ -13010,7 +15559,30 @@ def main(directory):
                 for y in (by0, by1)
                 for z in (bz0, bz1)
             ]
+        return samples
+
+    groups = view_groups(targets)
+    framing = framing_summary(
+        groups, lambda p: tuple(world_to_camera_view(scene, camera, Vector(p)))
+    )
+    hidden, visibility, cut, life = [], {}, set(), None
+    if massing:
+        samples = view_samples(groups)
         hidden, cut = cut_away(scene, camera, massing, samples)
+    if life_counts is not None:
+        # The street life that stands in the near field or before a balcony or the framed
+        # elements stays out of this view.
+        life, life_hidden = clear_street_life(
+            scene,
+            camera,
+            life_groups,
+            {k: v for k, v in groups.items() if k != "building"},
+            cut,
+            targets,
+        )
+        life = {**life_counts, **life}
+        cut = cut | life_hidden
+    if massing:
         visibility = balcony_visibility(
             scene, camera, {k: v for k, v in samples.items() if k != "targets"}, cut
         )
@@ -13018,14 +15590,90 @@ def main(directory):
     scene["TetragonRevision"] = data["project_revision"]
     scene["ContextStatus"] = "ILLUSTRATIVE - not surveyed, no solar study claim"
     built = time.monotonic()
-    bpy.ops.wm.save_as_mainfile(filepath=str(directory / "scene.blend"), compress=False)
+    metered = None
+    if exposure == "auto":
+        # Metered on a probe render before the scene is saved, so its .blend has the EV.
+        try:
+            metered = meter_exposure(
+                scene, directory, cad, context, options["exposure_meter"], base_ev
+            )
+        except Exception as error:  # no meter (e.g. no OpenImageIO): the default exposure
+            scene.view_settings.exposure = base_ev
+            metered = {"mode": "auto", "ev": base_ev, "error": f"{type(error).__name__}: {error}"}
+        metered["probe_s"] = round(time.monotonic() - built, 2)
+        built = time.monotonic()
+    if options.get("keep_scene", True):
+        bpy.ops.wm.save_as_mainfile(filepath=str(directory / "scene.blend"), compress=False)
     saved = time.monotonic()
+    gates = options.get("gates", "report") != "off"
+    if options.get("series"):
+        # Shots after this one render the same scene: Cycles keeps its data between them.
+        scene.render.use_persistent_data = True
+    # The look gates measure the final image; an object index pass tells sky, model, context
+    # and each window apart. The image is unchanged, and the saved scene has none of it.
+    take_down = gate_mask_output(scene, directory, cad, context) if gates else None
     bpy.ops.render.render(write_still=True)
+    if take_down:
+        take_down()
     if supersample > 1:
         downsample(directory / "render-full.png", directory / "render.png", supersample)
+    rendered = time.monotonic()
+    metrics = None
+    if gates:
+        try:
+            metrics = measure_render(directory, supersample)
+        except Exception as error:  # a measurement never costs the render
+            metrics = {"error": f"{type(error).__name__}: {error}"}
     # How long the worker took to build the scene, save it and render it, for the report.
     timings = {"scene_s": built - started, "save_s": saved - built,
-               "render_s": time.monotonic() - saved}  # fmt: skip
+               "render_s": rendered - saved}  # fmt: skip
+    if gates:
+        timings["metrics_s"] = time.monotonic() - rendered
+    if metered:
+        timings["probe_s"] = metered["probe_s"]
+    series, video = [], None
+    if options.get("series"):
+        series = series_shots(
+            options["series"],
+            dict(
+                scene=scene,
+                camera=camera,
+                directory=directory,
+                cad=cad,
+                context=context,
+                massing=massing,
+                street_life=life_groups,
+                assets=assets,
+                photoreal=photoreal,
+                supersample=supersample,
+                gates=gates,
+                base_ev=base_ev,
+                lock=options.get("exposure_lock", "none"),
+                series_ev=scene.view_settings.exposure,
+                groups=view_groups,
+                samples=view_samples,
+                lamp=lamp,
+                sun_source=sun_source,
+                lamp_object=lamp_object,
+                mist=(14.0, 135.0) if aerial_haze else None,
+                base_aerial_haze=options.get("aerial_haze", 0),
+                haze_key=(
+                    (visibility_km, haze_airlight_rgb(sun_el, effective_sky))
+                    if visibility_km is not None
+                    else ("legacy", aerial_haze)
+                ),
+                setup_finish=setup_finish,
+                sky_key=json.dumps(
+                    {k: options.get(k) for k in SKY_KEYS}, sort_keys=True, default=str
+                ),
+            ),
+        )
+        timings["series_s"] = sum(sum(r["timings_s"].values()) for r in series)
+    if options.get("video"):
+        encoded = time.monotonic()
+        frames = [directory / "render.png"] + [directory / r["image"] for r in series]
+        video = encode_video(frames, directory / "timelapse.mp4", options["video"]["fps"])
+        timings["video_s"] = time.monotonic() - encoded
     (directory / "result.json").write_text(
         json.dumps(
             {
@@ -13054,7 +15702,13 @@ def main(directory):
                     else {}
                 ),
                 "framing": framing,
+                **({"glass": glass_summary} if glass_summary else {}),
+                **({"look_metrics": metrics} if metrics else {}),
+                **({"exposure": metered} if metered else {}),
+                **({"series": series} if series else {}),
+                **({"video": video} if video else {}),
                 "timings_s": {k: round(v, 1) for k, v in timings.items()},
+                **({"street_life": life} if life is not None else {}),
                 "people": scene.get("TetragonPeople", 0),
                 "traffic": {
                     "cars": traffic["car"],

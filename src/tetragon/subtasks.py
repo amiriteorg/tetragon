@@ -175,6 +175,7 @@ class Sheets:
         self.set_pdf = parts.path / "drawing-set.pdf" if pdf and self.jobs else None
         self.title = project["name"]
         self.svgs = {}
+        self.seconds = {}  # each view's drawing time, by drawing id (the report's timings_s)
         self.pool = ThreadPoolExecutor(sheet_processes(len(self.jobs)))
         # The slowest drawings start first.
         order = sorted(self.jobs.values(), key=lambda job: weight(job["drawing"]))
@@ -183,9 +184,14 @@ class Sheets:
             self.futures.append(self.pool.submit(self.draw_set, list(self.futures)))
 
     def draw_elsewhere(self, job):
+        import time
+
         path = self.parts.path / f"sheet-{job['index']}.json"
         path.write_text(json.dumps(job))
-        if self.parts.run("sheet", path, path.with_suffix(".done")) is None:
+        started = time.monotonic()
+        ran = self.parts.run("sheet", path, path.with_suffix(".done"))
+        self.seconds[job["page"]["id"]] = round(time.monotonic() - started, 2)
+        if ran is None:
             return
         try:
             svg = Path(job["svg"]).read_text(encoding="utf-8")
@@ -288,9 +294,10 @@ def main():
     part, job, result = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     watch_parent()
     os.nice(10)  # The worker's own exports are on the build's critical path.
-    from tetragon.freecad_native import bootstrap
+    from tetragon.freecad_native import bootstrap, serial_parts
 
     bootstrap()
+    serial_parts()  # the parts run side by side already
     outcome = {"ok": True}
     try:
         if part == "rooms":

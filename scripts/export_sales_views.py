@@ -43,7 +43,8 @@ def unframe(svg, label_backing=True):
             if (
                 child.get("class") in ("presentation-frame", "annotation-party_line")
                 or (
-                    child.get("class") == "door-swing" and child.get("data-host-role") == "interior"
+                    child.get("class") in ("door-swing", "door-leaf")
+                    and child.get("data-host-role") == "interior"
                 )
                 or (
                     parent is root

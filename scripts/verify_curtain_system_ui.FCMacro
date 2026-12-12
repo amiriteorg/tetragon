@@ -1,0 +1,545 @@
+"""GUI QA of Revit's In-Place Mass and Curtain System by Face in a real FreeCAD window: a
+one-level project with a wall, its plan opened live; Massing & Site › In-Place Mass by Rectangle,
+6000 high, two clicks make a mass, seen through; Model by Face › Curtain System with Spacing 2000
+picks its south side (a click near that edge) and its top (a click inside), and Enter lays a
+curtain system on them, which builds as glass and mullions. Each check is recorded in
+result.json; screenshots go beside it.
+
+Run in FreeCAD's GUI, with this checkout's workbench (as scripts/showcase_ui.FCMacro runs):
+
+  TETRAGON_REPOSITORY    this checkout
+  TETRAGON_QA_WORKSPACE  a scratch workspace: the run creates project `showcase` there
+  TETRAGON_QA_OUTPUT     where result.json and the screenshots go
+"""
+
+import json
+import math
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui
+
+import FreeCAD as App
+
+REPOSITORY = Path(os.environ["TETRAGON_REPOSITORY"]).resolve()
+OUTPUT = Path(os.environ["TETRAGON_QA_OUTPUT"])
+OUTPUT.mkdir(parents=True, exist_ok=True)
+WORKSPACE = Path(os.environ["TETRAGON_QA_WORKSPACE"]).resolve()
+_installed = sys.modules.get("tetragon.workbench")
+if getattr(_installed, "_observer", None) is not None:
+    App.removeDocumentObserver(_installed._observer)
+for name in list(sys.modules):
+    if name == "tetragon" or name.startswith(("tetragon.", "tetragon_")):
+        del sys.modules[name]
+for path in (REPOSITORY / "freecad/Tetragon", REPOSITORY / "src", REPOSITORY / "scripts"):
+    sys.path.insert(0, str(path))
+
+import showcase  # noqa: E402
+import tetragon_live  # noqa: E402
+import tetragon_place  # noqa: E402
+import tetragon_studio  # noqa: E402
+import tetragon_views  # noqa: E402
+
+if "TetragonWorkbench" in Gui.listWorkbenches():
+    Gui.removeWorkbench("TetragonWorkbench")
+_init = REPOSITORY / "freecad/Tetragon/InitGui.py"
+exec(compile(_init.read_text(), str(_init), "exec"), {"Workbench": Gui.Workbench})
+
+
+class MemoryPreferences(tetragon_studio.Preferences):
+    def __init__(self):
+        self.memory = {}
+        self.group = None
+
+
+tetragon_studio.Preferences = MemoryPreferences
+tetragon_live.workspace = lambda: WORKSPACE
+result = {"ok": False, "checks": [], "screenshots": []}
+_saved = {}
+
+
+def check(name, ok, detail=""):
+    result["checks"].append({"check": name, "ok": bool(ok), "detail": str(detail)[:400]})
+    if not ok:
+        raise AssertionError(f"{name}: {detail}")
+
+
+def settle(ms=300):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+
+
+def wait_until(predicate, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 100)
+        if predicate():
+            return True
+    return False
+
+
+def edited(session, revision, timeout=240):
+    return wait_until(
+        lambda: session.state == "live" and (session.project or {}).get("revision", 0) > revision,
+        timeout,
+    )
+
+
+def screen(record, point):
+    view = record["view"]
+    viewport = view.graphicsView().viewport()
+    ratio = viewport.devicePixelRatioF()
+    x, y = view.getPointOnScreen(App.Vector(*point))
+    return viewport, QtCore.QPointF(x / ratio, viewport.height() - y / ratio)
+
+
+def hover_at(record, point):
+    """The move event Qt sends the view's viewport for a cursor move (as verify_live's)."""
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    viewport, target = screen(record, point)
+    for step in (QPointF(target.x() - 3, target.y()), target):
+        event = QMouseEvent(QEvent.MouseMove, step, viewport.mapToGlobal(step),
+                            QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier)  # fmt: skip
+        QtGui.QApplication.sendEvent(viewport, event)
+        settle(100)
+    settle(300)
+
+
+def click_at(record, point):
+    """A real mouse click in a view at a model point (as verify_live's)."""
+    from PySide6 import QtTest
+
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    mdi.setActiveSubWindow(record["window"])
+    settle(200)
+    hover_at(record, point)
+    viewport, target = screen(record, point)
+    QtTest.QTest.mouseClick(viewport, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                            target.toPoint())  # fmt: skip
+    settle(300)
+
+
+def screenshot(record, name):
+    main = Gui.getMainWindow()
+    settle(600)
+    shot = main.grab()
+    ratio = shot.devicePixelRatio()
+    painter = QtGui.QPainter(shot)
+    params = App.ParamGet("User parameter:BaseApp/Preferences/View")
+    old = params.GetString("SavePicture", "")
+    params.SetString("SavePicture", "GrabFramebuffer")
+    try:
+        port = record["view"].graphicsView().viewport()
+        corner = port.mapTo(main, QtCore.QPoint(0, 0))
+        frame = OUTPUT / f"_{name}-view.png"
+        record["view"].saveImage(str(frame), int(port.width() * ratio),
+                                 int(port.height() * ratio), "Current")  # fmt: skip
+        painter.drawImage(QtCore.QRectF(corner.x(), corner.y(), port.width(), port.height()),
+                          QtGui.QImage(str(frame)))  # fmt: skip
+        frame.unlink()
+    finally:
+        params.SetString("SavePicture", old)
+        painter.end()
+    shot.save(str(OUTPUT / f"{name}.png"))
+    result["screenshots"].append(f"{name}.png")
+
+
+def new_ids(session, kind, before):
+    return [e for e in session.project["elements"] if e["kind"] == kind and e["id"] not in before]
+
+
+def run():
+    from tetragon.models import Project
+    from tetragon.ribbon import RIBBON
+    from tetragon.storage import Workspace
+
+    levels = [{"id": "l0", "name": "Level 0", "elevation_mm": 0, "height_mm": 3000}]
+    wall = {"id": "w", "kind": "wall", "storey": "l0", "start": [0, -3000], "end": [6000, -3000],
+            "height_mm": 3000, "thickness_mm": 300}  # fmt: skip
+    project = {"id": "showcase", "name": "Curtain System", "storeys": levels, "elements": [wall],
+               "drawings": [{"id": "plan", "title": "Level 0", "kind": "plan", "axis": "z",
+                             "position_mm": 1200}]}  # fmt: skip
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    Workspace(WORKSPACE).save(Project.model_validate(project))
+    main = Gui.getMainWindow()
+    pref = App.ParamGet("User parameter:BaseApp/Preferences/MainWindow")
+    _saved.update(state=main.saveState(), geometry=pref.GetString("Geometry", ""),
+                  maximized=pref.GetBool("Maximized", True))  # fmt: skip
+    main.showNormal()
+    main.resize(1680, 1050)
+    main.move(0, 0)
+    Gui.activateWorkbench("TetragonWorkbench")
+    settle(1500)
+    massing = dict(RIBBON)["Massing & Site"]
+    panels = {name: [b[0] for b in buttons] for name, buttons in massing}
+    check("Massing & Site holds In-Place Mass and Curtain System",
+          panels.get("Conceptual Mass") == ["Tetragon_InPlaceMass"]
+          and panels.get("Model by Face", [None])[0] == "Tetragon_CurtainSystem", panels)  # fmt: skip
+    dock = tetragon_live.go_live("showcase")
+    browser, session = dock.browser, dock.browser.session
+    check("the project opens live", wait_until(lambda: session.state == "live", 900),
+          f"{session.state} {session.message}")  # fmt: skip
+    settle(1000)
+    item = next(i for i in browser.tree.findItems(
+        "*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)
+        if i.data(0, QtCore.Qt.UserRole)["key"] == "view/plan")  # fmt: skip
+    browser._double_clicked(item, 0)
+    settle(1200)
+    plan = tetragon_views.active_record()
+    plan["window"].showMaximized()
+    camera = plan["view"].getCameraNode()
+    camera.position.setValue(3000, 1000, camera.position.getValue()[2])
+    camera.height.setValue(12000)
+    settle(800)
+    Gui.runCommand("Tetragon_InPlaceMass")
+    settle(500)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    check("In-Place Mass starts on Form: Mass, 6000 high", type(tool).__name__ == "InPlaceMassTool"
+          and tool.form == "mass" and float(tool.height_mm) == 6000
+          and tool.title == "In-Place Mass", (tool, tool.form, tool.height_mm))  # fmt: skip
+    Gui.runCommand("Tetragon_DrawRectangle")
+    settle(300)
+    revision = session.project["revision"]
+    click_at(plan, (0, 0, 1200))
+    click_at(plan, (6000, 4000, 1200))
+    check("two corners make a mass", edited(session, revision), session.message)
+    masses = [e for e in session.project["elements"] if e["kind"] == "form"]
+    check("one mass 6000 high over the rectangle", len(masses) == 1 and masses[0].get("mass")
+          and masses[0]["height_mm"] == 6000
+          and abs(max(p[0] for p in masses[0]["outline"]) - 6000) < 60, masses)  # fmt: skip
+    mass = masses[0]
+    tetragon_place.finish()
+    settle(1500)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    shown = objs[mass["id"]]
+    check("the mass is seen through", shown.Visibility
+          and shown.ViewObject.Transparency == 70, shown.ViewObject.Transparency)  # fmt: skip
+    Gui.runCommand("Tetragon_CurtainSystem")
+    settle(500)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    check("Curtain System starts", type(tool).__name__ == "CurtainSystemTool", tool)
+    bar.height.setText("2000")  # the Options Bar's number: its Spacing
+    bar.height.editingFinished.emit()
+    settle(200)
+    check("its Spacing is 2000", float(tool.spacing_mm) == 2000, tool.spacing_mm)
+    click_at(plan, (3000, 60, 1200))  # near the south edge: its side
+    click_at(plan, (3000, 2500, 1200))  # inside: its top
+    check("a click near an edge picks that side, one inside the top",
+          tool.faces == ["side:0", "top"] and tool.form["id"] == mass["id"], tool.faces)  # fmt: skip
+    screenshot(plan, "ui-curtain-system-picked")
+    from PySide6.QtGui import QColor, QImage
+
+    # Blue pixels in the mass's own patch of the view (the ribbon's icons are blue too).
+    shot = QImage(str(OUTPUT / "ui-curtain-system-picked.png"))
+    viewport = plan["view"].graphicsView().viewport()
+    ratio = viewport.devicePixelRatioF()  # the saved PNG is in device pixels
+    corner = viewport.mapTo(Gui.getMainWindow(), QtCore.QPoint(0, 0))
+    xs, ys = [], []
+    for point in ((-200, -200, 0), (6200, 4200, 0)):
+        _, at = screen(plan, point)
+        xs.append(int((corner.x() + at.x()) * ratio))
+        ys.append(int((corner.y() + at.y()) * ratio))
+    blue = sum(1 for x in range(min(xs), max(xs), 2) for y in range(min(ys), max(ys), 2)
+               if (lambda c: c.blue() > 200 and c.red() < 80 and c.green() < 160)(
+                   QColor(shot.pixel(x, y))))  # fmt: skip
+    check("the picked faces show in blue over the mass", blue > 100, (blue, xs, ys))
+    revision = session.project["revision"]
+    viewport = plan["view"].graphicsView().viewport()
+    viewport.setFocus()
+    from PySide6 import QtTest
+
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Return)
+    check("Enter creates the system", edited(session, revision), session.message)
+    systems = [e for e in session.project["elements"] if e["kind"] == "curtain_system"]
+    check("one curtain system on the mass's south side and top", len(systems) == 1
+          and systems[0]["host"] == mass["id"] and systems[0]["faces"] == ["side:0", "top"]
+          and systems[0]["grid"]["u_spacing_mm"] == 2000, systems)  # fmt: skip
+    tetragon_place.finish()
+    settle(1500)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    shape = objs[systems[0]["id"]].Shape if systems else None
+    # 6000 x 6000 side in 3 x 3 cells, 6000 x 4000 top in 3 x 2: 15 panes; mullions 2 + 2 + 4
+    # and 2 + 1 + 4.
+    check("it builds its 15 panes and 15 mullions on the mass's faces", shape is not None
+          and shape.isValid() and len(shape.Solids) == 30
+          and abs(shape.BoundBox.ZMax - 6075) < 1  # the top's mullions, 150 deep, centred
+          and abs(shape.BoundBox.YMin - (min(p[1] for p in mass["outline"]) - 75)) < 1,
+          shape and (len(shape.Solids), shape.BoundBox, mass["outline"]))  # fmt: skip
+    # Curtain Panel on the system: Solid, then a click near the south side makes its bay
+    # there Solid in every row.
+    Gui.runCommand("Tetragon_CurtainPanel")
+    settle(500)
+    tool = tetragon_place._state["tool"]
+    check("Curtain Panel starts on Solid", type(tool).__name__ == "CurtainPanelTool"
+          and tool.panel == "solid", (tool, tool.panel))  # fmt: skip
+    revision = session.project["revision"]
+    click_at(plan, (1000, min(p[1] for p in mass["outline"]) + 40, 1200))
+    check("a click near the side sets its bay", edited(session, revision), session.message)
+    system = next(e for e in session.project["elements"] if e["kind"] == "curtain_system")
+    check("bay 0 of its south side is Solid", system.get("panels") == [
+        {"face": "side:0", "bay": 0, "panel": "solid"}], system.get("panels"))  # fmt: skip
+    tetragon_place.finish()
+    settle(1500)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    built = objs[system["id"]].Shape
+    check("it builds 12 panes, 3 Solid panels and 15 mullions", built.isValid()
+          and len(built.Solids) == 12 + 3 + 15, len(built.Solids))  # fmt: skip
+    # Door Panel near the south side at its bay 1 (2000 to 4000): a one-leaf door.
+    Gui.runCommand("Tetragon_DoorPanel")
+    settle(500)
+    tool = tetragon_place._state["tool"]
+    revision = session.project["revision"]
+    click_at(plan, (3000, min(p[1] for p in mass["outline"]) + 40, 1200))
+    check("Door Panel on the system's side makes its bay a door", edited(session, revision),
+          session.message)  # fmt: skip
+    system = next(e for e in session.project["elements"] if e["kind"] == "curtain_system")
+    check("bay 1 of its south side is a door", [(d["face"], d["bay"], d["leaves"]) for d in
+          system.get("doors", [])] == [("side:0", 1, 1)], system.get("doors"))  # fmt: skip
+    tetragon_place.finish()
+    settle(1500)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    built = objs[system["id"]].Shape
+    # 6000 high in rows of 2000: the door reaches the line at 2000; its bay's lowest cell
+    # gives way to the door's glass, its threshold opens and its frame's 4 parts join.
+    check("the door builds", built.isValid() and len(built.Solids) == 12 + 3 + 16 + 4,
+          len(built.Solids))  # fmt: skip
+    # Wall by Face on its east and north sides: two clicks near their edges, Enter.
+    check("Model by Face holds Wall and Floor",
+          [b[0] for b in dict(massing)["Model by Face"]] == [
+              "Tetragon_CurtainSystem", "Tetragon_WallByFace", "Tetragon_FloorByFace",
+              "Tetragon_RoofByFace", "Tetragon_UpdateToFace"],
+          dict(massing)["Model by Face"])  # fmt: skip
+    plan["window"].showMaximized()
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    mdi.setActiveSubWindow(plan["window"])
+    settle(500)
+    Gui.runCommand("Tetragon_WallByFace")
+    settle(500)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    check("Wall by Face starts at Finish Face: Exterior", type(tool).__name__ == "WallByFaceTool"
+          and tool.location == "finish-exterior" and tool.template is not None,
+          (tool, tool.location, tool.template))  # fmt: skip
+    east = max(p[0] for p in mass["outline"])
+    north = max(p[1] for p in mass["outline"])
+    click_at(plan, (east - 40, 2000, 1200))
+    click_at(plan, (3000, north - 40, 1200))
+    check("two sides picked", tool.faces == ["side:1", "side:2"], tool.faces)
+    revision = session.project["revision"]
+    viewport.setFocus()
+    QtTest.QTest.keyClick(viewport, QtCore.Qt.Key_Return)
+    check("Enter places the walls", edited(session, revision), session.message)
+    walls = [e for e in session.project["elements"] if e["kind"] == "wall" and e["id"] != "w"]
+    check("two walls, their exteriors on the mass's faces", len(walls) == 2 and all(
+        w["height_mm"] == 6000 for w in walls)
+        and abs(walls[0]["start"][0] - (east - walls[0]["thickness_mm"] / 2)) < 1, walls)  # fmt: skip
+    tetragon_place.finish()
+    settle(800)
+    Gui.runCommand("Tetragon_FloorByFace")
+    settle(500)
+    tool = tetragon_place._state["tool"]
+    revision = session.project["revision"]
+    click_at(plan, (3000, 2000, 1200))
+    check("a click inside places its floors", edited(session, revision), session.message)
+    floors = [e for e in session.project["elements"] if e["kind"] == "slab"]
+    check("one floor at its one level, its boundary the mass's", len(floors) == 1
+          and floors[0]["outline"] == mass["outline"], floors)  # fmt: skip
+    tetragon_place.finish()
+    settle(800)
+    Gui.runCommand("Tetragon_RoofByFace")
+    settle(500)
+    check("Roof by Face starts", type(tetragon_place._state["tool"]).__name__ == "RoofByFaceTool",
+          tetragon_place._state["tool"])  # fmt: skip
+    revision = session.project["revision"]
+    click_at(plan, (3000, 2000, 1200))
+    check("a click inside puts a roof on its top", edited(session, revision), session.message)
+    roofs = [e for e in session.project["elements"] if e["kind"] == "roof"]
+    check("one flat roof over the mass's top, its underside on it", len(roofs) == 1
+          and roofs[0]["pitch_deg"] == 0
+          and roofs[0]["eaves_mm"] == 6000 + roofs[0]["thickness_mm"], roofs)  # fmt: skip
+    tetragon_place.finish()
+    settle(1500)
+    # Update to Face: the mass drops to 5000; the walls and roof made from it, selected, follow.
+    lower = dict(next(e for e in session.project["elements"] if e["id"] == mass["id"]),
+                 height_mm=5000.0)  # fmt: skip
+    revision = session.project["revision"]
+    session.edit([lower], (), "Mass lowered", lambda ok, text: None)
+    check("the mass is lowered", edited(session, revision), session.message)
+    by_face = [e["id"] for e in session.project["elements"]
+               if e.get("by_face") and e["kind"] in ("wall", "roof")]  # fmt: skip
+    check("its walls and roof record their faces", len(by_face) == 3, by_face)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    Gui.Selection.clearSelection()
+    for id in by_face:
+        Gui.Selection.addSelection(session.document().Name, objs[id].Name)
+    revision = session.project["revision"]
+    Gui.runCommand("Tetragon_UpdateToFace")
+    check("Update to Face remakes them", edited(session, revision), session.message)
+    now = {e["id"]: e for e in session.project["elements"]}
+    check("the walls stand 5000 and the roof sits on the lowered top",
+          all(now[i]["height_mm"] == 5000 for i in by_face if now[i]["kind"] == "wall")
+          and all(now[i]["eaves_mm"] == 5000 + now[i]["thickness_mm"] for i in by_face
+                  if now[i]["kind"] == "roof"), [now[i] for i in by_face])  # fmt: skip
+    Gui.Selection.clearSelection()
+    settle(1500)
+    # Roof by Face on a blend's sloped sides: a hopper mass east of the first, Faces at
+    # Sloped Sides, a click inside it.
+    from tetragon import placing
+
+    hopper = placing.in_place_blend(session.project, "l0",
+                                    [(10000, 0), (16000, 0), (16000, 4000), (10000, 4000)],
+                                    [(11000, 1000), (15000, 1000), (15000, 3000), (11000, 3000)],
+                                    2000, mass=True)  # fmt: skip
+    revision = session.project["revision"]
+    session.edit([hopper], (), "Hopper mass", lambda ok, text: None)
+    check("a blend mass is added", edited(session, revision), session.message)
+    Gui.runCommand("Tetragon_RoofByFace")
+    settle(500)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    index = bar.choice.findData("sides")
+    bar.choice.setCurrentIndex(index)
+    bar._choice(index)
+    settle(200)
+    check("Roof by Face's Faces at Sloped Sides", tool.faces == "sides", tool.faces)
+    revision = session.project["revision"]
+    click_at(plan, (13000, 2000, 1200))
+    check("a click inside the blend roofs its sloped sides", edited(session, revision),
+          session.message)  # fmt: skip
+    sloped = [e for e in session.project["elements"] if e["kind"] == "roof"
+              and (e.get("by_face") or {}).get("sloped")]  # fmt: skip
+    check("one roof rising along the sides, flat over the top", len(sloped) == 1
+          and len(sloped[0].get("profile", [])) == 1 and sloped[0]["pitch_deg"] == 0, sloped)  # fmt: skip
+    tetragon_place.finish()
+    settle(1500)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    built = objs[sloped[0]["id"]].Shape if sloped else None
+    check("it builds on the blend", built is not None and built.isValid()
+          and abs(built.BoundBox.ZMax - (2000 + sloped[0]["thickness_mm"])) < 1,
+          built and built.BoundBox)  # fmt: skip
+    # Roof by Face on a revolution's curved top: a dome mass on a 1500 drum north-west of the
+    # first, Faces back at Top, a click inside its circle.
+    dome = placing.in_place_revolution(session.project, "l0", (-3500, 4500),
+                                       [(0, 0), (2000, 0), (2000, 1500), (1600, 2400),
+                                        (900, 2900), (0, 3100)], mass=True)  # fmt: skip
+    revision = session.project["revision"]
+    session.edit([dome], (), "Dome mass", lambda ok, text: None)
+    check("a revolution mass is added", edited(session, revision), session.message)
+    Gui.runCommand("Tetragon_RoofByFace")
+    settle(500)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    index = bar.choice.findData("top")
+    bar.choice.setCurrentIndex(index)
+    bar._choice(index)
+    settle(200)
+    revision = session.project["revision"]
+    click_at(plan, (-3000, 5000, 1200))
+    check("a click inside the revolution roofs its curved top", edited(session, revision),
+          session.message)  # fmt: skip
+    curved = [e for e in session.project["elements"] if e["kind"] == "roof"
+              and (e.get("by_face") or {}).get("form") == dome["id"]]  # fmt: skip
+    check("one roof faceted round its axis, its knees following the dome", len(curved) == 1
+          and len(curved[0]["outline"]) % 4 == 0 and len(curved[0].get("profile", [])) == 2
+          and 0 < curved[0]["pitch_deg"] < 20, curved)  # fmt: skip
+    tetragon_place.finish()
+    settle(1500)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    built = objs[curved[0]["id"]].Shape if curved else None
+    form = objs[dome["id"]].Shape
+    check("it builds on the dome, touching it without cutting in", built is not None
+          and built.isValid() and built.common(form).Volume < 1e4
+          and built.distToShape(form)[0] < 1
+          and 3100 < built.BoundBox.ZMax < 3100 + 2 * curved[0]["thickness_mm"],
+          built and built.BoundBox)  # fmt: skip
+    # A lantern on the dome: its roof gone, the profile stepped straight up at 900 out, and
+    # Roof by Face clicked again: a roof per tier, the lower with a hole for the lantern.
+    lantern = {**dome, "profile": [[0, 0], [2000, 0], [2000, 1500], [1600, 2400], [900, 2900],
+                                   [900, 3400], [0, 3700]]}  # fmt: skip
+    revision = session.project["revision"]
+    session.edit([lantern], [curved[0]["id"]], "Lantern on the dome", lambda ok, text: None)
+    check("the dome takes a lantern, its roof gone", edited(session, revision), session.message)
+    Gui.runCommand("Tetragon_RoofByFace")
+    settle(500)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    index = bar.choice.findData("top")
+    bar.choice.setCurrentIndex(index)
+    bar._choice(index)
+    settle(200)
+    revision = session.project["revision"]
+    click_at(plan, (-3000, 5000, 1200))
+    check("a click inside the lantern dome roofs it", edited(session, revision),
+          session.message)  # fmt: skip
+    tiers = sorted((e for e in session.project["elements"] if e["kind"] == "roof"
+                    and (e.get("by_face") or {}).get("form") == dome["id"]),
+                   key=lambda e: e["by_face"].get("tier", 0))  # fmt: skip
+    check("a roof per tier: the dome's with the lantern's hole, the lantern's on top",
+          len(tiers) == 2 and tiers[0]["by_face"].get("step") and tiers[0].get("openings")
+          and tiers[1]["by_face"].get("tier") == 1 and not tiers[1].get("openings"),
+          tiers)  # fmt: skip
+    tetragon_place.finish()
+    settle(1500)
+    objs = {getattr(o, "TetragonId", ""): o for o in session.document().Objects}
+    form = objs[dome["id"]].Shape
+    shapes = [objs[t["id"]].Shape for t in tiers if t["id"] in objs]
+    check("both build on it, touching it without cutting in", len(shapes) == 2
+          and all(s.isValid() and s.common(form).Volume < 1e4 and s.distToShape(form)[0] < 1
+                  for s in shapes)
+          and 3700 < shapes[1].BoundBox.ZMax < 3700 + 2 * tiers[1]["thickness_mm"],
+          [s.BoundBox for s in shapes])  # fmt: skip
+    import Part
+
+    hole = Part.makeCylinder(880, 5000, App.Vector(-3500, 4500, 0))
+    check("the dome's roof stops at the lantern: nothing of it in the hole, none over its foot",
+          len(shapes) == 2 and shapes[0].common(hole).Volume < 1
+          and shapes[0].BoundBox.ZMax < 2900 + 2 * tiers[0]["thickness_mm"],
+          shapes and (shapes[0].BoundBox, shapes[0].common(hole).Volume))  # fmt: skip
+    ours = {dome["id"], *(t["id"] for t in tiers)}
+    over = [(o.Name, getattr(o, "TetragonId", ""), o.TypeId, o.Visibility, str(o.Shape.BoundBox))
+            for o in session.document().Objects
+            if hasattr(o, "Shape") and not o.Shape.isNull() and getattr(o, "TetragonId", "") not in ours
+            and o.Shape.BoundBox.ZMax > 3000 and o.Shape.BoundBox.XMax > -5600
+            and o.Shape.BoundBox.XMin < -1400 and o.Shape.BoundBox.YMin < 6600
+            and o.Shape.BoundBox.YMax > 2400]  # fmt: skip
+    check("nothing else stands over the lantern dome", not [x for x in over if x[3]], over)
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    three_d = next(w for w in mdi.subWindowList() if w.windowTitle().startswith("{3D}"))
+    mdi.setActiveSubWindow(three_d)
+    three_d.showMaximized()
+    settle(800)
+    view = Gui.activeDocument().activeView()
+    view.viewIsometric()
+    view.fitAll()
+    settle(800)
+    screenshot({"view": view}, "ui-curtain-system-3d")
+    result["ok"] = True
+
+
+try:
+    run()
+except Exception:
+    result["error"] = traceback.format_exc()
+finally:
+    (OUTPUT / "result.json").write_text(json.dumps(result, indent=2))
+    try:
+        tetragon_place.finish()
+    except Exception:
+        pass
+    tetragon_live.shutdown()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    if _saved:
+        main = Gui.getMainWindow()
+        main.restoreState(_saved["state"])
+        main.showNormal()
+        box = [int(v) for v in _saved["geometry"].split()]
+        if len(box) == 4:
+            main.setGeometry(*box)
+        if _saved["maximized"]:
+            main.showMaximized()
+        settle(1500)
+    QtCore.QTimer.singleShot(500, QtCore.QCoreApplication.quit)

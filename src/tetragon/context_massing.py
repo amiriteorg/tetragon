@@ -6,6 +6,17 @@ roof edge and a simple roof caps them."""
 import math
 import statistics
 
+# BBR's ydervæg codes (byg032YdervaeggensMateriale) as a photoreal render's facade kind
+# (ContextHints.material): brick ("Mursten": tegl, kalksten, cementsten) reads as red brick,
+# the rendered and panel walls as light render. Timber, glass and the rest have no kind.
+BBR_FACADES = {"1": "red_brick", "2": "light_render", "3": "light_render", "6": "light_render",
+               "10": "light_render"}  # fmt: skip
+
+
+def facade_from_bbr(code):
+    """The ContextHints material for a BBR ydervæg code (a str or int), or None."""
+    return BBR_FACADES.get(str(code).strip()) if code is not None else None
+
 
 def map_to_local(site, easting, northing):
     """EPSG:25832 metres to model metres: the inverse of tetragon.coordinates.model_to_map."""

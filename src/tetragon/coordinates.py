@@ -28,7 +28,7 @@ def trace_points(
 
 
 def model_to_map(site: Site, point: tuple[float, float, float]):
-    if site.origin_easting_m is None:
+    if site.origin_easting_m is None or site.origin_northing_m is None:
         raise ValueError("Site origin has not been georeferenced")
     a = math.radians(site.north_angle_deg)
     x, y, z = point
@@ -36,4 +36,19 @@ def model_to_map(site: Site, point: tuple[float, float, float]):
         site.origin_easting_m + (math.cos(a) * x - math.sin(a) * y) / 1000,
         site.origin_northing_m + (math.sin(a) * x + math.cos(a) * y) / 1000,
         site.origin_elevation_m + z / 1000,
+    ]
+
+
+def map_to_model(site: Site, point: tuple[float, float, float]):
+    """Inverse of model_to_map: EPSG:25832 map metres (and DVR90 elevation) to local mm."""
+    if site.origin_easting_m is None or site.origin_northing_m is None:
+        raise ValueError("Site origin has not been georeferenced")
+    a = math.radians(site.north_angle_deg)
+    easting, northing, elevation = point
+    de_mm = (easting - site.origin_easting_m) * 1000
+    dn_mm = (northing - site.origin_northing_m) * 1000
+    return [
+        math.cos(a) * de_mm + math.sin(a) * dn_mm,
+        -math.sin(a) * de_mm + math.cos(a) * dn_mm,
+        (elevation - site.origin_elevation_m) * 1000,
     ]

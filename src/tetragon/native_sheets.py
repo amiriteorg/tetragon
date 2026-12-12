@@ -35,11 +35,15 @@ def phase_selection(ids, drawing, project, proposal, existing=None):
     """The objects a view draws, by id, the styles its phase filter gives them
     (tetragon.phasing.view_elements) and what hides its demolished elements: `proposal` holds
     the model as proposed, `existing` the building as it stood (a build makes it where a view
-    draws from it). A model without phases draws the view's selection of `ids`, as always."""
+    draws from it). A model without phases draws the view's selection of `ids`, as always.
+    The view's Visibility/Graphics (tetragon.view_graphics) drops what it hides and draws
+    its halftone categories halftone."""
     from tetragon import phasing
+    from tetragon.view_graphics import filtered
 
     if not phasing.phased(project):
-        return {id: proposal[id] for id in selection(ids, drawing)}, None, None
+        selected = {id: proposal[id] for id in selection(ids, drawing)}
+        return (*filtered(selected, None, drawing, project), None)
     chosen = drawing.get("element_ids")
     selected = {}
     for id, (source, _) in phasing.view_elements(project, drawing).items():
@@ -49,6 +53,8 @@ def phase_selection(ids, drawing, project, proposal, existing=None):
         if id in pool:
             selected[id] = pool[id]
     styles = phasing.styles(project, drawing) or None
+    # Revit's Visibility/Graphics, the view's own or its template's.
+    selected, styles = filtered(selected, styles, drawing, project)
     # Demolished elements are hidden by the building as it stood, not as it is proposed.
     occluders = None
     if existing is not None and styles and "demolished" in styles.values():

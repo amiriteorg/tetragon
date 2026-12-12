@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "summer-golden",
+  "version": 1,
+  "title": "Summer golden hour",
+  "intent": "Warm, low evening sun raking across the hero facade under a physical sky with a city's light haze; long shadows, glass with depth.",
+  "profile": "daylight_street",
+  "sun": {
+    "elevation_deg": [
+      2,
+      6
+    ],
+    "months": [
+      6,
+      7,
+      5,
+      8
+    ],
+    "fallback_months": [
+      4,
+      9
+    ],
+    "prefer": "evening",
+    "facade_incidence_deg": [
+      35,
+      70
+    ]
+  },
+  "options": {
+    "photoreal": true,
+    "glass_preset": "double_low_e",
+    "room_brightness": 2.2,
+    "exposure": "auto",
+    "tone_mapping": "agx",
+    "agx_look": "medium_high_contrast",
+    "surface_detail": true,
+    "zinc_finish": "patinated",
+    "weathering": 0.3,
+    "occlusion": 0.4,
+    "edge_bevel_mm": 3,
+    "film_grain": 0.015,
+    "vignette": 0.08,
+    "bloom": 0.05,
+    "chromatic_aberration": 0.002,
+    "context_roof_albedo": 0.55,
+    "sky": "physical",
+    "sky_dust": 2.5
+  }
+}

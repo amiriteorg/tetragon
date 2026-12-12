@@ -4,6 +4,24 @@ import json
 import math
 import uuid
 
+from tetragon.wall_arcs import host_for
+
+# A fixture's IFC4 class and predefined type (models.Fixture; FreeCAD's IfcType is
+# freecad_native.FIXTURE_IFC): kitchen casework is furniture, a hob a cooker, the rest
+# sanitary terminals. A user-defined type is named by its ObjectType.
+FIXTURE_CLASSES = {
+    "counter": ("IfcFurniture", "USERDEFINED", "Kitchen counter"),
+    "tall_unit": ("IfcFurniture", "USERDEFINED", "Kitchen tall unit"),
+    "sink": ("IfcSanitaryTerminal", "SINK", None),
+    "hob": ("IfcElectricAppliance", "ELECTRICCOOKER", None),
+    "wc": ("IfcSanitaryTerminal", "TOILETPAN", None),
+    "basin": ("IfcSanitaryTerminal", "WASHHANDBASIN", None),
+    "bath": ("IfcSanitaryTerminal", "BATH", None),
+    "shower": ("IfcSanitaryTerminal", "SHOWER", None),
+}
+# Fixtures whose curved faces (bowls, rings, rounded corners) FreeCAD facets too coarsely.
+CURVED_FIXTURES = {"sink", "hob", "wc", "basin", "bath", "shower"}
+
 
 def export_geometry_snapshot(doc, objects, path, preferences, exporter):
     """Give IFC spatial containment and finished solids, without construction links.
@@ -163,7 +181,12 @@ def export_ifc(doc, objects, project, path, phased=False):
         )
 
     def retessellated(spec):
-        return spec.get("profile_voids") or spec.get("gutter_outlets") or spec.get("arch_rise_mm")
+        return (
+            spec.get("profile_voids")
+            or spec.get("gutter_outlets")
+            or spec.get("arch_rise_mm")
+            or spec.get("fixture_type") in CURVED_FIXTURES
+        )
 
     def void(spec, host, bottom, product, voided):
         """An opening's IfcOpeningElement in `voided`, the element of its host wall (record
@@ -373,6 +396,27 @@ def export_ifc(doc, objects, project, path, phased=False):
             ifcopenshell.api.root.reassign_class(
                 model, product=product, ifc_class="IfcElementAssembly"
             )
+        if spec["kind"] == "wall" and spec.get("curtain"):
+            # Revit's curtain wall exports as IfcCurtainWall (tetragon.curtain).
+            import ifcopenshell.api.root
+
+            product = model.by_guid(identity(spec["id"]))
+            if not product.is_a("IfcCurtainWall"):
+                ifcopenshell.api.root.reassign_class(
+                    model, product=product, ifc_class="IfcCurtainWall"
+                )
+        if spec["kind"] == "fixture":
+            # FreeCAD writes furniture as an IfcFurnishingElement, and every class's first
+            # predefined type (a WC a BATH, a hob a DISHWASHER).
+            import ifcopenshell.api.root
+
+            ifc_class, predefined, object_type = FIXTURE_CLASSES[spec["fixture_type"]]
+            product = model.by_guid(identity(spec["id"]))
+            if not product.is_a(ifc_class):
+                product = ifcopenshell.api.root.reassign_class(
+                    model, product=product, ifc_class=ifc_class
+                )
+            product.PredefinedType, product.ObjectType = predefined, object_type
     for spec in project["elements"]:
         product = model.by_guid(identity(spec["id"]))
         if retessellated(spec):
@@ -430,7 +474,7 @@ def export_ifc(doc, objects, project, path, phased=False):
             identity(spec["id"] + "/material"), owner, None, None, [product], material
         )
         if spec["kind"] in ("window", "door"):
-            host = specs[spec["host"]]
+            host = host_for(specs, spec, through=True)  # a void through a curved wall's bulge
             bottom = levels[host["storey"]] + host["base_mm"]
             void(spec, host, bottom, product, model.by_guid(identity(spec["host"])))
         if spec["kind"] == "dormer":

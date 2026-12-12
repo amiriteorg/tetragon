@@ -253,6 +253,27 @@ class FreeCADView:
             if obj.ViewObject is not None:
                 obj.ViewObject.Visibility = on
 
+    def tint(self, objects, color):
+        """Draw these elements all in one colour (Reveal Hidden Elements' magenta), or, with
+        None, in Tetragon's own colours again (style_object)."""
+        from tetragon.freecad_native import style_object
+
+        for obj in objects:
+            view = obj.ViewObject
+            if view is None:
+                continue
+            if color is None:
+                try:
+                    style_object(obj)
+                except Exception:  # an object without its Specification: as it is
+                    pass
+                continue
+            view.ShapeColor = color
+            view.LineColor = color
+            faces = len(obj.Shape.Faces) if not obj.Shape.isNull() else 0
+            if faces:
+                view.DiffuseColor = [color] * faces
+
     def properties_dock(self):
         """The dock holding FreeCAD's property editor: its own Property view, or (FreeCAD 1.1's
         default) the Model panel beside the tree."""
@@ -589,6 +610,16 @@ class LiveSession(QtCore.QObject):
         remove_rooms=(),
         remove_drawings=(),
         remove_sheets=(),
+        trees=(),
+        plantings=(),
+        remove_trees=(),
+        remove_plantings=(),
+        view_filters=(),
+        scope_boxes=(),
+        remove_scope_boxes=(),
+        model_lines=(),
+        remove_model_lines=(),
+        detail_families=(),
     ):
         """Save changed element records (and removals) at the model's revision through
         `tetragon apply`, which validates them, then follow the new revision. `done(ok, text)`
@@ -603,6 +634,11 @@ class LiveSession(QtCore.QObject):
 
             elements = placed(self.project, elements)
             elements = design_options.placed(self.project, elements, self.active_option)
+        if self.project and (elements or remove):  # Revit's multistory stairs follow their base
+            from tetragon.placing import stacks_following
+
+            elements = list(elements) + stacks_following(self.project["elements"], elements,
+                                                          remove)  # fmt: skip
         roofs = [e for e in elements if e.get("kind") == "roof"]
         if roofs:  # Revit's gutters follow their roof
             from tetragon.gutter_runs import connected_downpipes
@@ -660,6 +696,12 @@ class LiveSession(QtCore.QObject):
             batch["remove_drawings"] = list(remove_drawings)
         if remove_sheets:
             batch["remove_sheets"] = list(remove_sheets)
+        site = dict(trees=trees, plantings=plantings, remove_trees=remove_trees,
+                    remove_plantings=remove_plantings, view_filters=view_filters,
+                    scope_boxes=scope_boxes, remove_scope_boxes=remove_scope_boxes,
+                    model_lines=model_lines, remove_model_lines=remove_model_lines,
+                    detail_families=detail_families)  # fmt: skip
+        batch.update({k: list(v) for k, v in site.items() if v})
         if not batch:
             done(True, "Nothing changed.")
             return
@@ -669,7 +711,7 @@ class LiveSession(QtCore.QObject):
                      drawings=drawings, storeys=storeys, sheets=sheets, rooms=rooms,
                      grids=grids, remove_grids=remove_grids, room_separators=room_separators,
                      remove_room_separators=remove_room_separators, remove_rooms=remove_rooms,
-                     remove_drawings=remove_drawings, remove_sheets=remove_sheets)
+                     remove_drawings=remove_drawings, remove_sheets=remove_sheets, **site)
             )  # fmt: skip
             return
         if not self.can_edit():
@@ -1130,7 +1172,8 @@ class ProjectBrowser(QtGui.QWidget):
     def _item(self, row):
         item = QtGui.QTreeWidgetItem([row["label"], row["detail"]])
         item.setData(0, Qt.UserRole, row)
-        if not row["key"].startswith("view/"):  # only a view drags, onto a sheet
+        # Views, legends and schedules drag onto sheets.
+        if not row["key"].startswith(("view/", "schedule/", "legend/")):
             item.setFlags(item.flags() & ~Qt.ItemIsDragEnabled)
         item.setForeground(1, QtGui.QBrush(self.palette().color(QtGui.QPalette.PlaceholderText)))
         tips = [row["key"]]
@@ -1139,7 +1182,9 @@ class ProjectBrowser(QtGui.QWidget):
         elif row["key"].startswith("view/"):
             tips.append("Double-click to open it; drag it onto an open sheet to place it there")
         elif row["key"].startswith("schedule/"):
-            tips.append("Double-click to open it")
+            tips.append("Double-click to open it; drag it onto an open sheet to place it there")
+        elif row["key"].startswith("legend/"):
+            tips.append("Drag it onto an open sheet to place it there; it may go on several")
         item.setToolTip(0, "\n".join(tips))
         if row["key"].startswith("element/"):
             self.items[row["ids"][0]] = item
@@ -1421,8 +1466,8 @@ class ProjectBrowser(QtGui.QWidget):
 
 
 class BrowserTree(QtGui.QTreeWidget):
-    """The project browser's tree: a view's row drags onto an open sheet, as in Revit, where it
-    is placed (tetragon_sheets.SheetCanvas)."""
+    """The project browser's tree: a view's or a schedule's row drags onto an open sheet, as in
+    Revit, where it is placed (tetragon_sheets.SheetCanvas)."""
 
     MIME = "application/x-tetragon-view"  # tetragon_sheets.VIEW_MIME
 
@@ -1435,10 +1480,20 @@ class BrowserTree(QtGui.QTreeWidget):
         return [self.MIME]
 
     def mimeData(self, items):
+        # A view by its id; a schedule as "schedule:<kind>", a legend as "legend:<view>:<id>"
+        # or "legend:keynotes" (tetragon_sheets places each).
+        def dragged(key):
+            kind, rest = key.split("/", 1)
+            if kind == "view":
+                return rest
+            return f"{kind}:" + rest.replace("/", ":")
+
         views = [
-            key.split("/", 1)[1]
+            dragged(key)
             for item in items
-            if (key := item.data(0, Qt.UserRole)["key"]).startswith("view/")
+            if (key := item.data(0, Qt.UserRole)["key"]).startswith(
+                ("view/", "schedule/", "legend/")
+            )  # fmt: skip
         ]
         data = QtCore.QMimeData()
         if views:
@@ -1713,7 +1768,24 @@ def revit_layout():
     for widget in (palette, browser):
         widget.show()
     browser.raise_()
+    # Once laid out: Properties takes its share of the column, as Revit's does.
+    QtCore.QTimer.singleShot(0, lambda: share_column(window, palette, browser))
     _state["arranged"] = True
+
+
+PROPERTIES_SHARE = 0.5  # Revit's Properties palette has about half the column over the browser
+
+
+def share_column(window, palette, browser):
+    """Give the Properties palette its share of the column it shares with the browser (it had
+    two or three rows' height: splitDockWidget splits by the docks' own size hints)."""
+    try:
+        total = palette.height() + browser.height()
+        if total > 0:
+            top = round(total * PROPERTIES_SHARE)
+            window.resizeDocks([palette, browser], [top, total - top], Qt.Vertical)
+    except RuntimeError:  # a dock closed meanwhile
+        pass
 
 
 def go_live(project_id):

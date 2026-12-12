@@ -63,6 +63,14 @@ def view_frame(drawing):
     model mm), and back, given the depth along the view. A plan sees x and y; an elevation or
     section along x or y sees across it and z, as its sheet draws it (architectural_drawings)."""
     axis, sign = drawing.get("axis", "z"), drawing.get("direction", 1)
+    angle = drawing.get("angle_deg") or 0.0
+    if angle:  # an oblique view (tetragon.oblique): its axis view's frame, turned
+        from tetragon.oblique import turn_point
+
+        to2d, to3d = view_frame({"axis": axis, "direction": sign})
+        return (lambda p: to2d(turn_point(p, -angle))), (
+            lambda q, depth: tuple(turn_point(to3d(q, depth), angle))
+        )
     if axis == "x":
         return (lambda p: (sign * p[1], p[2])), (lambda q, depth: (depth, sign * q[0], q[1]))
     if axis == "y":
@@ -71,8 +79,15 @@ def view_frame(drawing):
 
 
 def depth_of(drawing, point):
-    """A model point's coordinate along its view's direction."""
-    return point[{"x": 0, "y": 1}.get(drawing.get("axis", "z"), 2)] if len(point) > 2 else 0.0
+    """A model point's coordinate along its view's direction (in an oblique view's turned
+    frame)."""
+    if len(point) <= 2:
+        return 0.0
+    if drawing.get("angle_deg"):
+        from tetragon.oblique import turn_point
+
+        point = turn_point(point, -drawing["angle_deg"])
+    return point[{"x": 0, "y": 1}.get(drawing.get("axis", "z"), 2)]
 
 
 def area(points):

@@ -63,6 +63,25 @@ STRINGER_MM = 40  # a stair's side stringers (stair_details.flight_parts): this 
 STRINGER_RISE_MM = 40  # their top this far over the treads' nosings
 
 
+def spiral_path(stair, run, clearance_mm=0.0):
+    """A spiral run's railing path: a helix just inside its outer edge, rising a riser a
+    tread from its first riser to its last, `clearance_mm` over the treads' top."""
+    from tetragon.stair_details import spiral_geometry
+
+    g = spiral_geometry(stair, run)
+    radius = g["outer"] - STRINGER_MM / 2
+    base, rise = run.get("base_mm", 0), stair["riser_mm"]
+    top = base + STRINGER_RISE_MM + clearance_mm
+    out = []
+    for half in range(2 * run["risers"] + 1):
+        t = half / 2
+        a = g["start"] + t * g["step"]
+        out.append((round(g["centre"][0] + radius * math.cos(a), 3),
+                    round(g["centre"][1] + radius * math.sin(a), 3),
+                    round(top + min(t + 0.5, run["risers"]) * rise, 3)))  # fmt: skip
+    return out
+
+
 def stair_paths(stair, clearance_mm=0.0):
     """Revit's Railing › Place on Stair: a railing's path along each side of each of a stair's
     runs (models.Stair), on its side stringer's centre line and top, `clearance_mm` over it:
@@ -71,6 +90,15 @@ def stair_paths(stair, clearance_mm=0.0):
     flights touch) gets none: that run's own side guards it. On the stair's level:
     [[(x, y, z), ...], ...], each run's left side, then its right."""
     w, g, r = stair["width_mm"], stair["going_mm"], stair["riser_mm"]
+    if stair["runs"][0].get("spiral"):
+        return [spiral_path(stair, stair["runs"][0], clearance_mm)]
+    if stair["runs"][0].get("sketch"):
+        # A sketched run: along each boundary, over each riser line at the tread above it.
+        run = stair["runs"][0]
+        lines, base = run["sketch"]["risers"], run.get("base_mm", 0)
+        n = len(lines)
+        return [[(*lines[k][side], base + min(k + 1, n) * r + clearance_mm) for k in range(n)]
+                for side in (0, 1)]  # fmt: skip
 
     def frame(run):
         angle = math.radians(run.get("rotation_deg", 0))

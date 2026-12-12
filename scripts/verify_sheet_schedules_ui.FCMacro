@@ -1,0 +1,343 @@
+"""GUI QA of schedules on sheets in a real FreeCAD window (scripts/showcase.py, opened live):
+the Door Schedule's row dragged from the project browser and dropped on sheet A-900 is placed
+with its top left where it was dropped (Revit's drag onto a sheet), composed on the sheet; a
+drag of it on the sheet moves it; a schedule placed already is moved, not placed twice. Each
+check is recorded in result.json; screenshots go beside it.
+
+Run in FreeCAD's GUI, with this checkout's workbench (as scripts/showcase_ui.FCMacro runs):
+
+  TETRAGON_REPOSITORY    this checkout
+  TETRAGON_QA_WORKSPACE  a scratch workspace: the run creates project `showcase` there
+  TETRAGON_QA_OUTPUT     where result.json and the screenshots go
+"""
+
+import json
+import math
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui
+
+import FreeCAD as App
+
+REPOSITORY = Path(os.environ["TETRAGON_REPOSITORY"]).resolve()
+OUTPUT = Path(os.environ["TETRAGON_QA_OUTPUT"])
+OUTPUT.mkdir(parents=True, exist_ok=True)
+WORKSPACE = Path(os.environ["TETRAGON_QA_WORKSPACE"]).resolve()
+_installed = sys.modules.get("tetragon.workbench")
+if getattr(_installed, "_observer", None) is not None:
+    App.removeDocumentObserver(_installed._observer)
+for name in list(sys.modules):
+    if name == "tetragon" or name.startswith(("tetragon.", "tetragon_")):
+        del sys.modules[name]
+for path in (REPOSITORY / "freecad/Tetragon", REPOSITORY / "src", REPOSITORY / "scripts"):
+    sys.path.insert(0, str(path))
+
+import showcase  # noqa: E402
+import tetragon_live  # noqa: E402
+import tetragon_place  # noqa: E402
+import tetragon_studio  # noqa: E402
+import tetragon_views  # noqa: E402
+
+if "TetragonWorkbench" in Gui.listWorkbenches():
+    Gui.removeWorkbench("TetragonWorkbench")
+_init = REPOSITORY / "freecad/Tetragon/InitGui.py"
+exec(compile(_init.read_text(), str(_init), "exec"), {"Workbench": Gui.Workbench})
+
+
+class MemoryPreferences(tetragon_studio.Preferences):
+    def __init__(self):
+        self.memory = {}
+        self.group = None
+
+
+tetragon_studio.Preferences = MemoryPreferences
+tetragon_live.workspace = lambda: WORKSPACE
+result = {"ok": False, "checks": [], "screenshots": []}
+_saved = {}
+
+
+def check(name, ok, detail=""):
+    result["checks"].append({"check": name, "ok": bool(ok), "detail": str(detail)[:400]})
+    if not ok:
+        raise AssertionError(f"{name}: {detail}")
+
+
+def settle(ms=300):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+
+
+def wait_until(predicate, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 100)
+        if predicate():
+            return True
+    return False
+
+
+def edited(session, revision, timeout=240):
+    return wait_until(
+        lambda: session.state == "live" and (session.project or {}).get("revision", 0) > revision,
+        timeout,
+    )
+
+
+def screen(record, point):
+    view = record["view"]
+    viewport = view.graphicsView().viewport()
+    ratio = viewport.devicePixelRatioF()
+    x, y = view.getPointOnScreen(App.Vector(*point))
+    return viewport, QtCore.QPointF(x / ratio, viewport.height() - y / ratio)
+
+
+def hover_at(record, point):
+    """The move event Qt sends the view's viewport for a cursor move (as verify_live's)."""
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    viewport, target = screen(record, point)
+    for step in (QPointF(target.x() - 3, target.y()), target):
+        event = QMouseEvent(QEvent.MouseMove, step, viewport.mapToGlobal(step),
+                            QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier)  # fmt: skip
+        QtGui.QApplication.sendEvent(viewport, event)
+        settle(100)
+    settle(300)
+
+
+def click_at(record, point):
+    """A real mouse click in a view at a model point (as verify_live's)."""
+    from PySide6 import QtTest
+
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    mdi.setActiveSubWindow(record["window"])
+    settle(200)
+    hover_at(record, point)
+    viewport, target = screen(record, point)
+    QtTest.QTest.mouseClick(viewport, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                            target.toPoint())  # fmt: skip
+    settle(300)
+
+
+def screenshot(record, name):
+    main = Gui.getMainWindow()
+    settle(600)
+    shot = main.grab()
+    ratio = shot.devicePixelRatio()
+    painter = QtGui.QPainter(shot)
+    params = App.ParamGet("User parameter:BaseApp/Preferences/View")
+    old = params.GetString("SavePicture", "")
+    params.SetString("SavePicture", "GrabFramebuffer")
+    try:
+        port = record["view"].graphicsView().viewport()
+        corner = port.mapTo(main, QtCore.QPoint(0, 0))
+        frame = OUTPUT / f"_{name}-view.png"
+        record["view"].saveImage(str(frame), int(port.width() * ratio),
+                                 int(port.height() * ratio), "Current")  # fmt: skip
+        painter.drawImage(QtCore.QRectF(corner.x(), corner.y(), port.width(), port.height()),
+                          QtGui.QImage(str(frame)))  # fmt: skip
+        frame.unlink()
+    finally:
+        params.SetString("SavePicture", old)
+        painter.end()
+    shot.save(str(OUTPUT / f"{name}.png"))
+    result["screenshots"].append(f"{name}.png")
+
+
+def new_ids(session, kind, before):
+    return [e for e in session.project["elements"] if e["kind"] == kind and e["id"] not in before]
+
+
+def row(browser, key):
+    item = next(i for i in browser.tree.findItems("*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)
+                if i.data(0, QtCore.Qt.UserRole)["key"] == key)
+    parent = item.parent()
+    while parent is not None:
+        parent.setExpanded(True)
+        parent = parent.parent()
+    browser.tree.scrollToItem(item)
+    browser.tree.setCurrentItem(item)
+    settle(200)
+    return item
+
+
+def drop(canvas, data, x_mm, y_mm):
+    """A row dragged from the browser and dropped on a sheet at a paper point (verify_live's
+    drop_view): whether the sheet took the drag."""
+    point = QtCore.QPointF(canvas.offset.x() + x_mm * canvas.zoom,
+                           canvas.offset.y() + y_mm * canvas.zoom)
+    enter = QtGui.QDragEnterEvent(point.toPoint(), QtCore.Qt.CopyAction, data,
+                                  QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+    QtGui.QApplication.sendEvent(canvas, enter)
+    taken = enter.isAccepted()
+    event = QtGui.QDropEvent(point, QtCore.Qt.CopyAction, data, QtCore.Qt.LeftButton,
+                             QtCore.Qt.NoModifier)
+    QtGui.QApplication.sendEvent(canvas, event)
+    settle(300)
+    return taken
+
+
+def mouse(canvas, kind, x_mm, y_mm, buttons):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    point = QPointF(canvas.offset.x() + x_mm * canvas.zoom, canvas.offset.y() + y_mm * canvas.zoom)
+    button = QtCore.Qt.LeftButton if kind != QEvent.MouseMove else QtCore.Qt.NoButton
+    event = QMouseEvent(kind, point, canvas.mapToGlobal(point), button, buttons,
+                        QtCore.Qt.NoModifier)
+    QtGui.QApplication.sendEvent(canvas, event)
+    settle(100)
+
+
+def run():
+    from PySide6.QtCore import QEvent
+
+    from tetragon.config import Settings
+    from tetragon.models import Project
+    from tetragon.service import Tetragon
+    from tetragon.storage import Workspace
+    import tetragon_sheets
+
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    Workspace(WORKSPACE).save(Project.model_validate(showcase.project()))
+    showcase.detail(Tetragon(Settings(workspace=WORKSPACE)))
+    main = Gui.getMainWindow()
+    pref = App.ParamGet("User parameter:BaseApp/Preferences/MainWindow")
+    _saved.update(state=main.saveState(), geometry=pref.GetString("Geometry", ""),
+                  maximized=pref.GetBool("Maximized", True))  # fmt: skip
+    main.showNormal()
+    main.resize(1680, 1050)
+    main.move(0, 0)
+    Gui.activateWorkbench("TetragonWorkbench")
+    settle(1500)
+    dock = tetragon_live.go_live("showcase")
+    browser, session = dock.browser, dock.browser.session
+    check("the project opens live", wait_until(lambda: session.state == "live", 900),
+          f"{session.state} {session.message}")  # fmt: skip
+    settle(1000)
+    sheet = {"id": "a102", "number": "A-900", "name": "Plans and schedules", "paper": "A3",
+             "views": [{"drawing": "plan", "x_mm": 110, "y_mm": 120}]}  # fmt: skip
+    revision = session.project["revision"]
+    session.edit((), (), "QA: sheet A-900", sheets=[sheet])
+    check("sheet A-900 made", edited(session, revision), session.message)
+    settle(1500)
+    browser._double_clicked(row(browser, "composed/a102"), 0)
+    settle(500)
+    window = tetragon_sheets._sheets[(session.doc_name, "sheet:a102")]
+    window.showMaximized() if hasattr(window, "showMaximized") else None
+    composed = lambda n: (len(window.canvas.rects) == n
+                          and window.status.text().startswith("Drawn from revision"))
+    check("A-900 is composed with its plan", wait_until(lambda: composed(1), 240),
+          window.status.text())  # fmt: skip
+    item = row(browser, "schedule/door")
+    check("the Door Schedule's row drags", bool(item.flags() & QtCore.Qt.ItemIsDragEnabled),
+          str(item.flags()))  # fmt: skip
+    data = browser.tree.mimeData([item])
+    revision = session.project["revision"]
+    taken = drop(window.canvas, data, 250, 30)
+    check("the sheet takes it", taken, taken)
+    check("the drop saves", edited(session, revision), session.message)
+    placed = lambda: (session.project["sheets"][0].get("schedules") or [None])[0]
+    place = placed()
+    check("placed with its top left where it was dropped", place and place["kind"] == "door"
+          and abs(place["x_mm"] - 250) < 2 and abs(place["y_mm"] - 30) < 2, place)  # fmt: skip
+    check("the sheet is composed with it", wait_until(lambda: composed(2), 240),
+          {"rects": list(window.canvas.rects), "status": window.status.text()})
+    left, top, w, h = window.canvas.rects["schedule:door"]
+    check("its size is the drawn table's", w > 60 and h > 20, (w, h))
+    grab = OUTPUT / "sheet-schedule.png"
+    window.grab().save(str(grab))
+    result["screenshots"].append(grab.name)
+    # A drag of it on the sheet moves it 40 mm down, as a view moves.
+    revision = session.project["revision"]
+    cx, cy = left + w / 2, top + h / 2
+    mouse(window.canvas, QEvent.MouseButtonPress, cx, cy, QtCore.Qt.LeftButton)
+    mouse(window.canvas, QEvent.MouseMove, cx, cy + 40, QtCore.Qt.LeftButton)
+    mouse(window.canvas, QEvent.MouseButtonRelease, cx, cy + 40, QtCore.Qt.NoButton)
+    check("a drag on the sheet saves", edited(session, revision), session.message)
+    place = placed()
+    check("it moved 40 down, not placed twice", len(session.project["sheets"][0]["schedules"]) == 1
+          and abs(place["y_mm"] - 70) < 2 and abs(place["x_mm"] - 250) < 2, place)  # fmt: skip
+    check("composed again", wait_until(lambda: composed(2), 240), window.status.text())
+    grab = OUTPUT / "sheet-schedule-moved.png"
+    window.grab().save(str(grab))
+    result["screenshots"].append(grab.name)
+    # Revit's Legend dragged from the Project Browser: the plan's legend onto the sheet.
+    from tetragon import placing
+
+    plan = next(d for d in session.project["drawings"] if d["id"] == "plan")
+    plan = placing.region(plan, [(0, 0), (1000, 0), (1000, 1000)], fill_pattern="brick",
+                          z=1200)  # fmt: skip
+    plan = placing.legend(plan, (20000, 2000), title="Materials", z=1200)
+    legend_id = plan["annotations"][-1]["id"]
+    revision = session.project["revision"]
+    session.edit((), (), "QA: a legend on the plan", drawings=[plan])
+    check("the plan has a legend", edited(session, revision), session.message)
+    settle(1500)
+    item = row(browser, f"legend/plan/{legend_id}")
+    check("the Legends row drags", bool(item.flags() & QtCore.Qt.ItemIsDragEnabled),
+          str(item.flags()))  # fmt: skip
+    data = browser.tree.mimeData([item])
+    revision = session.project["revision"]
+    taken = drop(window.canvas, data, 320, 30)
+    check("the sheet takes the legend", taken, taken)
+    check("the legend's drop saves", edited(session, revision), session.message)
+    legends = session.project["sheets"][0].get("legends") or []
+    check("placed by its view and id where it was dropped", len(legends) == 1
+          and legends[0]["drawing"] == "plan" and legends[0]["legend"] == legend_id
+          and abs(legends[0]["x_mm"] - 320) < 2 and abs(legends[0]["y_mm"] - 30) < 2,
+          legends)  # fmt: skip
+    # The plan, the schedule and now the legend: each has its rectangle to drag.
+    check("composed again with it", wait_until(lambda: composed(3), 240), window.status.text())
+    grab = OUTPUT / "sheet-legend.png"
+    window.grab().save(str(grab))
+    result["screenshots"].append(grab.name)
+    # A drag of the placed legend on the sheet moves it 30 mm down, as a schedule moves.
+    key = f"legend:plan:{legend_id}"
+    check("the legend has its rectangle on the sheet", key in window.canvas.rects,
+          list(window.canvas.rects))  # fmt: skip
+    left, top, w, h = window.canvas.rects[key]
+    revision = session.project["revision"]
+    cx, cy = left + w / 2, top + h / 2
+    mouse(window.canvas, QEvent.MouseButtonPress, cx, cy, QtCore.Qt.LeftButton)
+    mouse(window.canvas, QEvent.MouseMove, cx, cy + 30, QtCore.Qt.LeftButton)
+    mouse(window.canvas, QEvent.MouseButtonRelease, cx, cy + 30, QtCore.Qt.NoButton)
+    check("a drag of the legend saves", edited(session, revision), session.message)
+    legends = session.project["sheets"][0].get("legends") or []
+    check("it moved 30 down, placed once", len(legends) == 1
+          and abs(legends[0]["y_mm"] - 60) < 2 and abs(legends[0]["x_mm"] - 320) < 2, legends)  # fmt: skip
+    check("composed again there", wait_until(lambda: composed(3)
+          and abs(window.canvas.rects[key][1] - 60) < 2, 240), window.status.text())  # fmt: skip
+    result["ok"] = True
+
+
+try:
+    run()
+except Exception:
+    result["error"] = traceback.format_exc()
+finally:
+    (OUTPUT / "result.json").write_text(json.dumps(result, indent=2))
+    try:
+        tetragon_place.finish()
+    except Exception:
+        pass
+    tetragon_live.shutdown()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    if _saved:
+        main = Gui.getMainWindow()
+        main.restoreState(_saved["state"])
+        main.showNormal()
+        box = [int(v) for v in _saved["geometry"].split()]
+        if len(box) == 4:
+            main.setGeometry(*box)
+        if _saved["maximized"]:
+            main.showMaximized()
+        settle(1500)
+    QtCore.QTimer.singleShot(500, QtCore.QCoreApplication.quit)

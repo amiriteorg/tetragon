@@ -1,0 +1,356 @@
+"""GUI QA of the workbench's Revit-like controls in a real FreeCAD window, on the showcase block
+(scripts/showcase.py) opened live: FreeCAD's standard toolbars left out of the workbench and back
+in another, Properties' share of its column, the ribbon's new buttons and keys, Pin and Unpin,
+Create Similar, Flip Hand on a window and Reveal Hidden Elements. Each check is recorded in
+result.json; screenshots go beside it.
+
+Run in FreeCAD's GUI, with this checkout's workbench (as scripts/showcase_ui.FCMacro runs):
+
+  TETRAGON_REPOSITORY    this checkout
+  TETRAGON_QA_WORKSPACE  a scratch workspace: the run creates project `showcase` there
+  TETRAGON_QA_OUTPUT     where result.json and the screenshots go
+"""
+
+import json
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui
+
+import FreeCAD as App
+
+REPOSITORY = Path(os.environ["TETRAGON_REPOSITORY"]).resolve()
+OUTPUT = Path(os.environ["TETRAGON_QA_OUTPUT"])
+OUTPUT.mkdir(parents=True, exist_ok=True)
+WORKSPACE = Path(os.environ["TETRAGON_QA_WORKSPACE"]).resolve()
+# FreeCAD's installed workbench may have imported Tetragon from another checkout: detach its
+# document observer and forget its modules, so this checkout's are the ones that run.
+_installed = sys.modules.get("tetragon.workbench")
+if getattr(_installed, "_observer", None) is not None:
+    App.removeDocumentObserver(_installed._observer)
+for name in list(sys.modules):
+    if name == "tetragon" or name.startswith(("tetragon.", "tetragon_")):
+        del sys.modules[name]
+for path in (REPOSITORY / "freecad/Tetragon", REPOSITORY / "src", REPOSITORY / "scripts"):
+    sys.path.insert(0, str(path))
+
+import showcase  # noqa: E402
+import tetragon_live  # noqa: E402
+import tetragon_place  # noqa: E402
+import tetragon_studio  # noqa: E402
+
+if "TetragonWorkbench" in Gui.listWorkbenches():
+    Gui.removeWorkbench("TetragonWorkbench")
+_init = REPOSITORY / "freecad/Tetragon/InitGui.py"
+exec(compile(_init.read_text(), str(_init), "exec"), {"Workbench": Gui.Workbench})
+
+
+class MemoryPreferences(tetragon_studio.Preferences):
+    def __init__(self):
+        self.memory = {}
+        self.group = None
+
+
+tetragon_studio.Preferences = MemoryPreferences
+tetragon_live.workspace = lambda: WORKSPACE
+result = {"ok": False, "checks": [], "screenshots": []}
+_saved = {}
+STANDARD = ("File", "Edit", "Clipboard", "Workbench", "Macro", "View", "Structure", "Help")
+
+
+def check(name, ok, detail=""):
+    result["checks"].append({"check": name, "ok": bool(ok), "detail": str(detail)[:400]})
+    if not ok:
+        raise AssertionError(f"{name}: {detail}")
+
+
+def settle(ms=300):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+
+
+def wait_until(predicate, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 100)
+        if predicate():
+            return True
+    return False
+
+
+def toolbars():
+    """The main window's visible toolbars, by name."""
+    main = Gui.getMainWindow()
+    return sorted(t.objectName() for t in main.findChildren(QtGui.QToolBar) if t.isVisible())
+
+
+def status():
+    return Gui.getMainWindow().statusBar().currentMessage()
+
+
+def element(session, id):
+    return next((e for e in session.project["elements"] if e["id"] == id), None)
+
+
+def select(doc, ids):
+    Gui.Selection.clearSelection()
+    for obj in doc.Objects:
+        if getattr(obj, "TetragonId", "") in ids:
+            Gui.Selection.addSelection(doc.Name, obj.Name)
+    settle(600)
+
+
+def screenshot(name):
+    """The main window as it stands, the 3D view in front drawn into it (grab() can't read
+    OpenGL)."""
+    main = Gui.getMainWindow()
+    settle(600)
+    shot = main.grab()
+    ratio = shot.devicePixelRatio()
+    painter = QtGui.QPainter(shot)
+    params = App.ParamGet("User parameter:BaseApp/Preferences/View")
+    old = params.GetString("SavePicture", "")
+    params.SetString("SavePicture", "GrabFramebuffer")
+    front = main.findChild(QtGui.QMdiArea).activeSubWindow()
+    try:
+        for view in Gui.ActiveDocument.mdiViewsOfType("Gui::View3DInventor"):
+            port = view.graphicsView().viewport()
+            if front is None or not front.isAncestorOf(port) or not port.isVisible():
+                continue
+            corner = port.mapTo(main, QtCore.QPoint(0, 0))
+            frame = OUTPUT / f"_{name}-view.png"
+            view.saveImage(str(frame), int(port.width() * ratio), int(port.height() * ratio),
+                           "Current")  # fmt: skip
+            painter.drawImage(
+                QtCore.QRectF(corner.x(), corner.y(), port.width(), port.height()),
+                QtGui.QImage(str(frame)),
+            )
+            frame.unlink()
+    finally:
+        params.SetString("SavePicture", old)
+        painter.end()
+    shot.save(str(OUTPUT / f"{name}.png"))
+    result["screenshots"].append(f"{name}.png")
+
+
+def edited(session, revision, timeout=240):
+    """Wait for the session to follow an edit past `revision`."""
+    return wait_until(
+        lambda: session.state == "live" and (session.project or {}).get("revision", 0) > revision,
+        timeout,
+    )
+
+
+def run():
+    from tetragon.config import Settings
+    from tetragon.models import Project
+    from tetragon.service import Tetragon
+    from tetragon.storage import Workspace
+
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    Workspace(WORKSPACE).save(Project.model_validate(showcase.project()))
+    showcase.detail(Tetragon(Settings(workspace=WORKSPACE)))
+    main = Gui.getMainWindow()
+    pref = App.ParamGet("User parameter:BaseApp/Preferences/MainWindow")
+    _saved.update(state=main.saveState(), geometry=pref.GetString("Geometry", ""),
+                  maximized=pref.GetBool("Maximized", True))  # fmt: skip
+    main.showNormal()
+    main.resize(1680, 1050)
+    main.move(0, 0)
+
+    # FreeCAD's standard toolbars: in another workbench, not in Tetragon's.
+    Gui.activateWorkbench("PartWorkbench")
+    settle(1500)
+    before = toolbars()
+    result["toolbars_in_part"] = before
+    check("standard toolbars show in another workbench", {"File", "View"} <= set(before), before)
+    Gui.activateWorkbench("TetragonWorkbench")
+    settle(1500)
+    shown = toolbars()
+    result["toolbars_in_tetragon"] = shown
+    check("no standard toolbar shows in Tetragon's", not set(STANDARD) & set(shown), shown)
+    check("the ribbon shows", "TetragonRibbon" in shown, shown)
+    ribbon = sys.modules["tetragon_ribbon"]._state["ribbon"]
+    switcher = ribbon.switcher
+    result["switcher"] = None if switcher is None else switcher.currentText()
+    if "Workbench" in before:
+        check("the ribbon's switcher stands in for FreeCAD's", switcher is not None
+              and switcher.findData("PartWorkbench") >= 0, result["switcher"])  # fmt: skip
+
+    dock = tetragon_live.go_live("showcase")
+    browser, session = dock.browser, dock.browser.session
+    main.resizeDocks([dock], [330], QtCore.Qt.Horizontal)
+    check("the project opens live", wait_until(lambda: session.state == "live", 900),
+          f"{session.state} {session.message}")  # fmt: skip
+    doc = session.document()
+    settle(2000)
+    import tetragon_properties
+
+    palette = tetragon_properties.dock()
+    share = palette.height() / max(1, palette.height() + dock.height())
+    result["properties_share"] = round(share, 3)
+    check("Properties has about half the column", 0.4 <= share <= 0.6, share)
+
+    # The ribbon's new buttons, and the new keys as FreeCAD binds them.
+    for command in ("Tetragon_IsolateElement", "Tetragon_HideCategory", "Tetragon_HideInView",
+                    "Tetragon_UnhideInView", "Tetragon_RevealHidden", "Tetragon_Pin",
+                    "Tetragon_Unpin", "Tetragon_CreateSimilar"):  # fmt: skip
+        check(f"{command} is on the ribbon", ribbon.buttons.get(command), command)
+    keys = {c: Gui.Command.get(c).getShortcut() for c in ("Tetragon_Floor", "Tetragon_Roof",
+            "Tetragon_Ceiling", "Tetragon_Section", "Tetragon_Elevation", "Tetragon_Pin",
+            "Tetragon_Unpin", "Tetragon_CreateSimilar", "Tetragon_RevealHidden")}  # fmt: skip
+    result["keys"] = keys
+    check("the new keys are bound", keys["Tetragon_Floor"] == "F, L"
+          and keys["Tetragon_Pin"] == "P, N" and keys["Tetragon_RevealHidden"] == "R, H", keys)  # fmt: skip
+    for index in range(ribbon.tabs.count()):
+        if ribbon.tabs.tabText(index) in ("View", "Modify"):
+            ribbon.tabs.setCurrentIndex(index)
+            settle(400)
+            name = f"ribbon-{ribbon.tabs.tabText(index).lower()}"
+            ribbon.grab().save(str(OUTPUT / f"{name}.png"))
+            result["screenshots"].append(f"{name}.png")
+    ribbon.tabs.setCurrentIndex(0)
+
+    area = main.findChild(QtGui.QMdiArea)
+    three_d = next(w for w in area.subWindowList() if w.widget().windowTitle() == "{3D}")
+    area.setActiveSubWindow(three_d)
+    three_d.showMaximized()
+    view = Gui.getDocument(doc.Name).mdiViewsOfType("Gui::View3DInventor")[0]
+    view.viewIsometric()
+    view.fitAll()
+    settle(800)
+
+    # Pin: Move, Delete and Rotate refuse it; Unpin lets it go.
+    revision = session.project["revision"]
+    select(doc, {"first_s"})
+    Gui.runCommand("Tetragon_Pin")
+    check("Pin saves the wall pinned", edited(session, revision)
+          and element(session, "first_s").get("pinned") is True, element(session, "first_s"))  # fmt: skip
+    select(doc, {"first_s"})
+    settle(800)
+    labels = [
+        item.text(0)
+        for tree in palette.findChildren(QtGui.QTreeWidget)
+        for item in tree.findItems("*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)
+    ]
+    check("Properties shows Pinned", "Pinned" in labels, labels[:40])
+    screenshot("ui-pinned")
+    Gui.runCommand("Tetragon_Move")
+    settle(400)
+    check("Move refuses a pinned wall", tetragon_place._state["tool"] is None
+          and "pinned" in status(), status())  # fmt: skip
+    Gui.runCommand("Tetragon_Rotate")
+    settle(400)
+    check("Rotate refuses it", tetragon_place._state["tool"] is None, status())
+    select(doc, {"first_s"})
+    Gui.runCommand("Tetragon_Delete")
+    settle(1500)
+    check("Delete refuses it", element(session, "first_s") is not None and "pinned" in status(),
+          status())  # fmt: skip
+    revision = session.project["revision"]
+    select(doc, {"first_s"})
+    Gui.runCommand("Tetragon_Unpin")
+    check("Unpin saves it unpinned", edited(session, revision)
+          and "pinned" not in element(session, "first_s"), element(session, "first_s"))  # fmt: skip
+
+    # Create Similar: the wall's tool, its type chosen in the Options Bar.
+    select(doc, {"first_s"})
+    Gui.runCommand("Tetragon_CreateSimilar")
+    settle(800)
+    tool = tetragon_place._state["tool"]
+    bar = tetragon_place._state["bar"]
+    check("Create Similar starts the Wall tool", type(tool).__name__ == "WallTool", tool)
+    record = tool.template_record()
+    from tetragon.element_fields import same_type
+
+    check("with the wall's type", record is not None
+          and same_type(record, element(session, "first_s")), bar.type.currentText())  # fmt: skip
+    result["create_similar_type"] = bar.type.currentText()
+    screenshot("ui-create-similar")
+    Gui.runCommand("Tetragon_Modify")
+    settle(300)
+
+    # Flip Hand on a window: an asymmetric one mirrors, saved in one edit.
+    revision = session.project["revision"]
+    window = dict(element(session, "first_ws1"), columns=2, column_ratios=[1.0, 2.0])
+    session.edit([window], (), "QA: an asymmetric window")
+    check("the window is made asymmetric", edited(session, revision), session.message)
+    revision = session.project["revision"]
+    select(doc, {"first_ws1"})
+    Gui.runCommand("Tetragon_FlipHand")
+    check("Flip Hand mirrors its panes", edited(session, revision)
+          and element(session, "first_ws1")["column_ratios"] == [2.0, 1.0],
+          element(session, "first_ws1").get("column_ratios"))  # fmt: skip
+    select(doc, {"first_ws1"})
+    Gui.runCommand("Tetragon_FlipFacing")
+    settle(600)
+    check("Flip Facing leaves a window", "exterior" in status(), status())
+
+    # Reveal Hidden Elements: a wall hidden in view shows in magenta, and hides again.
+    wall = next(o for o in doc.Objects if getattr(o, "TetragonId", "") == "first_s")
+    select(doc, {"first_s"})
+    Gui.runCommand("Tetragon_HideInView")
+    settle(600)
+    check("Hide in View hides the wall", not wall.ViewObject.Visibility)
+    Gui.Selection.clearSelection()
+    Gui.runCommand("Tetragon_RevealHidden")
+    settle(800)
+    color = tuple(round(c, 2) for c in wall.ViewObject.ShapeColor[:3])
+    check("Reveal Hidden shows it in magenta", wall.ViewObject.Visibility
+          and color == (0.75, 0.0, 0.6), color)  # fmt: skip
+    record = sys.modules["tetragon_views"].active_record()
+    button = (record or {}).get("reveal_button")
+    check("the View Control Bar shows it on", button is not None and button.isChecked(), record)
+    screenshot("ui-reveal-hidden")
+    Gui.runCommand("Tetragon_RevealHidden")
+    settle(800)
+    check("RH again hides it", not wall.ViewObject.Visibility and not button.isChecked())
+    select(doc, {"first_s"})
+    Gui.runCommand("Tetragon_UnhideInView")
+    settle(600)
+    color = tuple(round(c, 2) for c in wall.ViewObject.ShapeColor[:3])
+    check("Unhide shows it in its own colour", wall.ViewObject.Visibility
+          and color != (0.75, 0.0, 0.6), color)  # fmt: skip
+
+    # Back in another workbench, FreeCAD's toolbars are back; and gone again in Tetragon's.
+    Gui.activateWorkbench("PartWorkbench")
+    settle(1500)
+    again = toolbars()
+    check("FreeCAD's toolbars come back in another workbench", set(before) <= set(again)
+          and "TetragonRibbon" not in again, again)  # fmt: skip
+    Gui.activateWorkbench("TetragonWorkbench")
+    settle(1500)
+    check("and leave again in Tetragon's", not set(STANDARD) & set(toolbars()), toolbars())
+    screenshot("ui-workbench")
+    result["ok"] = True
+
+
+try:
+    run()
+except Exception:
+    result["error"] = traceback.format_exc()
+finally:
+    (OUTPUT / "result.json").write_text(json.dumps(result, indent=2))
+    try:
+        tetragon_place.finish()
+    except Exception:
+        pass
+    tetragon_live.shutdown()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    if _saved:
+        main = Gui.getMainWindow()
+        main.restoreState(_saved["state"])
+        main.showNormal()
+        box = [int(v) for v in _saved["geometry"].split()]
+        if len(box) == 4:
+            main.setGeometry(*box)
+        if _saved["maximized"]:
+            main.showMaximized()
+        settle(1500)  # FreeCAD saves the window as it stands when it quits
+    QtCore.QTimer.singleShot(500, QtCore.QCoreApplication.quit)

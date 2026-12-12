@@ -331,8 +331,8 @@ def claude_context(workspace, project=None, address=None) -> str:
     lines.append(
         "Workflow: iterate quickly with build_project(formats=['fcstd','mesh']) and "
         "audit_build_geometry (uses incremental reuse for fast zero-clash QA), use "
-        "list_profile_generators / add_facade_mouldings / add_window_hoods / "
-        "add_entrance_portals / add_roof_furniture / connect_gutter_downpipes(add_fittings=True) "
+        "list_profile_generators / generate_sweep_profile / add_sweep_along_walls / "
+        "add_window_hoods / add_entrance_portals / add_roof_furniture / add_roof_rainwater "
         "for classical architectural detail, and prepare_site_reference before photoreal=True "
         "Cycles renders. Export full svg/pdf/ifc sheets only after geometry is clash-free."
     )
@@ -1309,8 +1309,10 @@ def balcony_plan(spec):
     shapes = [_poly(points, "deck")]
     xs = [x for x, _ in points]
     shapes.append(_poly([[min(xs) - 300, 0], [max(xs) + 300, 0]], "facade", False, dash=True))
-    for edge, a, b in zip(labels, points[:-1], points[1:], strict=True):
-        if not spec.get(edge + "_railing", True):
+    for edge, a, b in zip(labels + ["wall"], points, points[1:] + points[:1], strict=True):
+        if edge == "wall" and spec.get("outline"):
+            shapes.append(_poly([a, b], "wall", False))
+        elif isinstance(edge, str) and edge != "wall" and not spec.get(edge + "_railing", True):
             shapes.append(_poly([a, b], "wall", False))
     shapes += [_poly(segment, "railing", False) for segment in railing_segments(spec)]
     shapes += _fixings_and_screens(spec, plan=True)
@@ -1372,8 +1374,12 @@ def balcony_front(spec):
     from tetragon.render_mesh import balcony_outline, railing_members, railing_segments
 
     points, labels = balcony_outline(spec)
-    front = labels.index("front")
-    x0, x1 = points[front][0], points[front + 1][0]
+    if spec.get("outline"):  # its extent along local x, and the runs at its front
+        xs = [x for x, _ in points]
+        x0, x1 = min(xs), max(xs)
+    else:
+        front = labels.index("front")
+        x0, x1 = points[front][0], points[front + 1][0]
     fh, height = spec.get("frame_height_mm", 160), spec.get("railing_height_mm", 1100)
     shapes = [_rect(x0, -fh, x1 - x0, fh, "frame")]
     hw, hh = spec.get("handrail_width_mm", 0), spec.get("handrail_height_mm", 45)
@@ -1381,7 +1387,7 @@ def balcony_front(spec):
     rail_top = top - spec.get("handrail_gap_mm", 0)
     members = railing_members(spec)
     top_h = members["top"][1]
-    y = spec["projection_mm"] - 20
+    y = max(y for _, y in points) - 20
     for a, b in railing_segments(spec):
         if abs(a[1] - y) > 1e-6 or abs(b[1] - y) > 1e-6:
             continue  # side runs are seen end-on
@@ -1755,8 +1761,10 @@ FORM_SECTIONS = {
         ("Sprosser", True, ("glazing_bars", "pane_overrides")),
         ("Sill", True, ("sill_projection_mm", "external_sill")),
         ("Head arch (stik)", True, ("head_arch",)),
+        ("Wall closure", True, ("wall_closure", "closure_mm")),
         ("Appearance", True, ("display_color",)),
         ("Phasing", True, ("phase_created", "phase_demolished")),
+        ("Keynote", True, ("keynote",)),
         ("Design option", True, ("design_option",)),
     ],
     "door": [
@@ -1780,8 +1788,10 @@ FORM_SECTIONS = {
             ),
         ),
         ("Sprosser", True, ("glazing_bars", "transom_glazing_bars")),
+        ("Wall closure", True, ("wall_closure", "closure_mm")),
         ("Appearance", True, ("display_color",)),
         ("Phasing", True, ("phase_created", "phase_demolished")),
+        ("Keynote", True, ("keynote",)),
         ("Design option", True, ("design_option",)),
     ],
     "balcony": [
@@ -1832,6 +1842,8 @@ FORM_SECTIONS = {
                 "right_railing",
                 "left_railing_reach_mm",
                 "right_railing_reach_mm",
+                "outline",
+                "wall_edges",
             ),
         ),
         (
@@ -1848,15 +1860,18 @@ FORM_SECTIONS = {
         ("Frame", True, ("frame_profile", "frame_height_mm", "frame_width_mm", "steel_mm")),
         ("Appearance", True, ("display_color",)),
         ("Phasing", True, ("phase_created", "phase_demolished")),
+        ("Keynote", True, ("keynote",)),
         ("Design option", True, ("design_option",)),
     ],
     "wall": [
         ("Size", False, ("thickness_mm", "height_mm", "material")),
         ("Build-up", False, ("layers",)),
         ("Role", False, ("role", "party_wall", "adjacent_property")),
+        ("Curtain wall", True, ("curtain",)),
         ("Junctions", True, ("start_join", "end_join", "cap_by", "trim_by")),
         ("Advanced", True, ("grid_angle_deg", "display_color")),
         ("Phasing", True, ("phase_created", "phase_demolished")),
+        ("Keynote", True, ("keynote",)),
         ("Design option", True, ("design_option",)),
     ],
 }
@@ -2039,6 +2054,74 @@ def profile_family_payload(family_id, name, kind, profile, voids, material="", c
         "kind": kind,
         "parameters": parameters,
     }
+
+
+def form_family_payload(family_id, name, drawing, ids, insertion_point, height_mm=None,
+                        material="", shape="extrusion"):  # fmt: skip
+    """Revit's Generic Model family sketched in a view as Revit's Family Editor sketches one:
+    the view's closed detail lines `ids` (tetragon.profiles.profile_from_detailing) about
+    `insertion_point`, as a form family (tetragon.library's form families: placed at a point,
+    turned). An extrusion is sketched in a plan, its outline extruded `height_mm`; a blend in
+    a plan too, as two loops, its base and, inside it, its top with as many corners (each
+    paired with the base corner nearest it), lofted `height_mm`; a revolution in a section or
+    elevation, its profile (x out from the axis through the insertion point, y up) turned
+    about it, as tall as the profile."""
+    from pydantic import ValidationError
+
+    from tetragon.models import Form
+    from tetragon.profiles import profile_from_detailing
+
+    plan = drawing.get("axis", "z") == "z" and not drawing.get("angle_deg")
+    if shape in ("extrusion", "blend") and not plan:
+        raise ValueError(f"An {shape} family is sketched in a plan: its outline is a plan's"
+                         if shape == "extrusion" else
+                         "A blend family is sketched in a plan: its base and top are a plan's")  # fmt: skip
+    if shape == "revolution" and drawing.get("axis", "z") == "z":
+        raise ValueError("A revolution family is sketched in a section or elevation: its "
+                         "profile is a height across its axis")  # fmt: skip
+    if shape not in ("extrusion", "blend", "revolution"):
+        raise ValueError("A form family is an extrusion, a blend or a revolution")
+    outline, voids = profile_from_detailing(drawing, ids, insertion_point)
+    if shape == "blend":
+        if len(voids) != 1 or len(voids[0]) != len(outline):
+            raise ValueError("A blend is sketched as two loops, its base and inside it its top, "
+                             f"with as many corners ({len(outline)})")  # fmt: skip
+        top = voids[0][::-1]  # anticlockwise, as the base
+        n = len(top)
+        turn = min(range(n), key=lambda k: sum(
+            (top[(i + k) % n][0] - x) ** 2 + (top[(i + k) % n][1] - y) ** 2
+            for i, (x, y) in enumerate(outline)))  # fmt: skip
+        voids, top = [], [top[(i + turn) % n] for i in range(n)]
+    elif voids:
+        raise ValueError("A form has no voids: sketch one closed outline")
+    if shape == "revolution":
+        if min(x for x, _ in outline) < -0.5:
+            raise ValueError("A revolution's profile lies on one side of its axis: pick the "
+                             "insertion point on the axis, left of the profile")  # fmt: skip
+        profile = [[max(0.0, x), y] for x, y in outline]
+        reach = max(r for r, _ in profile)
+        height_mm = max(h for _, h in profile)
+        if min(h for _, h in profile) < -0.5 or height_mm <= 0 or reach <= 0:
+            raise ValueError("A revolution's profile rises from its base: pick the insertion "
+                             "point at the profile's foot")  # fmt: skip
+        parameters = {"shape": "revolution", "profile": profile, "axis": [0.0, 0.0],
+                      "outline": [[-reach, -reach], [reach, -reach], [reach, reach],
+                                  [-reach, reach]]}  # fmt: skip
+    elif shape == "blend":
+        parameters = {"shape": "blend", "outline": outline, "top_outline": top}
+    else:
+        parameters = {"outline": outline}
+    if height_mm is None or not 0 < float(height_mm) <= 100000:
+        raise ValueError("A form's height is over 0 and at most 100000 mm")
+    parameters["height_mm"] = round(float(height_mm), 1)
+    if material.strip():
+        parameters["material"] = material.strip()
+    try:
+        Form.model_validate({"id": "f", "storey": "s", **parameters})
+    except ValidationError as exc:
+        raise ValueError(str(exc.errors()[0]["msg"])) from None
+    return {"id": _project_id(family_id), "name": name.strip(), "kind": "form",
+            "parameters": parameters}  # fmt: skip
 
 
 def path_from_points(points, storey_elevation=0):

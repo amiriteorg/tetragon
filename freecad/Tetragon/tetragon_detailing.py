@@ -16,13 +16,16 @@ FILL_LIFT = 1.0
 LINE_LIFT = 1.2
 
 
-def regions_node(drawing, plan_z=None):
+def regions_node(drawing, plan_z=None, families=None):
     """A Coin separator drawing the drawing's regions in their order, or None without any.
     `plan_z`: a floor plan's cut height, where its regions lie; else they lie at their points'
     depth in the view."""
     from pivy import coin
 
-    regions = [a for a in drawing.get("annotations", []) if a["kind"] in detailing.REGIONS]
+    from tetragon import detail_components
+
+    shown = (*detailing.REGIONS, *detail_components.KINDS)
+    regions = [a for a in drawing.get("annotations", []) if a["kind"] in shown]
     if not regions:
         return None
     to2d, to3d = detailing.view_frame(drawing)
@@ -43,6 +46,23 @@ def regions_node(drawing, plan_z=None):
             return (x, y, plan_z + lift) if plan_z is not None else (x, y, z)
 
         node = coin.SoSeparator()
+        if annotation["kind"] in detail_components.KINDS:
+            # Revit's detail component: its symbols, hatched shapes masking what lies under
+            # them, as on its sheet.
+            shapes = detail_components.drawn(annotation, ring, families=families)
+            for poly, name in shapes["hatches"]:
+                placed = [place(q, FILL_LIFT) for q in poly]
+                add_faces(node, placed, detailing.triangles(poly), "#ffffff")
+                lines = detailing.pattern(name, poly, scale, scale)
+                add_lines(node, [[place(a, LINE_LIFT), place(b, LINE_LIFT)] for a, b in lines],
+                          "#000000", 1.0)  # fmt: skip
+            for poly in shapes["solids"]:
+                add_faces(node, [place(q, FILL_LIFT) for q in poly], detailing.triangles(poly),
+                          "#000000")  # fmt: skip
+            add_lines(node, [[place(q, LINE_LIFT) for q in line] for line in shapes["lines"]],
+                      "#000000", 1.5)  # fmt: skip
+            group.addChild(node)
+            continue
         fill = detailing.region_fill(annotation)
         if fill:
             add_faces(node, [place(q, FILL_LIFT) for q in ring], detailing.triangles(ring), fill)
@@ -144,6 +164,8 @@ def note_node(annotation, drawing, plan_z=None):
         x0, y0, x1, y1 = box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad
         corners = [turned(q) for q in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
         add_faces(group, [place(q, -0.1) for q in corners], [(0, 1, 2), (0, 2, 3)], "#ffffff")
+        if annotation.get("boxed"):  # a keynote's key, boxed as Revit's keynote tag
+            add_lines(group, [[place(q) for q in [*corners, corners[0]]]], "#000000", 1.5)
     leader = detailing.leader(
         annotation, box, scale, [to2d(p) for p in annotation.get("leader", [])]
     )
@@ -266,4 +288,61 @@ def spot_node(annotation, drawing, plan_z=None):
     note = {**annotation, "kind": "note", "text": text, "offset_mm": (0, 0), "leader": [],
             "points": [[*to3d(label, depth)]]}  # fmt: skip
     group.addChild(note_node(note, drawing, plan_z))
+    return group
+
+
+def legend_node(annotation, drawing, plan_z=None):
+    """Revit's Legend in a view, as its sheet prints it (tetragon.legends.layout): its box, its
+    swatches and their labels at their size on paper times the view's scale, its top left
+    corner at its point. In a floor plan its box is filled white over the model."""
+    from pivy import coin
+
+    from tetragon import legends
+
+    to2d, to3d = detailing.view_frame(drawing)
+    scale = drawing.get("scale", 100)
+    depth = detailing.depth_of(drawing, annotation["points"][0])
+    ax, ay = to2d(annotation["points"][0])
+    ox, oy = annotation.get("offset_mm", (0, 0))  # on paper, its y down
+    ax, ay = ax + ox * scale, ay - oy * scale
+    drawn = legends.layout(annotation)
+
+    def view(q):
+        return (ax + q[0] * scale, ay + q[1] * scale)
+
+    def place(q, lift=0.0):
+        x, y, z = to3d(view(q), depth)
+        return (x, y, plan_z + lift) if plan_z is not None else (x, y, z)
+
+    group = coin.SoSeparator()
+    pick = coin.SoPickStyle()
+    pick.style = coin.SoPickStyle.UNPICKABLE
+    light = coin.SoLightModel()
+    light.model = coin.SoLightModel.BASE_COLOR
+    group.addChild(pick)
+    group.addChild(light)
+    frame = drawn["frame"]
+    if plan_z is not None:
+        add_faces(group, [place(q, -0.3) for q in frame], [(0, 1, 2), (0, 2, 3)], "#ffffff")
+    add_lines(group, [[place(q) for q in [*frame, frame[0]]]], "#000000", 2.0)
+    for poly, colour in drawn["fills"]:
+        add_faces(group, [place(q, -0.2) for q in poly], detailing.triangles(poly), colour)
+    for poly in drawn["solids"]:
+        add_faces(group, [place(q, -0.2) for q in poly], detailing.triangles(poly), "#000000")
+    for poly, name, colour in drawn["hatches"]:
+        lines = detailing.pattern(name, poly, 1.0, scale)
+        add_lines(group, [[place(a, -0.1), place(b, -0.1)] for a, b in lines], colour, 1.0)
+    for line, style in drawn["lines"]:
+        _, _, dash, pixels = detailing.LINE_STYLES[style]
+        if dash:
+            pieces = detailing.dashes(line, dash[0], dash[1])
+            add_lines(group, [[place(a, -0.1), place(b, -0.1)] for a, b in pieces], "#000000",
+                      pixels)  # fmt: skip
+        else:
+            add_lines(group, [[place(q, -0.1) for q in line]], "#000000", pixels)
+    for tx, ty, text, size, bold in drawn["texts"]:
+        point = to3d(view((tx, ty)), depth)
+        note = {"kind": "note", "text": text, "font_mm": size, "bold": bold,
+                "points": [list(point)]}  # fmt: skip
+        group.addChild(note_node(note, drawing, plan_z))
     return group

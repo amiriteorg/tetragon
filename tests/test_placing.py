@@ -433,6 +433,9 @@ def test_room_tags_and_level_marks(project_data):
     project = Project.model_validate(project_data).model_dump(mode="json")
     assert view_tools.room_tags(project, "ground") == [((2000, 1500), "Living", 12.0)]
     assert view_tools.room_tags(project, "first") == []
+    # A numbered room's tag has its number under its name, as Revit's room tag.
+    project["rooms"][0]["number"] = "1.01"
+    assert view_tools.room_tags(project, "ground")[0][1] == "Living\n1.01"
     assert view_tools.level_marks(project) == [(0, "Ground  +0.00")]
     assert view_tools.level_heads(project) == [("ground", 0, "Ground  +0.00")]
 
@@ -870,6 +873,43 @@ def test_flip_hand_and_facing_swap_the_selected_doors_hinge_and_swing():
         placing.flipped(project["elements"], ["s"], "hand")  # a wall
 
 
+def test_flip_hand_mirrors_a_windows_panes_and_flip_facing_leaves_windows():
+    """Revit's Flip Hand on a window mirrors it: a narrow casement left of a wide one moves to
+    the right, with its bars; twice is as it was. A window faces its wall's exterior, so Flip
+    Facing takes only the doors of a selection."""
+    window = Project.model_validate(
+        {"id": "p", "name": "P",
+         "storeys": [{"id": "g", "name": "G", "elevation_mm": 0, "height_mm": 3000}],
+         "elements": [
+             {"kind": "wall", "id": "w", "storey": "g", "start": [0, 0], "end": [6000, 0],
+              "height_mm": 3000},
+             {"kind": "window", "id": "n", "storey": "g", "host": "w", "offset_mm": 1000,
+              "width_mm": 1500, "height_mm": 1500, "columns": 2, "column_ratios": [1, 2],
+              "glazing_bars": {"vertical": [0.25, 0.5]},
+              "pane_overrides": [{"column": 0, "row": 1, "glazing_bars": None}]},
+             {"kind": "window", "id": "even", "storey": "g", "host": "w", "offset_mm": 3000,
+              "width_mm": 1200, "height_mm": 1500},
+             {"kind": "door", "id": "d", "storey": "g", "host": "w", "offset_mm": 4500,
+              "width_mm": 900, "height_mm": 2100},
+         ]}
+    ).model_dump(mode="json")  # fmt: skip
+    elements = window["elements"]
+    (hand,) = placing.flipped(elements, ["n"], "hand")
+    assert hand["column_ratios"] == [2, 1]
+    assert hand["glazing_bars"]["vertical"] == [0.5, 0.75]
+    assert hand["pane_overrides"] == [{"column": 1, "row": 1, "glazing_bars": None}]
+    assert placing.flipped([hand], ["n"], "hand") == [elements[1]]
+    Project.model_validate({**window, "elements": [elements[0], hand]})
+    # A window the same either way flips to itself: nothing to save.
+    with pytest.raises(ValueError, match="same either way"):
+        placing.flipped(elements, ["even"], "hand")
+    (door,) = placing.flipped(elements, ["even", "d"], "hand")
+    assert door["id"] == "d"  # with a door, the symmetric window is left out
+    with pytest.raises(ValueError, match="faces its wall's exterior"):
+        placing.flipped(elements, ["n"], "facing")
+    assert [r["id"] for r in placing.flipped(elements, ["n", "d"], "facing")] == ["d"]
+
+
 def test_edit_boundary_moves_adds_and_removes_corners_keeping_a_roofs_gables():
     floor = {"kind": "slab", "id": "f", "storey": "ground", "thickness_mm": 200,
              "outline": [[0, 0], [6000, 0], [6000, 4000], [0, 4000]]}  # fmt: skip
@@ -901,7 +941,7 @@ def test_edit_boundary_moves_adds_and_removes_corners_keeping_a_roofs_gables():
     flipped = [points[0], points[3], points[2], points[1]]
     with pytest.raises(ValueError, match="inside out"):
         placing.boundary_edited(roof, flipped, [0, 1, 2, 3])
-    with pytest.raises(ValueError, match="floor or a roof by footprint"):
+    with pytest.raises(ValueError, match="a floor, a ceiling or a roof by footprint"):
         placing.boundary(project["elements"][0])
 
 
@@ -1279,6 +1319,85 @@ def test_the_level_above_draws_the_stair_below_from_its_break_up_with_dn_as_revi
     assert stair_arrival(stair, 5000) == {"lines": [], "breaks": [], "walk": [], "down": None}
 
 
+def test_the_stair_below_is_not_drawn_under_the_flight_going_up_and_its_dn_stops_at_the_landing():
+    """On a level a stacked U stair climbs to and goes on up from, the stair below shows only
+    where the stair going up leaves it to be seen: nothing of it inside the flight going up
+    (past its break as well), and its walk line ends on the half landing, well clear of the
+    UP arrow at the break, not on that break as well (two arrowheads meeting there)."""
+    from tetragon.stair_details import stair_arrival, stair_footprints, stair_plan
+
+    stair = u_stair()
+    above = stair_plan(stair, 1200)  # the same stair, one level up, going up
+    hidden = stair_footprints(stair, 1200)
+    # The plan going up draws its first run (cut at its break) as its own; the runs and the
+    # landings above the cut it only dashes, and the stair below shows there.
+    assert hidden == [[(510, 500), (1490, 500), (1490, 2740), (510, 2740)]]
+    symbol = stair_arrival(stair, 1200, hidden)
+
+    def inside(point):
+        return 510 + 1 < point[0] < 1490 - 1 and 500 + 1 < point[1] < 2740 - 1
+
+    segments = [(a, b) for line in symbol["lines"] for a, b in zip(line, line[1:], strict=False)]
+    assert segments and not [
+        (a, b) for a, b in segments if inside(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+    ]
+    # Not the first run's sides under it either; the half landing's edge beside it stays.
+    rounded = {tuple(sorted((round(a[0]), round(a[1])) for a in s)) for s in segments}
+    assert ((510, 2180), (510, 2740)) not in rounded and ((1490, 2180), (1490, 2740)) not in rounded
+    assert ((510, 2740), (1490, 2740)) in rounded
+    assert symbol["breaks"] == []  # its break lies on the flight going up, which has its own
+    walk = [(round(x), round(y)) for x, y in symbol["walk"]]
+    assert walk == [(2540, 780), (2540, 2740), (2540, 3230), (2050, 3230), (1490, 3230),
+                    (1000, 3230)]  # fmt: skip
+    assert symbol["down"] == symbol["walk"][0]
+    # 1050 mm from the UP arrow: 10.5 mm on paper at 1:100, at least 3 mm at 1:200.
+    assert math.dist(symbol["walk"][-1], above["walk"][-1]) == pytest.approx(1050)
+    # Without a stair going up from that level, it still comes down to its break.
+    assert stair_arrival(stair, 1200, ())["walk"][-1] == above["walk"][-1]
+
+
+def test_a_stairs_shared_edges_are_drawn_once_the_solid_line_keeping_them():
+    """A landing's edge and the run leaving it, or the dashed stair going up over the solid
+    stair seen below it, share lines: each stretch is drawn once, solid where either is, so
+    the plan shows no lines on top of each other. What stays dashed is the flight going up,
+    past its break."""
+    from tetragon.stair_details import drawn_once, stair_arrival, stair_footprints, stair_plan
+
+    stair = u_stair()
+    up = stair_plan(stair, 1200)
+    down = stair_arrival(stair, 1200, stair_footprints(stair, 1200))
+    upper, lower = drawn_once([
+        {"below": up["below"], "above": up["above"], "break": up["breaks"]},
+        {"below": down["lines"], "break": down["breaks"]},
+    ])  # fmt: skip
+    segments = [s for role in ("below", "above") for s in upper[role]] + lower["below"]
+
+    def overlap(s, t):
+        (a, b), (c, d) = s, t
+        ux, uy = b[0] - a[0], b[1] - a[1]
+        length = math.hypot(ux, uy)
+        ux, uy = ux / length, uy / length
+        if any(abs((p[0] - a[0]) * uy - (p[1] - a[1]) * ux) > 0.5 for p in (c, d)):
+            return 0
+        t0, t1 = sorted(((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) for p in (c, d))
+        return min(t1, length) - max(t0, 0)
+
+    doubled = [(s, t) for i, s in enumerate(segments) for t in segments[i + 1 :]
+               if overlap(s, t) > 0.5]  # fmt: skip
+    assert not doubled, doubled[:3]
+    # Each solid stretch the stairs had is still drawn.
+    assert len(lower["below"]) >= 10 and len(upper["below"]) == len(
+        [s for line in up["below"] for s in zip(line, line[1:], strict=False)]
+    )
+    # Dashed: only the flight going up past its break (treads 7 and 8 and its sides).
+    assert upper["above"] and all(
+        510 - 1 <= x <= 1490 + 1 and 2180 - 1 <= y <= 2740 + 1
+        for line in upper["above"]
+        for x, y in line
+    )
+    assert upper["break"] == up["breaks"]
+
+
 def test_split_element_cuts_a_wall_in_two_and_its_doors_and_joins_follow_their_part():
     project = box()
     project["elements"][4]["trim_by"] = ["s"]  # the interior wall is cut by the south wall
@@ -1529,6 +1648,35 @@ def test_a_pasted_stair_keeps_its_runs_on_the_level_above():
     (stair,), skipped = placing.pasted_to_levels(project, ["stair_1"], ["loft"])
     assert skipped == [] and stair["id"] == "stair_2" and stair["storey"] == "loft"
     assert stair["runs"] == project["elements"][-1]["runs"]
+
+
+def test_rooms_are_numbered_on_from_the_last_one_as_revit_numbers_them(project_data):
+    assert placing.next_room_number([]) == "1"
+    assert placing.next_room_number([{"number": "101"}, {"number": ""}]) == "102"
+    assert placing.next_room_number([{"number": "1.09"}]) == "1.10"
+    assert placing.next_room_number([{"number": "A1"}, {"number": "A2"}, {"number": "B7"}]) == "B8"
+    # From the last one placed, past the numbers taken.
+    assert placing.next_room_number([{"number": "3"}, {"number": "1"}, {"number": "2"}]) == "4"
+    assert placing.next_room_number([{"number": "Lobby"}]) == "Lobby-1"
+    # Saved with the room, left out when blank; the Room Schedule lists and edits it.
+    from tetragon import schedules
+
+    project_data["rooms"] = [
+        {"id": "r1", "name": "Living", "storey": "ground", "number": "1.01",
+         "outline": [[0, 0], [4000, 0], [4000, 3000], [0, 3000]]},
+        {"id": "r2", "name": "Hall", "storey": "ground",
+         "outline": [[4000, 0], [6000, 0], [6000, 3000], [4000, 3000]]},
+    ]  # fmt: skip
+    project = Project.model_validate(project_data).model_dump(mode="json")
+    assert project["rooms"][0]["number"] == "1.01" and "number" not in project["rooms"][1]
+    table = schedules.table(project, "room")
+    assert [c["label"] for c in table["columns"]][:2] == ["Number", "Name"]
+    assert sorted(r["cells"][0] for r in table["rows"]) == ["", "1.01"]
+    edit = schedules.edited(project, "room", ["r2"], "number", " 1.02 ")
+    assert edit == {"elements": [], "rooms": [dict(project["rooms"][1], number="1.02")]}
+    assert schedules.edited(project, "room", ["r1"], "number", "")["rooms"][0]["number"] == ""
+    with pytest.raises(ValueError, match="needs a name"):
+        schedules.edited(project, "room", ["r1"], "name", "")
 
 
 def test_rooms_are_named_on_and_one_goes_in_each_space():

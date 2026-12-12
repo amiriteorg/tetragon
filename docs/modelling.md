@@ -306,8 +306,8 @@ outlets and a hollow downpipe from each down the facade. `family` is the runs' g
 - **Ids and replacing.** The run ids are `<roof>_gutter_<first eave>` and the pipe ids
   `<run>_pipe_<n>`, both deterministic. The roof's gutters along those eaves (single or
   runs) and the pipes standing in their outlets are replaced only with `replace_existing`;
-  the result lists what it removed. Gutters along the roof's other eaves stay. Fittings added by `connect_gutter_downpipes(add_fittings=true)` are not
-  removed.
+  the result lists what it removed. Gutters along the roof's other eaves stay. Fittings added by the earlier `connect_gutter_downpipes` (removed in 0.8.0) are
+  not removed.
 
 The pipes are not bound to the run: when the roof changes, its runs follow it, but the
 pipes don't. Regenerate after changing the roof, the facades or the terrain. The routing
@@ -317,14 +317,10 @@ notched for it. Hydraulic sizing, falls and brackets are not designed.
 
 ## Gutters and downpipes
 
-`connect_gutter_downpipes(project_id, expected_revision, gutter_id, offsets_mm, terrain_mm,
-setback_mm=0, bend_drop_mm=300, diameter_mm=90, wall_mm=2, replace_existing=false)` cuts
-outlets through a straight horizontal gutter and creates hollow pipes down to the supplied
-**absolute local terrain elevation in mm**. Positive setback is left of the gutter path;
-the offset uses two 45-degree bends after the initial vertical drop. Gutter/pipes use the
-same storey, with absolute terrain converted to that storey's coordinates. Check clearances
-against walls, roof and gesims for each route. The study has four 90 mm pipes with 2 mm walls,
-255 mm offsets and local terrain 0.000; these are design values.
+`add_roof_rainwater` (above) makes a roof's gutters and downpipes. The single-gutter tool
+`connect_gutter_downpipes`, `add_roof_furniture`'s `gutter` and `add_facade_mouldings` were
+deprecated in 0.7 and removed in 0.8.0. Projects that used them keep their gutters, pipes and
+mouldings: they are ordinary sweeps and pipes in the file.
 
 `profile_voids` adds enclosed voids to ordinary sweep profiles. `gutter_outlets` contains
 `{offset_mm, diameter_mm}` clear bore definitions and is restricted to straight horizontal

@@ -78,12 +78,17 @@ def cropped(objects, drawing):
 def drawing_svg(objects, drawing, project_name, project=None, styles=None, occluders=None):
     """`styles`: the elements a phase filter overrides (tetragon.phasing.styles); an
     architectural drawing draws them halftone or dashed, demolished ones hidden by
-    `occluders` (the building as it stood); an outline drawing draws them as it draws all."""
+    `occluders` (the building as it stood); an outline drawing draws them as it draws all.
+    An oblique section or elevation (tetragon.oblique) is drawn as the axis view of its
+    turned frame."""
+    from tetragon.oblique import straightened
+
+    shapes = [o.Shape for o in (occluders or {}).values()]
+    objects, drawing, project, shapes = straightened(objects, drawing, project or {}, shapes)
     objects, partial = cropped(objects, drawing)
     if drawing.get("detail") == "architectural":
         from tetragon.architectural_drawings import sheet
 
-        shapes = [o.Shape for o in (occluders or {}).values()]
         return sheet(objects, drawing, project, partial=partial, styles=styles, occluders=shapes)
     import FreeCAD as App
     import Part

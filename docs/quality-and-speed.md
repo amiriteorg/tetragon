@@ -126,3 +126,49 @@ that drift.
 3. Measured parts from the scan, and photo-matched renders.
 4. Presets, guardrails and the declarative facade.
 5. One command from address to package.
+
+## Build speed audit (2026-12-10)
+
+Every build's report now says where its time went (`timings_s`). Each stage is timed: the model, the room audit, the save, the existing phase, the mesh, the STEP and IFC exports, the views (drawn in parallel processes, until the last one is drawn), the pages and the composed sheets. The total is timed too, and `views_each` gives each view's own time.
+
+The showcase block has 4 storeys, 263 elements and 7 views. Its first build on this Mac took more than the 300 s build limit, and was refused. It sits near that limit: three builds took 236 to 276 s. The machine was shared with other work, and one quieter build took 118 s:
+
+| Stage | Seconds (the 276 s build) |
+|---|---|
+| model | 24 |
+| room audit | 36 |
+| save | 7 |
+| views (parallel) | 207 |
+
+In the quieter build the views were section `aa` 75 s, the elevations 22 s each and the plans 12 to 13 s. The section bounds the views' time.
+
+Profiled alone, the section's drawing spent 4.7 of its 11.8 s in 247 `Part.Shape.slice` calls. It sliced every element at the cut plane, including those the plane misses, and a slice that misses returns nothing. The drawing now slices an element only where its box along the view axis reaches the cut plane (`cut_by_plane`).
+
+| View | CPU before (s) | CPU after (s) |
+|---|---|---|
+| section `aa` | 14.8 | 9.3 |
+| reflected ceiling plan | 1.7 | 0.8 |
+| stair callout | 1.0 | 0.8 |
+| plans | 1.7 / 2.5 | 1.3 / 1.6 |
+| elevations | 6.7 / 7.5 | 6.4 / 6.5 (no slicing: noise) |
+
+All seven views drew byte-identical SVGs before and after. CPU time (`process_time`) is used because wall time on a shared machine varied up to threefold between runs.
+
+The audit also tried a second change: cutting only the elements a view's clip box crosses, and keeping the rest whole without the boolean. It took 2 s more off the section, but it dropped a door and wall lines seen beyond the cut, so it was not kept.
+
+Profiled alone, an elevation's line work (`elevation_ink`) spent its time in three places: meshing its elements for the depth buffer (3.1 s of CPU), fusing each pen class's walls (1.3 s) and the hidden-line projection (0.7 s). The meshing took 3.6 s of CPU for 1.1 s of wall time: OCC meshes on a pool of threads, and a build's sheets already run in parallel processes, a process per core, so each process's pool only oversubscribes the cores. A build's parts now switch OCC to their own thread (`serial_parts`). The meshes are the same: the triangles match, and every view's SVG is byte-identical.
+
+Five alternating builds of the showcase on the build host (with another session's steady 2.8 cores of load):
+
+| | Views (s) | Build total (s) |
+|---|---|---|
+| before | 4.05, 3.94, 3.83, 3.94, 3.92 | 12.60, 12.54, 12.41, 12.66, 12.62 |
+| one thread per part | 3.31, 3.29, 3.25, 3.77, 3.32 | 11.82, 11.92, 11.84, 12.38, 11.94 |
+
+Medians: views 3.94 s to 3.31 s (16 % less), total 12.6 s to 11.9 s. The section `aa` drew in about 3.8 s instead of 4.4. The gain should be larger on a busier machine, where the pools fight other work for the cores; that wasn't measured.
+
+What is left:
+
+- the elevations' meshing for the depth buffer and the walls' fuse, about 2 s of CPU each on one thread;
+- ~~the section's two clip booleans, 4 s~~: done (2026-12-11). Only the elements the cut plane crosses are clipped; those wholly beyond it are drawn whole. The audit's earlier try of this was dropped because it "dropped a door and wall lines seen beyond the cut"; a ray cast along the view from each line that differs shows those lines were hidden (a door behind the showcase's corridor wall on one floor of four), so the one boolean over everything was drawing them wrongly. Median CPU over three alternating runs: showcase section 7.87 → 6.47 s; presentation study section 7.02 → 3.95 s, stair section 8.39 → 4.58 s. Of the presentation study's differing lines, sampled 25 at a time, 39 of 50 main-only lines were hidden; the other 11 were visible or undecided, balusters and stringers by their edges (inferred: the same lines, split at other points). Of 45 branch-only lines, 39 were visible, 6 undecided and none hidden;
+- the room audit, 9 to 36 s. Since then its slowest part is fixed: each room was intersected with its level's whole wall envelope, a compound of every wall, and now only with the walls whose boxes meet the room's. Its CPU time on the showcase went from 8.8 s to 4.3 s, and the audit of its 46 rooms is exactly the same.

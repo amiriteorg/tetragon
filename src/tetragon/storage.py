@@ -18,6 +18,15 @@ class ConflictError(ValueError):
     pass
 
 
+class UnknownProject(FileNotFoundError):
+    """No project of this id in the workspace. A FileNotFoundError, as a missing project
+    file was before, without the workspace path in its message."""
+
+    def __init__(self, project_id: str):
+        self.project_id = project_id
+        super().__init__(f"Unknown project: {project_id}")
+
+
 def safe_id(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", value):
         raise ValueError("ID must start with a letter and contain only letters, digits, _ or -")
@@ -55,7 +64,24 @@ class Workspace:
 
     def load(self, project_id: str) -> Project:
         path = contained(self.root, self.project_dir(project_id) / "project.json")
+        if not path.is_file():
+            raise UnknownProject(project_id)
         return Project.model_validate_json(path.read_text())
+
+    def load_revision(self, project_id: str, revision: int) -> Project:
+        """The project as it was saved at `revision`: from history, or the current file."""
+        directory = self.project_dir(project_id)
+        path = contained(self.root, directory / "history" / f"{int(revision)}.json")
+        if revision >= 0 and path.is_file():
+            return Project.model_validate_json(path.read_text())
+        current = self.load(project_id)
+        if current.revision != revision:
+            from tetragon.errors import UnknownIds
+
+            raise UnknownIds(
+                "revision", [str(revision)], f"Project {project_id} has no revision {revision}"
+            )
+        return current
 
     def list(self) -> list[dict]:
         if not self.root.exists():

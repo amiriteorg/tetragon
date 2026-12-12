@@ -1,0 +1,1048 @@
+{
+ "schema_version": 1,
+ "id": "capped-top-storey",
+ "name": "Capped top storey (Rådhuspladsen 1, outline model)",
+ "revision": 1,
+ "units": "mm",
+ "site": {
+  "address": "Rådhuspladsen 1, 1550 København V",
+  "crs": "EPSG:25832",
+  "origin_easting_m": 724410.62,
+  "origin_northing_m": 6175650.12,
+  "origin_elevation_m": 4.99,
+  "north_angle_deg": -38.5888,
+  "vertical_datum": "DVR90",
+  "dar_id": "0a3f507a-ec01-32b8-e044-0003ba298018",
+  "bbr_id": "78fcbe68-49a7-4913-b3b4-4b041c588bda",
+  "parcel_id": "10438851"
+ },
+ "storeys": [
+  {
+   "id": "ground",
+   "name": "Ground floor",
+   "elevation_mm": 0.0,
+   "height_mm": 3810.0,
+   "finished_floor_offset_mm": 0.0,
+   "clear_height_mm": null,
+   "parameter_evidence": {
+    "elevation_mm": {
+     "status": "estimated",
+     "source_ids": [
+      "src_7026cdbe65b9b0c8"
+     ],
+     "note": "DHM eave height over the storey count; includes the plinth and cornice",
+     "uncertainty_mm": null
+    },
+    "height_mm": {
+     "status": "estimated",
+     "source_ids": [
+      "src_7026cdbe65b9b0c8"
+     ],
+     "note": "DHM eave height over the storey count; includes the plinth and cornice",
+     "uncertainty_mm": null
+    }
+   }
+  },
+  {
+   "id": "floor_1",
+   "name": "Floor 1",
+   "elevation_mm": 3810.0,
+   "height_mm": 3810.0,
+   "finished_floor_offset_mm": 0.0,
+   "clear_height_mm": null,
+   "parameter_evidence": {
+    "elevation_mm": {
+     "status": "estimated",
+     "source_ids": [
+      "src_7026cdbe65b9b0c8"
+     ],
+     "note": "DHM eave height over the storey count; includes the plinth and cornice",
+     "uncertainty_mm": null
+    },
+    "height_mm": {
+     "status": "estimated",
+     "source_ids": [
+      "src_7026cdbe65b9b0c8"
+     ],
+     "note": "DHM eave height over the storey count; includes the plinth and cornice",
+     "uncertainty_mm": null
+    }
+   }
+  },
+  {
+   "id": "floor_2",
+   "name": "Floor 2",
+   "elevation_mm": 7620.0,
+   "height_mm": 3810.0,
+   "finished_floor_offset_mm": 0.0,
+   "clear_height_mm": null,
+   "parameter_evidence": {
+    "elevation_mm": {
+     "status": "estimated",
+     "source_ids": [
+      "src_7026cdbe65b9b0c8"
+     ],
+     "note": "DHM eave height over the storey count; includes the plinth and cornice",
+     "uncertainty_mm": null
+    },
+    "height_mm": {
+     "status": "estimated",
+     "source_ids": [
+      "src_7026cdbe65b9b0c8"
+     ],
+     "note": "DHM eave height over the storey count; includes the plinth and cornice",
+     "uncertainty_mm": null
+    }
+   }
+  },
+  {
+   "id": "floor_3",
+   "name": "Floor 3",
+   "elevation_mm": 11430.0,
+   "height_mm": 3810.0,
+   "finished_floor_offset_mm": 0.0,
+   "clear_height_mm": null,
+   "parameter_evidence": {
+    "elevation_mm": {
+     "status": "estimated",
+     "source_ids": [
+      "src_7026cdbe65b9b0c8"
+     ],
+     "note": "DHM eave height over the storey count; includes the plinth and cornice",
+     "uncertainty_mm": null
+    },
+    "height_mm": {
+     "status": "estimated",
+     "source_ids": [
+      "src_7026cdbe65b9b0c8"
+     ],
+     "note": "DHM eave height over the storey count; includes the plinth and cornice",
+     "uncertainty_mm": null
+    }
+   }
+  },
+  {
+   "id": "floor_4",
+   "name": "Floor 4",
+   "elevation_mm": 15240.0,
+   "height_mm": 3810.0,
+   "finished_floor_offset_mm": 0.0,
+   "clear_height_mm": null,
+   "parameter_evidence": {
+    "elevation_mm": {
+     "status": "estimated",
+     "source_ids": [
+      "src_7026cdbe65b9b0c8"
+     ],
+     "note": "DHM eave height over the storey count; includes the plinth and cornice",
+     "uncertainty_mm": null
+    },
+    "height_mm": {
+     "status": "estimated",
+     "source_ids": [
+      "src_7026cdbe65b9b0c8"
+     ],
+     "note": "DHM eave height over the storey count; includes the plinth and cornice",
+     "uncertainty_mm": null
+    }
+   }
+  }
+ ],
+ "references": [
+  {
+   "id": "src_22a3bb8a25bc6391",
+   "name": "geodanmark-outline.json",
+   "kind": "api",
+   "relative_path": "references/22a3bb8a25bc6391599a04bb60e62cad668dd41580996be78d2e1aac55e25089.json",
+   "sha256": "22a3bb8a25bc6391599a04bb60e62cad668dd41580996be78d2e1aac55e25089",
+   "captured_at": "2026-12-12T16:32:04.253981+00:00",
+   "note": "GeoDanmark building outline (roof edge, DVR90 roof heights); not surveyed walls",
+   "calibration": null
+  },
+  {
+   "id": "src_e48c0312795a916e",
+   "name": "bbr.json",
+   "kind": "api",
+   "relative_path": "references/e48c0312795a916e47d98903c678d1479d1a99a96751d254adad29910660b3c0.json",
+   "sha256": "e48c0312795a916e47d98903c678d1479d1a99a96751d254adad29910660b3c0",
+   "captured_at": "2026-12-12T16:32:04.258675+00:00",
+   "note": "Registry snapshot; storey count and areas are not survey dimensions",
+   "calibration": null
+  },
+  {
+   "id": "src_7026cdbe65b9b0c8",
+   "name": "dhm-heights.json",
+   "kind": "api",
+   "relative_path": "references/7026cdbe65b9b0c8a63561793655d33636ed0fbf576f2a799c79a3a908c11aca.json",
+   "sha256": "7026cdbe65b9b0c8a63561793655d33636ed0fbf576f2a799c79a3a908c11aca",
+   "captured_at": "2026-12-12T16:32:04.259818+00:00",
+   "note": "Danmarks Højdemodel ground, eave and ridge heights and roof pitch; estimates from airborne laser scanning, not a survey",
+   "calibration": null
+  },
+  {
+   "id": "src_0cea4971ea3d373f",
+   "name": "site-map.png",
+   "kind": "image",
+   "relative_path": "references/0cea4971ea3d373f42ed07ba1b31a4a6a5bb25141da0730733d9b8edc0e54d6d.png",
+   "sha256": "0cea4971ea3d373f42ed07ba1b31a4a6a5bb25141da0730733d9b8edc0e54d6d",
+   "captured_at": "2026-12-12T16:32:04.681769+00:00",
+   "note": "Dataforsyningen WMS forvaltning2/basis_kort; EPSG:25832 bbox [724390.62, 6175625.805000001, 724574.2300000001, 6175809.415]; 1200×1200 px",
+   "calibration": null
+  },
+  {
+   "id": "src_b09eb95b42eec452",
+   "name": "plandata.json",
+   "kind": "api",
+   "relative_path": "references/b09eb95b42eec452991d918d5966cac67d24778cd77707208945b96ede2c44c5.json",
+   "sha256": "b09eb95b42eec452991d918d5966cac67d24778cd77707208945b96ede2c44c5",
+   "captured_at": "2026-12-12T16:32:04.948081+00:00",
+   "note": "Plandata.dk: the adopted local plans and municipal plan framework areas at the address; the plans' own text governs",
+   "calibration": null
+  },
+  {
+   "id": "src_34df0e9785ce3803",
+   "name": "matrikel-parcel.json",
+   "kind": "api",
+   "relative_path": "references/34df0e9785ce38033c21006def5f98307edb2201e67058bb2fb2b4bbc16e1ecf.json",
+   "sha256": "34df0e9785ce38033c21006def5f98307edb2201e67058bb2fb2b4bbc16e1ecf",
+   "captured_at": "2026-12-12T16:32:05.210767+00:00",
+   "note": "Matriklen parcel (jordstykke) of the address: the registered boundary; only a surveyor fixes the legal one on site",
+   "calibration": null
+  }
+ ],
+ "notes": "Created from GeoDanmark building 1064813219 and BBR building 78fcbe68-49a7-4913-b3b4-4b041c588bda: 5 storeys (BBR byg054AntalEtager), 3810 mm storey height (DHM), 360 mm exterior walls, 200 mm slabs. Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed. DHM: ground 4.99 m DVR90 (the model's zero), eave 19.04 m, ridge 34.84 m above ground, roof approximate; 0 walls on shared outline edges marked as party walls. Roof over the outline at 57°, flat 6.5 m above the eave, eave 19.04 m, the top storey's walls capped by it. It is an approximate stand-in: model the real roof. Local axes square to the main walls, turned -38.6° anticlockwise from the map grid (the site's north angle): plans stand square on the sheet and elevations face the facades.",
+ "elements": [
+  {
+   "id": "floor_4_slab",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "trim_by": [],
+   "kind": "slab",
+   "outline": [
+    [
+     77687.439,
+     61992.208
+    ],
+    [
+     77647.303,
+     132938.929
+    ],
+    [
+     3029.093,
+     133026.72
+    ],
+    [
+     3001.152,
+     134424.511
+    ],
+    [
+     -7417.221,
+     134413.997
+    ],
+    [
+     -7373.409,
+     133220.774
+    ],
+    [
+     -49665.5,
+     133056.106
+    ],
+    [
+     -49527.341,
+     100248.488
+    ],
+    [
+     -49512.101,
+     94273.256
+    ],
+    [
+     -49517.672,
+     62054.591
+    ],
+    [
+     -6935.905,
+     61567.655
+    ],
+    [
+     -6921.78,
+     60363.537
+    ],
+    [
+     3113.906,
+     60324.55
+    ],
+    [
+     3067.412,
+     61873.852
+    ],
+    [
+     12578.691,
+     62107.258
+    ]
+   ],
+   "thickness_mm": 200.0,
+   "base_mm": -200.0,
+   "layers": [],
+   "openings": []
+  },
+  {
+   "id": "floor_4_wall_01",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    77507.329,
+    62172.547
+   ],
+   "end": [
+    77467.355,
+    132759.13
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_02",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    77467.355,
+    132759.13
+   ],
+   "end": [
+    2852.628,
+    132846.886
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_03",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    2852.628,
+    132846.886
+   ],
+   "end": [
+    2824.718,
+    134244.318
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_04",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    2824.718,
+    134244.318
+   ],
+   "end": [
+    -7230.503,
+    134234.197
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_05",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    -7230.503,
+    134234.197
+   ],
+   "end": [
+    -7186.707,
+    133041.474
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_06",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    -7186.707,
+    133041.474
+   ],
+   "end": [
+    -49484.701,
+    132876.829
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_07",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    -49484.701,
+    132876.829
+   ],
+   "end": [
+    -49347.318,
+    100249.108
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_08",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    -49347.318,
+    100249.108
+   ],
+   "end": [
+    -49332.126,
+    94273.455
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_09",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    -49332.126,
+    94273.455
+   ],
+   "end": [
+    -49337.648,
+    62232.531
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_10",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    -49337.648,
+    62232.531
+   ],
+   "end": [
+    -6757.943,
+    61745.613
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_11",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    -6757.943,
+    61745.613
+   ],
+   "end": [
+    -6743.878,
+    60542.854
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_12",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    -6743.878,
+    60542.854
+   ],
+   "end": [
+    2928.361,
+    60505.285
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_13",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    2928.361,
+    60505.285
+   ],
+   "end": [
+    2882.064,
+    62049.371
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_14",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    2882.064,
+    62049.371
+   ],
+   "end": [
+    12576.649,
+    62287.297
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "floor_4_wall_15",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_e48c0312795a916e",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Estimated from the GeoDanmark roof outline, which is measured at the roof edge and includes eaves: exterior wall faces may lie inside it. Storey height and wall thickness are assumptions. Not surveyed.",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "wall",
+   "start": [
+    12576.649,
+    62287.297
+   ],
+   "end": [
+    77507.329,
+    62172.547
+   ],
+   "height_mm": 20100.0,
+   "thickness_mm": 360.0,
+   "base_mm": 0.0,
+   "layers": [],
+   "role": "exterior",
+   "grid_angle_deg": 0.0,
+   "party_wall": false,
+   "adjacent_property": "",
+   "trim_by": [],
+   "cap_by": [
+    "roof"
+   ]
+  },
+  {
+   "id": "roof",
+   "name": "",
+   "storey": "floor_4",
+   "material": "Unspecified",
+   "display_color": null,
+   "evidence": {
+    "status": "estimated",
+    "source_ids": [
+     "src_22a3bb8a25bc6391",
+     "src_7026cdbe65b9b0c8"
+    ],
+    "note": "Approximate roof: no roof form fits the laser-scanned surface evenly, so the simple roof that comes closest to it stands in (flat, or hipped with its pitch and flat top fitted to the scan); model the real roof",
+    "uncertainty_mm": null
+   },
+   "family": null,
+   "product": null,
+   "parameter_evidence": {},
+   "kind": "roof",
+   "trim_by": [],
+   "origin": [
+    0.0,
+    0.0
+   ],
+   "length_mm": 127413.02299999999,
+   "width_mm": 74160.04400000001,
+   "eaves_mm": 3800.0,
+   "pitch_deg": 0.0,
+   "roof_type": "outline",
+   "thickness_mm": 200.0,
+   "overhang_mm": 0.0,
+   "rotation_deg": 0.0,
+   "outline": [
+    [
+     77717.434,
+     61962.154
+    ],
+    [
+     77677.279,
+     132968.862
+    ],
+    [
+     3058.506,
+     133056.716
+    ],
+    [
+     3030.566,
+     134454.507
+    ],
+    [
+     -7448.293,
+     134443.958
+    ],
+    [
+     -7404.56,
+     133250.673
+    ],
+    [
+     -49695.589,
+     133085.957
+    ],
+    [
+     -49557.31,
+     100248.369
+    ],
+    [
+     -49542.133,
+     94273.215
+    ],
+    [
+     -49547.694,
+     62024.877
+    ],
+    [
+     -6965.568,
+     61537.972
+    ],
+    [
+     -6951.396,
+     60333.635
+    ],
+    [
+     3144.822,
+     60294.463
+    ],
+    [
+     3098.282,
+     61844.625
+    ],
+    [
+     12579.091,
+     62077.256
+    ]
+   ],
+   "profile": [
+    [
+     4152.0,
+     6517.0
+    ]
+   ]
+  }
+ ],
+ "drawings": [
+  {
+   "id": "plan_floor_4",
+   "title": "Floor 4 - plan",
+   "kind": "plan",
+   "axis": "z",
+   "position_mm": 16440.0,
+   "direction": 1,
+   "scale": 1000,
+   "detail": "architectural",
+   "paper": "A3",
+   "presentation": null,
+   "element_ids": null,
+   "sheet_number": "A-105",
+   "revision_label": "",
+   "issue_date": "",
+   "drawn_by": "",
+   "status": "Study / verify dimensions",
+   "annotations": [],
+   "show_sill_heights": true,
+   "source_overlay": null,
+   "show_rooms": true,
+   "show_room_areas": true,
+   "show_balcony_dimensions": false,
+   "balcony_dimension_layout": "each",
+   "plan_mode": "cut"
+  }
+ ]
+}

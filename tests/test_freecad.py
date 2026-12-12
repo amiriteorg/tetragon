@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 import pytest
 
 from tetragon.config import Settings
-from tetragon.engine import build
+from tetragon.engine import FreeCADError, build
 from tetragon.models import Project
 from tetragon.storage import Workspace
 
@@ -234,8 +234,9 @@ def check(door,view):
  assert door.Shape.common(wall.Shape).Volume<1e-4
  spec=door.Proxy.current_spec(door)
  leaves=[c for c in door_columns(spec) if c['role']=='leaf']
- paths=[e for e in ET.fromstring(view.Symbol).iter() if e.get('class')=='door-swing']
- assert len(paths)==2, 'Fixed sidelight must never swing'
+ swings=[e for e in ET.fromstring(view.Symbol).iter() if e.get('class')=='door-swing']
+ paths=[e for e in ET.fromstring(view.Symbol).iter() if e.get('class')=='door-leaf']
+ assert len(swings)==2 and len(paths)==2, 'Fixed sidelight must never swing'
  for column,path in zip(leaves,paths):
   nums=[float(x) for x in re.findall(r'-?\d+(?:\.\d+)?',path.get('d'))]
   assert abs(math.dist(nums[-4:-2],nums[-2:])-column['width_mm']/20)<.02
@@ -377,9 +378,10 @@ assert abs(solids[6].BoundBox.XLength-440)<1e-6
 assert all(solids[i].BoundBox.YLength==24 for i in range(2,13,2))
 svg=ET.fromstring(drawing_svg(objects,project['drawings'][0],project['name'],project))
 arcs=[n for n in svg.iter() if n.get('class')=='door-swing' and n.get('data-element')=='three_fag']
-assert len(arcs)==2
-for arc in arcs:
-    nums=[float(v) for v in re.findall(r'-?\d+(?:\.\d+)?',arc.get('d'))]
+leafs=[n for n in svg.iter() if n.get('class')=='door-leaf' and n.get('data-element')=='three_fag']
+assert len(arcs)==2 and len(leafs)==2
+for leaf in leafs:
+    nums=[float(v) for v in re.findall(r'-?\d+(?:\.\d+)?',leaf.get('d'))]
     assert abs(math.dist(nums[-4:-2],nums[-2:])-560/20)<0.01
 door.SidelightWidth=600;doc.recompute()
 assert abs(door.Shape.Solids[6].BoundBox.XLength-480)<1e-6
@@ -1102,6 +1104,57 @@ def test_real_wall_cut_and_exports(settings, project_data):
     assert "ISO-10303-21" in (output / "building.step").read_text()
 
 
+def test_a_top_storeys_roof_capped_walls_are_cut_in_its_plan(settings):
+    """Rådhuspladsen 1's outline model, its top storey alone: fifteen walls capped by an
+    approximate hipped roof, 15.2-19.3 m, the plan cut at 16.44 m. OCC's fuzzy fuse of them
+    came out invalid and removeSplitter made it 4754 m3 of 542 m3 of walls, which the cut
+    plane missed: the plan cut nothing and failed the package. Now the walls are cut."""
+    project = Project.model_validate_json(
+        (Path(__file__).parent / "fixtures/capped-top-storey-plan.json").read_text()
+    )
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project)
+    svg = (Path(result["directory"]) / "plan_floor_4.svg").read_text()
+    assert "data-nothing-cut" not in svg
+    cut = ElementTree.fromstring(svg).findall(".//{http://www.w3.org/2000/svg}path[@class='cut']")
+    assert cut, "the walls are cut"
+    assert not any("cut plane meets nothing" in w for w in result["warnings"])
+
+
+def test_a_plan_whose_cut_meets_nothing_is_drawn_from_above_and_warned(settings, project_data):
+    """An attic's plan under a low roof: its walls end below the cut plane. Drawn as Revit
+    draws it, from above, with nothing cut, and the build says so; it had failed the whole
+    build ("Cut plane does not intersect model geometry"), as it failed a package of
+    Rådhuspladsen 1 whose top storey's walls the roof caps below 1.2 m. A section that
+    meets nothing still fails: that is a section in the wrong place."""
+    project_data["drawings"] = [
+        {"id": "plan", "title": "Plan", "kind": "plan", "axis": "z", "position_mm": 1200,
+         "detail": "architectural"},
+        {"id": "attic", "title": "Attic", "kind": "plan", "axis": "z", "position_mm": 4200,
+         "detail": "architectural"},
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project)
+    output = Path(result["directory"])
+    attic = ElementTree.parse(output / "attic.svg").getroot()
+    assert attic.attrib.get("data-nothing-cut") == "1"
+    assert not attic.findall(".//{http://www.w3.org/2000/svg}path[@class='cut']")
+    assert len(attic.findall(".//{http://www.w3.org/2000/svg}path")) > 4  # the wall from above
+    assert "data-nothing-cut" not in (output / "plan.svg").read_text()
+    assert any(w.startswith("attic: its cut plane meets nothing") for w in result["warnings"])
+    project_data["drawings"] = [
+        {"id": "off", "title": "Off", "kind": "section", "axis": "x", "position_mm": 50000,
+         "detail": "architectural"}
+    ]  # fmt: skip
+    project = Project.model_validate({**project_data, "id": project.id + "-off"})
+    ws.save(project)
+    with pytest.raises(FreeCADError, match="Cut plane does not intersect"):
+        build(settings, ws, project)
+
+
 def test_entire_example(settings):
     path = Path(__file__).resolve().parents[1] / "examples/courtyard-house.json"
     project = Project.model_validate_json(path.read_text())
@@ -1265,6 +1318,67 @@ assert names == ['c1', 'c2'], names
     ns = "{http://www.w3.org/2000/svg}"
     cuts = {p.get("data-element") for p in root.iter(ns + "path") if p.get("class") == "cut"}
     assert {"c1", "c2"} <= cuts, cuts
+
+
+def svg_cut_area(path, element):
+    """The area (paper mm²) a plan's cut path for `element` encloses: each closed subpath's
+    shoelace area, summed (the walls' cuts are simple polygons, side by side)."""
+    root = ElementTree.parse(path).getroot()
+    ns = "{http://www.w3.org/2000/svg}"
+    total = 0.0
+    for p in root.iter(ns + "path"):
+        if p.get("class") != "cut" or p.get("data-element") != element:
+            continue
+        for sub in p.get("d").split("M ")[1:]:
+            pts = [tuple(map(float, xy.split(","))) for xy in sub.replace(" Z", "").split(" L ")]
+            total += (
+                abs(
+                    sum(
+                        x0 * y1 - x1 * y0
+                        for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1], strict=True)
+                    )
+                )
+                / 2
+            )
+    return total
+
+
+def test_a_plan_cuts_every_wall_where_walls_of_two_bases_meet_end_to_end(settings):
+    """A bay's side wall mitred onto a street wall, which meets a stair wall whose base is 500
+    under its storey's end to end (joins "none"), on a street's 1.16° slant: the mitre leaves
+    the street wall's end corners microns off the stair wall's. The walls' plain fuse lost
+    seven eighths of their cut, and the plan drew the stair window and bay in a gap. The plan
+    cuts all three walls, less the window."""
+    data = {
+        "id": "test", "name": "Test",
+        "storeys": [{"id": "f2", "name": "2. sal", "elevation_mm": 6250, "height_mm": 3150}],
+        "elements": [
+            {"kind": "wall", "id": "bay_e", "storey": "f2", "start": [6559.08, -782.83],
+             "end": [7474.92, 73.64], "height_mm": 3150, "thickness_mm": 300},
+            {"kind": "wall", "id": "w_b", "storey": "f2", "start": [7474.92, 73.64],
+             "end": [8334.56, 56.22], "height_mm": 3150, "thickness_mm": 450, "end_join": "none"},
+            {"kind": "wall", "id": "w_st", "storey": "f2", "start": [8334.56, 56.22],
+             "end": [10034.56, 21.79], "height_mm": 3150, "thickness_mm": 450, "base_mm": -500,
+             "start_join": "none", "end_join": "none"},
+            {"kind": "window", "id": "stw", "storey": "f2", "host": "w_st", "offset_mm": 270.6,
+             "sill_mm": 150, "width_mm": 1150, "height_mm": 1650, "depth_mm": 110,
+             "recess_mm": 120, "rows": 2, "row_ratios": [0.68, 0.32], "sash_mm": 35,
+             "external_sill": {"projection_mm": 60, "thickness_mm": 45, "slope_deg": 8,
+                               "side_overhang_mm": 30}},
+        ],
+        "drawings": [dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=7450,
+                          scale=50, paper="A3", detail="architectural")],
+    }  # fmt: skip
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    assert result["valid"], result
+    plan = Path(result["directory"]) / "plan.svg"
+    cut_mm = svg_cut_area(plan, "joined-walls") * 50**2
+    street_mm = (math.dist((7474.92, 73.64), (10034.56, 21.79)) - 1150) * 450
+    bay_mm = math.dist((6559.08, -782.83), (7474.92, 73.64)) * 300
+    assert cut_mm == pytest.approx(street_mm + bay_mm, rel=0.03)
 
 
 def test_views_export_as_dxf_at_full_size_in_model_coordinates(settings, project_data):
@@ -1466,6 +1580,115 @@ assert names == ['c1'], names
     assert "c1" in cut["aa"] and "c1" not in cut["plan"], cut
 
 
+def test_fixtures_build_as_solids_export_their_ifc_classes_and_plans_draw_them(
+    settings, project_data
+):
+    """A kitchen along a room's north wall (a tall unit, a counter with a hob on it, a sink
+    unit, a counter) and a bathroom along its south wall (a bath, a WC, a basin, a shower):
+    each builds as one valid solid, the counters and the tall unit as IfcFurniture, the hob as
+    an IfcElectricAppliance, the rest as IfcSanitaryTerminals of their predefined types, their
+    bowls finely faceted. The plan, cut at 1200, cuts the tall unit (casework) and draws the
+    rest below the cut, thin: the hob's rings and the drains among them, no hatching."""
+    walls = [((6000, 0), (6000, 4000)), ((6000, 4000), (0, 4000)), ((0, 4000), (0, 0))]
+    kitchen = [
+        ("tall", "tall_unit", 460, {}),
+        ("c1", "counter", 1360, {"width_mm": 1200}),
+        ("sink", "sink", 2260, {}),
+        ("c2", "counter", 2860, {}),
+    ]
+    bath = [("bath", "bath", 1200, 510), ("wc", "wc", 2700, 430), ("basin", "basin", 3500, 360),
+            ("shower", "shower", 5390, 610)]  # fmt: skip
+    project_data["elements"] += [
+        {"kind": "wall", "id": f"wall_{i}", "storey": "ground", "start": list(a),
+         "end": list(b), "height_mm": 3000, "thickness_mm": 300}
+        for i, (a, b) in enumerate(walls)
+    ] + [
+        {"kind": "fixture", "id": id, "storey": "ground", "fixture_type": kind,
+         "position": [x, 3540], **size}
+        for id, kind, x, size in kitchen
+    ] + [
+        {"kind": "fixture", "id": "hob", "storey": "ground", "fixture_type": "hob",
+         "position": [1360, 3550]},
+    ] + [
+        {"kind": "fixture", "id": id, "storey": "ground", "fixture_type": kind,
+         "position": [x, y], "rotation_deg": 180}
+        for id, kind, x, y in bath
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural")
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "ifc", "svg"])
+    assert result["valid"], result
+    rows = {r["id"]: r for r in result["elements"] if r["kind"] == "fixture"}
+    assert len(rows) == 9 and all(r["valid"] and r["solids"] == 1 for r in rows.values()), rows
+    assert {id: r["ifc_type"] for id, r in rows.items()} == {
+        "tall": "Furniture", "c1": "Furniture", "c2": "Furniture", "sink": "Sanitary Terminal",
+        "hob": "Electric Appliance", "bath": "Sanitary Terminal", "wc": "Sanitary Terminal",
+        "basin": "Sanitary Terminal", "shower": "Sanitary Terminal",
+    }  # fmt: skip
+    # A counter: its worktop, its units 20 mm back from the worktop's front, its plinth 60 back
+    # from theirs; a tall unit on its plinth.
+    assert rows["c1"]["volume_m3"] == pytest.approx(
+        1.2 * (0.6 * 0.03 + 0.58 * 0.77 + 0.52 * 0.1), rel=1e-6
+    )
+    assert rows["tall"]["volume_m3"] == pytest.approx(0.6 * (0.6 * 2.0 + 0.54 * 0.1), rel=1e-6)
+    # Turned 180°, the WC's back is against the south wall's inner face; the hob lies on c1.
+    assert rows["wc"]["bounds_mm"] == pytest.approx([2520, 160, 0, 2880, 700, 1000], abs=1e-6)
+    assert rows["hob"]["bounds_mm"][2::3] == pytest.approx([900, 906], abs=1e-6)
+    directory = Path(result["directory"])
+    runtime_check(
+        settings,
+        """
+import json, sys
+from tetragon.freecad_native import bootstrap
+bootstrap()
+import ifcopenshell, ifcopenshell.geom
+model = ifcopenshell.open(sys.argv[1])
+found = {e.Name: (e.is_a(), e.PredefinedType, e.ObjectType)
+         for c in ('IfcFurniture', 'IfcSanitaryTerminal', 'IfcElectricAppliance')
+         for e in model.by_type(c)}
+assert found == {
+    'tall': ('IfcFurniture', 'USERDEFINED', 'Kitchen tall unit'),
+    'c1': ('IfcFurniture', 'USERDEFINED', 'Kitchen counter'),
+    'c2': ('IfcFurniture', 'USERDEFINED', 'Kitchen counter'),
+    'sink': ('IfcSanitaryTerminal', 'SINK', None),
+    'hob': ('IfcElectricAppliance', 'ELECTRICCOOKER', None),
+    'bath': ('IfcSanitaryTerminal', 'BATH', None),
+    'wc': ('IfcSanitaryTerminal', 'TOILETPAN', None),
+    'basin': ('IfcSanitaryTerminal', 'WASHHANDBASIN', None),
+    'shower': ('IfcSanitaryTerminal', 'SHOWER', None),
+}, found
+# The basin's oval bowl and rounded corners faceted finely: its body's volume, not a polygon's.
+settings = ifcopenshell.geom.settings()
+basin = next(e for e in model.by_type('IfcSanitaryTerminal') if e.Name == 'basin')
+mesh = ifcopenshell.geom.create_shape(settings, basin).geometry
+v, f = mesh.verts, mesh.faces
+volume = abs(sum(
+    (lambda a, b, c: a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+     + a[2] * (b[0] * c[1] - b[1] * c[0]))(*(v[3 * f[i + k]:3 * f[i + k] + 3] for k in range(3)))
+    for i in range(0, len(f), 3)) / 6)
+assert abs(volume - float(sys.argv[2])) < 0.002 * float(sys.argv[2]), (volume, sys.argv[2])
+""",
+        directory / "building.ifc",
+        rows["basin"]["volume_m3"],
+    )
+    root = ElementTree.parse(directory / "plan.svg").getroot()
+    ns = "{http://www.w3.org/2000/svg}"
+    cuts = {p.get("data-element") for p in root.iter(ns + "path") if p.get("class") == "cut"}
+    assert "tall" in cuts and not cuts & (rows.keys() - {"tall"}), cuts
+    # The hob's rings (the back ones bigger), the sink's and the shower's drains, in the
+    # projection's model millimetres.
+    radii = sorted(round(float(c.get("r")), 1) for c in root.iter(ns + "circle"))
+    assert radii == [45.0, 50.0, 71.5, 71.5, 97.5, 97.5], radii
+    # Cut, the tall unit is white and thin, as a door's frame is, not a wall's hatched poché.
+    (tall,) = [p for p in root.iter(ns + "path") if p.get("data-element") == "tall"]
+    assert (tall.get("fill"), tall.get("stroke-width")) == ("white", "0.22")
+
+
 def test_a_reflected_ceiling_plan_draws_its_levels_ceilings_and_cut_walls(settings, project_data):
     """Revit's Reflected Ceiling Plan, cut 2300 up: the walls it cuts (with no gap where the
     window, below the cut, stands), the acoustic tile ceiling's edges, its 600 mm grid and its
@@ -1503,18 +1726,24 @@ def test_a_reflected_ceiling_plan_draws_its_levels_ceilings_and_cut_walls(settin
         paths.setdefault(p.get("class"), []).append(p)
     assert {p.get("data-element") for p in paths["ceiling"]} == {"c1"}
     grid = paths["ceiling-grid"][0].get("d")
-    # Lines at x 600 … 5400 and y 600 … 3600 inside the ceiling: 9 + 6.
+    # Centred 600 mm grid inside 5700 x 3700 (x 600..5400, y 500..3500): 9 + 6 symmetric lines.
     assert grid.count("M") == 9 + 6, grid.count("M")
-    assert "door-swing" not in paths and "projection" not in {
-        g.get("class") for g in root.iter(ns + "g")
-    }
+    assert (
+        "door-swing" not in paths
+        and "door-leaf" not in paths
+        and "projection" not in {g.get("class") for g in root.iter(ns + "g")}
+    )
     cut = {p.get("data-element") for p in paths["cut"]}
     assert "joined-walls" in cut and "window" not in cut and "door" not in cut, cut
     texts = [t.text for t in root.iter(ns + "text") if t.get("class") == "ceiling-tag"]
-    assert texts == ["2400"]
+    assert texts == ["CH 2400"]
+    # R4: no opening dimension chains on an RCP (only the two overall dimensions).
+    dims = [t.text for t in root.iter(ns + "text") if t.get("class") == "dimension-label"]
+    assert dims and all("overall" in (d or "") for d in dims), dims
     rooms = [t for t in root.iter(ns + "text") if t.get("class") == "room-tag"]
     name = next(t for t in rooms if t.text == "Hall")
-    area = next(t for t in rooms if (t.text or "").startswith("≈"))
+    area = next(t for t in rooms if (t.text or "").endswith("m²"))
+    assert not area.text.startswith("≈"), area.text
     (tag,) = [t for t in root.iter(ns + "text") if t.get("class") == "ceiling-tag"]
     # The ceiling's centre is the room's label point: its tag stands under both, not on them.
     assert float(tag.get("x")) == pytest.approx(float(name.get("x")), abs=0.01)
@@ -1547,9 +1776,11 @@ def test_a_callout_is_drawn_closer_and_its_parent_marks_it(settings, project_dat
     plan = ElementTree.parse(directory / "plan.svg").getroot()
     (mark,) = [g for g in plan.iter(ns + "g") if g.get("class") == "callout"]
     region = next(r for r in mark.iter(ns + "rect") if r.get("class") == "callout-region")
-    # 2000 x 1000 mm at 1:100.
+    # 2000 x 1000 mm at 1:100, thin dash-dot boundary (audit P13).
     assert float(region.get("width")) == pytest.approx(20, abs=0.01)
     assert float(region.get("height")) == pytest.approx(10, abs=0.01)
+    assert float(region.get("stroke-width")) == pytest.approx(0.18)
+    assert region.get("stroke-dasharray")
     assert [t.text for t in mark.iter(ns + "text")] == ["1", "Callout of Plan"]
     close = ElementTree.parse(directory / "callout_1.svg").getroot()
     cut = [p for p in close.iter(ns + "path") if p.get("class") == "cut"]
@@ -1586,7 +1817,13 @@ def test_an_elevation_tags_only_the_openings_it_shows(settings, project_data):
     tags = [t for t in root.iter(ns + "text") if t.get("class") == "opening-tag"]
     # The facade's window only: W01 and its size; not D02 (inside) or W03 (the shed's).
     assert [t.text for t in tags] == ["W01", "1200 × 1500"], [t.text for t in tags]
-    assert all(t.get("paint-order") == "stroke" and t.get("stroke") == "white" for t in tags)
+    # On a white ground covering both lines (a halo left specks of what ran under them
+    # between the glyphs, drawing audit E4).
+    (ground,) = [r for r in root.iter(ns + "rect") if r.get("class") == "text-background"]
+    x0, y0 = float(ground.get("x")), float(ground.get("y"))
+    x1, y1 = x0 + float(ground.get("width")), y0 + float(ground.get("height"))
+    assert ground.get("fill") == "#ffffff" and ground.get("data-element") == "window"
+    assert all(x0 < float(t.get("x")) < x1 and y0 < float(t.get("y")) < y1 for t in tags)
     tall = [float(t.get("y")) for t in tags]
     assert tall[1] > tall[0]  # the size under the mark
     window = next(e for e in project_data["elements"] if e["kind"] == "window")
@@ -1597,6 +1834,169 @@ def test_an_elevation_tags_only_the_openings_it_shows(settings, project_data):
     short = [float(t.get("y")) for t in root.iter(ns + "text") if t.get("class") == "opening-tag"]
     # Under the sill, the tags don't move; at the window's middle they would move 5 mm (1:50).
     assert short == pytest.approx(tall, abs=0.01), (short, tall)
+
+
+def test_a_sheets_title_block_is_numbered_filled_and_has_a_segmented_scale_bar(
+    settings, project_data
+):
+    """A sheet's title block as ISO 7200 lays one out (drawing audit T1, T2, E10, P12): a
+    drawing number on every sheet (derived where none is set, never "TETRAGON"), only filled
+    fields joined (no "· ·"), no "Y = 0 mm" on an elevation, labelled fields with the client
+    and who drew and checked it, a scale bar of alternately filled segments, and the plan's
+    north mark named "Project north"."""
+    project_data["client"] = "AB Example"
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200,
+             detail="architectural", drawn_by="AB", checked_by="CD"),
+        dict(id="south", title="South", kind="elevation", axis="y", direction=-1,
+             detail="architectural", sheet_number="A-210"),
+        dict(id="west", title="West", kind="elevation", axis="x", direction=-1,
+             detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    ns = "{http://www.w3.org/2000/svg}"
+    numbers = {}
+    for id in ("plan", "south", "west"):
+        root = ElementTree.parse(directory / f"{id}.svg").getroot()
+        texts = ["".join(t.itertext()) for t in root.iter(ns + "text")]
+        assert not [t for t in texts if "· ·" in t or t.endswith("· ") or "TETRAGON" in t], texts
+        if id != "plan":
+            assert not [t for t in texts if "= 0 mm" in t], texts
+        (grid,) = [g for g in root.iter(ns + "g") if g.get("class") == "title-fields"]
+        cells = ["".join(t.itertext()) for t in grid.iter(ns + "text")]
+        numbers[id] = cells[cells.index("Drawing no.") + 1]
+        (bar,) = [g for g in root.iter(ns + "g") if g.get("class") == "scale-bar"]
+        segments = [r.get("fill") for r in bar.iter(ns + "rect")]
+        assert len(segments) >= 4 and segments[0] != segments[1], segments
+        if id == "plan":
+            assert cells[cells.index("Drawn") + 1] == "AB"
+            assert cells[cells.index("Checked") + 1] == "CD"
+            assert cells[cells.index("Client") + 1] == "AB Example"
+            assert "Project north" in texts and "local Y" not in texts
+    assert numbers == {"plan": "A-101", "south": "A-210", "west": "A-201"}, numbers
+
+
+def test_a_plans_dimension_chains_add_up_to_its_overall_dimension(settings):
+    """A plan's dimensions as ISO 129-1 and a practice set them (drawing audit P1, P2, P4,
+    P5): a facade's chain runs from outer face to outer face, round the corners, so it adds
+    up to the overall dimension; its extension lines start 1.5 mm off the wall's face; a
+    vertical dimension's text reads from the right (-90°); and the overall dimensions measure
+    the house, not a shed beside it."""
+
+    def wall(id, start, end, thickness=360):
+        return {"kind": "wall", "id": id, "storey": "ground", "start": start, "end": end,
+                "height_mm": 3000, "thickness_mm": thickness, "role": "exterior"}  # fmt: skip
+
+    ring = [[0, 0], [8000, 0], [8000, 6000], [0, 6000]]
+    elements = [wall(f"w{i}", ring[i], ring[(i + 1) % 4]) for i in range(4)]
+    elements += [
+        {"kind": "window", "id": "win1", "storey": "ground", "host": "w0", "offset_mm": 1000,
+         "width_mm": 1200, "height_mm": 1500, "sill_mm": 900},
+        {"kind": "window", "id": "win2", "storey": "ground", "host": "w0", "offset_mm": 5000,
+         "width_mm": 1200, "height_mm": 1500, "sill_mm": 900},
+    ]  # fmt: skip
+    shed = [[1000, 8000], [4000, 8000], [4000, 10000], [1000, 10000]]
+    elements += [wall(f"s{i}", shed[i], shed[(i + 1) % 4], 150) for i in range(4)]
+    data = {
+        "id": "dims", "name": "Dims",
+        "storeys": [{"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000}],
+        "elements": elements,
+        "drawings": [{"id": "plan", "title": "Plan", "kind": "plan", "axis": "z",
+                      "position_mm": 1200, "detail": "architectural"}],
+    }  # fmt: skip
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    assert result["valid"], result
+    root = ElementTree.parse(Path(result["directory"]) / "plan.svg").getroot()
+    left, top, scale, xmin, ymin = (float(v) for v in root.get("data-view-frame").split())
+    labels = [t for t in root.iter() if t.get("class") == "dimension-label"]
+    angles = {float(re.match(r"rotate\(([-\d.]+)", t.get("transform")).group(1)) for t in labels}
+    # P4: horizontal or read from the right; none reads top to bottom.
+    assert angles <= {0.0, -90.0}, angles
+    overall = {"".join(t.itertext()) for t in labels if "overall" in "".join(t.itertext())}
+    # P5: the house over its faces, 8360 by 6360; not the shed's 10075 depth with it.
+    assert overall == {"8360 overall", "6360 overall"}, overall
+    # P1: the south facade's chain, under the house, adds up to the overall.
+    south = top + (0 + 180 - ymin) / scale  # its outer face on paper (model y -180)
+    chain = [int("".join(t.itertext())) for t in labels
+             if float(t.get("y")) > south and "overall" not in "".join(t.itertext())
+             and float(t.get("y")) < south + 15]  # fmt: skip
+    assert chain and sum(chain) == 8360, chain
+    # P2: its extension lines (down the sheet from the face) start 1.5 mm off it.
+    starts = []
+    for n in root.iter():
+        if n.get("class") == "dimension":
+            pattern = r"M([-\d.]+),([-\d.]+) L([-\d.]+),([-\d.]+)"
+            for x0, y0, x1, y1 in re.findall(pattern, n.get("d")):
+                down = abs(float(x1) - float(x0)) < 0.01 and float(y1) > float(y0)
+                if down and south - 0.1 < float(y0) < south + 5:
+                    starts.append(float(y0) - south)
+    assert starts and min(starts) >= 1.4, starts
+
+
+def test_elevation_tags_keep_off_a_stringcourse_and_a_wall_before_the_facade(
+    settings, project_data
+):
+    """An elevation's tags stand clear of the mouldings on the facade (drawing audit E4): a
+    first floor window's tags, under its sill where a stringcourse runs, move over its head;
+    the ground floor's stay under its sill. A window more than a third hidden by a wall
+    before the facade (a garden wall, E8) is not tagged on that wall."""
+    project_data["storeys"].append(
+        {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000}
+    )
+    project_data["elements"] += [
+        {"kind": "wall", "id": "upper", "storey": "first", "start": [0, 0], "end": [6000, 0],
+         "height_mm": 3000, "thickness_mm": 300},
+        {"kind": "window", "id": "upper_window", "storey": "first", "host": "upper",
+         "offset_mm": 1000, "width_mm": 1200, "height_mm": 1500, "sill_mm": 600},
+        # A stringcourse along the facade at the first floor, 150 out and 250 high.
+        {"kind": "sweep", "id": "band", "storey": "first",
+         "path": [[0, -150, 0], [6000, -150, 0]],
+         "profile": [[-150, 0], [0, 0], [0, 250], [-150, 250]]},
+        # A garden wall 3 m before the facade, 2 m high, before a second ground floor window.
+        {"kind": "wall", "id": "garden", "storey": "ground", "start": [3500, -3000],
+         "end": [6000, -3000], "height_mm": 2000, "thickness_mm": 200},
+        {"kind": "window", "id": "low_window", "storey": "ground", "host": "wall",
+         "offset_mm": 4000, "width_mm": 1200, "height_mm": 1500, "sill_mm": 900},
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="south", title="South", kind="elevation", axis="y", direction=-1, scale=100,
+             paper="A3", detail="architectural")
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    ns = "{http://www.w3.org/2000/svg}"
+    root = ElementTree.parse(directory / "south.svg").getroot()
+    left, top, scale, xmin, ymin = (float(v) for v in root.get("data-view-frame").split())
+
+    def paper_y(z):
+        return top + (-z - ymin) / scale
+
+    tags = [t for t in root.iter(ns + "text") if t.get("class") == "opening-tag"]
+    texts = [t.text for t in tags]
+    assert "W01" in texts and any(t.startswith("W0") for t in texts if t != "W01"), texts
+
+    def box(t):
+        size, x, y = float(t.get("font-size")), float(t.get("x")), float(t.get("y"))
+        half = len(t.text) * size * 0.3
+        return x - half, y - 0.75 * size, x + half, y + 0.25 * size
+
+    # The stringcourse: z 3000 to 3250, across the facade.
+    band = (paper_y(3250), paper_y(3000))
+    on_band = [t.text for t in tags if box(t)[1] < band[1] and band[0] < box(t)[3]]
+    assert not on_band, on_band
+    # The window behind the garden wall (z 900-2400, 2 m high): not tagged at all.
+    garden_top = paper_y(2000)
+    assert not [t.text for t in tags if box(t)[3] > garden_top and float(t.get("x")) > 
+                left + (3500 - xmin) / scale], texts  # fmt: skip
+    assert len([t for t in texts if t.startswith("W")]) == 2, texts
 
 
 def test_saved_model_reopens_and_updates_host_cut(settings, project):
@@ -1686,13 +2086,12 @@ def test_requested_families_and_architectural_sheets(settings):
         # All showcase hosts face local -Y: outward swings go down on the paper.
         assert float(points[-1][1]) > float(points[0][1])
     detail = ElementTree.parse(Path(result["directory"]) / "frederiksberg_detail.svg").getroot()
-    bars = [
-        re.fullmatch(r"M([\d.]+) ([\d.]+)h([\d.]+)", p.get("d", ""))
-        for p in detail.iter("{http://www.w3.org/2000/svg}path")
-    ]
-    bars = [m for m in bars if m]
-    assert len(bars) == 1
-    assert float(bars[0][1]) + float(bars[0][3]) <= 410
+    ns = "{http://www.w3.org/2000/svg}"
+    scale_bars = [g for g in detail.iter(ns + "g") if g.get("class") == "scale-bar"]
+    assert len(scale_bars) == 1
+    rects = list(scale_bars[0].iter(ns + "rect"))
+    assert len(rects) >= 4
+    assert max(float(r.get("x")) + float(r.get("width")) for r in rects) <= 410
     ifc = (Path(result["directory"]) / "building.ifc").read_text()
     assert "ProductReference" in ifc and "Balcony assembly" in ifc
 
@@ -2866,7 +3265,7 @@ def test_a_color_scheme_fills_a_plans_rooms_under_its_walls_with_a_legend(settin
     assert svg.index('class="color-fill"') < svg.index('class="cut"'), "fills under the walls"
     legend = next(g for g in root.iter(ns + "g") if g.get("class") == "color-fill-legend")
     assert [t.text for t in legend.iter(ns + "text")] == [
-        "Color scheme: Department", "Flat A  ≈ 7.3 m²", "Flat B  ≈ 4.7 m²",
+        "Department", "Flat A  7.3 m²", "Flat B  4.7 m²",
     ]  # fmt: skip
 
 
@@ -2974,13 +3373,13 @@ def test_oblique_wall_opening_chain_sits_just_outside_its_own_face(settings, pro
             ]
             kind = "oblique" if min(abs(x1 - x0), abs(y1 - y0)) > 1e-3 else "cardinal"
             extensions[kind].append(math.hypot(x1 - x0, y1 - y0))
-    # The wing's chain: 10 mm past its outer face (150 mm out = 1.5 mm), plus the 2 mm overrun.
-    assert extensions["oblique"] and max(extensions["oblique"]) < 10 + 1.5 + 2 + 0.05, extensions
+    # The wing's chain: starts 1.5 mm off its outer face and runs 2 mm past the 10 mm line (10.5 mm).
+    assert extensions["oblique"] and max(extensions["oblique"]) < 10 - 1.5 + 2 + 0.05, extensions
     assert min(extensions["oblique"]) > 10
-    # Cardinal walls follow the same rule (see the court-wall test); 24 mm is the overall
-    # dimensions' fixed 22 mm offset.
+    # Cardinal walls follow the same rule (10.5 mm); the overall dimension sits 22 mm off the
+    # face with the same 1.5 mm gap and 2 mm overrun (22.5 mm).
     assert extensions["cardinal"]
-    assert {round(e, 3) for e in extensions["cardinal"]} <= {10 + 1.5 + 2, 24}, extensions
+    assert {round(e, 3) for e in extensions["cardinal"]} <= {10 - 1.5 + 2, 22 - 1.5 + 2}, extensions
 
 
 def test_head_arch_builds_a_stik_band_in_a_wall_pocket_and_refuses_clashes(settings, project_data):
@@ -3441,13 +3840,18 @@ def test_court_wall_chain_sits_at_its_face_and_facade_segments_stay_aligned(sett
             elif abs(x1 - x0) < 1e-6 and y1 > y0:
                 south.append((y0, y1 - y0))
     court = [length for x0, length in west if x0 == max(x for x, _ in west)]
-    # Chains start on the street wall's centre line; the overall dimension starts further out.
+    # Chains and the overall dimension both start 1.5 mm off the street wall's outer face.
     south = [length for y0, length in south if y0 == min(y for y, _ in south)]
-    # The court wall's chain: 10 mm past its 150 mm half-thickness, plus the 2 mm overrun; it
-    # used to run 140 mm across the court to the plan's west edge.
-    assert court and max(court) < 10 + 1.5 + 2 + 0.05, court
-    # Both street segments keep the balcony-clearing chain they had (1650 mm out: 16.5 mm).
-    assert south and all(abs(length - (10 + 16.5 + 2)) < 0.05 for length in south), south
+    # The court wall's chain: starts 1.5 mm off its outer face to 10 mm + 2 mm overrun (10.5 mm);
+    # it used to run 140 mm across the court to the plan's west edge.
+    assert court and max(court) < 10 - 1.5 + 2 + 0.05, court
+    # Both street segments share the balcony-clearing chain (1505 mm past outer face + 10 mm
+    # clearance - 1.5 mm gap + 2 mm overrun = 25.55 mm); the overall sits 12 mm further out.
+    south_chains = [length for length in south if length < 30]
+    assert south_chains and all(
+        abs(length - (10 + 15.05 - 1.5 + 2)) < 0.05 for length in south_chains
+    ), south
+    assert any(abs(length - (22 + 15.05 - 1.5 + 2)) < 0.05 for length in south), south
 
 
 def test_facade_gable_in_front_of_a_slope_paints_over_it_despite_the_slopes_eave(settings):
@@ -3908,6 +4312,27 @@ def test_elevation_balcony_labels_in_columns_stand_in_one_row_under_the_facade(
     assert abs((lines[1][2] - lines[1][0]) * 50 - 2400) < 1
 
 
+def test_a_built_hip_roof_gets_four_slope_marks_down_its_slopes(settings):
+    """Revit's roof plan slope arrows (tetragon.roof_slope) read from a built hip roof: one per
+    plane, each pointing down its slope, its pitch the roof's."""
+    runtime_check(
+        settings,
+        """
+from tetragon.freecad_native import bootstrap, roof_shape
+App=bootstrap()
+from tetragon.roof_slope import faces_of, marks
+roof=roof_shape(dict(length_mm=8000,width_mm=6000,overhang_mm=300,pitch_deg=40,
+ thickness_mm=150,roof_type='hip',origin=[0,0],eaves_mm=3000,rotation_deg=0),0)
+found=marks(faces_of(roof.Solids))
+assert len(found)==4,found
+assert all(abs(p-40)<0.5 for _,_,p in found),found
+# Each arrow points away from the roof's middle (4000, 3000): down its slope.
+for (x,y),(dx,dy),_ in found:
+    assert (x-4000)*dx+(y-3000)*dy>0,(x,y,dx,dy)
+""",
+    )
+
+
 def test_roof_plan_shades_slopes_apart_and_draws_hips_against_a_dark_fill(settings):
     runtime_check(
         settings,
@@ -3973,15 +4398,11 @@ def test_presentation_plan_window_is_a_light_frame_glass_and_sill_symbol(
     nodes = list(ElementTree.parse(directory / "plan.svg").iter())
     window = [n for n in nodes if n.get("data-element") == "window"]
     wall = next(n for n in nodes if n.get("data-element") == "joined-walls")
-    if not presentation:
-        # Technical plans keep their established window cut.
-        assert [(n.get("class"), n.get("stroke-width")) for n in window] == [("cut", "0.22")]
-        return
     roles = {n.get("data-role"): n for n in window if n.get("class") == "cut"}
     assert set(roles) == {"window-frame", "window-glass"}
-    assert roles["window-frame"].get("stroke-width") == ".13"
+    assert roles["window-frame"].get("stroke-width") == (".13" if presentation else ".18")
     assert roles["window-glass"].get("stroke-width") == ".09"
-    assert float(wall.get("stroke-width")) > 0.13
+    assert float(wall.get("stroke-width")) > float(roles["window-frame"].get("stroke-width"))
     # Sill and window-board lines across the reveal, at both faces of the 300 mm wall.
     sill = next(n for n in window if n.get("class") == "window-sill")
     runs = re.findall(r"M\s*([-\d.]+),([-\d.]+)\s*L\s*([-\d.]+),([-\d.]+)", sill.get("d"))
@@ -4346,6 +4767,2202 @@ def test_a_plan_tags_a_door_on_the_side_it_does_not_swing_into(settings, project
     assert (in_y - window_y) * (out_y - window_y) < 0 or abs(out_y - window_y) < 1, (in_y, out_y)
 
 
+def test_a_window_over_a_bath_is_tagged_outside_its_wall(settings, project_data):
+    """A window's mark in plan stands inside its wall, unless that spot lies on a fixture (a
+    bath under the window): then it stands outside, off the fixture's lines."""
+    project_data["elements"] += [
+        {"kind": "window", "id": "bath_window", "storey": "ground", "host": "wall",
+         "offset_mm": 3800, "width_mm": 1200, "height_mm": 1500, "sill_mm": 900},
+        {"kind": "fixture", "id": "bath", "storey": "ground", "fixture_type": "bath",
+         "position": [4400, 500], "rotation_deg": 180},
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural")
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    ns = "{http://www.w3.org/2000/svg}"
+    root = ElementTree.parse(directory / "plan.svg").getroot()
+    tags = sorted((float(t.get("x")), float(t.get("y"))) for t in root.iter(ns + "text")
+                  if t.get("class") == "opening-tag" and (t.text or "").startswith("W"))  # fmt: skip
+    assert len(tags) == 2, tags
+    (_, plain_y), (_, bath_y) = tags  # by paper x: the plain window, then the bath's
+    # Each 8 paper mm off the wall's centre line (150 mm half thickness + 5 mm at 1:50), on
+    # opposite sides: the plain window's inside, the bath window's outside.
+    assert abs(plain_y - bath_y) > 12, (plain_y, bath_y)
+
+
+def test_a_plan_draws_a_window_above_its_cut_dashed(settings, project_data):
+    """A window whose sill is above the plan's cut (a bathroom's high window) shows where the
+    cut wall has it: its jambs and its glass line, dashed, as overhead. One the cut passes
+    through is cut as before, with no overhead lines."""
+    project_data["elements"].append(
+        {"kind": "window", "id": "high", "storey": "ground", "host": "wall",
+         "offset_mm": 3800, "width_mm": 600, "height_mm": 900, "sill_mm": 1500}
+    )  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural")
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    root = ElementTree.parse(directory / "plan.svg").getroot()
+    above = [p for p in root.iter("{http://www.w3.org/2000/svg}path")
+             if p.get("class") == "opening-above"]  # fmt: skip
+    assert [p.get("data-element") for p in above] == ["high"], above
+    assert above[0].get("d").count("M") == 3  # two jambs and the glass line
+
+
+def test_an_associative_dimension_follows_the_window_it_measures(settings, project_data):
+    """A dimension referencing a wall's start and a window's edges is drawn where the window
+    is now: widened and moved after the dimension was placed, the sheet measures 1500 and
+    1400, not the stored 1000 and 1200."""
+    project_data["elements"][1].update(offset_mm=1500, width_mm=1400)  # moved after placing
+    dimension = {
+        "id": "d", "kind": "dimension", "space": "model",
+        "points": [[0, -1500, 0], [1000, -1500, 0], [2200, -1500, 0]],
+        "references": [{"element_id": "wall", "anchor": "start"},
+                       {"element_id": "window", "anchor": "left"},
+                       {"element_id": "window", "anchor": "right"}],
+    }  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural", annotations=[dimension])
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    texts = [t.text for t in ElementTree.parse(directory / "plan.svg").getroot().iter()
+             if t.tag.endswith("}text") and t.text]  # fmt: skip
+    assert "1500" in texts and "1400" in texts and "1000" not in texts, texts
+
+
+def test_a_tag_prints_its_windows_size_as_it_is_now(settings, project_data):
+    """A tag hosted on a window draws on the sheet as the window's width × height now: the
+    window widened after tagging reads 1600, at its new middle."""
+    project_data["elements"][1]["width_mm"] = 1600  # widened after it was tagged
+    tag = {"id": "t", "kind": "tag", "space": "model", "element_id": "window",
+           "tag_label": "width_height", "offset_mm": [0, 600], "points": [[1600, 600, 0]]}  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural", annotations=[tag])
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    texts = [t.text for t in ElementTree.parse(directory / "plan.svg").getroot().iter()
+             if t.tag.endswith("}text") and t.text]  # fmt: skip
+    assert "1600 × 1500" in texts, texts
+
+
+def test_a_views_filters_hide_what_they_match_on_its_sheet(settings, project_data):
+    """Revit's view filters: a plan with a filter "windows narrower than 1500" not visible
+    draws no W01 tag for its 1200 window; a filter matching nothing leaves it; a plain plan
+    tags it."""
+    plain = dict(id="plain", title="Plain", kind="plan", axis="z", position_mm=1200, scale=50,
+                 paper="A3", detail="architectural")  # fmt: skip
+    project_data["view_filters"] = [
+        {"id": "narrow", "name": "Narrow windows", "categories": ["window"],
+         "rules": [{"parameter": "width_mm", "operator": "less", "value": 1500}]},
+        {"id": "wide", "name": "Wide windows", "categories": ["window"],
+         "rules": [{"parameter": "width_mm", "operator": "greater", "value": 5000}]},
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        plain,
+        {**plain, "id": "narrow_off", "title": "Narrow off",
+         "filters": [{"filter": "narrow", "visible": False}]},
+        {**plain, "id": "wide_off", "title": "Wide off",
+         "filters": [{"filter": "wide", "visible": False}]},
+    ]  # fmt: skip
+    window = next(e for e in project_data["elements"] if e["kind"] == "window")
+    assert window["width_mm"] < 1500
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+
+    def texts(name):
+        root = ElementTree.parse(directory / f"{name}.svg").getroot()
+        return [t.text for t in root.iter() if t.tag.endswith("}text") and t.text]
+
+    assert "W01" in texts("plain")
+    assert "W01" not in texts("narrow_off")
+    assert "W01" in texts("wide_off")
+
+
+def test_a_views_visibility_graphics_hide_and_halftone_on_its_sheet(settings, project_data):
+    """Revit's Visibility/Graphics saved with the view: a plan hiding Windows draws no window
+    and no window tag, and draws its halftone Walls in the halftone layer; the same plan
+    without it tags the window W01."""
+    plain = dict(id="plain", title="Plain", kind="plan", axis="z", position_mm=1200, scale=50,
+                 paper="A3", detail="architectural")  # fmt: skip
+    project_data["drawings"] = [
+        plain,
+        {**plain, "id": "vg", "title": "VG", "hidden_categories": ["window"],
+         "halftone_categories": ["wall"]},
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+
+    def read(name):
+        root = ElementTree.parse(directory / f"{name}.svg").getroot()
+        texts = [t.text for t in root.iter() if t.tag.endswith("}text") and t.text]
+        groups = [g.get("class") for g in root.iter() if g.tag.endswith("}g")]
+        return texts, groups
+
+    texts, groups = read("plain")
+    assert "W01" in texts, texts
+    texts, groups = read("vg")
+    assert "W01" not in texts, texts
+    assert "phase-existing" in groups, groups  # the walls, halftone
+
+
+def test_an_oblique_elevation_draws_a_turned_building_as_a_square_one(settings, project_data):
+    """Revit's elevation at an angle (tetragon.oblique): the test building turned 30° and an
+    elevation turned 30° with it print the same sheet texts (tags, levels, dimensions) as the
+    building square to the axes in a square elevation; a section across it likewise."""
+    from tetragon.placing import rotated_all
+
+    elevation = dict(id="south", title="South", kind="elevation", axis="y", direction=-1,
+                     position_mm=-5000, scale=50, paper="A3", detail="architectural")  # fmt: skip
+
+    def texts(data, drawing, name):
+        data = {**data, "id": name, "drawings": [drawing]}
+        project = Project.model_validate(data)
+        ws = Workspace(settings.workspace)
+        ws.save(project)
+        directory = Path(build(settings, ws, project, ["svg"])["directory"])
+        root = ElementTree.parse(directory / "south.svg").getroot()
+        return sorted(t.text for t in root.iter() if t.tag.endswith("}text") and t.text)
+
+    ids = [e["id"] for e in project_data["elements"]]
+    turned = {**project_data, "elements": rotated_all(project_data["elements"], ids, (0, 0), 30)}
+    # A section across the wall (looking -x at x 3000) too: its cut.
+    section = {**elevation, "kind": "section", "axis": "x", "direction": 1, "position_mm": 3000}
+    for n, drawing in enumerate((elevation, section)):
+        square = texts(project_data, drawing, f"square{n}")
+        oblique = texts(turned, {**drawing, "angle_deg": 30}, f"oblique{n}")
+        assert square and oblique == square, (drawing["kind"], square, oblique)
+    assert "W01" in texts(project_data, elevation, "tagged"), "the facade's window is tagged"
+
+
+def test_a_plan_turned_on_its_sheet_draws_a_turned_building_as_a_square_one(settings, project_data):
+    """A plan turned on its sheet (Drawing.rotation_deg, drawn as tetragon.oblique draws a
+    turned view): the test building turned 90° (and 180°) in a plan turned with it prints the
+    same sheet texts (tags, dimensions, levels) as the square building in a plain plan."""
+    from tetragon.placing import rotated_all
+
+    plan = dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+                paper="A3", detail="architectural")  # fmt: skip
+
+    def texts(data, drawing, name):
+        data = {**data, "id": name, "drawings": [drawing]}
+        project = Project.model_validate(data)
+        ws = Workspace(settings.workspace)
+        ws.save(project)
+        directory = Path(build(settings, ws, project, ["svg"])["directory"])
+        root = ElementTree.parse(directory / "plan.svg").getroot()
+        return sorted(t.text for t in root.iter() if t.tag.endswith("}text") and t.text)
+
+    square = texts(project_data, plan, "square")
+    ids = [e["id"] for e in project_data["elements"]]
+    for turn in (90, 180):
+        turned = {**project_data,
+                  "elements": rotated_all(project_data["elements"], ids, (0, 0), turn)}  # fmt: skip
+        assert texts(turned, {**plan, "rotation_deg": turn}, f"turned{turn}") == square, turn
+    assert square
+
+
+def test_a_curved_wall_builds_its_arc_with_a_flat_window_cut_through_it(settings, tmp_path):
+    """Revit's curved wall (tetragon.wall_arcs): a half-circle wall of radius 3000 builds as
+    the band between its two arcs, a flat window set on the tangent at its middle cut clean
+    through it; its plan cuts the curve. The wall's volume is its arc's area less the hole."""
+    project = {
+        "id": "arc", "name": "Arc", "storeys": [
+            {"id": "g", "name": "Ground", "elevation_mm": 0, "height_mm": 3000}],
+        "elements": [
+            {"kind": "wall", "id": "c", "storey": "g", "start": [0, 0], "end": [6000, 0],
+             "arc_mm": -3000, "thickness_mm": 300, "height_mm": 3000},
+            {"kind": "window", "id": "w", "storey": "g", "host": "c", "offset_mm": 4112,
+             "width_mm": 1000, "height_mm": 1200, "sill_mm": 900},
+        ],
+        "drawings": [{"id": "plan", "title": "Plan", "kind": "plan", "axis": "z",
+                      "position_mm": 1200, "detail": "architectural", "scale": 50}],
+    }  # fmt: skip
+    data = tmp_path / "arc.json"
+    data.write_text(Project.model_validate(project).model_dump_json())
+    runtime_check(
+        settings,
+        """
+import json,math,sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap,build_document
+from tetragon.architectural_drawings import sheet
+App=bootstrap()
+p=json.loads(Path(sys.argv[1]).read_text())
+doc,objects,report=build_document(p)
+wall,window=objects['c'].Shape,objects['w'].Shape
+assert wall.isValid() and window.isValid()
+band=math.pi/2*(3150**2-2850**2)*3000  # a half annulus, 3000 high
+assert band-1000*1200*330<wall.Volume<band-1000*1200*290,(wall.Volume,band)
+# The window stands where the arc is at its middle: 4612 along, centre (3000, 0), r 3000.
+c=window.BoundBox.Center
+a=math.pi-4612/3000
+assert abs(math.hypot(c.x-3000,c.y)-3000)<200 and abs(math.atan2(-c.y,c.x-3000)-a)<0.05,(c,a)
+svg=sheet(objects,p['drawings'][0],p)
+assert 'class="cut"' in svg and 'data-element="joined-walls"' in svg  # the curve, cut
+assert 'class="opening-tag"' in svg  # and its window tagged
+App.closeDocument(doc.Name)
+""",
+        data,
+    )
+
+
+def test_a_curved_wall_exports_to_ifc_with_its_window_voided(settings, project_data):
+    """A curved wall and its window build and export to IFC as a straight one does: one
+    IfcWall, its window filling a void through the arc's bulge, the file valid."""
+    wall = project_data["elements"][0]
+    project_data["elements"][0] = {**wall, "arc_mm": -1500}
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg", "ifc"])
+    text = (Path(result["directory"]) / "building.ifc").read_text()
+    assert text.count("IFCWALL(") == 1 and "IFCWINDOW(" in text
+    assert "IFCRELVOIDSELEMENT(" in text and "IFCRELFILLSELEMENT(" in text
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+bootstrap()
+import ifcopenshell, ifcopenshell.validate
+model = ifcopenshell.open(sys.argv[1])
+logger = ifcopenshell.validate.json_logger()
+ifcopenshell.validate.validate(model, logger)
+assert not logger.statements, logger.statements
+""",
+        Path(result["directory"]) / "building.ifc",
+    )
+
+
+def test_a_curved_wall_mitres_to_the_straight_walls_it_shares_ends_with(settings):
+    """Revit's curved wall joins: a 4000 arc bulging 800 between two straight 300 walls meets
+    each in one mitre line, its tangent at the end standing in for it (wall_arcs.tangent_proxy):
+    at 1500 up, both corners of its section's end are the straight wall's, outer face to outer
+    face and inner to inner, with nothing between them, for either bulge."""
+    runtime_check(
+        settings,
+        """
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+for bulge in (800, -800):
+    walls = [dict(id='arc', kind='wall', storey='g', start=[0, 0], end=[4000, 0], arc_mm=bulge,
+                  height_mm=3000, thickness_mm=300, role='exterior'),
+             dict(id='east', kind='wall', storey='g', start=[4000, 0], end=[4000, -3000],
+                  height_mm=3000, thickness_mm=300, role='exterior'),
+             dict(id='west', kind='wall', storey='g', start=[0, -3000], end=[0, 0],
+                  height_mm=3000, thickness_mm=300, role='exterior')]
+    p = Project.model_validate(dict(id='a', name='A', elements=walls, storeys=[
+        dict(id='g', name='G', elevation_mm=0, height_mm=3000)])).model_dump(mode='json')
+    doc, objs, _ = build_document(p)
+    def corners(k):
+        return [(v.X, v.Y) for w in objs[k].Shape.slice(App.Vector(0, 0, 1), 1500)
+                for v in w.Vertexes]
+    arc = corners('arc')
+    for k in ('east', 'west'):
+        assert objs[k].Shape.common(objs['arc'].Shape).Volume < 1, (bulge, k)
+        near = [c for c in corners(k) if abs(c[1]) < 400]  # its end at the arc
+        shared = [c for c in near if any(abs(c[0] - a[0]) < 1 and abs(c[1] - a[1]) < 1 for a in arc)]
+        assert len(shared) == 2, (bulge, k, near, arc)
+    App.closeDocument(doc.Name)
+""",
+    )
+
+
+def test_two_curved_walls_mitre_on_their_own_faces(settings):
+    """Two curved walls sharing an end mitre on the line through where their face arcs cross
+    (wall_arcs.circle_circle), not their tangents': at 1500 up, both corners of each one's
+    section at the joint are the other's, with nothing between them, bulging out or in (an
+    inward pair meeting under 45° is an acute junction, refused as straight walls' are)."""
+    runtime_check(
+        settings,
+        """
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+for bulge in (800, -300):
+    walls = [dict(id='a', kind='wall', storey='g', start=[0, 0], end=[4000, 0], arc_mm=bulge,
+                  height_mm=3000, thickness_mm=300, role='exterior'),
+             dict(id='b', kind='wall', storey='g', start=[4000, 0], end=[4000, -4000],
+                  arc_mm=bulge, height_mm=3000, thickness_mm=300, role='exterior')]
+    p = Project.model_validate(dict(id='c', name='C', elements=walls, storeys=[
+        dict(id='g', name='G', elevation_mm=0, height_mm=3000)])).model_dump(mode='json')
+    doc, objs, _ = build_document(p)
+    def corners(k):
+        return [(v.X, v.Y) for w in objs[k].Shape.slice(App.Vector(0, 0, 1), 1500)
+                for v in w.Vertexes if abs(v.X - 4000) < 500 and abs(v.Y) < 500]
+    a, b = corners('a'), corners('b')
+    shared = [c for c in a if any(abs(c[0] - d[0]) < 1 and abs(c[1] - d[1]) < 1 for d in b)]
+    assert len(shared) == 2, (bulge, a, b)
+    assert objs['a'].Shape.common(objs['b'].Shape).Volume < 1, bulge
+    App.closeDocument(doc.Name)
+""",
+    )
+
+
+def test_a_wall_opening_cuts_its_hole_straight_or_curved(settings):
+    """Revit's Wall Opening (models.WallCut): a 1200 x 2100 hole from the floor through a
+    straight 300 wall takes exactly its volume out and splits the wall's plan cut in two; one
+    in a curved wall builds valid, its volume less than the wall's."""
+    runtime_check(
+        settings,
+        """
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+cut = {'offset_mm': 2000, 'width_mm': 1200, 'sill_mm': 0, 'height_mm': 2100}
+walls = [dict(id='plain', kind='wall', storey='g', start=[0, 0], end=[6000, 0], height_mm=3000,
+              thickness_mm=300),
+         dict(id='cut', kind='wall', storey='g', start=[0, 5000], end=[6000, 5000],
+              height_mm=3000, thickness_mm=300, cuts=[cut]),
+         dict(id='arc', kind='wall', storey='g', start=[0, 10000], end=[6000, 10000],
+              arc_mm=1500, height_mm=3000, thickness_mm=300, cuts=[cut]),
+         dict(id='arc0', kind='wall', storey='g', start=[0, 15000], end=[6000, 15000],
+              arc_mm=1500, height_mm=3000, thickness_mm=300)]
+p = Project.model_validate(dict(id='o', name='O', elements=walls, storeys=[
+    dict(id='g', name='G', elevation_mm=0, height_mm=3000)])).model_dump(mode='json')
+doc, objs, _ = build_document(p)
+plain, holed = objs['plain'].Shape, objs['cut'].Shape
+assert holed.isValid() and abs(plain.Volume - holed.Volume - 1200 * 300 * 2100) < 1, (
+    plain.Volume - holed.Volume)
+assert len(holed.slice(App.Vector(0, 0, 1), 1200)) == 2  # its plan cut, in two
+assert abs(len(holed.slice(App.Vector(0, 0, 1), 2500)) - 1) == 0  # above the hole, whole
+arc, arc0 = objs['arc'].Shape, objs['arc0'].Shape
+assert arc.isValid() and arc0.Volume - arc.Volume > 1200 * 300 * 2100 * 0.95
+""",
+    )
+
+
+def test_a_wall_reveal_grooves_its_face_through_a_mitred_corner(settings):
+    """Revit's Wall Reveal (models.WallReveal): a 25 x 15 groove at 1000 along the exterior
+    faces of two walls mitred at a corner takes its volume out of each, and runs on round the
+    corner (the groove cuts each wall's mitred end)."""
+    runtime_check(
+        settings,
+        """
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+import Part
+def walls(reveal):
+    r = [{'z_mm': 1000, 'height_mm': 25, 'depth_mm': 15}] if reveal else []
+    return [dict(id='a', kind='wall', storey='g', start=[0, 0], end=[6000, 0], height_mm=3000,
+                 thickness_mm=300, role='exterior', reveals=r),
+            dict(id='b', kind='wall', storey='g', start=[6000, 0], end=[6000, 4000],
+                 height_mm=3000, thickness_mm=300, role='exterior', reveals=r)]
+volumes = []
+for reveal in (False, True):
+    p = Project.model_validate(dict(id='r', name='R', elements=walls(reveal), storeys=[
+        dict(id='g', name='G', elevation_mm=0, height_mm=3000)])).model_dump(mode='json')
+    doc, objs, _ = build_document(p)
+    volumes.append({k: objs[k].Shape.Volume for k in 'ab'})
+    if reveal:
+        a = objs['a'].Shape
+        assert a.isValid()
+        # The exterior face (local -y, y = -150) has the groove at 1000..1025, 15 deep.
+        probe = Part.makeBox(100, 10, 10, App.Vector(3000, -150, 1007))
+        assert a.common(probe).Volume < 1e-6, a.common(probe).Volume  # in the groove
+        probe = Part.makeBox(100, 10, 10, App.Vector(3000, -140, 1050))
+        assert a.common(probe).Volume > 0  # above it, wall
+    App.closeDocument(doc.Name)
+for k in 'ab':
+    lost = volumes[0][k] - volumes[1][k]
+    assert lost > 25 * 15 * 3800, (k, lost)  # at least its own face's run, corner included
+""",
+    )
+
+
+def test_vertical_and_profiled_reveals_take_their_grooves_out_of_the_wall(settings):
+    """Revit's Vertical Reveal and reveal profiles (models.WallReveal): a 30 x 15 groove up a
+    3000 high wall at 2000 along it takes its profile's area times the wall's height: a
+    rectangle's, a V's half and a round one's half ellipse."""
+    runtime_check(
+        settings,
+        """
+import math
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+import Part
+def volume(reveals):
+    wall = dict(id='a', kind='wall', storey='g', start=[0, 0], end=[6000, 0], height_mm=3000,
+                thickness_mm=300, reveals=reveals)
+    p = Project.model_validate(dict(id='r', name='R', elements=[wall], storeys=[
+        dict(id='g', name='G', elevation_mm=0, height_mm=3000)])).model_dump(mode='json')
+    doc, objs, _ = build_document(p)
+    shape = objs['a'].Shape
+    assert shape.isValid()
+    result = shape.Volume
+    if reveals and reveals[0]['profile'] == 'rectangular':
+        probe = Part.makeBox(10, 10, 10, App.Vector(2010, -150, 1500))
+        assert shape.common(probe).Volume < 1e-6  # in the groove
+        probe = Part.makeBox(10, 10, 10, App.Vector(2050, -150, 1500))
+        assert shape.common(probe).Volume > 0  # beside it, wall
+    App.closeDocument(doc.Name)
+    return result
+whole = volume([])
+areas = {'rectangular': 30 * 15, 'v': 30 * 15 / 2, 'round': math.pi * 15 * 15 / 2}
+for profile, area in areas.items():
+    reveal = dict(z_mm=0, height_mm=30, depth_mm=15, direction='vertical', offset_mm=2000,
+                  profile=profile)
+    lost = whole - volume([reveal])
+    assert abs(lost - area * 3000) < area * 3000 * 0.02, (profile, lost, area * 3000)
+""",
+    )
+
+
+def test_join_geometry_cuts_the_second_where_they_meet(settings):
+    """Revit's Join Geometry (tetragon.model_joins): a 300 x 300 column joined to a 200 thick
+    floor it stands through takes its cross-section times the floor's thickness out of the
+    floor; switched, the floor takes it out of the column instead."""
+    runtime_check(
+        settings,
+        """
+from tetragon import model_joins
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+slab = {'kind': 'slab', 'id': 'f', 'storey': 'g', 'thickness_mm': 200, 'base_mm': 1000,
+        'outline': [[0, 0], [4000, 0], [4000, 4000], [0, 4000]]}
+column = {'kind': 'column', 'id': 'c', 'storey': 'g', 'position': [2000, 2000]}
+base = {'id': 'j', 'name': 'J', 'storeys': [dict(id='g', name='G', elevation_mm=0,
+                                                  height_mm=3000)]}
+def volumes(elements):
+    p = Project.model_validate({**base, 'elements': elements}).model_dump(mode='json')
+    doc, objs, _ = build_document(p)
+    assert all(objs[k].Shape.isValid() for k in 'fc')
+    out = {k: objs[k].Shape.Volume for k in 'fc'}
+    App.closeDocument(doc.Name)
+    return out
+plain = volumes([slab, column])
+(cut_floor,) = model_joins.joined([slab, column], 'c', 'f')
+joined = volumes([cut_floor, column])
+overlap = 300 * 300 * 200
+assert abs(plain['f'] - joined['f'] - overlap) < 1, (plain, joined)
+assert abs(plain['c'] - joined['c']) < 1
+records = {r['id']: r for r in model_joins.switched([cut_floor, column], 'c', 'f')}
+switched = volumes([records['f'], records['c']])
+assert abs(plain['c'] - switched['c'] - overlap) < 1 and abs(plain['f'] - switched['f']) < 1
+""",
+    )
+
+
+def test_model_text_builds_its_letters_standing_or_lying(settings):
+    """Revit's Model Text (models.ModelText): "12A" 400 high stands on its baseline 2200 up,
+    its letters 20 deep in front of local y = 0, their holes kept (an A's), centred about its
+    position; lying, it reads in plan 20 thick."""
+    runtime_check(
+        settings,
+        """
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+base = {'id': 't', 'name': 'T', 'storeys': [dict(id='g', name='G', elevation_mm=0,
+                                                  height_mm=3000)], 'elements': []}
+stand = placing.model_text(base, 'g', (1000, 0), '12A', 400, base_mm=2200, align='center')
+lie = {**placing.model_text(base, 'g', (0, 5000), '12A', 400, orientation='horizontal'),
+       'id': 'model_text_2'}
+p = Project.model_validate({**base, 'elements': [stand, lie]}).model_dump(mode='json')
+doc, objs, _ = build_document(p)
+shape = objs['model_text_1'].Shape
+assert shape.isValid() and len(shape.Solids) >= 3, len(shape.Solids)
+box = shape.BoundBox
+assert abs(box.YMin + 20) < 0.01 and abs(box.YMax) < 0.01, box
+assert 2200 - 1 < box.ZMin < 2200 + 40 and 2200 + 250 < box.ZMax < 2200 + 450, box
+assert abs((box.XMin + box.XMax) / 2 - 1000) < 1, box
+holes = sum(len(f.Wires) - 1 for s in shape.Solids for f in s.Faces if abs(f.normalAt(0, 0).y) > 0.99)
+assert holes >= 2, holes  # the A's counter, front and back
+flat = objs['model_text_2'].Shape.BoundBox
+assert abs(flat.ZMin) < 0.01 and abs(flat.ZMax - 20) < 0.01 and flat.XMin >= -1, flat
+""",
+    )
+
+
+def test_model_text_on_a_facade_builds_prints_and_exports(settings, project_data):
+    """Model Text on the test building's exterior face (a house number) goes through a whole
+    build: its elevation sheet prints, the IFC holds it as a building element proxy, and the
+    render mesh takes it."""
+    from tetragon import placing
+
+    number = placing.model_text(project_data, "ground", (3000, -150), "12A", 400,
+                                base_mm=2300, align="center")  # fmt: skip
+    elevation = dict(id="south", title="South", kind="elevation", axis="y", direction=-1,
+                     position_mm=-5000, scale=50, paper="A3", detail="architectural")  # fmt: skip
+    data = {**project_data, "id": "number", "elements": [*project_data["elements"], number],
+            "drawings": [elevation]}  # fmt: skip
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg", "ifc", "mesh"])
+    directory = Path(result["directory"])
+    assert (directory / "south.svg").stat().st_size > 0
+    ifc = next(directory.glob("*.ifc")).read_text(errors="ignore")
+    assert "IFCBUILDINGELEMENTPROXY" in ifc.upper() and "model_text_1" in ifc
+
+
+def test_a_toposurface_builds_its_ground_and_a_site_plan_draws_its_contours(settings, project_data):
+    """Revit's Toposurface (models.Toposurface): a hill of five points builds as one valid
+    solid, its top through its points, its bottom 800 below its lowest; its volume the
+    triangulated top's prism down to it. The building's site plan draws its contours, and the
+    IFC and render mesh take it."""
+    from tetragon import placing, topography
+
+    hill = [(-4000, -4000, -300), (10000, -4000, -100), (10000, 4000, 600), (-4000, 4000, 300),
+            (3000, 0, 900)]  # fmt: skip
+    ground = placing.toposurface(project_data, "ground", hill, depth_mm=800)
+    site = dict(id="site", title="Site", kind="site", axis="z", position_mm=20000, scale=200,
+                paper="A3", detail="architectural")  # fmt: skip
+    data = {**project_data, "id": "topo", "elements": [*project_data["elements"], ground],
+            "drawings": [site]}  # fmt: skip
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg", "ifc", "mesh"])
+    directory = Path(result["directory"])
+    svg = (directory / "site.svg").read_text()
+    lines = topography.contours(hill, topography.triangles(hill), 500)
+    assert svg.count('<path class="contour') == len(lines) > 0
+    assert "toposurface_1" in next(directory.glob("*.ifc")).read_text(errors="ignore")
+    # Its render mesh is the site's ground: grass, its lowest surveyed point where the render's
+    # flat ground goes under it.
+    meshes = json.loads((directory / "render-mesh.json").read_text())["meshes"]
+    ground = [m for m in meshes if m["element_id"] == "toposurface_1"]
+    assert [m["role"] for m in ground] == ["lawn"] and ground[0]["terrain_low_m"] == -0.3
+    runtime_check(
+        settings,
+        f"""
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+doc = App.openDocument({str(next(directory.glob("*.FCStd")))!r})
+obj = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == 'toposurface_1')
+shape = obj.Shape
+assert shape.isValid() and len(shape.Solids) == 1, shape
+box = shape.BoundBox
+assert abs(box.ZMax - 900) < 0.5 and abs(box.ZMin - (-300 - 800)) < 0.5, box
+""",
+    )
+
+
+def test_dependent_sheets_print_their_matchline_and_where_the_other_part_is(settings, project_data):
+    """Revit's Matchlines (tetragon.matchlines): the test building's plan split into a west and
+    an east dependent meeting at x 3000; each dependent's sheet prints MATCH LINE and SEE the
+    other's sheet number."""
+    from tetragon import matchlines, scope_boxes
+
+    plan = dict(id="plan", title="Ground", kind="plan", axis="z", position_mm=1200, scale=50,
+                paper="A3", detail="architectural")  # fmt: skip
+    data = {**project_data, "id": "parts", "drawings": [plan]}
+    west = {**scope_boxes.dependent_duplicated(data, "plan"), "crop_view": True,
+            "crop_region_mm": [-1000, -2000, 3200, 2000], "sheet_number": "A-101"}  # fmt: skip
+    data["drawings"].append(west)
+    east = {**scope_boxes.dependent_duplicated(data, "plan"), "crop_view": True,
+            "crop_region_mm": [2800, -2000, 7000, 2000], "sheet_number": "A-102"}  # fmt: skip
+    data["drawings"].append(east)
+    parent, _ = matchlines.placed(data, "plan")
+    data["drawings"][0] = parent
+    for view in (west, east):  # the dependents show the parent's matchline
+        view["annotations"] = parent["annotations"]
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    for view, other in ((west, "A-102"), (east, "A-101")):
+        svg = (directory / f"{view['id']}.svg").read_text()
+        assert "MATCH LINE" in svg and f"SEE {other}" in svg, view["id"]
+
+
+def test_paint_lies_on_its_walls_face_round_its_openings_and_splits_to_its_region(
+    settings, project_data
+):
+    """Revit's Paint and Split Face (models.Paint): white render over the test wall's whole
+    exterior face is its face less its window, 2 mm thick in front of it (local -y); a split
+    plinth 600 high is its region's area, 2 mm; interior paint lies on the other side. The
+    elevation builds, and the render mesh takes the paint by its material."""
+    from tetragon import placing
+
+    whole = placing.painted(project_data, "wall", material="White render", display_color="#f2efe8")
+    data = {**project_data, "elements": [*project_data["elements"], whole]}
+    plinth = placing.painted(data, "wall", material="Dark grey paint", region_mm=(0, 0, 6000, 600))
+    data = {**data, "elements": [*data["elements"], plinth]}
+    inside = placing.painted(data, "wall", "interior", "Painted render")
+    data = {**data, "id": "painted", "elements": [*data["elements"], inside],
+            "drawings": [dict(id="south", title="South", kind="elevation", axis="y", direction=-1,
+                              position_mm=-5000, scale=50, paper="A3",
+                              detail="architectural")]}  # fmt: skip
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg", "mesh"])
+    directory = Path(result["directory"])
+    assert (directory / "south.svg").stat().st_size > 0
+    meshes = json.loads((directory / "render-mesh.json").read_text())["meshes"]
+    roles = {m["element_id"]: m["role"] for m in meshes if m["element_id"].startswith("paint")}
+    assert roles == {"paint_1": "plaster", "paint_2": "plaster", "paint_3": "plaster"}
+    runtime_check(
+        settings,
+        f"""
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+doc = App.openDocument({str(next(directory.glob("*.FCStd")))!r})
+objs = {{getattr(o, 'TetragonId', ''): o for o in doc.Objects}}
+face = 6000 * 3000 - 1200 * 1500
+whole, plinth, inside = (objs[k].Shape for k in ('paint_1', 'paint_2', 'paint_3'))
+assert all(s.isValid() for s in (whole, plinth, inside))
+assert abs(whole.Volume - face * 2) < face * 2 * 0.01, (whole.Volume, face * 2)
+assert abs(plinth.Volume - 6000 * 600 * 3) < 1, plinth.Volume  # a region stands 1 mm proud
+box, wall = whole.BoundBox, objs['wall'].Shape.BoundBox
+assert abs(box.YMax - wall.YMin) < 0.01 and abs(box.YMin - (wall.YMin - 2)) < 0.01, box
+inner = inside.BoundBox
+assert abs(inner.YMin - wall.YMax) < 0.01 and abs(inner.YMax - (wall.YMax + 2)) < 0.01, inner
+""",
+    )
+
+
+def test_paint_lies_on_a_floors_top_a_roofs_slopes_and_a_ceilings_soffit(settings):
+    """Revit's Paint beyond walls (models.Paint): on a two-layer floor's top only the top layer's
+    face is painted (the face between its layers is no face to paint); on a gable roof's top
+    both slopes, each 2 mm along its own normal; on a ceiling its soffit."""
+    runtime_check(
+        settings,
+        """
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000)]
+slab = {'id': 'f', 'kind': 'slab', 'storey': 'g', 'thickness_mm': 200, 'base_mm': 0,
+        'outline': [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
+        'layers': [{'material': 'Concrete', 'thickness_mm': 150},
+                   {'material': 'Oak floor', 'thickness_mm': 50}]}
+roof = {'kind': 'roof', 'id': 'r', 'storey': 'g', 'origin': [10000, 0], 'length_mm': 6000,
+        'width_mm': 4000, 'eaves_mm': 3000, 'pitch_deg': 35, 'overhang_mm': 0}
+ceiling = {'id': 'c', 'kind': 'ceiling', 'storey': 'g', 'height_mm': 2600,
+           'outline': [[0, 0], [6000, 0], [6000, 4000], [0, 4000]]}
+data = {'id': 'paint', 'name': 'P', 'storeys': storeys, 'elements': [slab, roof, ceiling]}
+for host, face in (('f', 'top'), ('r', 'top'), ('c', 'bottom')):
+    data['elements'].append(placing.painted(data, host, face, 'Timber cladding'))
+p = Project.model_validate(data).model_dump(mode='json')
+doc, objs, _ = build_document(p)
+floor, slopes, soffit = (objs[f'paint_{i}'].Shape for i in (1, 2, 3))
+assert all(s.isValid() for s in (floor, slopes, soffit))
+assert abs(floor.Volume - 6000 * 4000 * 2) < 1, floor.Volume
+assert abs(floor.BoundBox.ZMin - 200) < 0.01 and abs(floor.BoundBox.ZMax - 202) < 0.01
+top = sum(f.Area for f in objs['r'].Shape.Faces if f.normalAt(0, 0).z > 0.2)
+assert abs(slopes.Volume - top * 2) < top * 2 * 0.01, (slopes.Volume, top * 2)
+assert len(slopes.Solids) == 2
+under = objs['c'].Shape.BoundBox.ZMin
+assert abs(soffit.Volume - 6000 * 4000 * 2) < 1 and abs(soffit.BoundBox.ZMax - under) < 0.01
+""",
+    )
+
+
+def test_a_split_face_paints_its_outline_on_a_floor_a_roofs_slopes_and_a_soffit(settings):
+    """Revit's Split Face beyond walls (models.Paint.outline_mm): a plan outline paints the part
+    of a floor's top, a roof's slopes (its area up the slope) and a ceiling's soffit it lies
+    over, 3 mm deep (a split part 1 mm over the whole face's paint); an outline off the face
+    fails the build, named."""
+    runtime_check(
+        settings,
+        """
+import math
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000)]
+slab = {'id': 'f', 'kind': 'slab', 'storey': 'g', 'thickness_mm': 200, 'base_mm': 0,
+        'outline': [[0, 0], [6000, 0], [6000, 4000], [0, 4000]]}
+roof = {'kind': 'roof', 'id': 'r', 'storey': 'g', 'origin': [10000, 0], 'length_mm': 6000,
+        'width_mm': 4000, 'eaves_mm': 3000, 'pitch_deg': 35, 'overhang_mm': 0}
+ceiling = {'id': 'c', 'kind': 'ceiling', 'storey': 'g', 'height_mm': 2600,
+           'outline': [[0, 0], [6000, 0], [6000, 4000], [0, 4000]]}
+data = {'id': 'split', 'name': 'S', 'storeys': storeys, 'elements': [slab, roof, ceiling]}
+rug = [(1000, 1000), (3000, 1000), (3000, 2500), (1000, 2500)]
+band = [(11000, -100), (13000, -100), (13000, 4100), (11000, 4100)]  # over both slopes
+data['elements'].append(placing.painted(data, 'f', 'top', 'Timber cladding', outline_mm=rug))
+data['elements'].append(placing.painted(data, 'r', 'top', 'Zinc cladding', outline_mm=band))
+data['elements'].append(placing.painted(data, 'c', 'bottom', outline_mm=rug))
+p = Project.model_validate(data).model_dump(mode='json')
+doc, objs, _ = build_document(p)
+floor, slopes, soffit = (objs[f'paint_{i}'].Shape for i in (1, 2, 3))
+assert all(s.isValid() for s in (floor, slopes, soffit))
+assert abs(floor.Volume - 2000 * 1500 * 3) < 1, floor.Volume
+assert abs(floor.BoundBox.XMin - 1000) < 0.01 and abs(floor.BoundBox.ZMin - 200) < 0.01
+up_slope = 2000 * 4000 / math.cos(math.radians(35))
+assert abs(slopes.Volume - up_slope * 3) < up_slope * 3 * 0.01, (slopes.Volume, up_slope * 3)
+assert len(slopes.Solids) == 2
+assert abs(soffit.Volume - 2000 * 1500 * 3) < 1, soffit.Volume
+off = placing.painted(data, 'f', 'top', outline_mm=[(20000, 0), (21000, 0), (21000, 900)])
+p = Project.model_validate({**data, 'elements': [slab, off]}).model_dump(mode='json')
+try:
+    build_document(p)
+except ValueError as exc:
+    assert 'validation failed: paint_4' in str(exc), exc
+else:
+    raise AssertionError('an outline off its floor built')
+""",
+    )
+
+
+def test_keynotes_print_boxed_on_a_plan_with_their_legend(settings, project_data):
+    """Revit's Keynotes (tetragon.keynotes): the test wall's Element keynote and a User keynote
+    print boxed on the built plan sheet, the one its wall's Keynote, the other its key's text,
+    and the Keynote Legend keys both in key order."""
+    from tetragon import keynotes
+
+    table = "B2010\tExterior walls\nB2010.A1\tBrick cavity wall\tB2010\nC1030\tFittings\n"
+    project_data["elements"][0]["keynote"] = "B2010.A1"
+    plan = dict(id="plan", title="Ground", kind="plan", axis="z", position_mm=1200, scale=50,
+                paper="A3", detail="architectural")  # fmt: skip
+    plan = keynotes.placed(plan, project_data["elements"], (2500, -1500), element_id="wall",
+                           z=1200)  # fmt: skip
+    plan = keynotes.placed(plan, project_data["elements"], (4000, 2500), key="C1030",
+                           leader_end=(3000, 1000), display="text", z=1200)  # fmt: skip
+    plan = keynotes.legend_placed(plan, (7000, 4000), z=1200)
+    data = {**project_data, "id": "keyed", "drawings": [plan], "keynotes": keynotes.parsed(table)}
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg"])
+    svg = (Path(result["directory"]) / "plan.svg").read_text()
+    assert svg.count('class="keynote-box"') == 2, svg.count('class="keynote-box"')
+    assert ">B2010.A1</text>" in svg and ">Fittings</text>" in svg
+    assert ">Keynote Legend</text>" in svg and ">Brick cavity wall</text>" in svg
+    assert svg.index(">B2010.A1</text>", svg.index('class="legend"')) < svg.index(">C1030</text>")
+
+
+def test_model_lines_print_on_their_levels_plan_and_the_elevation(settings, project_data):
+    """Revit's Model Lines (tetragon.model_lines): a dashed line on the ground level in front of
+    the test wall prints on the ground plan, the south elevation and a 3D view, and builds as
+    nothing."""
+    from tetragon import model_lines
+
+    line = model_lines.placed(project_data, "ground", [(500, -1500), (5500, -1500, 1000)], "dashed")
+    views = [dict(id="plan", title="Ground", kind="plan", axis="z", position_mm=1200, scale=50,
+                  paper="A3", detail="architectural"),
+             dict(id="south", title="South", kind="elevation", axis="y", direction=-1,
+                  position_mm=-5000, scale=50, paper="A3", detail="architectural"),
+             dict(id="axo", title="3D", kind="axonometric", axis="z", position_mm=0,
+                  scale=100, paper="A3", detail="architectural", presentation={})]  # fmt: skip
+    data = {**project_data, "id": "lines", "drawings": views, "model_lines": [line]}
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg"])
+    directory = Path(result["directory"])
+    # The report says where the build's time went (worker timings_s), view by view too.
+    timings = result["timings_s"]
+    assert {"model", "save", "views", "pages", "total"} <= set(timings), timings
+    assert set(timings["views_each"]) == {"plan", "south", "axo"}
+    assert timings["total"] >= timings["model"] + timings["views"]
+    for view in ("plan", "south", "axo"):
+        svg = (directory / f"{view}.svg").read_text()
+        assert 'data-line="model_line_1"' in svg and 'stroke-dasharray="2 1"' in svg, view
+    assert {e["id"] for e in result["elements"]} == {"wall", "window"}  # nothing built
+
+
+def test_a_roof_by_extrusion_builds_its_barrel_vault(settings):
+    """Revit's Roof by Extrusion (placing.extruded_roof): a barrel vault 6000 across rising 1500
+    over a 10000 run builds as one valid solid, its crown 1500 above the eaves at 3000, its
+    volume its section's area times its run."""
+    runtime_check(
+        settings,
+        """
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+p = {'id': 'b', 'name': 'B', 'storeys': [dict(id='g', name='G', elevation_mm=0,
+                                                height_mm=3000)], 'elements': []}
+line = placing.roof_line('barrel', 6000, 1500, segments=32)
+roof = placing.extruded_roof(p, 'g', (0, 0), (10000, 0), line, 3000, 200)
+p = Project.model_validate({**p, 'elements': [roof]}).model_dump(mode='json')
+doc, objs, _ = build_document(p)
+shape = objs[roof['id']].Shape
+assert shape.isValid() and len(shape.Solids) == 1
+box = shape.BoundBox
+assert abs(box.ZMax - 4500) < 1 and abs(box.ZMin - 2800) < 1, box
+ring = [tuple(q) for q in roof['profile']]
+area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1]))) / 2
+assert abs(shape.Volume - area * 10000) < area * 10000 * 1e-6, (shape.Volume, area * 10000)
+""",
+    )
+
+
+def test_roof_openings_cut_vertical_and_square_to_the_slope(settings):
+    """Revit's roof openings (placing.roof_opened): an 800 x 800 plan square through a 35
+    degree gable roof 200 thick takes its area times the roof's vertical depth either way; a
+    vertical cut leaves four plumb sides, a cut by face two plumb and two square to the slope."""
+    runtime_check(
+        settings,
+        """
+import math
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+roof = {'kind': 'roof', 'id': 'r', 'storey': 'g', 'origin': [0, 0], 'length_mm': 8000,
+        'width_mm': 6000, 'eaves_mm': 3000, 'pitch_deg': 35, 'overhang_mm': 0}
+square = [(3000, 1000), (3800, 1000), (3800, 1800), (3000, 1800)]
+base = {'id': 'b', 'name': 'B', 'storeys': [dict(id='g', name='G', elevation_mm=0,
+                                                   height_mm=3000)]}
+volumes, sides = {}, {}
+for cut in (None, 'vertical', 'face'):
+    record = roof if cut is None else placing.roof_opened(roof, square, cut)
+    p = Project.model_validate({**base, 'elements': [record]}).model_dump(mode='json')
+    doc, objs, _ = build_document(p)
+    shape = objs['r'].Shape
+    assert shape.isValid() and len(shape.Solids) == 1, cut
+    volumes[cut] = shape.Volume
+    inner = [f for f in shape.Faces if 2990 < f.CenterOfMass.x < 3810
+             and 990 < f.CenterOfMass.y < 1810 and f.Area < 400000]
+    sides[cut] = sorted(round(abs(f.normalAt(0, 0).z), 2) for f in inner)
+taken = 800 * 800 * 200 / math.cos(math.radians(35))
+for cut in ('vertical', 'face'):
+    assert abs(volumes[None] - volumes[cut] - taken) < taken * 0.02, (cut, volumes, taken)
+assert sides['vertical'] == [0.0, 0.0, 0.0, 0.0], sides
+assert sides['face'][:2] == [0.0, 0.0] and min(sides['face'][2:]) > 0.5, sides
+""",
+    )
+
+
+def test_a_curtain_wall_builds_panels_and_mullions_and_cuts_as_glazing(settings, project_data):
+    """Revit's curtain wall (tetragon.curtain): a 6000 x 3000 storefront builds its glass
+    panels and mullions as the layout has them, its plan cut draws them as glazing (frame and
+    glass, not the walls' poché) and it exports as an IfcCurtainWall."""
+    grid = {"u_spacing_mm": 1500, "v_spacing_mm": 1500, "mullion_width_mm": 60, "panel_mm": 24}
+    wall = {**project_data["elements"][0], "thickness_mm": 150, "role": "exterior",
+            "material": "Aluminium and glass", "curtain": grid}  # fmt: skip
+    project_data["elements"] = [wall]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg", "ifc"])
+    directory = Path(result["directory"])
+    svg = (directory / "plan.svg").read_text()
+    assert f'data-element="{wall["id"]}" data-role="window-glass"' in svg
+    assert f'data-element="{wall["id"]}" data-role="window-frame"' in svg
+    assert 'data-element="joined-walls"' not in svg
+    ifc = (directory / "building.ifc").read_text()
+    assert ifc.count("IFCCURTAINWALL(") == 1 and "IFCWALL(" not in ifc
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+doc = App.openDocument(sys.argv[1])
+obj = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == sys.argv[2])
+solids = obj.Shape.Solids
+# 4 bays of 1500, 2 rows: 8 panels; 5 verticals and 3 horizontals in each bay.
+assert len(solids) == 8 + 5 + 4 * 3, len(solids)
+# An edge mullion stands whole inside the edge (60), a middle one centred (30 each side):
+# the end bays' panels are 1410 wide, the middle ones' 1440, every row's 1410 high.
+glass = sum(s.Volume for s in solids[:8])
+assert abs(glass - 24 * 1410 * (2 * 1410 + 2 * 1440) * 2) < 1, glass
+""",
+        directory / "building.FCStd",
+        wall["id"],
+    )
+
+
+def test_a_curtain_wall_door_panel_builds_its_leaf_and_swings_in_plan(settings, project_data):
+    """Revit's curtain wall door panel (tetragon.curtain): bay 1 of a 6000 x 3000 storefront
+    builds a glazed leaf (its glass with the panels, its frame among the mullions, 50 deep),
+    and the plan draws its swing as a door's."""
+    grid = {"u_spacing_mm": 1500, "v_spacing_mm": 1500, "mullion_width_mm": 60, "panel_mm": 24,
+            "doors": [{"bay": 1, "swing": "out"}]}  # fmt: skip
+    wall = {**project_data["elements"][0], "thickness_mm": 150, "role": "exterior",
+            "material": "Aluminium and glass", "curtain": grid}  # fmt: skip
+    project_data["elements"] = [wall]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg"])
+    directory = Path(result["directory"])
+    svg = (directory / "plan.svg").read_text()
+    assert svg.count(f'class="door-swing" data-element="{wall["id"]}"') == 1
+    assert svg.count(f'class="door-leaf" data-element="{wall["id"]}"') == 1
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+doc = App.openDocument(sys.argv[1])
+obj = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == sys.argv[2])
+solids = obj.Shape.Solids
+# 3 bays x 2 rows of panels and the leaf's glass; 5 verticals, 3 horizontals in each of 3
+# bays and the door bay's head; the leaf's 4 frame members.
+assert len(solids) == 6 + 1 + 5 + 3 * 3 + 1 + 4, len(solids)
+frames = solids[-4:]
+assert all(abs(s.BoundBox.YLength - 50) < 1e-6 or abs(s.BoundBox.XLength - 50) < 1e-6
+           for s in frames), [s.BoundBox for s in frames]
+assert all(s.BoundBox.ZMin < 1 for s in frames[:2])  # its stiles stand on the floor
+""",
+        directory / "building.FCStd",
+        wall["id"],
+    )
+
+
+def test_a_spiral_stair_builds_its_treads_round_a_post_with_a_railing(settings, project_data):
+    """Revit's spiral stair: two clicks' worth (placing.spiral_stair) builds a tread per
+    riser and its centre post, a railing placed on it winds up its outer edge, and the plan
+    draws its symbol (UP, its break)."""
+    from tetragon import placing
+
+    stair = placing.spiral_stair(project_data, "ground", (3000, 3000), (4100, 3000))
+    rails = placing.stair_railings([stair], stair)
+    assert len(rails) == 1  # one, up its outer edge
+    project_data["elements"] = [stair, *rails]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg"])
+    directory = Path(result["directory"])
+    texts = [t.text for t in ElementTree.parse(directory / "plan.svg").getroot().iter()
+             if t.tag.endswith("}text") and t.text]  # fmt: skip
+    assert "UP" in texts, texts
+    runtime_check(
+        settings,
+        """
+import sys, math
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+doc = App.openDocument(sys.argv[1])
+obj = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == sys.argv[2])
+solids = obj.Shape.Solids
+assert obj.Shape.isValid() and len(solids) == int(sys.argv[3]) + 1, len(solids)
+box = obj.Shape.BoundBox
+assert abs(box.XMax - 4100) < 1 and abs(box.ZMax - 3000) < 1, box
+""",
+        directory / "building.FCStd",
+        stair["id"],
+        stair["runs"][0]["risers"],
+    )
+
+
+def test_a_winder_turn_builds_its_tapered_treads(settings, project_data):
+    """Revit's winder turn (placing.with_winders): an L stair's landing built as three
+    tapered treads fanned from its inner corner, the stair still arriving a storey up, its
+    plan drawn with UP."""
+    from tetragon import placing
+
+    project_data["storeys"][0]["height_mm"] = 2880
+    layout = placing.stair_layout(project_data, "ground", (1000, 1000),
+                                  [(1000, 3000), (3000, 3000)])  # fmt: skip
+    stair = placing.with_winders(placing.stair_record(layout))
+    # The wall gives the plan's cut something to cut; it draws the stair as a symbol.
+    project_data["elements"] = [project_data["elements"][0], stair]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg"])
+    directory = Path(result["directory"])
+    texts = [t.text for t in ElementTree.parse(directory / "plan.svg").getroot().iter()
+             if t.tag.endswith("}text") and t.text]  # fmt: skip
+    assert "UP" in texts, texts
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+doc = App.openDocument(sys.argv[1])
+obj = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == sys.argv[2])
+assert obj.Shape.isValid(), 'invalid'
+box = obj.Shape.BoundBox
+assert abs(box.ZMax - 2880) < 50, box
+""",
+        directory / "building.FCStd",
+        stair["id"],
+    )
+
+
+def test_a_u_stairs_winders_build_and_its_plan_draws_them(settings, project_data):
+    """Revit's U stair with winders (placing.with_winders on a half landing): six tapered
+    treads fanned from both runs' inner corners build valid, the stair arriving 2880 up, and
+    the plan draws it with UP."""
+    from tetragon import placing
+
+    project_data["storeys"][0]["height_mm"] = 2880
+    storey = project_data["storeys"][0]["id"]
+    stair = {"id": "u", "kind": "stair", "storey": storey, "width_mm": 980, "going_mm": 280,
+             "riser_mm": 180,
+             "runs": [{"origin": [1000, 1000], "rotation_deg": 0, "risers": 8},
+                      {"origin": [3060, 3240], "rotation_deg": 180, "risers": 8,
+                       "base_mm": 1440}],
+             "landings": [{"outline": [[1000, 3240], [3060, 3240], [3060, 4220],
+                                       [1000, 4220]], "top_mm": 1440}]}  # fmt: skip
+    stair = placing.with_winders(stair)
+    assert stair["landings"][0]["winders"] == 6
+    project_data["elements"] = [project_data["elements"][0], stair]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg"])
+    directory = Path(result["directory"])
+    texts = [t.text for t in ElementTree.parse(directory / "plan.svg").getroot().iter()
+             if t.tag.endswith("}text") and t.text]  # fmt: skip
+    assert "UP" in texts, texts
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+doc = App.openDocument(sys.argv[1])
+obj = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == sys.argv[2])
+assert obj.Shape.isValid(), 'invalid'
+box = obj.Shape.BoundBox
+assert abs(box.ZMax - 2880) < 50, box
+# The winders sit over the half landing: solids reaching its far side (y 4220).
+assert box.YMax > 4200, box
+""",
+        directory / "building.FCStd",
+        stair["id"],
+    )
+
+
+def test_a_sketched_stair_builds_its_treads_and_its_plan(settings, project_data):
+    """Revit's stair by sketch (placing.sketched_stair): 16 riser lines fanned through a
+    quarter build 15 treads, the stair arriving 2880 up, and the plan draws it with UP."""
+    import math
+
+    from tetragon import placing
+
+    project_data["storeys"][0]["height_mm"] = 2880
+    storey = project_data["storeys"][0]["id"]
+    lines = []
+    for k in range(16):
+        a = math.pi / 2 * k / 15
+        lines.append([[3000 + 1500 * math.cos(a), 3000 + 1500 * math.sin(a)],
+                      [3000 + 2500 * math.cos(a), 3000 + 2500 * math.sin(a)]])  # fmt: skip
+    stair = placing.sketched_stair(project_data, storey, lines)
+    project_data["elements"] = [project_data["elements"][0], stair]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg"])
+    directory = Path(result["directory"])
+    texts = [t.text for t in ElementTree.parse(directory / "plan.svg").getroot().iter()
+             if t.tag.endswith("}text") and t.text]  # fmt: skip
+    assert "UP" in texts, texts
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+doc = App.openDocument(sys.argv[1])
+obj = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == sys.argv[2])
+assert obj.Shape.isValid(), 'invalid'
+assert len(obj.Shape.Solids) == 15, len(obj.Shape.Solids)
+box = obj.Shape.BoundBox
+assert abs(box.ZMax - 2700) < 1 and abs(box.ZMin - 140) < 1, box  # tread 15's top: 15 x 180
+""",
+        directory / "building.FCStd",
+        stair["id"],
+    )
+
+
+def test_a_shaft_opens_the_floors_it_runs_through(settings, project_data, tmp_path):
+    """Revit's Shaft Opening (placing.shaft_cut): the floor above its base built with the
+    shaft's hole through it (its volume less the hole's), the base level's floor whole."""
+    from tetragon import placing
+
+    square = [[0, 0], [8000, 0], [8000, 6000], [0, 6000]]
+    project_data["storeys"] = [
+        {"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000},
+        {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000},
+    ]
+    floors = [{"kind": "slab", "id": f"floor_{s}", "storey": s, "outline": square,
+               "thickness_mm": 200} for s in ("ground", "first")]  # fmt: skip
+    project_data["elements"] = floors
+    shaft = [[1000, 1000], [3000, 1000], [3000, 2500], [1000, 2500]]
+    (cut,) = placing.shaft_cut(project_data, shaft, "ground", "first")
+    project_data["elements"] = [floors[0], cut]
+    data = tmp_path / "shaft.json"
+    data.write_text(Project.model_validate(project_data).model_dump_json())
+    runtime_check(
+        settings,
+        """
+import json, sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+p = json.loads(Path(sys.argv[1]).read_text())
+doc, objects, report = build_document(p)
+whole = 8000 * 6000 * 200
+assert abs(objects['floor_ground'].Shape.Volume - whole) < 1
+assert abs(objects['floor_first'].Shape.Volume - (whole - 2000 * 1500 * 200)) < 1
+App.closeDocument(doc.Name)
+""",
+        data,
+    )
+
+
+def test_a_sloped_floor_builds_its_falls_and_its_plan_arrow(settings, project_data, tmp_path):
+    """Revit's sloped floor (tetragon.floor_slope): a 4000 x 2000 floor rising 1.5 % from its
+    y = 0 edge builds with its top 30 higher at the far side, its thickness vertical (its
+    volume a flat one's), and its plan draws the slope arrow labelled 1.5 %."""
+    storey = project_data["storeys"][0]["id"]
+    floor = {"kind": "slab", "id": "terrace", "storey": storey, "thickness_mm": 200,
+             "outline": [[0, -3000], [4000, -3000], [4000, -1000], [0, -1000]],
+             "slope": {"edge": 0, "slope_pct": 1.5}}  # fmt: skip
+    project_data["elements"] = [project_data["elements"][0], floor]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    data = tmp_path / "slope.json"
+    data.write_text(project.model_dump_json())
+    runtime_check(
+        settings,
+        """
+import json, sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+p = json.loads(Path(sys.argv[1]).read_text())
+doc, objects, report = build_document(p)
+shape = objects['terrace'].Shape
+assert shape.isValid() and abs(shape.Volume - 4000 * 2000 * 200) < 1, shape.Volume
+box = shape.BoundBox
+assert abs(box.ZMax - (200 + 30)) < 0.01 and abs(box.ZMin) < 0.01, box
+App.closeDocument(doc.Name)
+""",
+        data,
+    )
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    svg = (directory / "plan.svg").read_text()
+    assert 'class="slope-arrow"' in svg and ">1.5 %<" in svg
+
+
+def test_a_floor_laid_to_a_drain_builds_its_falls_and_its_plan_symbol(
+    settings, project_data, tmp_path
+):
+    """Revit's floor laid to falls (tetragon.floor_falls): a 3000 x 2000 bathroom floor, its
+    50 screed falling 20 to a drain, builds its top layer as the fan of falls (a 20 deep
+    pyramid out of a flat one: 40 000 000 mm³ less) on a flat 150 below, and its plan draws
+    the split lines, the drain and the fall."""
+    storey = project_data["storeys"][0]["id"]
+    floor = {"kind": "slab", "id": "bath", "storey": storey, "thickness_mm": 200,
+             "outline": [[0, -3000], [3000, -3000], [3000, -1000], [0, -1000]],
+             "layers": [{"material": "Concrete", "thickness_mm": 150},
+                        {"material": "Screed", "thickness_mm": 50}],
+             "drain": {"point": [2000, -2000], "depth_mm": 20}}  # fmt: skip
+    project_data["elements"] = [project_data["elements"][0], floor]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    data = tmp_path / "falls.json"
+    data.write_text(project.model_dump_json())
+    runtime_check(
+        settings,
+        """
+import json, sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+p = json.loads(Path(sys.argv[1]).read_text())
+doc, objects, report = build_document(p)
+shape = objects['bath'].Shape
+assert shape.isValid(), shape
+full = 3000 * 2000 * 200
+assert abs(shape.Volume - (full - 3000 * 2000 * 20 / 3)) < 1, shape.Volume
+assert abs(shape.BoundBox.ZMax - 200) < 0.01
+low = shape.common(__import__('Part').makeBox(10, 10, 300, App.Vector(1995, -2005, -50)))
+assert abs(low.BoundBox.ZMax - 180) < 0.5, low.BoundBox  # the drain 20 down
+App.closeDocument(doc.Name)
+""",
+        data,
+    )
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    svg = (directory / "plan.svg").read_text()
+    assert 'class="floor-falls" data-element="bath"' in svg and ">FALL 2.0 %<" in svg
+
+
+def test_a_floor_laid_to_several_drains_builds_its_planes_and_plans_each(
+    settings, project_data, tmp_path
+):
+    """Several drains (models.Slab.drains, tetragon.floor_falls.surface): a 6000 x 2000 terrace,
+    its 50 screed falling 20 to two drains, builds its top layer as the outline triangulated
+    with both, each 20 down (the volume its planes take out of the flat layer), and its plan
+    draws the split lines, both drains and a fall beside each."""
+    from tetragon import floor_falls
+
+    storey = project_data["storeys"][0]["id"]
+    outline = [[0, -3000], [6000, -3000], [6000, -1000], [0, -1000]]
+    drains = [{"point": [1500, -2000], "depth_mm": 20}, {"point": [4500, -2000], "depth_mm": 20}]
+    floor = {"kind": "slab", "id": "terrace", "storey": storey, "thickness_mm": 200,
+             "outline": outline, "drains": drains,
+             "layers": [{"material": "Concrete", "thickness_mm": 150},
+                        {"material": "Screed", "thickness_mm": 50}]}  # fmt: skip
+    planes = floor_falls.surface(outline, floor_falls.drains_of(floor), 200)
+    taken = sum(
+        abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+        / 2
+        * sum(200 - v[2] for v in (a, b, c))
+        / 3
+        for a, b, c in planes
+    )
+    assert all(any(v[2] < 200 for v in t) for t in planes)  # no flat plane between them
+    project_data["elements"] = [project_data["elements"][0], floor]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    data = tmp_path / "falls.json"
+    data.write_text(project.model_dump_json())
+    runtime_check(
+        settings,
+        f"""
+import json, sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+import Part
+p = json.loads(Path(sys.argv[1]).read_text())
+doc, objects, report = build_document(p)
+shape = objects['terrace'].Shape
+assert shape.isValid(), shape
+assert abs(shape.Volume - (6000 * 2000 * 200 - {taken!r})) < 1, shape.Volume
+for x in (1500, 4500):
+    low = shape.common(Part.makeBox(10, 10, 300, App.Vector(x - 5, -2005, -50)))
+    assert abs(low.BoundBox.ZMax - 180) < 0.5, low.BoundBox  # each drain 20 down
+App.closeDocument(doc.Name)
+""",
+        data,
+    )
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    svg = (directory / "plan.svg").read_text()
+    assert 'class="floor-falls" data-element="terrace"' in svg
+    assert svg.count(">FALL 2.0 %<") == 2
+
+
+def test_a_ramp_builds_its_slope_and_railings_and_its_plan_arrow(settings, project_data):
+    """Revit's Ramp (placing.ramp): 6000 long rising 450, its floor's top from 0 at its foot to
+    450 at its head, its railings built, and the plan's slope arrow labelled 7.5 %."""
+    from tetragon import placing
+
+    storey = project_data["storeys"][0]["id"]
+    records, _ = placing.ramp(project_data, storey, (1000, -3000), (7000, -3000), rise_mm=450)
+    project_data["elements"] = [project_data["elements"][0], *records]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg"])
+    directory = Path(result["directory"])
+    svg = (directory / "plan.svg").read_text()
+    assert 'class="slope-arrow"' in svg and ">7.5 %<" in svg
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+import Part
+doc = App.openDocument(sys.argv[1])
+objs = {getattr(o, 'TetragonId', ''): o for o in doc.Objects}
+ramp = objs['ramp_1'].Shape
+assert ramp.isValid(), 'invalid'
+def top(x):
+    probe = Part.makeBox(10, 10, 2000, App.Vector(x - 5, -3005, -1000))
+    return ramp.common(probe).BoundBox.ZMax
+assert abs(top(1010)) < 2 and abs(top(6990) - 450) < 2, (top(1010), top(6990))
+assert all(objs[r].Shape.isValid() for r in ('railing_1', 'railing_2'))
+""",
+        directory / "building.FCStd",
+    )
+
+
+def test_a_curved_ramp_builds_its_warped_floor_and_railings(settings, project_data):
+    """Revit's Center-ends Arc ramp (placing.curved_ramp): a quarter turn of radius 5000 rising
+    600 builds its floor warped through its corners (valid, its top 0 at its foot, 300 half
+    way round, 600 at its head), its railings along both arcs, and its plan arrow."""
+    from tetragon import placing
+
+    storey = project_data["storeys"][0]["id"]
+    records, _ = placing.curved_ramp(project_data, storey, (15000, 0), (10000, 5000),
+                                     (10000, 0), rise_mm=600)  # fmt: skip
+    project_data["elements"] = [project_data["elements"][0], *records]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=50,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg"])
+    directory = Path(result["directory"])
+    svg = (directory / "plan.svg").read_text()
+    assert 'class="slope-arrow"' in svg
+    runtime_check(
+        settings,
+        """
+import math, sys
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+import Part
+doc = App.openDocument(sys.argv[1])
+objs = {getattr(o, 'TetragonId', ''): o for o in doc.Objects}
+ramp = objs['ramp_1'].Shape
+assert ramp.isValid() and len(ramp.Solids) == 1, 'invalid'
+# One smooth top: a single face rises from foot to head, no facets to draw.
+assert len(ramp.Faces) == 6, len(ramp.Faces)
+def top(angle_deg, r=5000):
+    a = math.radians(angle_deg)
+    x, y = 10000 + r * math.cos(a), r * math.sin(a)
+    # optimalBoundingBox: a spline face's BoundBox reaches its control points, not the face.
+    piece = ramp.common(Part.makeBox(10, 10, 3000, App.Vector(x - 5, y - 5, -1000)))
+    return piece.optimalBoundingBox().ZMax
+assert abs(top(0.2)) < 3 and abs(top(45) - 300) < 3 and abs(top(89.8) - 600) < 3, (
+    top(0.2), top(45), top(89.8))
+assert abs(ramp.Volume - math.pi / 4 * (5600**2 - 4400**2) * 200) < 0.01 * ramp.Volume
+assert all(objs[r].Shape.isValid() for r in ('railing_1', 'railing_2'))
+# Any other warp is triangulated: a square tilted on two corners, its volume its area times 200.
+from tetragon.freecad_native import warped_solid
+tilted = warped_solid([[0, 0], [1000, 0], [1000, 1000], [0, 1000]], [0, 0, 100, 100], 0, 200)
+assert tilted.isValid() and abs(tilted.Volume - 1000 * 1000 * 200) < 1, tilted.Volume
+""",
+        directory / "building.FCStd",
+    )
+
+
+def test_an_in_place_form_builds_joins_and_prints(settings, project_data):
+    """Revit's Model In-Place (placing.in_place_form): a 6000 x 600 plinth 450 high in front of
+    the test wall builds as its extrusion; overlapping the wall by 100 and joined to it (the wall
+    cutting it, model_joins), it loses that overlap; the plan and the south elevation print it."""
+    from tetragon import model_joins, placing
+
+    storey = project_data["storeys"][0]["id"]
+    wall = project_data["elements"][0]
+    (x0, y0), (x1, y1) = wall["start"], wall["end"]
+    half = wall["thickness_mm"] / 2
+    # Along the wall's length, from 100 inside its exterior (-y) face outward 600.
+    outline = [(x0, y0 - half + 100), (x1, y1 - half + 100), (x1, y1 - half - 500),
+               (x0, y0 - half - 500)]  # fmt: skip
+    form = placing.in_place_form(project_data, storey, outline, 450, material="Granite plinth")
+    elements = model_joins.joined([wall, form], wall["id"], form["id"])
+    form = next(e for e in elements if e["id"] == form["id"])
+    project_data["elements"] = [wall, form]
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=300, scale=50,
+             paper="A3", detail="architectural"),
+        dict(id="south", title="South", kind="elevation", axis="y", direction=-1,
+             position_mm=-5000, scale=50, paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["fcstd", "svg"])
+    directory = Path(result["directory"])
+    length = math.dist((x0, y0), (x1, y1))
+    runtime_check(
+        settings,
+        f"""
+from tetragon.freecad_native import bootstrap
+App = bootstrap()
+doc = App.openDocument({str(directory / "building.FCStd")!r})
+objs = {{getattr(o, 'TetragonId', ''): o for o in doc.Objects}}
+form = objs['form_1'].Shape
+assert form.isValid() and len(form.Solids) == 1
+# 600 deep less the 100 inside the wall, 450 high, the wall's length.
+assert abs(form.Volume - {length!r} * 500 * 450) < 1, form.Volume
+assert objs['form_1'].IfcType == 'Building Element Proxy', objs['form_1'].IfcType
+""",
+    )
+    assert 'data-element="form_1"' in (directory / "plan.svg").read_text()
+    # Elevations project every solid without ids: the south one differs from the wall's alone.
+    bare = Project.model_validate({**project_data, "id": "bare", "elements": [wall]})
+    ws.save(bare)
+    alone = Path(build(settings, ws, bare, ["svg"])["directory"]) / "south.svg"
+
+    def projected(svg):  # the model's projected lines, not the title block
+        import re
+
+        return re.findall(r'<g class="projection".*?</g>', svg, re.S)
+
+    with_form = projected((directory / "south.svg").read_text())
+    assert with_form and with_form != projected(alone.read_text())
+
+
+def test_an_in_place_void_cuts_a_niche_and_stays_out_of_the_build(settings):
+    """Revit's in-place void (models.Form.void, placing.void_cuts): a void 1000 wide reaching
+    into a 300 wall's exterior half, 1200 high from 600, cuts a 1000 x 150 x 1200 niche out of
+    the wall; the void itself is hidden and not among the build's elements."""
+    runtime_check(
+        settings,
+        """
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000)]
+wall = {'id': 'w', 'kind': 'wall', 'storey': 'g', 'start': [0, 0], 'end': [6000, 0],
+        'height_mm': 3000, 'thickness_mm': 300}
+data = {'id': 'void', 'name': 'V', 'storeys': storeys, 'elements': [wall]}
+void = placing.in_place_form(data, 'g', [(2500, -200), (3500, -200), (3500, 0), (2500, 0)],
+                             1200, base_mm=600, void=True)
+cut = placing.void_cuts(data, void)
+assert [r['id'] for r in cut] == ['w']
+p = Project.model_validate({**data, 'elements': [*cut, void]}).model_dump(mode='json')
+doc, objects, report = build_document(p)
+assert void['id'] not in objects and set(objects) == {'w'}
+hidden = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == void['id'])
+assert hidden.Visibility is False
+shape = objects['w'].Shape
+assert shape.isValid() and len(shape.Solids) == 1
+full = 6000 * 300 * 3000
+assert abs(shape.Volume - (full - 1000 * 150 * 1200)) < 1, shape.Volume
+""",
+    )
+
+
+def test_a_curtain_system_builds_on_its_masss_faces_and_the_mass_stays_out(settings):
+    """Revit's Curtain System by Face on an In-Place Mass (models.CurtainSystem, Form.mass): on
+    a 6000 x 4000 x 7000 mass's south side and top, 20 + 12 glass panels then 11 + 9 mullions,
+    each centred on its face; on an L-shaped mass's top the cells its notch crosses are trimmed
+    to it, so the glass covers the L less the mullions. The masses themselves stay in the
+    document, seen (through, in the GUI), but are no element of the build."""
+    runtime_check(
+        settings,
+        """
+from tetragon import placing
+from tetragon.curtain_system import layout
+from tetragon.models import Project
+from tetragon.render_mesh import material_role
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+storeys = [dict(id='g', name='G', elevation_mm=1000, height_mm=3000)]
+data = {'id': 'cs', 'name': 'C', 'storeys': storeys, 'elements': []}
+box = placing.in_place_form(data, 'g', [(0, 0), (6000, 0), (6000, 4000), (0, 4000)], 7000,
+                            mass=True)
+data['elements'].append(box)
+ell = placing.in_place_form(data, 'g', [(10000, 0), (16000, 0), (16000, 2000), (13000, 2000),
+                                        (13000, 4000), (10000, 4000)], 3000, mass=True)
+data['elements'].append(ell)
+on_box = placing.curtain_system_by_face(data, box['id'], ['side:0', 'top'])
+data['elements'].append(on_box)
+on_ell = placing.curtain_system_by_face(data, ell['id'], ['top'], 2000, 1600)
+data['elements'].append(on_ell)
+p = Project.model_validate(data).model_dump(mode='json')
+doc, objects, report = build_document(p)
+assert set(objects) == {on_box['id'], on_ell['id']}, set(objects)
+for id in (box['id'], ell['id']):
+    assert next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == id).Shape.isValid()
+shape = objects[on_box['id']].Shape
+assert shape.isValid() and len(shape.Solids) == 32 + 20, len(shape.Solids)
+glass, mullions = shape.Solids[:32], shape.Solids[32:]
+first = glass[0].BoundBox
+assert abs(first.XLength - 1440) < 1e-6 and abs(first.ZLength - 1340) < 1e-6
+assert abs(first.YMin + 12) < 1e-6 and abs(first.YMax - 12) < 1e-6 and abs(first.ZMin - 1030) < 1e-6
+assert all(abs(s.Volume - 24 * s.BoundBox.XLength * s.BoundBox.ZLength) < 1 for s in glass[:20])
+roof = glass[20].BoundBox  # the top's glass, centred on it at 1000 + 7000
+assert abs(roof.ZMin - 7988) < 1e-6 and abs(roof.ZMax - 8012) < 1e-6
+edge = max(mullions[:11], key=lambda s: s.BoundBox.ZLength).BoundBox
+assert abs(edge.YLength - 150) < 1e-6 and abs(edge.YMin + 75) < 1e-6
+roles = [material_role(on_box, i, len(shape.Solids), box) for i in range(len(shape.Solids))]
+assert roles == ['glass'] * 32 + ['metal'] * 20
+# The L's top: its glass is the L's area less the mullions' strips, trimmed at the notch.
+top = objects[on_ell['id']].Shape
+(face,) = layout(on_ell, ell, 1000)
+panes = top.Solids[:len(top.Solids) - len(face['mullions'])]
+area = sum(s.Volume for s in panes) / 24
+cells = sum((u1 - u0) * (v1 - v0) for (u0, u1, v0, v1), _ in face['cells'])
+notch = (3970 - 3000) * (3970 - 2696.6666666666665) + (3970 - 3000) * (2636.6666666666665 - 2000) \
+    + (5970 - 4030) * (2636.6666666666665 - 2000)
+assert len(panes) == 8 and abs(area - (cells - notch)) < 1, (len(panes), area, cells - notch)
+assert all(10000 <= s.BoundBox.XMin and s.BoundBox.XMax <= 16000 for s in panes)
+""",
+    )
+
+
+def test_a_curtain_systems_solid_and_empty_panels_build(settings):
+    """Solid and Empty panels on a curtain system (models.SystemPanel): on a 6000 x 4000 x 7000
+    mass's south side, bay 0 Solid in all 5 rows and one cell of bay 2 Empty leave 14 glass
+    panes, then 5 Solid panels, 1440 x 1340 x 24 each in bay 0, then the 11 mullions; nothing
+    fills the Empty cell."""
+    runtime_check(
+        settings,
+        """
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000)]
+data = {'id': 'sp', 'name': 'S', 'storeys': storeys, 'elements': []}
+box = placing.in_place_form(data, 'g', [(0, 0), (6000, 0), (6000, 4000), (0, 4000)], 7000,
+                            mass=True)
+data['elements'].append(box)
+system = placing.curtain_system_by_face(data, box['id'], ['side:0'])
+system = placing.system_panel_set(system, box, 'side:0', 0, 'solid')
+system = placing.system_panel_set(system, box, 'side:0', 2, 'empty', row=1)
+data['elements'].append(system)
+p = Project.model_validate(data).model_dump(mode='json')
+doc, objects, report = build_document(p)
+shape = objects[system['id']].Shape
+assert shape.isValid() and len(shape.Solids) == 14 + 5 + 11, len(shape.Solids)
+solid = shape.Solids[14:19]
+for s in solid:
+    b = s.BoundBox
+    assert abs(b.XLength - 1440) < 1e-6 and abs(b.ZLength - 1340) < 1e-6 and abs(b.YLength - 24) < 1e-6
+    assert b.XMax < 1500  # bay 0
+empty = App.Vector(3750, 0, 2250)  # bay 2, row 1's middle
+assert not any(s.isInside(empty, 1e-6, True) for s in shape.Solids[:19])
+""",
+    )
+
+
+def test_a_curtain_systems_door_panel_builds(settings):
+    """A door panel in a curtain system (models.SystemDoor): on a 6000 x 4000 x 7000 mass's
+    south side, bay 1 a two-leaf door up to its head at 2800 builds as 20 panes (two the
+    door's), then 13 mullions (the threshold and the 1400 line open across it) and 8 frames
+    50 deep, thinner than the 150 mullions; no mullion crosses the opening below its head."""
+    runtime_check(
+        settings,
+        """
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000)]
+data = {'id': 'sd', 'name': 'D', 'storeys': storeys, 'elements': []}
+box = placing.in_place_form(data, 'g', [(0, 0), (6000, 0), (6000, 4000), (0, 4000)], 7000,
+                            mass=True)
+data['elements'].append(box)
+system = placing.curtain_system_by_face(data, box['id'], ['side:0'])
+system = placing.system_door_set(system, box, 'side:0', 1, leaves=2)
+data['elements'].append(system)
+p = Project.model_validate(data).model_dump(mode='json')
+doc, objects, report = build_document(p)
+shape = objects[system['id']].Shape
+assert shape.isValid() and len(shape.Solids) == 20 + 13 + 8, len(shape.Solids)
+frames = shape.Solids[33:]
+assert all(abs(s.BoundBox.YLength - 50) < 1e-6 for s in frames)
+assert all(1500 <= s.BoundBox.XMin and s.BoundBox.XMax <= 3000 for s in frames)
+mullions = shape.Solids[20:33]
+# Nothing crosses the opening between its jambs below the head.
+assert not any(s.isInside(App.Vector(2250, 0, z), 1e-6, True) for s in mullions for z in (0, 1400))
+# The plan swings its two leaves out of the face, as a curtain wall's door panel.
+from tetragon.drawings import drawing_svg
+plan = {'id': 'plan', 'title': 'Plan', 'kind': 'plan', 'axis': 'z', 'position_mm': 1200,
+        'scale': 100, 'detail': 'architectural'}
+drawn = Project.model_validate({**data, 'drawings': [plan]}).model_dump(mode='json')
+svg = drawing_svg(objects, drawn['drawings'][0], p['name'], drawn)
+swings = [line for line in svg.split('<path ') if 'class="door-swing"' in line
+          and 'data-element="' + system['id'] + '"' in line]
+assert len(swings) == 2, len(swings)
+""",
+    )
+
+
+def test_a_roof_by_face_on_a_blends_sloped_sides_lies_on_them(settings):
+    """Roof by Face on a blend's sloped sides (placing.roof_by_face with every side): a 6000 x
+    4000 mass narrowing to a 4000 x 2000 top 2000 up, each side set in 1000. The 200 roof
+    builds valid, touching the mass (its underside on the sloped faces and the top) without
+    cutting into it, and its flat top stands at 2000 + 200."""
+    runtime_check(
+        settings,
+        """
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000)]
+data = {'id': 'rs', 'name': 'R', 'storeys': storeys, 'elements': []}
+mass = placing.in_place_blend(data, 'g', [(0, 0), (6000, 0), (6000, 4000), (0, 4000)],
+                              [(1000, 1000), (5000, 1000), (5000, 3000), (1000, 3000)], 2000,
+                              mass=True)
+data['elements'].append(mass)
+roof = placing.roof_by_face(data, mass['id'], None, ['side:0', 'side:1', 'side:2', 'side:3'])
+data['elements'].append(roof)
+p = Project.model_validate(data).model_dump(mode='json')
+doc, objects, report = build_document(p)
+shape = objects[roof['id']].Shape
+form = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == mass['id']).Shape
+assert shape.isValid() and shape.Volume > 0
+assert abs(shape.BoundBox.ZMax - 2200) < 1, shape.BoundBox
+assert shape.common(form).Volume < 1e4, shape.common(form).Volume  # no more than a sliver
+assert shape.distToShape(form)[0] < 1
+""",
+    )
+
+
+def test_a_roof_by_face_on_a_revolutions_dome_lies_on_it(settings):
+    """Roof by Face on a revolution's curved top (placing.roof_by_face): a dome 6000 in radius
+    on a 4000 drum, its crown at 9000. The 200 roof builds valid, touching the mass without
+    cutting into it; along a facet's middle its underside lies on the dome, and its apex
+    stands a thickness square to the last slope over the crown."""
+    runtime_check(
+        settings,
+        """
+import math
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+import Part
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000)]
+data = {'id': 'rd', 'name': 'R', 'storeys': storeys, 'elements': []}
+arc = [(6000 * math.cos(math.radians(a)), 4000 + 5000 * math.sin(math.radians(a)))
+       for a in (20, 40, 60, 75)]
+profile = [(0, 0), (6000, 0), (6000, 4000), *arc, (0, 9000)]
+mass = placing.in_place_revolution(data, 'g', (2000, 1000), profile, mass=True)
+data['elements'].append(mass)
+roof = placing.roof_by_face(data, mass['id'])
+data['elements'].append(roof)
+p = Project.model_validate(data).model_dump(mode='json')
+doc, objects, report = build_document(p)
+assert report['valid'], report
+shape = objects[roof['id']].Shape
+form = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == mass['id']).Shape
+assert shape.isValid() and shape.Volume > 0
+# No face folded flat along a hip: no area, but meshed (shown, rendered) as a fin.
+assert all(f.Area > 1 for f in shape.Faces), sum(1 for f in shape.Faces if f.Area <= 1)
+assert shape.common(form).Volume < 1e4, shape.common(form).Volume  # no more than a sliver
+assert shape.distToShape(form)[0] < 1
+apex = 9000 + 200 * math.hypot(1, math.tan(math.radians(roof['pitch_deg'])))
+assert abs(shape.BoundBox.ZMax - apex) < 2, (shape.BoundBox.ZMax, apex)
+# Along a facet's middle (east of the axis), the underside on the dome at each radius.
+def dome_z(r):
+    points = [(6000, 4000), *[(round(x, 1), round(z, 1)) for x, z in arc], (0, 9000)]
+    for (r0, z0), (r1, z1) in zip(points, points[1:]):
+        if r1 <= r <= r0:
+            return z0 + (z1 - z0) * (r0 - r) / (r0 - r1)
+for r in (5500, 4000, 2500, 1000):
+    line = Part.makeLine(App.Vector(2000 + r, 1000, 0), App.Vector(2000 + r, 1000, 20000))
+    low = min(v.Point.z for v in line.section(shape).Vertexes)
+    assert abs(low - dome_z(r)) < 2, (r, low, dome_z(r))
+""",
+    )
+
+
+def test_a_roof_by_face_on_a_lantern_dome_builds_a_roof_per_tier(settings):
+    """Roof by Face on a revolution that steps straight up (placing.roofs_by_face): a 45° cone
+    from a 1000 drum, stepped up at 1500 out into a lantern 1000 tall with a 45° cap. Both
+    200 roofs build valid, touching the mass without cutting into it; the lower one's opening
+    clears the lantern's drum, whose side stands free through it; the lantern's roof crowns
+    it a thickness square to its slope over the axis."""
+    runtime_check(
+        settings,
+        """
+import math
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+import Part
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000)]
+data = {'id': 'rl', 'name': 'R', 'storeys': storeys, 'elements': []}
+profile = [(0, 0), (3000, 0), (3000, 1000), (1500, 2500), (1500, 3500), (0, 5000)]
+mass = placing.in_place_revolution(data, 'g', (4000, 4000), profile, mass=True)
+data['elements'].append(mass)
+low, top = placing.roofs_by_face(data, mass['id'])
+data['elements'] += [low, top]
+p = Project.model_validate(data).model_dump(mode='json')
+doc, objects, report = build_document(p)
+assert report['valid'], report
+form = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == mass['id']).Shape
+for roof in (low, top):
+    shape = objects[roof['id']].Shape
+    assert shape.isValid() and shape.Volume > 0, roof['id']
+    assert all(f.Area > 1 for f in shape.Faces), roof['id']  # none folded flat along a hip
+    assert shape.common(form).Volume < 1e4, (roof['id'], shape.common(form).Volume)
+    assert shape.distToShape(form)[0] < 1, roof['id']
+lower, upper = objects[low['id']].Shape, objects[top['id']].Shape
+# The lantern's drum (radius 1500, 2500 to 3500 up) stands through the lower roof's hole.
+drum = Part.makeCylinder(1490, 1000, App.Vector(4000, 4000, 2500))
+assert lower.common(drum).Volume < 1, lower.common(drum).Volume
+assert lower.BoundBox.ZMax < 2500 + 2 * 200 * math.sqrt(2), lower.BoundBox
+apex = 5000 + 200 * math.sqrt(2)
+assert abs(upper.BoundBox.ZMax - apex) < 2, (upper.BoundBox.ZMax, apex)
+# Along a facet's middle, each underside on its tier's cone.
+for r, z in ((2500, 1500), (1800, 2200), (1000, 4000), (300, 4700)):
+    line = Part.makeLine(App.Vector(4000 + r, 4000, 0), App.Vector(4000 + r, 4000, 20000))
+    shape = lower if r > 1500 else upper
+    low_z = min(v.Point.z for v in line.section(shape).Vertexes)
+    assert abs(low_z - z) < 2, (r, low_z, z)
+""",
+    )
+
+
+def test_a_roof_by_face_on_a_hemisphere_starts_above_its_steep_foot(settings):
+    """Roof by Face on a hemisphere 3000 in radius, its arc in 15° steps: the stretch from its
+    foot to 15° rises at over 80°, so the roof starts at 15°, its outline round that circle.
+    It builds valid, with no face folded flat along a hip, touching the mass without cutting
+    into it, its apex a thickness square to its last slope over the crown."""
+    runtime_check(
+        settings,
+        """
+import math
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+import Part
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000)]
+data = {'id': 'rh', 'name': 'R', 'storeys': storeys, 'elements': []}
+arc = [(3000 * math.cos(math.radians(a)), 3000 * math.sin(math.radians(a)))
+       for a in range(0, 90, 15)]
+mass = placing.in_place_revolution(data, 'g', (0, 0), [(0, 0), *arc, (0, 3000)], mass=True)
+data['elements'].append(mass)
+(roof,) = placing.roofs_by_face(data, mass['id'])
+foot = sorted(r for r, _ in mass['profile'])[-2]  # the 15° point's radius, as stored
+a, b = roof['outline'][:2]
+assert abs(math.hypot((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) - foot) < 0.01, roof['outline'][:2]
+data['elements'].append(roof)
+doc, objects, report = build_document(Project.model_validate(data).model_dump(mode='json'))
+assert report['valid'], report
+shape = objects[roof['id']].Shape
+form = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == mass['id']).Shape
+assert shape.isValid() and shape.Volume > 0
+assert all(f.Area > 1 for f in shape.Faces)
+assert shape.common(form).Volume < 1e4, shape.common(form).Volume
+assert shape.distToShape(form)[0] < 1
+apex = 3000 + 200 * math.hypot(1, math.tan(math.radians(roof['pitch_deg'])))
+assert abs(shape.BoundBox.ZMax - apex) < 2, (shape.BoundBox.ZMax, apex)
+""",
+    )
+
+
+def test_a_roof_by_face_on_sides_sloping_differently_lies_on_each(settings):
+    """Roof by Face on a blend whose sides slope differently: a 6000 x 4000 mass narrowing to a
+    5000 x 2000 top 2000 up (its long sides set in 1000, its short sides 500). The 200 roof,
+    each edge at its own pitch, builds valid, touching the mass without cutting into it, its
+    underside on the middle of every sloped face, its flat top at 2000 + 200."""
+    runtime_check(
+        settings,
+        """
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+import Part
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000)]
+data = {'id': 'ru', 'name': 'R', 'storeys': storeys, 'elements': []}
+mass = placing.in_place_blend(data, 'g', [(0, 0), (6000, 0), (6000, 4000), (0, 4000)],
+                              [(500, 1000), (5500, 1000), (5500, 3000), (500, 3000)], 2000,
+                              mass=True)
+data['elements'].append(mass)
+roof = placing.roof_by_face(data, mass['id'], None, ['side:0', 'side:1', 'side:2', 'side:3'])
+assert roof['edge_pitches_deg']
+data['elements'].append(roof)
+p = Project.model_validate(data).model_dump(mode='json')
+doc, objects, report = build_document(p)
+shape = objects[roof['id']].Shape
+form = next(o for o in doc.Objects if getattr(o, 'TetragonId', '') == mass['id']).Shape
+assert shape.isValid() and shape.Volume > 0
+assert abs(shape.BoundBox.ZMax - 2200) < 1, shape.BoundBox
+# Its underside lies on the faces: their common is a sheet under a micron thick (OCC's
+# trace of two coplanar faces), not a cut into the mass.
+sloped = sum(f.Area for f in form.Faces if 0.01 < abs(f.normalAt(0, 0).z) < 0.99)
+assert shape.common(form).Volume < 0.001 * sloped, (shape.common(form).Volume, sloped)
+for x, y in ((3000, 500), (5750, 2000), (3000, 3500), (250, 2000)):  # each face's middle
+    point = Part.Vertex(App.Vector(x, y, 1000))
+    assert shape.distToShape(point)[0] < 1, (x, y, shape.distToShape(point)[0])
+""",
+    )
+
+
+def test_an_entire_walls_string_replaces_its_walls_plan_chain(settings):
+    """A plan draws an automatic dimension chain along each exterior wall at its cut. An Entire
+    Walls string on a wall (placing.wall_dimension_string, which records its wall) replaces
+    that wall's chain: strung on all four, the plan draws 18 fewer dimension lines than the
+    same strings would beside the chains, and keeps its overall dimensions."""
+    runtime_check(
+        settings,
+        """
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.drawings import drawing_svg
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+def wall(id, a, b):
+    return {'id': id, 'kind': 'wall', 'storey': 'g', 'start': a, 'end': b, 'height_mm': 3000,
+            'thickness_mm': 300, 'role': 'exterior'}
+els = [wall('s', [0, 0], [8000, 0]), wall('e', [8000, 0], [8000, 5000]),
+       wall('n', [8000, 5000], [0, 5000]), wall('w', [0, 5000], [0, 0]),
+       {'id': 'win', 'kind': 'window', 'storey': 'g', 'host': 's', 'offset_mm': 1000,
+        'width_mm': 1200, 'height_mm': 1300, 'sill_mm': 900}]
+plan = {'id': 'plan', 'title': 'Plan', 'kind': 'plan', 'axis': 'z', 'position_mm': 1200,
+        'detail': 'architectural', 'scale': 100}
+p = Project.model_validate({'id': 'c', 'name': 'C', 'storeys': [
+    {'id': 'g', 'name': 'G', 'elevation_mm': 0, 'height_mm': 3000}], 'elements': els,
+    'drawings': [plan]}).model_dump(mode='json')
+doc, objects, report = build_document(p)
+def drawn(drawing):
+    d = Project.model_validate({**p, 'drawings': [drawing]}).model_dump(mode='json')['drawings'][0]
+    return drawing_svg(objects, d, 'C', {**p, 'drawings': [d]})
+strung, _ = placing.walls_dimensioned(p, p['drawings'][0])
+assert {a['element_id'] for a in strung['annotations']} == {'s', 'e', 'n', 'w'}
+beside = {**strung, 'annotations': [{k: v for k, v in a.items() if k != 'element_id'}
+                                    for a in strung['annotations']]}
+replaced, both = drawn(strung), drawn(beside)
+assert both.count('class="dimension"') - replaced.count('class="dimension"') == 18, (
+    both.count('class="dimension"'), replaced.count('class="dimension"'))
+assert 'overall' in replaced and 'overall' in both
+""",
+    )
+
+
+def test_walls_floors_and_a_roof_by_face_build_round_a_mass(settings):
+    """Revit's Wall, Floor and Roof by Face on a 6000 x 4000 x 6000 In-Place Mass over two
+    3000 levels: four 300 walls with their exteriors on its faces, joined at its corners, a
+    floor at each level and a flat 200 roof on its top, all valid and clash-free; the walls'
+    outer faces lie on the mass's."""
+    runtime_check(
+        settings,
+        """
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000),
+           dict(id='u', name='U', elevation_mm=3000, height_mm=3000)]
+data = {'id': 'bf', 'name': 'By face', 'storeys': storeys, 'elements': []}
+mass = placing.in_place_form(data, 'g', [(0, 0), (6000, 0), (6000, 4000), (0, 4000)], 6000,
+                             mass=True)
+data['elements'].append(mass)
+walls = placing.walls_by_face(data, mass['id'], ['side:0', 'side:1', 'side:2', 'side:3'])
+data['elements'] += walls
+floors = placing.floors_by_face(data, mass['id'])
+data['elements'] += floors
+roof = placing.roof_by_face(data, mass['id'])
+data['elements'].append(roof)
+assert [f['storey'] for f in floors] == ['g', 'u']
+p = Project.model_validate(data).model_dump(mode='json')
+doc, objects, report = build_document(p)
+assert report['valid'] and report['wall_joins']['valid'], report['wall_joins']
+assert set(objects) == {w['id'] for w in walls} | {f['id'] for f in floors} | {roof['id']}
+box = App.BoundBox()
+for w in walls:
+    shape = objects[w['id']].Shape
+    assert shape.isValid() and abs(shape.BoundBox.ZLength - 6000) < 1
+    box.add(shape.BoundBox)
+assert abs(box.XMin) < 1 and abs(box.XMax - 6000) < 1 and abs(box.YMin) < 1 \\
+    and abs(box.YMax - 4000) < 1, box
+for f in floors:
+    assert objects[f['id']].Shape.isValid()
+top = objects[roof['id']].Shape
+assert top.isValid() and abs(top.BoundBox.ZMin - 6000) < 1 and abs(top.BoundBox.ZMax - 6200) < 1
+assert abs(top.BoundBox.XMin) < 1 and abs(top.BoundBox.XMax - 6000) < 1, top.BoundBox
+""",
+    )
+
+
+def test_a_curtain_walls_solid_and_empty_panels_build(settings):
+    """Revit's System Panel Solid and Empty (models.CurtainPanel): a 4000 x 3000 curtain wall
+    of 3 bays and 2 rows with bay 0 solid and one cell of bay 1 empty builds 3 glass panels, its
+    13 mullions and 2 solid panels; the solid ones render as metal, after the mullions."""
+    runtime_check(
+        settings,
+        """
+from tetragon import curtain, placing
+from tetragon.models import Project
+from tetragon.render_mesh import material_role
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+grid = {'u_spacing_mm': 1500, 'v_spacing_mm': 1500, 'mullion_width_mm': 60, 'panel_mm': 24}
+wall = {'kind': 'wall', 'id': 'cw', 'storey': 'g', 'start': [0, 0], 'end': [4000, 0],
+        'height_mm': 3000, 'thickness_mm': 150, 'curtain': grid}
+wall = placing.curtain_panel_set(wall, 0, 'solid')
+wall = placing.curtain_panel_set(wall, 1, 'empty', row=0)
+p = Project.model_validate({'id': 'cp', 'name': 'C', 'elements': [wall], 'storeys': [
+    dict(id='g', name='G', elevation_mm=0, height_mm=3000)]}).model_dump(mode='json')
+doc, objects, report = build_document(p)
+shape = objects['cw'].Shape
+assert shape.isValid() and len(shape.Solids) == 3 + 13 + 2, len(shape.Solids)
+parts = curtain.layout(p['elements'][0])
+count = len(shape.Solids)
+roles = [material_role(p['elements'][0], i, count) for i in range(count)]
+assert roles == ['glass'] * 3 + ['metal'] * 15, roles
+# The solid panels, each a bay wide and a row high, the glass's thickness.
+x0, x1, z0, z1 = parts['solid'][0]
+assert abs(shape.Solids[-1].Volume - (x1 - x0) * 24 * (z1 - z0)) < 1
+""",
+    )
+
+
+def test_in_place_blends_and_revolutions_build(settings):
+    """Revit's Blend and Revolve (models.Form.shape): a 1000 square lofted 2000 up to a 500
+    square builds a square frustum, h/3 (A1 + A2 + sqrt(A1 A2)); a 400 x 600 rectangle of
+    profile revolved about an axis 200 from it builds pi (r2^2 - r1^2) h."""
+    runtime_check(
+        settings,
+        """
+import math
+from tetragon import placing
+from tetragon.models import Project
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+storeys = [dict(id='g', name='G', elevation_mm=0, height_mm=3000)]
+data = {'id': 'forms', 'name': 'F', 'storeys': storeys, 'elements': []}
+blend = placing.in_place_blend(data, 'g', [(0, 0), (1000, 0), (1000, 1000), (0, 1000)],
+                               [(250, 250), (750, 250), (750, 750), (250, 750)], 2000)
+data['elements'].append(blend)
+ring = placing.in_place_revolution(data, 'g', (5000, 0),
+                                   [(200, 0), (600, 0), (600, 600), (200, 600)])
+data['elements'].append(ring)
+p = Project.model_validate(data).model_dump(mode='json')
+doc, objects, report = build_document(p)
+frustum = objects[blend['id']].Shape
+assert frustum.isValid() and len(frustum.Solids) == 1
+a1, a2 = 1000 * 1000, 500 * 500
+assert abs(frustum.Volume - 2000 / 3 * (a1 + a2 + math.sqrt(a1 * a2))) < 1, frustum.Volume
+assert abs(frustum.BoundBox.ZMax - 2000) < 0.01
+tube = objects[ring['id']].Shape
+assert tube.isValid(), tube
+expected = math.pi * (600**2 - 200**2) * 600
+assert abs(tube.Volume - expected) < expected * 0.001, (tube.Volume, expected)
+assert abs(tube.BoundBox.XMax - 5600) < 1 and abs(tube.BoundBox.YMin + 600) < 1
+""",
+    )
+
+
+def test_a_plans_underlay_is_halftone_and_its_view_depth_reaches_down(settings, project_data):
+    """Revit's Underlay and View Depth on a plan: the first floor's plan with the ground
+    floor as its underlay draws the ground's wall in the halftone layer; with a view depth
+    down to the ground it draws that wall as it is, not halftone; with neither, not at all."""
+    ground = project_data["storeys"][0]
+    project_data["storeys"].append({"id": "first", "name": "First",
+                                    "elevation_mm": ground["height_mm"], "height_mm": 3000})  # fmt: skip
+    wall = project_data["elements"][0]
+    upper = {**wall, "id": "upper", "storey": "first", "start": [0, 4000], "end": [6000, 4000]}
+    project_data["elements"] = [wall, upper]
+    cut = ground["height_mm"] + 1200
+    plan = dict(id="plan", title="First", kind="plan", axis="z", position_mm=cut, scale=50,
+                paper="A3", detail="architectural")  # fmt: skip
+
+    def drawn(**view):
+        name = "range_" + "_".join(sorted(view)) if view else "range_plain"
+        data = {**project_data, "id": name, "drawings": [{**plan, **view}]}
+        project = Project.model_validate(data)
+        ws = Workspace(settings.workspace)
+        ws.save(project)
+        directory = Path(build(settings, ws, project, ["svg"])["directory"])
+        return (directory / "plan.svg").read_text()
+
+    plain = drawn()
+    assert 'class="phase-existing"' not in plain
+    under = drawn(underlay=ground["id"])
+    assert 'class="phase-existing"' in under  # the ground floor's wall, halftone
+    deep = drawn(view_depth_mm=-float(ground["height_mm"]))
+    assert 'class="phase-existing"' not in deep and len(deep) > len(plain)
+
+
+def test_a_layered_walls_plan_draws_each_layer_in_its_material(settings, project_data):
+    """Revit's and Vectorworks' Fine detail: a brick cavity wall (facing brick, insulation,
+    block) cut by an architectural plan draws each layer in its own pattern (brick hatched,
+    insulation zigzag, block stippled), its window still cut through all three."""
+    from tetragon import placing
+
+    cavity = dict(placing.WALL_TYPES)["Exterior - 408 mm Brick Cavity"]
+    project_data["elements"][0] = {**project_data["elements"][0], **cavity}
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=20,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    svg = (directory / "plan.svg").read_text()
+    for pattern in ("brick", "insulation", "block"):
+        assert f'data-layer="{pattern}"' in svg, pattern
+    # One path per layer, each cut either side of the window: two closed pieces.
+    layers = re.findall(r'class="wall-layer" [^>]*d="([^"]*)"', svg)
+    assert len(layers) == 3 and all(d.count("Z") == 2 for d in layers), layers
+    assert 'class="cut-outline"' in svg
+
+
+def test_wall_layers_stay_in_their_phase_group_and_demolished_ones_dash(settings):
+    """Fine-detail wall layers in a phased plan (review of #243): with Show All, the existing
+    layered walls' layers and outline are drawn inside the halftone group only, nothing of
+    them in full ink outside it; a demolished layered wall's layers and outline are dashed
+    and its layer hatches left out."""
+    from test_phasing import DEMOLISHED, house
+
+    from tetragon import placing
+
+    cavity = dict(placing.WALL_TYPES)["Exterior - 408 mm Brick Cavity"]
+    data = house(east=DEMOLISHED)
+    data["elements"] = [{**e, **cavity} if e["kind"] == "wall" and e["id"] != "partition"
+                        else e for e in data["elements"]]  # fmt: skip
+    data["drawings"] = [{"id": "all", "title": "All", "kind": "plan", "axis": "z",
+                         "position_mm": 1200, "scale": 50, "detail": "architectural",
+                         "phase_filter": "show_all"}]  # fmt: skip
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    # As the phased house's own test builds it (the building as it stood beside the proposal).
+    result = build(settings, ws, project, ["svg", "ifc"])
+    svg = (Path(result["directory"]) / "all.svg").read_text()
+    root = ElementTree.fromstring(svg)
+    inside, outside = [], []
+
+    def walk(node, group):
+        for child in node:
+            cls = child.get("class") or ""
+            here = cls if cls.startswith("phase-") else group
+            if cls.startswith(("wall-layer", "cut-outline")):
+                (inside if group else outside).append((group, child))
+            walk(child, here)
+
+    walk(root, None)
+    assert inside and not outside, [c.get("class") for _, c in outside]
+    demolished = [c for g, c in inside if g == "phase-demolished"]
+    assert demolished and all(c.get("class") != "wall-layer-hatch" for c in demolished)
+    assert all(c.get("stroke-dasharray") for c in demolished), [c.attrib for c in demolished]
+
+
+def test_a_wall_closure_returns_the_brick_round_the_window(settings, project_data, tmp_path):
+    """Vectorworks' Wall Closure (Opening.wall_closure "exterior"): a window in a brick cavity
+    wall (108 brick, 200 insulation, 100 block) with its closure on returns the brick 108
+    wide through the 200 cavity at both jambs, over its head and under its sill: the brick
+    layer gains exactly what the insulation loses, the block and the whole stay as they
+    were, and the plan's brick cut draws the returns."""
+    from tetragon import placing
+
+    cavity = dict(placing.WALL_TYPES)["Exterior - 408 mm Brick Cavity"]
+    project_data["elements"][0] = {**project_data["elements"][0], **cavity}
+    plain = Project.model_validate(project_data).model_dump(mode="json")
+    project_data["elements"][1] = {**project_data["elements"][1], "wall_closure": "exterior"}
+    closed = Project.model_validate(project_data).model_dump(mode="json")
+    for name, data in (("plain", plain), ("closed", closed)):
+        (tmp_path / f"{name}.json").write_text(json.dumps(data))
+    runtime_check(
+        settings,
+        """
+import json, sys
+from pathlib import Path
+from tetragon.freecad_native import bootstrap, build_document
+App = bootstrap()
+volumes = {}
+for name in ('plain', 'closed'):
+    p = json.loads(Path(sys.argv[1], name + '.json').read_text())
+    doc, objects, report = build_document(p)
+    layers = objects['wall'].Shape.childShapes()
+    assert len(layers) == 3, len(layers)
+    volumes[name] = [layer.Volume for layer in layers]
+    App.closeDocument(doc.Name)
+# The returns: jambs 108 x 200 over 900-108 .. 2400+108, head and sill 1200 x 200 x 108.
+returns = 2 * 108 * 200 * (1500 + 2 * 108) + 2 * 1200 * 200 * 108
+brick, insulation, block = (c - p for c, p in zip(volumes['closed'], volumes['plain']))
+assert abs(brick - returns) < 1 and abs(insulation + returns) < 1 and abs(block) < 1, (
+    brick, insulation, block, returns)
+""",
+        tmp_path,
+    )
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=20,
+             paper="A3", detail="architectural"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    svg = (Path(build(settings, ws, project, ["svg"])["directory"]) / "plan.svg").read_text()
+    brick = re.search(r'class="wall-layer" [^>]*data-layer="brick" d="([^"]*)"', svg).group(1)
+    # Each piece of brick now turns into the jamb: more corners than a plain rectangle's.
+    assert all(piece.count(" L ") > 4 for piece in brick.split("Z") if piece.strip()), brick
+
+
+def test_a_ground_plan_draws_the_sites_planting_under_the_building(settings, project_data):
+    """Vectorworks' planting plan look (tetragon.landscape): the ground floor's plan draws the
+    site's lawn, hedge and trees (each canopy over its shadow) first, under the building, the
+    view framed round them while its overall dimensions stay the building's; a plan of an
+    upper level draws none."""
+    project_data["trees"] = [
+        {"id": "t1", "position": [1500, -4500], "crown_radius_mm": 2400, "species": "linden"},
+        {"id": "t2", "position": [8200, -2600], "crown_radius_mm": 1500, "species": "blossom"},
+    ]
+    project_data["plantings"] = [
+        {"id": "h", "kind": "hedge", "points": [[-4000, -1200], [-500, -1200]]},
+        {"id": "l", "kind": "lawn",
+         "points": [[-4000, -8000], [9500, -8000], [9500, -1800], [-4000, -1800]]},
+    ]  # fmt: skip
+    ground = project_data["storeys"][0]
+    project_data["storeys"].append({"id": "first", "name": "First",
+                                    "elevation_mm": ground["height_mm"], "height_mm": 3000})  # fmt: skip
+    project_data["elements"].append({**project_data["elements"][0], "id": "upper",
+                                     "storey": "first"})  # fmt: skip
+    plan = dict(kind="plan", axis="z", scale=100, paper="A3", detail="architectural")
+    project_data["drawings"] = [
+        {**plan, "id": "ground", "title": "Ground", "position_mm": 1200},
+        {**plan, "id": "first", "title": "First", "position_mm": ground["height_mm"] + 1200},
+    ]
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    svg = (directory / "ground.svg").read_text()
+    assert svg.count('class="tree-canopy"') == 2 and 'class="landscape-lawn"' in svg
+    assert svg.index('class="landscape"') < svg.index('class="cut"')  # under the building
+    assert "6000 overall" in svg and "13500 overall" not in svg
+    assert 'class="landscape"' not in (directory / "first.svg").read_text()
+
+
 def test_a_cropped_plan_tags_its_rooms_with_their_own_areas(settings):
     """Revit's room tag in a callout or a cropped view: a room whose tag point is in the region
     is tagged there with its whole area, not the area of the part the crop leaves; a room the
@@ -4371,9 +6988,9 @@ def texts(drawing):
 # x 3000..5900, y 4300..8000: the left kitchen (2260..4380 x 4560..7740, tagged at 3650, 7000)
 # cut through but its tag point in; slivers of the living room, the stair and the hall.
 cropped=texts(dict(plan,crop_view=True,crop_region_mm=[3000,4300,5900,8000]))
-assert 'Køkken' in cropped and '≈ 6.7 m²' in cropped, cropped
+assert 'Køkken' in cropped and '6.7 m²' in cropped, cropped
 assert not {'Ophold / spisestue','Trapperum','Entré'} & set(cropped), cropped
-assert [t for t in cropped if (t or '').endswith('m²')]==['≈ 6.7 m²'], cropped
+assert [t for t in cropped if (t or '').endswith('m²')]==['6.7 m²'], cropped
 App.closeDocument(doc.Name)
 """,
         Path("examples/presentation-study.json").resolve(),
@@ -5790,6 +8407,39 @@ for spec in walls:
     )
 
 
+def test_a_wall_whose_fused_cap_region_fails_is_still_capped(settings, project_data):
+    """A church's tower front from the address pipeline, 39.5 m tall, under the stand-in roof
+    over its whole outline: its mitred end lies on a hip whose facets meet a fraction of a
+    millimetre apart, so the one-at-a-time cut leaves a sliver. Fusing the cap tools into one
+    region raised 'Null shape' there, the wall kept its full height and the build refused it.
+    The shifted cut that removes such slivers now still runs."""
+    import json
+
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures/capped-wall-fuse-fails.json").read_text()
+    )
+    project_data["storeys"] = [fixture["storey"]]
+    project_data["elements"] = fixture["elements"]
+    project = Project.model_validate(project_data).model_dump(mode="json")
+    runtime_check(
+        settings,
+        """
+import json,sys
+from tetragon.freecad_native import bootstrap,build_document,point_above_roofs
+App=bootstrap();project=json.loads(sys.argv[1])
+doc,objects,report=build_document(project)
+assert report["valid"], report
+wall=objects["floor_1_wall_02"].Shape
+roof=objects["roof"].Shape
+assert wall.isValid() and wall.Volume>0
+assert wall.BoundBox.ZMax<15000, wall.BoundBox
+assert point_above_roofs(wall,[roof]) is None
+assert wall.common(roof).Volume<1
+""",
+        json.dumps(project),
+    )
+
+
 def test_sliver_mostly_behind_a_wall_is_not_moved_over_it(settings):
     runtime_check(
         settings,
@@ -6789,7 +9439,9 @@ import tetragon_live,tetragon_view
 doc,objects,_=build_document(json.loads(sys.argv[2]))
 
 class View(tetragon_live.FreeCADView):
-    def __init__(self): self.hidden=set();self.current=[];self.ran=[];self.messages=[]
+    def __init__(self): self.hidden=set();self.tinted=set();self.current=[];self.ran=[];self.messages=[]
+    def tint(self,objs,color):
+        for o in objs: (self.tinted.add if color else self.tinted.discard)(o.TetragonId)
     def active_document(self): return doc
     def selected_ids(self,name): return self.current
     def select(self,d,objs): self.current=[o.TetragonId for o in objs]
@@ -6832,9 +9484,65 @@ shortcuts=tetragon_view.KeyboardShortcuts(view)
 table=shortcuts.findChild(QtGui.QTreeWidget)
 rows={table.topLevelItem(i).text(1):table.topLevelItem(i).text(0) for i in range(table.topLevelItemCount())}
 assert rows['Select All Instances']=='SA' and rows['Zoom to Fit']=='—',rows
+# Reveal Hidden Elements: the hidden walls show tinted; hiding while on keeps it shown, tinted;
+# Unhide in View shows one for good; off, the rest hide again.
+run('Tetragon_RevealHidden')
+assert not view.hidden and view.tinted==walls,(view.hidden,view.tinted)
+assert view.messages[-1].startswith('Reveal Hidden Elements: 6 hidden'),view.messages[-1]
+view.current=['ws1'];run('Tetragon_HideInView')
+assert not view.hidden and view.tinted==walls|{'ws1'}
+view.current=['e'];run('Tetragon_UnhideInView')
+assert 'e' not in view.tinted
+run('Tetragon_RevealHidden')
+assert view.hidden==(walls-{'e'})|{'ws1'} and not view.tinted,(view.hidden,view.tinted)
+view.hidden=set();run('Tetragon_RevealHidden')
+assert view.messages[-1]=='Nothing is hidden in this model.' and not view.tinted
 """,
         Path(__file__).resolve().parents[1] / "freecad" / "Tetragon",
         json.dumps(project),
+    )
+
+
+def test_ribbon_buttons_grey_out_in_one_grey_with_their_commands(settings):
+    """A greyed-out ribbon button's icon is one grey: its ink and its blue both the theme's ink,
+    faded as one to 35 %. The button follows the enabled state FreeCAD keeps on its command's
+    action; without FreeCAD's GUI it is left as it is."""
+    runtime_check(
+        settings,
+        r"""
+import sys
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+from PySide import QtGui,QtCore
+app=QtGui.QApplication.instance() or QtGui.QApplication([])
+sys.path.insert(0,sys.argv[1])
+import tetragon_ribbon,tetragon_studio
+
+def colours(pixmap):
+    image=pixmap.toImage().convertToFormat(QtGui.QImage.Format_ARGB32)
+    return [c for c in (QtGui.QColor.fromRgba(image.pixel(x,y))
+            for x in range(image.width()) for y in range(image.height())) if c.alpha()]
+
+ink='#e8e8e8'
+normal=colours(tetragon_studio.svg_pixmap('ribbon-wall',ink,32))
+assert any(c.blue()-c.red()>100 for c in normal)
+faded=colours(tetragon_studio.svg_pixmap('ribbon-wall',ink,32,accent=ink,opacity=tetragon_ribbon.DISABLED))
+assert faded and not any(abs(c.blue()-c.red())>8 for c in faded)
+assert max(c.alpha() for c in faded)<=round(255*tetragon_ribbon.DISABLED)+1
+icon=tetragon_studio.svg_icon('ribbon-wall',ink,32,disabled_color=ink,disabled_opacity=tetragon_ribbon.DISABLED)
+assert icon.availableSizes(QtGui.QIcon.Disabled)
+action=QtGui.QAction(None)
+button=QtGui.QToolButton()
+tetragon_ribbon.link(action,button)
+assert button.isEnabled()
+action.setEnabled(False)
+assert not button.isEnabled()
+action.setEnabled(True)
+assert button.isEnabled()
+tetragon_ribbon.follow('Tetragon_NoSuchCommand',button)
+assert button.isEnabled()
+""",
+        Path(__file__).resolve().parents[1] / "freecad" / "Tetragon",
     )
 
 
@@ -7059,6 +9767,328 @@ def test_a_stair_element_builds_as_a_stair_in_the_model_ifc_plan_and_section(
     assert cut, "the section cuts the stair"
 
 
+def test_a_stacked_stair_is_drawn_once_on_the_level_it_climbs_to(settings):
+    """A U stair stacked over the one below, on the level that stair climbs to (the drawing
+    audit's S1–S6): the stair below is drawn by its symbol only, not as well by its treads
+    seen through the floor's opening; nothing of it inside the flight going up; its DN arrow
+    on the half landing, well clear of the UP arrow at the break; each walk line starts at a
+    dot; the break has a zigzag; and UP stands clear of the section line up the flight."""
+    from tetragon import placing
+
+    def wall(id, storey, start, end):
+        return {"kind": "wall", "id": id, "storey": storey, "start": start, "end": end,
+                "height_mm": 3000, "thickness_mm": 300, "role": "exterior"}  # fmt: skip
+
+    data = {
+        "id": "stacked",
+        "name": "Stacked stair",
+        "storeys": [
+            {"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000},
+            {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000},
+        ],
+        "elements": [],
+        "drawings": [
+            {"id": "first", "title": "First floor plan", "kind": "plan", "axis": "z",
+             "position_mm": 4200, "detail": "architectural"},
+            # Through the first flight's walk line, as the showcase's A-A runs.
+            {"id": "aa", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 1000,
+             "direction": -1, "detail": "architectural"},
+        ],
+    }  # fmt: skip
+    ring = [[0, 0], [3600, 0], [3600, 4200], [0, 4200]]
+    for storey in ("ground", "first"):
+        data["elements"] += [wall(f"{storey}_{i}", storey, ring[i], ring[(i + 1) % 4])
+                             for i in range(4)]  # fmt: skip
+        layout = placing.stair_layout(data, storey, (1000, 500),
+                                      [(1000, 2740), (1770, 3230), (2540, 780)],
+                                      prefix=f"stair_{storey}")  # fmt: skip
+        data["elements"].append(placing.stair_record(layout))
+    well = [[500, 400], [3040, 400], [3040, 3730], [500, 3730]]
+    data["elements"].append(
+        {"kind": "slab", "id": "first_floor", "storey": "first", "outline": ring,
+         "base_mm": -200, "thickness_mm": 200, "openings": [well]}
+    )  # fmt: skip
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    assert result["valid"], result
+    root = ElementTree.parse(Path(result["directory"]) / "first.svg").getroot()
+    frame = [float(v) for v in root.get("data-view-frame").split()]
+    left, top, scale, xmin, ymin = frame
+
+    def paper(x, y):
+        return left + (x - xmin) / scale, top + (-y - ymin) / scale
+
+    def points(d):
+        values = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?(?:e-?\d+)?", d)]
+        return list(zip(values[0::2], values[1::2], strict=True))
+
+    def subpaths(d):
+        return [points(part) for part in re.split(r"(?=M)", d) if part.strip()]
+
+    # 1. The stair below is not drawn again by its treads through the floor's opening: the
+    # projection (model mm) has nothing over the stairs, inside the well.
+    projected = [
+        p for g in root.iter() if g.get("class") == "projection"
+        for n in g.iter() if n.tag.endswith("path") and re.fullmatch(r"[\sML\d.\-e]+", n.get("d"))
+        for p in points(n.get("d"))
+    ]  # fmt: skip
+    inside = [(x, y) for x, y in projected if 520 < x < 3020 and 510 < y < 3710]
+    assert not inside, inside[:5]
+
+    def drawn(css, element):
+        return [n for n in root.iter() if n.get("class") == css
+                and n.get("data-element") == element]  # fmt: skip
+
+    # 2. Nothing of the stair below inside the first flight going up (x 510-1490, y 500-2740).
+    run = (*paper(510, 2740), *paper(1490, 500))
+    below = [p for n in drawn("stair-below", "stair_ground") for line in subpaths(n.get("d"))
+             for p in zip(line, line[1:], strict=False)]  # fmt: skip
+    assert below
+    middles = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in below]
+    under = [m for m in middles if run[0] + 0.1 < m[0] < run[2] - 0.1 and run[1] + 0.1 < m[1] < run[3] - 0.1]  # fmt: skip
+    assert not under, under
+
+    # 3. The walk lines' arrows (each walk's last subpath is its arrowhead, its tip in the
+    # middle) stand apart: DN's on the half landing, UP's at the break.
+    def tip(element):
+        (path,) = [n for n in drawn("stair-walk", element) if n.tag.endswith("path")]
+        return subpaths(path.get("d"))[-1][1]
+
+    up_tip, down_tip = tip("stair_first"), tip("stair_ground")
+    assert math.dist(up_tip, down_tip) >= 3, (up_tip, down_tip)
+    assert math.dist(down_tip, paper(1000, 3230)) < 0.01
+    # 4. Each walk line starts at a dot.
+    for element in ("stair_first", "stair_ground"):
+        assert [n for n in drawn("stair-walk", element) if n.tag.endswith("circle")], element
+    # 5. The break has a zigzag across it: more than its two ends.
+    (cut,) = drawn("stair-break", "stair_first")
+    assert len(points(cut.get("d"))) >= 6
+    # 6. UP stands clear of the section line, which runs up the flight's walk line.
+    (line,) = [n for n in root.iter() if n.get("class") == "section-line"]
+    section_x = points(line.get("d"))[0][0]
+    (label,) = drawn("stair-up", "stair_first")
+    size, x = float(label.get("font-size")), float(label.get("x"))
+    half = len("UP") * size * 0.65 / 2
+    assert not x - half <= section_x <= x + half, (x, section_x)
+
+
+def test_a_technical_elevation_has_a_line_hierarchy_a_ground_line_and_roof_courses(settings):
+    """A technical elevation as a practice draws one (the drawing audit's E1-E3): the building's
+    silhouette heaviest (0.5), the rest by how far the surfaces either side of an edge lie apart
+    in depth (at least three pens in all), no line where one storey's wall stands on the
+    other's, a 0.7 ground line running on past the building, and a slate roof's courses."""
+
+    def wall(id, storey, start, end):
+        return {"kind": "wall", "id": id, "storey": storey, "start": start, "end": end,
+                "height_mm": 3000, "thickness_mm": 300, "role": "exterior"}  # fmt: skip
+
+    elements = []
+    ring = [[0, 0], [8000, 0], [8000, 6000], [0, 6000]]
+    for storey in ("ground", "first"):
+        elements += [wall(f"{storey}_{i}", storey, ring[i], ring[(i + 1) % 4]) for i in range(4)]
+        elements.append(
+            {"kind": "window", "id": f"{storey}_w", "storey": storey, "host": f"{storey}_0",
+             "offset_mm": 1000, "width_mm": 1200, "height_mm": 1500, "sill_mm": 900}
+        )  # fmt: skip
+    # A ground slab under the walls, its underside 200 below their foot: in the ground.
+    elements.append({"kind": "slab", "id": "ground_floor", "storey": "ground",
+                     "outline": [[-150, -150], [8150, -150], [8150, 6150], [-150, 6150]],
+                     "base_mm": -200, "thickness_mm": 200})  # fmt: skip
+    elements.append(
+        {"kind": "roof", "id": "roof", "storey": "first", "origin": [-150, -150],
+         "length_mm": 8300, "width_mm": 6300, "eaves_mm": 3000, "pitch_deg": 40,
+         "thickness_mm": 200, "overhang_mm": 300, "roof_type": "gable", "material": "Slate"}
+    )  # fmt: skip
+    data = {
+        "id": "house", "name": "House",
+        "storeys": [{"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000},
+                    {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000}],
+        "elements": elements,
+        "drawings": [{"id": "south", "title": "South", "kind": "elevation", "axis": "y",
+                      "direction": -1, "detail": "architectural"}],
+    }  # fmt: skip
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    assert result["valid"], result
+    root = ElementTree.parse(Path(result["directory"]) / "south.svg").getroot()
+    left, top, scale, xmin, ymin = (float(v) for v in root.get("data-view-frame").split())
+
+    def segments(node):
+        """A projection's line segments, in its own frame (model mm, y up)."""
+        out = []
+        for n in node.iter():
+            if n.tag.endswith("path") and re.fullmatch(r"[\sML\d.\-e]+", n.get("d") or ""):
+                for run in re.split(r"(?=M)", n.get("d")):
+                    v = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?(?:e-?\d+)?", run)]
+                    points = list(zip(v[0::2], v[1::2], strict=True))
+                    out += list(zip(points, points[1:], strict=False))
+        return out
+
+    projections = [g for g in root.iter() if g.get("class") == "projection"]
+    lines = [s for g in projections for s in segments(g)]
+    # Nothing below grade, the walls' foot at 0: the slab's edge lies in the ground.
+    assert lines and min(p[1] for s in lines for p in s) > -1
+    # No line where the first floor's wall stands on the ground floor's, across the facade.
+    joints = [s for s in lines if abs(s[0][1] - 3000) < 1 and abs(s[1][1] - 3000) < 1
+              and abs(s[0][0] - s[1][0]) > 500]  # fmt: skip
+    assert not joints, joints[:3]
+    # Pens: the silhouette at 0.5 mm, and at least three widths in all.
+    pens = {float(g.get("stroke-width")) / scale: g for g in root.iter()
+            if g.get("class") in ("silhouette",) or (g.get("class") or "").startswith("pen-")}  # fmt: skip
+    assert len(pens) >= 3 and 0.5 in pens, sorted(pens)
+    outline = segments(pens[0.5])
+    assert outline
+    # The ground line: 0.7 wide, on past the building's outline on both sides.
+    (ground,) = [n for n in root.iter() if n.get("class") == "ground-line"]
+    assert float(ground.get("stroke-width")) >= 0.7
+    ends = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", ground.get("d"))]
+    xs = [left + (p[0] - xmin) / scale for s in outline for p in s]
+    assert ends[0] < min(xs) - 10 and ends[2] > max(xs) + 10, (ends, min(xs), max(xs))
+    # The slate roof's courses, under the lines.
+    courses = [s for g in root.iter() if g.get("class") == "surface-pattern" for s in segments(g)]
+    assert len(courses) >= 10
+
+
+def test_a_section_stands_on_earth_and_poches_its_cut_by_material(settings):
+    """A section as a practice draws one (the drawing audit's X1-X5): a 0.7 ground line at
+    the foot of the walls, with a band of earth hatched under it, on which the building and a
+    cut garden wall stand; the cut stair pochéd, not white; walls, floor slabs and the stair
+    hatched each by its material; each cut's own outline thin and their outer outline 0.45;
+    what lies just beyond the cut 0.25, further back 0.13."""
+    from tetragon import placing
+
+    def wall(id, storey, start, end, **extra):
+        return {"kind": "wall", "id": id, "storey": storey, "start": start, "end": end,
+                "height_mm": 3000, "thickness_mm": 300, "role": "exterior", **extra}  # fmt: skip
+
+    ring = [[0, 0], [3600, 0], [3600, 4200], [0, 4200]]
+    data = {
+        "id": "cut", "name": "Cut",
+        "storeys": [{"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000},
+                    {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000}],
+        "elements": [wall(f"{s}_{i}", s, ring[i], ring[(i + 1) % 4])
+                     for s in ("ground", "first") for i in range(4)],
+        "drawings": [{"id": "aa", "title": "A-A", "kind": "section", "axis": "x",
+                      "position_mm": 1000, "direction": -1, "detail": "architectural"}],
+    }  # fmt: skip
+    data["elements"] += [
+        {"kind": "slab", "id": "ground_floor", "storey": "ground", "outline": ring,
+         "base_mm": -200, "thickness_mm": 200},
+        {"kind": "slab", "id": "first_floor", "storey": "first", "outline": ring,
+         "base_mm": -200, "thickness_mm": 200,
+         "openings": [[[500, 400], [3040, 400], [3040, 3730], [500, 3730]]]},
+        # A garden wall 3 m out from the house, cut by the section as well.
+        wall("garden", "ground", [0, -3000], [3600, -3000], height_mm=1800,
+             thickness_mm=200, role="unspecified"),
+    ]  # fmt: skip
+    layout = placing.stair_layout(data, "ground", (1000, 500),
+                                  [(1000, 2740), (1770, 3230), (2540, 780)])  # fmt: skip
+    data["elements"].append(placing.stair_record(layout))
+    stair_id = data["elements"][-1]["id"]
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    assert result["valid"], result
+    root = ElementTree.parse(Path(result["directory"]) / "aa.svg").getroot()
+    left, top, scale, xmin, ymin = (float(v) for v in root.get("data-view-frame").split())
+    grade = top + (-0 - ymin) / scale  # the walls' foot, at 0
+
+    def numbers(d):
+        return [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", d)]
+
+    def by_class(css):
+        return [n for n in root.iter() if n.get("class") == css]
+
+    # X1: the ground line at the walls' foot, 0.7, and earth hatched under it.
+    (ground,) = by_class("ground-line")
+    assert float(ground.get("stroke-width")) >= 0.7
+    assert all(abs(y - grade) < 0.01 for y in numbers(ground.get("d"))[1::2])
+    (earth,) = by_class("earth-hatch")
+    ys = numbers(earth.get("d"))[1::2]
+    assert ys and min(ys) >= grade - 0.01 and max(ys) > grade + 5
+    # X2: the cut stair is pochéd.
+    stair = [n for n in by_class("cut") if n.get("data-element") == stair_id]
+    assert stair and all(n.get("fill") not in ("white", "#ffffff") for n in stair)
+    # X4: hatches by material: brick walls, concrete slabs, the timber stair.
+    materials = {n.get("data-material") for n in by_class("material-hatch")}
+    assert {"masonry", "concrete", "timber"} <= materials, materials
+    # X5: each cut's outline thin, one outer outline over them all at 0.45.
+    walls = [n for n in by_class("cut") if n.get("data-element") == "joined-walls"]
+    assert walls and all(float(n.get("stroke-width")) < 0.45 for n in walls)
+    (outline,) = by_class("cut-outline")
+    assert float(outline.get("stroke-width")) == 0.45
+    # X3: two pens beyond the cut.
+    pens = {round(float(g.get("stroke-width")) / scale, 2) for p in by_class("projection")
+            for g in p.iter() if g.get("stroke-width")}  # fmt: skip
+    assert {0.25, 0.13} <= pens, pens
+
+
+def test_a_section_sees_a_door_through_an_opening_and_not_through_a_wall(settings):
+    """Beyond a section's cut, a partition with a door hides what stands behind its solid
+    part, here a second partition's door, and shows what its own door opening frames. Only
+    what the cut plane crosses is clipped; what lies wholly beyond it is drawn whole. (One
+    boolean over everything beyond the cut drew a door hidden like this one on one of the
+    showcase block's four floors, and treads behind closed stringers; this small model
+    doesn't reproduce that, it guards the hidden lines of elements drawn whole.)"""
+
+    def wall(id, start, end, **extra):
+        return {"kind": "wall", "id": id, "storey": "ground", "start": start, "end": end,
+                "height_mm": 3000, "thickness_mm": 300, "role": "exterior", **extra}  # fmt: skip
+
+    ring = [[0, 0], [6000, 0], [6000, 6000], [0, 6000]]
+    data = {
+        "id": "beyond", "name": "Beyond",
+        "storeys": [{"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000}],
+        "elements": [wall(f"w{i}", ring[i], ring[(i + 1) % 4]) for i in range(4)] + [
+            wall("near", [3000, 150], [3000, 5850], thickness_mm=100, role="interior"),
+            wall("far", [5000, 150], [5000, 5850], thickness_mm=100, role="interior"),
+            {"kind": "slab", "id": "floor", "storey": "ground", "outline": ring,
+             "base_mm": -200, "thickness_mm": 200},
+            {"kind": "door", "id": "seen", "storey": "ground", "host": "near",
+             "offset_mm": 650, "width_mm": 1000, "height_mm": 2100},
+            {"kind": "door", "id": "hidden", "storey": "ground", "host": "far",
+             "offset_mm": 3150, "width_mm": 1000, "height_mm": 2100},
+        ],
+        # Cut at x = 1000, looking east (+x) at both partitions.
+        "drawings": [{"id": "aa", "title": "A-A", "kind": "section", "axis": "x",
+                      "position_mm": 1000, "direction": -1, "detail": "architectural"}],
+    }  # fmt: skip
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    assert result["valid"], result
+    root = ElementTree.parse(Path(result["directory"]) / "aa.svg").getroot()
+    # Lines beyond the cut, in the view's own frame: x is -y in the model, y is z.
+    segments = [
+        [tuple(float(v) for v in point.split()) for point in run.strip().split(" L ")]
+        for group in root.iter()
+        if group.get("class") == "projection"
+        for node in group.iter()
+        if node.get("d")
+        for run in node.get("d").split("M")[1:]
+    ]
+
+    def drawn(y0, y1):
+        """Length of the lines beyond the cut between model y0 and y1, below the doors' head
+        and off the floor and the walls' heads."""
+        total = 0.0
+        for points in segments:
+            if all(-y1 <= x <= -y0 and 50 <= z <= 2050 for x, z in points):
+                total += sum(math.dist(a, b) for a, b in zip(points, points[1:], strict=False))
+        return total
+
+    # The near partition's door (y 800-1800), seen whole in its opening: frame and leaf.
+    assert drawn(780, 1820) > 2 * 2000, drawn(780, 1820)
+    # The far partition's door (y 3300-4300) stands behind the near partition's solid part.
+    assert drawn(3280, 4320) == 0, drawn(3280, 4320)
+
+
 def test_a_sheet_of_several_views_composes_their_sheets_and_leaves_them_as_they_were(
     settings, project_data
 ):
@@ -7101,6 +10131,44 @@ def test_a_sheet_of_several_views_composes_their_sheets_and_leaves_them_as_they_
     assert "sheet-s1.pdf" in names and "drawing-set.pdf" in names
 
 
+def test_a_legend_prints_on_two_sheets_and_a_keynote_legend_by_sheet(settings, project_data):
+    """Revit's Legend on several sheets (models.SheetLegend): the plan's legend prints on both
+    composed sheets, drawn from the plan as it is; a Keynote Legend by sheet keys the wall's
+    keynote on the sheet showing the plan that keynotes it, and is left off the other."""
+    from tetragon import keynotes, placing
+
+    project_data["elements"][0]["keynote"] = "B1"
+    plan = {"id": "plan", "title": "Ground plan", "kind": "plan", "axis": "z",
+            "position_mm": 1200, "detail": "architectural", "scale": 50}  # fmt: skip
+    plan = placing.region(plan, [(0, 0), (1000, 0), (1000, 1000)], fill_pattern="brick", z=1200)
+    plan = placing.legend(plan, (6000, 3000), title="Materials", z=1200)
+    plan = keynotes.placed(plan, project_data["elements"], (2500, -1500), element_id="wall",
+                           z=1200)  # fmt: skip
+    south = {"id": "south", "title": "South", "kind": "elevation", "axis": "y", "direction": -1}
+    sheets = [
+        {"id": "s1", "number": "A-201", "name": "Plan", "views": [
+            {"drawing": "plan", "x_mm": 200, "y_mm": 120}],
+         "legends": [{"x_mm": 330, "y_mm": 30, "drawing": "plan", "legend": "legend_1"},
+                     {"x_mm": 330, "y_mm": 90, "keynotes": True}]},
+        {"id": "s2", "number": "A-202", "name": "Elevation", "views": [
+            {"drawing": "south", "x_mm": 200, "y_mm": 120}],
+         "legends": [{"x_mm": 330, "y_mm": 30, "drawing": "plan", "legend": "legend_1"},
+                     {"x_mm": 330, "y_mm": 90, "keynotes": True}]},
+    ]  # fmt: skip
+    data = {**project_data, "id": "legends", "drawings": [plan, south], "sheets": sheets,
+            "keynotes": keynotes.parsed("B1\tBrick wall\n")}  # fmt: skip
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    after = Path(build(settings, ws, project, ["svg", "pdf"])["directory"])
+    one, two = ((after / f"sheet-{s}.svg").read_text() for s in ("s1", "s2"))
+    for svg in (one, two):
+        assert svg.count('class="sheet-legend"') >= 1 and ">Materials</text>" in svg
+    assert ">Brick wall</text>" in one and one.count('class="sheet-legend"') == 2
+    assert ">Brick wall</text>" not in two and two.count('class="sheet-legend"') == 1
+    assert (after / "sheet-s2.pdf").read_bytes()[:4] == b"%PDF"
+
+
 def test_revision_clouds_and_the_revision_schedule_print_on_their_sheets(settings, project_data):
     """Revit's revisions: a cloud of P02 on the plan prints scalloped with its tag; the plan's
     own sheet lists P01 (named) and P02 (clouded), and its title block reads P02; a sheet of
@@ -7138,8 +10206,10 @@ def test_revision_clouds_and_the_revision_schedule_print_on_their_sheets(setting
     arcs = next(clouds[0].iter(ns + "path")).get("d").count("A")
     assert arcs == 16, arcs  # scalloped: a 30 × 16 mm boundary in 6 mm arcs, 5 + 3 + 5 + 3
     assert any(t.text == "P02" for t in clouds[0].iter(ns + "text"))
-    texts = [t.text or "" for t in root.iter(ns + "text")]
-    assert any(t.endswith("· P02") for t in texts), texts  # the title block's revision
+    fields = [g for g in root.iter(ns + "g") if g.get("class") == "title-fields"]
+    assert len(fields) == 1
+    field_texts = [t.text or "" for t in fields[0].iter(ns + "text")]
+    assert "Rev." in field_texts and "P02" in field_texts, field_texts
     assert schedule("aa.svg")[0] == []
     (rows,), root = schedule("sheet-s1.svg")
     assert [r for r in rows[3:] if r.startswith("P")] == ["P02"]  # clouded on its plan only
@@ -7172,6 +10242,33 @@ def test_angular_dimensions_print_on_plans_and_sections(settings, project_data):
         assert [g.get("data-annotation") for g in drawn] == [mark], name
         assert [t.text for t in drawn[0].iter(ns + "text")] == [value], name
         assert (directory / f"{name}.pdf").read_bytes()[:4] == b"%PDF"
+
+
+def test_a_builds_parts_switch_occ_to_one_thread_with_the_same_triangles(settings):
+    """A build's parts (its sheets, the room audit) run side by side already, so each meshes
+    and fuses on its own thread (serial_parts): FreeCAD's OCC lets it switch, and the meshes
+    come out the same. (Its time is measured in docs/quality-and-speed.md: a timing assertion
+    here could not tell one thread from many on a loaded machine.)"""
+    runtime_check(
+        settings,
+        r"""
+from tetragon.freecad_native import bootstrap,serial_parts
+App=bootstrap()
+import Part
+def shapes():
+    out=[]
+    for i in range(60):
+        wall=Part.makeBox(6000,300,3000,App.Vector(0,i*1000,0))
+        holes=[Part.makeBox(900,500,1400,App.Vector(400+1200*k,i*1000-100,800)) for k in range(4)]
+        out.append(wall.cut(Part.makeCompound(holes)).fuse(Part.makeCylinder(400,3000,App.Vector(0,i*1000,0))))
+    return out
+def meshed(items):
+    return [([tuple(v) for v in vertices],indices) for vertices,indices in (s.tessellate(5) for s in items)]
+before=meshed(shapes())
+assert serial_parts()
+assert meshed(shapes())==before
+""",
+    )
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGCHLD")
@@ -7461,6 +10558,18 @@ def test_working_plans_mark_sections_and_elevations_as_revit_does(settings, proj
             heads = [n for g in groups if g.get("data-kind") == "section" for n in g.iter()
                      if n.get("class") == "marker-head"]  # fmt: skip
             assert len(heads) == 1 and heads[0].get("d").count("Z") == 2  # two circles
+            # Audit T5: section identifier printed beside both section heads; elevation once.
+            section_labels = [
+                "".join(t.itertext())
+                for g in groups if g.get("data-kind") == "section"
+                for t in g.iter() if t.get("class") == "marker-name"
+            ]  # fmt: skip
+            elev_labels = [
+                "".join(t.itertext())
+                for g in groups if g.get("data-kind") == "elevation"
+                for t in g.iter() if t.get("class") == "marker-name"
+            ]  # fmt: skip
+            assert section_labels == ["A-A", "A-A"] and elev_labels == ["East"]
             # Outside the dimension strings, as Revit's drawings set them: no head's circle
             # (4 mm) on a string's line.
             lines = [
@@ -8202,3 +11311,350 @@ def test_a_build_makes_the_main_model_and_each_sets_primary_option(settings):
     result = build(settings, ws, paired, ["fcstd"])
     assert result["valid"], result
     assert {row["id"] for row in result["elements"]} == pair
+
+
+def bay_with_bent_balcony():
+    """A facade with a bay: its 45° side and front, the balcony bent round their corner by
+    placing.balcony_on_path, as a Frederiksberg product balcony 1500 deep."""
+    from tetragon.families import instantiate
+    from tetragon.placing import balcony_on_path
+
+    def wall(id, start, end):
+        return dict(kind="wall", id=id, storey="ground", start=start, end=end, height_mm=3000,
+                    thickness_mm=300, role="exterior")  # fmt: skip
+
+    walls = [
+        wall("main_left", [0, 0], [2000, 0]),
+        wall("side", [2000, 0], [2800, -800]),
+        wall("front", [2800, -800], [5200, -800]),
+        wall("side_right", [5200, -800], [6000, 0]),
+        wall("main_right", [6000, 0], [8000, 0]),
+    ]
+    # The exterior faces, 150 out from the centre lines; their corner, and a point on each.
+    c45 = math.cos(math.radians(45))
+    corner = (2800 - 150 * math.tan(math.radians(22.5)), -950)
+    path = [(corner[0] + 1000, -950), corner, (corner[0] - 900 * c45, corner[1] + 900 * c45)]
+    balcony = instantiate(
+        "danish-steel-balcony-frederiksberg", id="bent", storey="ground", base_mm=900,
+        **balcony_on_path(path, 1500),
+    )  # fmt: skip
+    return walls, balcony
+
+
+def test_bent_balcony_boards_meet_on_the_mitre_over_a_frame_member_clear_of_the_walls(settings):
+    """One balcony bent round a bay's corner: a UPE ring round the outline with a member under
+    the mitre, the boards of each leg along its wall meeting on the mitre, a fitted board along
+    both walls, the railing round the free edges and ending 20 mm off the walls, posts square to
+    their runs; nothing enters the walls."""
+    import json
+
+    from tetragon.models import Balcony
+
+    walls, record = bay_with_bent_balcony()
+    spec = Balcony.model_validate(record).model_dump(mode="json")
+    runtime_check(
+        settings,
+        r"""
+import json,math,sys
+from tetragon.freecad_native import bootstrap,balcony_shape,build_document
+from tetragon.render_mesh import material_role,board_zones,deck_boards,railing_segments
+App=bootstrap()
+import Part
+spec,walls=json.loads(sys.argv[1]),json.loads(sys.argv[2])
+# In the balcony's own coordinates first: its origin at 0, local x along x, its deck at z 0.
+shape=balcony_shape(dict(spec,origin=[0,0],rotation_deg=0,base_mm=0),0); solids=shape.Solids
+assert shape.isValid() and all(s.isValid() and s.Volume>0 for s in solids)
+roles=[material_role(spec,i,len(solids)) for i in range(len(solids))]
+rows=deck_boards(spec); zones,mitres=board_zones(spec)
+assert len(zones)==2 and len(mitres)==1
+# Deck boards, the fitted board and four handrails take the deck role, nothing else does.
+assert roles.count('deck')==len(rows)+1+len(railing_segments(spec))==len(rows)+5
+boards=[s for s,r in zip(solids,roles) if r=='deck' and s.BoundBox.ZMax<=1e-6][:len(rows)]
+# Each board's long edges run along its zone's wall: along local x or at 45° to it.
+for board,(_,u,_,_,_) in zip(boards,rows):
+ longest=max(board.Edges,key=lambda e:e.Length)
+ d=longest.Vertexes[1].Point-longest.Vertexes[0].Point
+ assert abs(d.x*u[1]-d.y*u[0])<1e-6*d.Length,(u,d)
+# The boards meet on the mitre: none crosses it.
+(cx,cy),(dx,dy)=mitres[0]
+for board in boards:
+ sides={(v.Point.x-cx)*dy-(v.Point.y-cy)*dx>0 for v in board.Vertexes if abs((v.Point.x-cx)*dy-(v.Point.y-cy)*dx)>1e-6}
+ assert len(sides)==1
+# The frame carries a member under the mitre: it meets the board ends from below.
+frame=solids[0]
+assert frame.distToShape(Part.Vertex(App.Vector(cx+dx*700,cy+dy*700,-spec['deck_mm'])))[0]<1e-6
+# Placed on its storey, nothing of it enters the walls (built as the project builds them).
+doc,objects,_=build_document(json.loads(sys.argv[3]))
+for wall in walls:
+ v=objects['bent'].Shape.common(objects[wall['id']].Shape).Volume
+ assert v<=1,(wall['id'],v)
+# Its frame stands on both walls' faces, along the whole of each wall edge.
+for wall in ('side','front'):
+ assert objects['bent'].Shape.distToShape(objects[wall].Shape)[0]<0.02,wall  # 0.01 mm off
+App.closeDocument(doc.Name)
+""",
+        json.dumps(spec),
+        json.dumps(walls),
+        json.dumps(
+            Project.model_validate(
+                {
+                    "id": "bay",
+                    "name": "Bay",
+                    "storeys": [
+                        {"id": "ground", "name": "G", "elevation_mm": 0, "height_mm": 3000}
+                    ],
+                    "elements": walls + [record],
+                }
+            ).model_dump(mode="json")
+        ),
+    )
+
+
+def test_bent_balcony_builds_through_ifc_mesh_and_a_dimensioned_plan(settings):
+    import json
+
+    walls, record = bay_with_bent_balcony()
+    data = {
+        "id": "bay",
+        "name": "Bay",
+        "storeys": [{"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000}],
+        "elements": walls + [record],
+        "drawings": [
+            dict(
+                id="plan",
+                title="Plan",
+                kind="plan",
+                axis="z",
+                position_mm=1500,
+                scale=50,
+                paper="A3",
+                detail="architectural",
+                presentation={},
+                show_balcony_dimensions=True,
+            ),
+        ],  # fmt: skip
+    }
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["ifc", "mesh", "svg"])
+    directory = Path(result["directory"])
+    meshes = json.loads((directory / "render-mesh.json").read_text())
+    roles = {m["role"] for m in meshes["meshes"] if m["element_id"] == "bent"}
+    assert roles == {"metal", "deck", "soffit"}  # the preset has an iBOND soffit
+    (staged,) = [b for b in meshes["balconies"] if b["id"] == "bent"]
+    assert staged["width_m"] == staged["projection_m"] == 0  # no furniture on a bent deck
+    svg = next(directory.rglob("*plan*.svg")).read_text()
+    spec = project.elements[-1]
+    labels = re.findall(r"Ca\. ?([\d.]+)", svg)
+    assert str(round(spec.width_mm, -2))[:-2] in labels and "1500" in labels, labels
+    runtime_check(
+        settings,
+        """
+import sys
+from tetragon.freecad_native import bootstrap
+bootstrap()
+import ifcopenshell, ifcopenshell.validate
+model = ifcopenshell.open(sys.argv[1])
+logger = ifcopenshell.validate.json_logger()
+ifcopenshell.validate.validate(model, logger)
+assert not logger.statements, logger.statements
+(balcony,) = [p for p in model.by_type('IfcProduct') if p.Name == 'bent' or (p.ObjectType or '').startswith('Balcony')]
+""",
+        directory / "building.ifc",
+    )
+
+
+def test_plan_polish_wall_weights_door_leaf_room_numbers_and_narrow_areas(settings, project_data):
+    """Drawing audit #10 (P7–P10, P13) and #9 (R5) on a technical plan: exterior walls read
+    heavier (0.45) than interior partitions (0.35, lighter #e2e5e5 fill); door leaf (0.25) is
+    distinct from swing arc (0.13); windows carry frame/glass/sill lines; room numbers print
+    cleanly without '≈' on areas; narrow room areas fit inside partition walls; and the Color
+    Fill legend titles 'Room use'."""
+    from tetragon.architectural_drawings import label_width
+
+    walls = [((6000, 0), (6000, 5000)), ((6000, 5000), (0, 5000)), ((0, 5000), (0, 0))]
+    project_data["elements"][0]["role"] = "exterior"
+    project_data["elements"][1]["offset_mm"] = 3000  # clear of the partition at x = 1200
+    project_data["elements"] += [
+        {"kind": "wall", "id": f"ext_{i}", "storey": "ground", "start": list(a), "end": list(b),
+         "height_mm": 3000, "thickness_mm": 300, "role": "exterior"}
+        for i, (a, b) in enumerate(walls)
+    ] + [
+        {"kind": "wall", "id": "part", "storey": "ground", "start": [1200, 150],
+         "end": [1200, 4850], "height_mm": 3000, "thickness_mm": 100, "role": "interior"},
+        {"kind": "door", "id": "inner_door", "storey": "ground", "host": "part",
+         "offset_mm": 1000, "width_mm": 800, "height_mm": 2100},
+    ]  # fmt: skip
+    project_data["rooms"] = [
+        {"id": "bath", "name": "Bath", "number": "101", "storey": "ground",
+         "outline": [[150, 150], [1150, 150], [1150, 4850], [150, 4850]]},
+        {"id": "living", "name": "Living", "number": "102", "storey": "ground",
+         "outline": [[1250, 150], [5850, 150], [5850, 4850], [1250, 4850]]},
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="plan", title="Plan", kind="plan", axis="z", position_mm=1200, scale=100,
+             paper="A3", detail="architectural", color_scheme="name"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    svg = (directory / "plan.svg").read_text()
+    root = ElementTree.fromstring(svg)
+    ns = "{http://www.w3.org/2000/svg}"
+
+    # P7: exterior 0.45 hatched vs interior 0.35 lighter #e2e5e5.
+    cuts = {n.get("data-element"): n for n in root.iter(ns + "path") if n.get("class") == "cut"}
+    assert float(cuts["joined-walls"].get("stroke-width")) == pytest.approx(0.45)
+    assert cuts["interior-walls"].get("fill") == "#e2e5e5"
+    assert float(cuts["interior-walls"].get("stroke-width")) == pytest.approx(0.35)
+
+    # P9: door leaf (0.25) and swing arc (0.13) are separate paths with distinct CSS weights.
+    assert ".door-swing{stroke:#4e676f;stroke-width:.13;fill:none}" in svg
+    assert ".door-leaf{stroke:#4e676f;stroke-width:.25;fill:none}" in svg
+    swings = [p for p in root.iter(ns + "path") if p.get("class") == "door-swing"]
+    leafs = [p for p in root.iter(ns + "path") if p.get("class") == "door-leaf"]
+    assert len(swings) == 1 and len(leafs) == 1
+
+    # P8: technical window has frame, glass, and wall-face sill lines.
+    win_nodes = [n for n in root.iter(ns + "path") if n.get("data-element") == "window"]
+    assert {"window-frame", "window-glass"} == {
+        n.get("data-role") for n in win_nodes if n.get("class") == "cut"
+    }
+    assert any(n.get("class") == "window-sill" for n in win_nodes)
+
+    # P10 & R5: room numbers present, no "≈", legend titled "Room use", narrow bath area fits.
+    room_tags = [t for t in root.iter(ns + "text") if t.get("class") == "room-tag"]
+    tag_texts = [t.text for t in room_tags]
+    assert "101" in tag_texts and "102" in tag_texts
+    assert "4.7 m²" in tag_texts and not any("≈" in (t or "") for t in tag_texts)
+    bath_area = next(t for t in room_tags if t.text == "4.7 m²")
+    # Bath is 1000 mm wide = 10 mm on paper at 1:100: area text must fit inside 10 mm.
+    assert float(bath_area.get("font-size")) < 2.5
+    assert label_width(bath_area.text, float(bath_area.get("font-size"))) <= 9.6
+    legend = next(g for g in root.iter(ns + "g") if g.get("class") == "color-fill-legend")
+    legend_texts = [t.text for t in legend.iter(ns + "text")]
+    assert legend_texts[0] == "Room use"
+    assert not any("≈" in (t or "") for t in legend_texts)
+
+
+def test_rcp_centres_tile_grid_symmetrically_for_off_origin_room(settings, project_data):
+    """Drawing audit #9 (R2–R5): an off-origin ceiling centres its 600 mm tile grid inside its
+    bounding box with equal margins and no slivers, formats its height 'CH 2400', skips opening
+    dimension chains, and shrinks the narrow room's area label cleanly."""
+    walls = [((3650, 250), (3650, 1450)), ((3650, 1450), (350, 1450)), ((350, 1450), (350, 250))]
+    project_data["elements"][0].update(start=[350, 250], end=[3650, 250], role="exterior")
+    project_data["elements"][1].update(offset_mm=600, width_mm=900, sill_mm=300, height_mm=1200)
+    project_data["elements"] += [
+        {"kind": "wall", "id": f"w_{i}", "storey": "ground", "start": list(a), "end": list(b),
+         "height_mm": 3000, "thickness_mm": 300, "role": "exterior"}
+        for i, (a, b) in enumerate(walls)
+    ] + [
+        {"kind": "ceiling", "id": "c1", "storey": "ground", "material": "Acoustic tile ceiling",
+         "thickness_mm": 20, "height_mm": 2400,
+         "outline": [[500, 400], [3500, 400], [3500, 1300], [500, 1300]]},
+    ]  # fmt: skip
+    project_data["rooms"] = [
+        {"id": "corridor", "name": "Bath", "storey": "ground",
+         "outline": [[500, 400], [3500, 400], [3500, 1300], [500, 1300]]},
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        dict(id="rcp", title="RCP", kind="plan", axis="z", position_mm=2300, scale=100,
+             paper="A3", detail="architectural", plan_mode="ceiling"),
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    root = ElementTree.parse(
+        Path(build(settings, ws, project, ["svg"])["directory"]) / "rcp.svg"
+    ).getroot()
+    ns = "{http://www.w3.org/2000/svg}"
+    left, top, scale, xmin, ymin = (float(v) for v in root.get("data-view-frame").split())
+    (grid_path,) = [p for p in root.iter(ns + "path") if p.get("class") == "ceiling-grid"]
+    xs, ys = set(), set()
+    for seg in re.findall(r"M\s*([-\d.]+),([-\d.]+)\s*L\s*([-\d.]+),([-\d.]+)", grid_path.get("d")):
+        x0, y0, x1, y1 = map(float, seg)
+        mx0, my0 = xmin + (x0 - left) * scale, -(ymin + (y0 - top) * scale)
+        mx1, my1 = xmin + (x1 - left) * scale, -(ymin + (y1 - top) * scale)
+        if abs(mx0 - mx1) < 1:
+            xs.add(round((mx0 + mx1) / 2, 1))
+        elif abs(my0 - my1) < 1:
+            ys.add(round((my0 + my1) / 2, 1))
+    # X span 500..3500 (3000 mm, centre 2000): 4 lines at 1100, 1700, 2300, 2900 (margins 600 mm).
+    # Y span 400..1300 (900 mm, centre 850): 1 line at 850 (margins 450 mm, no sliver!).
+    assert sorted(xs) == pytest.approx([1100.0, 1700.0, 2300.0, 2900.0], abs=1.0)
+    assert sorted(ys) == pytest.approx([850.0], abs=1.0)
+    assert [t.text for t in root.iter(ns + "text") if t.get("class") == "ceiling-tag"] == [
+        "CH 2400"
+    ]
+    dims = [t.text for t in root.iter(ns + "text") if t.get("class") == "dimension-label"]
+    assert len(dims) == 2 and all("overall" in d for d in dims), dims
+
+
+def test_elevation_and_section_level_heads_stand_outside_facade(settings, project_data):
+    """Drawing audit #11 (E6, X6): level datum lines stop outside the building/facade
+    horizontal extent with circular architectural level heads on the right (and left where
+    room permits), never dashing across facade stringcourses or cornices."""
+    project_data["storeys"].append(
+        {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000}
+    )
+    walls = [((6000, 0), (6000, 4000)), ((6000, 4000), (0, 4000)), ((0, 4000), (0, 0))]
+    project_data["elements"][0]["role"] = "exterior"
+    project_data["elements"] += [
+        {"kind": "wall", "id": f"g_{i}", "storey": "ground", "start": list(a), "end": list(b),
+         "height_mm": 3000, "thickness_mm": 300, "role": "exterior"}
+        for i, (a, b) in enumerate(walls)
+    ] + [
+        {"kind": "wall", "id": f"f_{i}", "storey": "first", "start": list(a), "end": list(b),
+         "height_mm": 3000, "thickness_mm": 300, "role": "exterior"}
+        for i, (a, b) in enumerate([((0, 0), (6000, 0)), *walls])
+    ]  # fmt: skip
+    project_data["drawings"] = [
+        {"id": "south", "title": "South", "kind": "elevation", "axis": "y", "direction": -1,
+         "scale": 100, "paper": "A3", "detail": "architectural"},
+        {"id": "aa", "title": "A-A", "kind": "section", "axis": "x", "position_mm": 3000,
+         "direction": -1, "scale": 100, "paper": "A3", "detail": "architectural"},
+    ]  # fmt: skip
+    project = Project.model_validate(project_data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    directory = Path(build(settings, ws, project, ["svg"])["directory"])
+    ns = "{http://www.w3.org/2000/svg}"
+    for name, span_mm in (("south", 6300), ("aa", 4300)):
+        root = ElementTree.parse(directory / f"{name}.svg").getroot()
+        left, _, scale, _, _ = (float(v) for v in root.get("data-view-frame").split())
+        facade_x0, facade_x1 = left, left + span_mm / scale
+        level_paths = [p for p in root.iter(ns + "path") if p.get("class") == "level"]
+        level_heads = [g for g in root.iter(ns + "g") if g.get("class") == "level-head"]
+        level_labels = [t.text for t in root.iter(ns + "text") if t.get("class") == "level-label"]
+        # Two storeys -> both right and left leaders & circular target heads (4 of each).
+        assert len(level_paths) == 4 and len(level_heads) == 4, (
+            name,
+            len(level_paths),
+            len(level_heads),
+        )
+        assert level_labels == ["+0.000 · Ground", "+3.000 · First"], (name, level_labels)
+        # No level leader or head crosses the building/facade horizontal extent.
+        for path_el in level_paths:
+            match = re.fullmatch(r"M([-\d.]+),([-\d.]+)\s+H([-\d.]+)", path_el.get("d"))
+            assert match, path_el.get("d")
+            x0, x1 = sorted((float(match.group(1)), float(match.group(3))))
+            assert x1 < facade_x0 or x0 > facade_x1, (name, x0, x1, facade_x0, facade_x1)
+        for head in level_heads:
+            circle = next(head.iter(ns + "circle"))
+            cx, r = float(circle.get("cx")), float(circle.get("r"))
+            assert cx + r < facade_x0 or cx - r > facade_x1, (name, cx, r, facade_x0, facade_x1)
+        # Level heads also clear the ground line so +0.000 heads and labels are never struck through.
+        ground_xs = [
+            float(val)
+            for p in root.iter(ns + "path")
+            if p.get("class") == "ground-line"
+            for val in re.findall(r"[MH]([-.\d]+)", p.get("d") or "")
+        ]
+        if ground_xs:
+            gx0, gx1 = min(ground_xs), max(ground_xs)
+            for head in level_heads:
+                circle = next(head.iter(ns + "circle"))
+                cx, r = float(circle.get("cx")), float(circle.get("r"))
+                assert cx + r < gx0 or cx - r > gx1, (name, cx, r, gx0, gx1)

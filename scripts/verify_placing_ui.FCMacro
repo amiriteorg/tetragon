@@ -1,0 +1,323 @@
+"""GUI QA of placing fixtures, sketched ceilings and numbered rooms in a real FreeCAD window, by
+real clicks in the showcase block's first-floor plan (scripts/showcase.py), opened live: the
+Fixture tool puts a counter's back to the street wall, Space turns one standing free; Sketch
+Ceiling draws a ceiling's boundary and Edit Boundary moves its corner; Room numbers the room
+it places. Each check is recorded in result.json; screenshots go beside it.
+
+Run in FreeCAD's GUI, with this checkout's workbench (as scripts/showcase_ui.FCMacro runs):
+
+  TETRAGON_REPOSITORY    this checkout
+  TETRAGON_QA_WORKSPACE  a scratch workspace: the run creates project `showcase` there
+  TETRAGON_QA_OUTPUT     where result.json and the screenshots go
+"""
+
+import json
+import math
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import FreeCADGui as Gui
+from PySide import QtCore, QtGui
+
+import FreeCAD as App
+
+REPOSITORY = Path(os.environ["TETRAGON_REPOSITORY"]).resolve()
+OUTPUT = Path(os.environ["TETRAGON_QA_OUTPUT"])
+OUTPUT.mkdir(parents=True, exist_ok=True)
+WORKSPACE = Path(os.environ["TETRAGON_QA_WORKSPACE"]).resolve()
+_installed = sys.modules.get("tetragon.workbench")
+if getattr(_installed, "_observer", None) is not None:
+    App.removeDocumentObserver(_installed._observer)
+for name in list(sys.modules):
+    if name == "tetragon" or name.startswith(("tetragon.", "tetragon_")):
+        del sys.modules[name]
+for path in (REPOSITORY / "freecad/Tetragon", REPOSITORY / "src", REPOSITORY / "scripts"):
+    sys.path.insert(0, str(path))
+
+import showcase  # noqa: E402
+import tetragon_live  # noqa: E402
+import tetragon_place  # noqa: E402
+import tetragon_studio  # noqa: E402
+import tetragon_views  # noqa: E402
+
+if "TetragonWorkbench" in Gui.listWorkbenches():
+    Gui.removeWorkbench("TetragonWorkbench")
+_init = REPOSITORY / "freecad/Tetragon/InitGui.py"
+exec(compile(_init.read_text(), str(_init), "exec"), {"Workbench": Gui.Workbench})
+
+
+class MemoryPreferences(tetragon_studio.Preferences):
+    def __init__(self):
+        self.memory = {}
+        self.group = None
+
+
+tetragon_studio.Preferences = MemoryPreferences
+tetragon_live.workspace = lambda: WORKSPACE
+result = {"ok": False, "checks": [], "screenshots": []}
+_saved = {}
+
+
+def check(name, ok, detail=""):
+    result["checks"].append({"check": name, "ok": bool(ok), "detail": str(detail)[:400]})
+    if not ok:
+        raise AssertionError(f"{name}: {detail}")
+
+
+def settle(ms=300):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
+
+
+def wait_until(predicate, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QtGui.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 100)
+        if predicate():
+            return True
+    return False
+
+
+def edited(session, revision, timeout=240):
+    return wait_until(
+        lambda: session.state == "live" and (session.project or {}).get("revision", 0) > revision,
+        timeout,
+    )
+
+
+def screen(record, point):
+    view = record["view"]
+    viewport = view.graphicsView().viewport()
+    ratio = viewport.devicePixelRatioF()
+    x, y = view.getPointOnScreen(App.Vector(*point))
+    return viewport, QtCore.QPointF(x / ratio, viewport.height() - y / ratio)
+
+
+def hover_at(record, point):
+    """The move event Qt sends the view's viewport for a cursor move (as verify_live's)."""
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    viewport, target = screen(record, point)
+    for step in (QPointF(target.x() - 3, target.y()), target):
+        event = QMouseEvent(QEvent.MouseMove, step, viewport.mapToGlobal(step),
+                            QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier)  # fmt: skip
+        QtGui.QApplication.sendEvent(viewport, event)
+        settle(100)
+    settle(300)
+
+
+def click_at(record, point):
+    """A real mouse click in a view at a model point (as verify_live's)."""
+    from PySide6 import QtTest
+
+    mdi = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    mdi.setActiveSubWindow(record["window"])
+    settle(200)
+    hover_at(record, point)
+    viewport, target = screen(record, point)
+    QtTest.QTest.mouseClick(viewport, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                            target.toPoint())  # fmt: skip
+    settle(300)
+
+
+def screenshot(record, name):
+    main = Gui.getMainWindow()
+    settle(600)
+    shot = main.grab()
+    ratio = shot.devicePixelRatio()
+    painter = QtGui.QPainter(shot)
+    params = App.ParamGet("User parameter:BaseApp/Preferences/View")
+    old = params.GetString("SavePicture", "")
+    params.SetString("SavePicture", "GrabFramebuffer")
+    try:
+        port = record["view"].graphicsView().viewport()
+        corner = port.mapTo(main, QtCore.QPoint(0, 0))
+        frame = OUTPUT / f"_{name}-view.png"
+        record["view"].saveImage(str(frame), int(port.width() * ratio),
+                                 int(port.height() * ratio), "Current")  # fmt: skip
+        painter.drawImage(QtCore.QRectF(corner.x(), corner.y(), port.width(), port.height()),
+                          QtGui.QImage(str(frame)))  # fmt: skip
+        frame.unlink()
+    finally:
+        params.SetString("SavePicture", old)
+        painter.end()
+    shot.save(str(OUTPUT / f"{name}.png"))
+    result["screenshots"].append(f"{name}.png")
+
+
+def new_ids(session, kind, before):
+    return [e for e in session.project["elements"] if e["kind"] == kind and e["id"] not in before]
+
+
+def run():
+    from tetragon.config import Settings
+    from tetragon.models import Project
+    from tetragon.service import Tetragon
+    from tetragon.storage import Workspace
+
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    Workspace(WORKSPACE).save(Project.model_validate(showcase.project()))
+    showcase.detail(Tetragon(Settings(workspace=WORKSPACE)))
+    main = Gui.getMainWindow()
+    pref = App.ParamGet("User parameter:BaseApp/Preferences/MainWindow")
+    _saved.update(state=main.saveState(), geometry=pref.GetString("Geometry", ""),
+                  maximized=pref.GetBool("Maximized", True))  # fmt: skip
+    main.showNormal()
+    main.resize(1680, 1050)
+    main.move(0, 0)
+    Gui.activateWorkbench("TetragonWorkbench")
+    settle(1500)
+    dock = tetragon_live.go_live("showcase")
+    browser, session = dock.browser, dock.browser.session
+    check("the project opens live", wait_until(lambda: session.state == "live", 900),
+          f"{session.state} {session.message}")  # fmt: skip
+    settle(1500)
+    item = next(i for i in browser.tree.findItems(
+        "*", QtCore.Qt.MatchWildcard | QtCore.Qt.MatchRecursive)
+        if i.data(0, QtCore.Qt.UserRole)["key"] == "view/first")  # fmt: skip
+    browser._double_clicked(item, 0)
+    settle(1200)
+    plan = tetragon_views.active_record()
+    plan["window"].showMaximized()
+    plan["view"].fitAll()
+    plan["view"].getCameraNode().scaleHeight(0.6)
+    settle(800)
+    # Real clicks land on whole pixels: points are checked to within 4 of them, in mm.
+    a, b = plan["view"].getPoint(100, 100), plan["view"].getPoint(140, 100)
+    near = math.dist(tuple(a), tuple(b)) / 10
+    result["near_mm"] = round(near, 1)
+    rooms = {r["id"]: r for r in session.project["rooms"]}
+    living = rooms["first_living_l"]["outline"]
+    x0, y0 = min(x for x, _ in living), min(y for _, y in living)
+    x1, y1 = max(x for x, _ in living), max(y for _, y in living)
+
+    # Fixture: a counter's back to the street wall's face, square to it.
+    before = {e["id"] for e in session.project["elements"]}
+    Gui.runCommand("Tetragon_Fixture")
+    settle(500)
+    tool, bar = tetragon_place._state["tool"], tetragon_place._state["bar"]
+    check("the Fixture tool starts", type(tool).__name__ == "FixtureTool", tool)
+    types = [bar.type.itemText(i) for i in range(bar.type.count())]
+    result["fixture_types"] = types
+    check("its Type Selector lists the fixture types", "Bath - 1700 x 700 mm" in
+          [t.split("  (")[0] for t in types], types)  # fmt: skip
+    index = next(i for i, t in enumerate(types) if t.startswith("Counter - 600 x 600 mm"))
+    bar.type.setCurrentIndex(index)
+    bar._type(index)
+    revision = session.project["revision"]
+    at = (x0 + 1500, y0 + 250, 3000)
+    hover_at(plan, at)
+    screenshot(plan, "ui-fixture-preview")
+    click_at(plan, at)
+    check("a click places the counter", edited(session, revision), session.message)
+    (counter,) = new_ids(session, "fixture", before) or [None]
+    result["counter"] = counter
+    # Its back, local +y turned by its rotation, on the street wall's inner face.
+    street = next(e for e in session.project["elements"] if e["id"] == "first_s")
+    face = street["start"][1] + street["thickness_mm"] / 2
+    back = (counter["position"][1] + math.cos(math.radians(counter.get("rotation_deg", 0)))
+            * counter["depth_mm"] / 2)  # fmt: skip
+    check("its back is on the wall's face, square to it",
+          counter.get("rotation_deg") == 180.0 and abs(back - face) < 1, (counter, face))  # fmt: skip
+    # Space turns one standing free, in the middle of the room.
+    hover_at(plan, ((x0 + x1) / 2, (y0 + y1) / 2, 3000))
+    tool.space()
+    settle(300)
+    check("Space turns a free one 90°", tool.turn == 90.0, tool.turn)
+    screenshot(plan, "ui-fixture-placed")
+    Gui.runCommand("Tetragon_Modify")
+    settle(300)
+
+    # Sketch Ceiling: the living room's ceiling taken away, then sketched again inset 500.
+    revision = session.project["revision"]
+    session.edit((), ["ceiling_first_living_l"], "QA: no living room ceiling")
+    check("the old ceiling goes", edited(session, revision), session.message)
+    before = {e["id"] for e in session.project["elements"]}
+    Gui.runCommand("Tetragon_Ceiling")
+    settle(500)
+    tool = tetragon_place._state["tool"]
+    bar.chain.setChecked(True)  # the Options Bar's check box: Sketch
+    settle(200)
+    check("Sketch is ticked", tool.sketching, bar.chain.text())
+    corners = [(x0 + 500, y0 + 500), (x1 - 500, y0 + 500), (x1 - 500, y1 - 500),
+               (x0 + 500, y1 - 500)]  # fmt: skip
+    revision = session.project["revision"]
+    for x, y in [*corners, corners[0]]:
+        click_at(plan, (x, y, 3000))
+    check("closing the sketch places the ceiling", edited(session, revision), session.message)
+    (ceiling,) = new_ids(session, "ceiling", before) or [None]
+    result["ceiling"] = ceiling
+    check("on the sketched corners", ceiling is not None and len(ceiling["outline"]) == 4
+          and all(math.dist(p, q) < near for p, q in zip(ceiling["outline"], corners)), ceiling)  # fmt: skip
+    screenshot(plan, "ui-sketch-ceiling")
+    Gui.runCommand("Tetragon_Modify")
+    settle(300)
+
+    # Edit Boundary on the ceiling: its third corner moved in by 300.
+    doc = session.document()
+    Gui.Selection.clearSelection()
+    obj = next(o for o in doc.Objects if getattr(o, "TetragonId", "") == ceiling["id"])
+    Gui.Selection.addSelection(doc.Name, obj.Name)
+    settle(400)
+    Gui.runCommand("Tetragon_EditBoundary")
+    settle(400)
+    tool = tetragon_place._state["tool"]
+    check("Edit Boundary takes the ceiling", tool is not None and tool.target is not None
+          and tool.target["id"] == ceiling["id"], getattr(tool, "target", None))  # fmt: skip
+    corner = tuple(ceiling["outline"][2])
+    moved = (corner[0] - 300, corner[1] - 300)
+    revision = session.project["revision"]
+    click_at(plan, (*corner, 3000))
+    click_at(plan, (*moved, 3000))
+    tool.enter()
+    check("Enter saves the boundary", edited(session, revision), session.message)
+    now = next(e for e in session.project["elements"] if e["id"] == ceiling["id"])
+    check("with the corner moved", math.dist(now["outline"][2], moved) < near, now["outline"])
+
+    # Room: numbered as it is placed.
+    revision = session.project["revision"]
+    session.edit((), (), "QA: no living room", remove_rooms=["first_living_l"])
+    check("the old room goes", edited(session, revision), session.message)
+    Gui.runCommand("Tetragon_Room")
+    settle(500)
+    revision = session.project["revision"]
+    click_at(plan, (x0 + 2000, y0 + 2000, 3000))
+    check("a click places the room", edited(session, revision), session.message)
+    placed = [r for r in session.project["rooms"] if r["id"] not in rooms]
+    result["room"] = placed
+    check("numbered", len(placed) == 1 and placed[0].get("number") == "1", placed)
+    Gui.runCommand("Tetragon_Modify")
+    settle(800)
+    screenshot(plan, "ui-room-number")
+    result["ok"] = True
+
+
+try:
+    run()
+except Exception:
+    result["error"] = traceback.format_exc()
+finally:
+    (OUTPUT / "result.json").write_text(json.dumps(result, indent=2))
+    try:
+        tetragon_place.finish()
+    except Exception:
+        pass
+    tetragon_live.shutdown()
+    for name in list(App.listDocuments()):
+        App.closeDocument(name)
+    if _saved:
+        main = Gui.getMainWindow()
+        main.restoreState(_saved["state"])
+        main.showNormal()
+        box = [int(v) for v in _saved["geometry"].split()]
+        if len(box) == 4:
+            main.setGeometry(*box)
+        if _saved["maximized"]:
+            main.showMaximized()
+        settle(1500)
+    QtCore.QTimer.singleShot(500, QtCore.QCoreApplication.quit)

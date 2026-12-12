@@ -314,3 +314,58 @@ for run in (0, 1):
         "van": every.count("van"),
         "bus": 1,
     }
+
+
+def test_a_parked_lane_parks_cars_and_vans_not_bikes():
+    lane = TrafficLane(kind="mixed", points_m=[(0, 0), (30, 0)], parked=True, per_100_m=13)
+    assert lane.parked and not TrafficLane(kind="car", points_m=[(0, 0), (9, 0)]).parked
+    with pytest.raises(ValidationError, match="bike racks"):
+        TrafficLane(kind="bike", points_m=[(0, 0), (30, 0)], parked=True)
+
+
+def test_parked_cars_stand_nose_to_tail_along_their_lane_in_blender(tmp_path):
+    """A parked mixed lane of 100 m at y 2 heading -x, under a building from x 40 to 52, at
+    dusk: cars and vans nose to tail (each at least its own length from the next, about 13 in
+    100 m less the gaps and those under the building), within 0.06 m of the line, heading along
+    it, on the road; no bus; unlit while a moving lane beside it is lit. The same seed parks
+    them the same way."""
+    out = _probe(
+        tmp_path,
+        """
+for run in (0, 1):
+    context = reset()
+    road(context, -10, 110, -10, 10)
+    v = [(x, y, z) for z in (5, 20) for y in (-10, 10) for x in (40, 52)]
+    f = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+    mesh = bpy.data.meshes.new("building")
+    mesh.from_pydata(v, [], f)
+    building = bpy.data.objects.new("building", mesh)
+    context.objects.link(building)
+    layout = [
+        dict(kind="mixed", points_m=[[100, 2], [0, 2]], per_100_m=13.0, seed=7, parked=True),
+        dict(kind="car", points_m=[[0, -2], [100, -2]], per_100_m=4.0, seed=8),
+    ]
+    out[f"counts{run}"] = w.build_traffic(
+        layout, 0.0, context, 3, lights_on=0.8, blockers={"building"}
+    )
+    for obj in context.objects:
+        if obj.name.startswith(("Illustrative parked cars", "Illustrative cars")):
+            key = "parked" if "parked" in obj.name else "moving"
+            out[f"{run}-{key}"] = lane(obj)
+            heads = [m for m in obj.data.materials if m.name.startswith("Illustrative car head-light")]
+            glow = heads[0].node_tree.nodes["Principled BSDF"].inputs["Emission Strength"]
+            out[f"{run}-{key}-glow"] = glow.default_value
+""",
+    )
+    parked = out["0-parked"]
+    assert parked["checksum"] == out["1-parked"]["checksum"]
+    assert out["0-parked-glow"] == 0 and out["0-moving-glow"] > 0
+    cars = sorted(parked["vehicles"], key=lambda v: v["x"])
+    assert 6 <= len(cars) <= 15 and "bus" not in [v["body"] for v in cars]
+    for v in cars:
+        assert abs(v["y"] - 2) <= 0.06 and not 39.5 < v["x"] < 52.5, v
+        assert abs((v["heading"] - 3.14159 + 3.14159) % 6.28318 - 3.14159) < 0.05, v
+        low, high = (1.9, 2.6) if v["body"] == "van" else (1.3, 1.65)
+        assert abs(v["lowest"]) < 0.01 and low <= v["highest"] <= high, v
+    for a, b in zip(cars, cars[1:], strict=False):
+        assert b["x"] - a["x"] >= 3.9, (a, b)  # no two cars overlap

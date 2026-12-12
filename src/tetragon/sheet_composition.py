@@ -24,7 +24,7 @@ ORIENTATION = (
     r'<g class="grid-north" transform="rotate\([^)]*\)">'
     r'<path d="M[\d.]+,38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/></g>'
     r'|<path d="M[\d.]+,38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/>'
-    r"|<text [^>]*>(?:local Y|N \(grid\))</text>"
+    r"|<text [^>]*>(?:local Y|Project north|N \(grid\))</text>"
 )
 VIEW_TITLE_MM = 9  # Revit's view title under each view
 _TEXT_TAG = re.compile(r"<text\b([^>]*?)(/?)>")
@@ -196,6 +196,196 @@ def default_places(paper, count):
     return [(round(left + column * (i + 0.5), 1), round(middle, 1)) for i in range(count)]
 
 
+SCHEDULE_TEXT_MM = 2.2  # a schedule's text on a sheet
+SCHEDULE_ROW_MM = 4.4
+GRAPHIC_ROW_MM = 22.0  # a graphical schedule's row: its picture 18 mm
+CHAR_MM = 0.56 * SCHEDULE_TEXT_MM  # an average character's width, for column widths
+
+
+def _cell(x, y, text, bold=False, size=SCHEDULE_TEXT_MM):
+    weight = ' font-weight="700"' if bold else ""
+    return (f'<text x="{x:.2f}" y="{y:.2f}" font-size="{size}"{weight}>'
+            f"{html.escape(str(text))}</text>")  # fmt: skip
+
+
+_sizes = {}  # the schedule last drawn's size, by its key (schedule_block)
+_sheet_sizes = {}  # each sheet's schedules' sizes as compose() last drew them, by sheet id
+
+
+def _key(placement):
+    return f"schedule:{placement['kind']}" + (":graphical" if placement.get("graphical") else "")
+
+
+def schedule_rects(sheet):
+    """Each placed schedule's rectangle on the sheet as compose() last drew it, by its key
+    ("schedule:<kind>[:graphical]"): (left, top, width, height) in paper mm, as placed() gives
+    the views'. A schedule not drawn yet is left out."""
+    out, sizes = {}, _sheet_sizes.get(sheet["id"], {})
+    for placement in sheet.get("schedules", []):
+        size = sizes.get(_key(placement))
+        if size:
+            out[_key(placement)] = (placement["x_mm"], placement["y_mm"], *size)
+    return out
+
+
+def schedule_block(project, placement, bottom):
+    """A schedule placed on a sheet (models.SheetSchedule) as SVG, its top left at its place:
+    its title, header and rows, as Revit draws a schedule on a sheet, as many rows as fit above
+    `bottom` (paper mm), a last line saying how many more were left off. With `graphical`, a
+    door's or window's type rows each with its elevation (tetragon.graphical_schedule)."""
+    from tetragon.schedules import scheduled, table
+
+    data = scheduled(project)
+    x0, y0 = placement["x_mm"], placement["y_mm"]
+    if placement.get("graphical"):
+        return _graphical_block(project, data, placement, bottom)
+    t = table(data, placement["kind"], placement.get("itemize", True))
+    labels = [c["label"] for c in t["columns"]]
+    rows = [r["cells"] for r in t["rows"]]
+    if not placement.get("itemize", True) and t["rows"] and "count" in t["rows"][0]:
+        labels.append("Count")
+        rows = [[*r["cells"], str(r["count"])] for r in t["rows"]]
+    widths = [max(len(label), *(len(r[i]) for r in rows), 3) * CHAR_MM + 3
+              for i, label in enumerate(labels)]  # fmt: skip
+    total = sum(widths)
+    room = int((bottom - y0 - 2 * SCHEDULE_ROW_MM - 4) // SCHEDULE_ROW_MM)
+    shown = rows if len(rows) <= room else rows[: max(room - 1, 0)]
+    out = [_cell(x0, y0 + 3.2, t["title"], bold=True, size=3)]
+    y = y0 + 5
+    head = y + SCHEDULE_ROW_MM
+    x = x0
+    for label, width in zip(labels, widths, strict=True):
+        out.append(_cell(x + 1.2, head - 1.3, label, bold=True))
+        x += width
+    for k, row in enumerate(shown):
+        x, base = x0, head + (k + 1) * SCHEDULE_ROW_MM
+        for value, width in zip(row, widths, strict=True):
+            out.append(_cell(x + 1.2, base - 1.3, value))
+            x += width
+    end = head + len(shown) * SCHEDULE_ROW_MM
+    lines = [f"M{x0:.2f} {y:.2f}h{total:.2f}v{end - y:.2f}h{-total:.2f}z",
+             f"M{x0:.2f} {head:.2f}h{total:.2f}"]  # fmt: skip
+    thin = [f"M{x0:.2f} {head + (k + 1) * SCHEDULE_ROW_MM:.2f}h{total:.2f}"
+            for k in range(len(shown) - 1)]  # fmt: skip
+    x = x0
+    for width in widths[:-1]:
+        x += width
+        thin.append(f"M{x:.2f} {y:.2f}V{end:.2f}")
+    out.append(f'<path d="{" ".join(lines)}" fill="none" stroke="#24343b" stroke-width=".3"/>')
+    out.append(f'<path d="{" ".join(thin)}" fill="none" stroke="#9aa3a7" stroke-width=".13"/>')
+    note = t.get("total") or ""
+    if len(shown) < len(rows):
+        note = f"{len(rows) - len(shown)} more rows not shown (sheet full) · {note}".rstrip(" ·")
+    if note:
+        out.append(_cell(x0, end + 3.4, note, size=2))
+    _sizes[_key(placement)] = (total, end + (4 if note else 0) - y0)
+    return f'<g class="sheet-schedule" data-schedule="{placement["kind"]}">{"".join(out)}</g>'
+
+
+def _graphical_block(project, data, placement, bottom):
+    from tetragon.graphical_schedule import common_scale, elevation, mark_lines, types
+    from tetragon.live import opening_marks
+
+    kind, x0, y0 = placement["kind"], placement["x_mm"], placement["y_mm"]
+    title = {"door": "Door Schedule", "window": "Window Schedule"}[kind]
+    rows = types(data, kind, opening_marks(project))
+    picture = GRAPHIC_ROW_MM - 4
+    scale = common_scale(kind, rows, picture) if rows else 1.0
+    columns = ((0, "Elevation"), (24, "Marks"), (84, "Type"), (124, "W × H"), (148, "Count"))
+    total = 160.0
+    room = int((bottom - y0 - SCHEDULE_ROW_MM - 9) // GRAPHIC_ROW_MM)
+    shown = rows[:room]
+    out = [_cell(x0, y0 + 3.2, title, bold=True, size=3)]
+    head = y0 + 5 + SCHEDULE_ROW_MM
+    out += [_cell(x0 + dx + 1.2, head - 1.3, label, bold=True) for dx, label in columns]
+    for k, row in enumerate(shown):
+        top = head + k * GRAPHIC_ROW_MM
+        middle = top + GRAPHIC_ROW_MM / 2 + 0.8
+        out.append(elevation(kind, row["spec"], x0 + 2, top + 2, picture, scale))
+        lines = mark_lines(row["marks"], 34)
+        for n, line in enumerate(lines[:4]):
+            out.append(_cell(x0 + 25.2, middle + (n - (min(len(lines), 4) - 1) / 2) * 3, line))
+        spec = row["spec"]
+        out.append(_cell(x0 + 85.2, middle, row["name"]))
+        out.append(_cell(x0 + 125.2, middle, f"{spec['width_mm']:.0f} × {spec['height_mm']:.0f}"))
+        out.append(_cell(x0 + 149.2, middle, len(row["ids"])))
+    end = head + len(shown) * GRAPHIC_ROW_MM
+    y = y0 + 5
+    frame = f"M{x0:.2f} {y:.2f}h{total}v{end - y:.2f}h{-total}z M{x0:.2f} {head:.2f}h{total}"
+    thin = " ".join(f"M{x0:.2f} {head + (k + 1) * GRAPHIC_ROW_MM:.2f}h{total}"
+                    for k in range(len(shown) - 1))  # fmt: skip
+    out.append(f'<path d="{frame}" fill="none" stroke="#24343b" stroke-width=".3"/>')
+    if thin:
+        out.append(f'<path d="{thin}" fill="none" stroke="#9aa3a7" stroke-width=".13"/>')
+    if len(shown) < len(rows):
+        out.append(_cell(x0, end + 3.4, f"{len(rows) - len(shown)} more types not shown "
+                                         "(sheet full)", size=2))  # fmt: skip
+    _sizes[_key(placement)] = (total, end + (4 if len(shown) < len(rows) else 0) - y0)
+    return f'<g class="sheet-schedule" data-schedule="{kind}" data-graphical="1">{"".join(out)}</g>'
+
+
+def _placed_legends(sheet, project):
+    """The sheet's placed legends as drawn now: [(key, placement, legend annotation, scale)],
+    each keyed "legend:<view>:<legend>" or "legend:keynotes"; a view's legend from its view as
+    it is now, the Keynote Legend by sheet keying the keynotes of the sheet's own views in key
+    order (none, left out)."""
+    from tetragon import keynotes
+    from tetragon.dimension_refs import resolve_drawing
+
+    by_id = {d["id"]: d for d in project.get("drawings", [])}
+    elements = {e["id"]: e for e in project.get("elements", [])}
+    table = keynotes.texts(project)
+    out = []
+    for index, placed in enumerate(sheet.get("legends", []), 1):
+        if placed.get("keynotes"):
+            rows, seen = [], set()
+            for view in sheet.get("views", []):
+                drawing = by_id.get(view["drawing"])
+                for row in keynotes.entries_for(drawing or {}, elements, table):
+                    if row["key"] not in seen:
+                        seen.add(row["key"])
+                        rows.append(row)
+            if not rows:
+                continue
+            annotation = {"id": f"sheet-legend-{index}", "kind": "legend",
+                          "text": placed.get("title", "Keynote Legend"),
+                          "entries": sorted(rows, key=lambda r: r["key"])}  # fmt: skip
+            out.append(("legend:keynotes", placed, annotation, 100))
+            continue
+        drawing = by_id.get(placed["drawing"])
+        if drawing is None:
+            continue
+        drawn = resolve_drawing(drawing, project)
+        annotation = next((a for a in drawn.get("annotations", [])
+                           if a["id"] == placed["legend"] and a.get("entries")), None)  # fmt: skip
+        if annotation is not None:
+            key = f"legend:{placed['drawing']}:{placed['legend']}"
+            out.append((key, placed, annotation, drawing.get("scale", 100)))
+    return out
+
+
+def legend_blocks(sheet, project):
+    """The sheet's placed legends on paper (models.SheetLegend, _placed_legends)."""
+    from tetragon import legends
+    from tetragon.detail_components import family_map
+
+    families = family_map(project)
+    return "".join(
+        f'<g class="sheet-legend">'
+        f"{legends.svg(annotation, p['x_mm'], p['y_mm'], scale, families)}</g>"
+        for _, p, annotation, scale in _placed_legends(sheet, project)
+    )
+
+
+def legend_rects(sheet, project):
+    """Each placed legend's rectangle on the sheet, by its key (_placed_legends): (left, top,
+    width, height) in paper mm, as schedule_rects gives the schedules', so it drags to move."""
+    from tetragon import legends
+
+    return {key: (p["x_mm"], p["y_mm"], legends.width_of(a), legends.height_of(a))
+            for key, p, a, _ in _placed_legends(sheet, project)}  # fmt: skip
+
+
 def compose(sheet, drawings, svgs, boxes, project):
     """The sheet's SVG: its views (each its drawing's sheet content, scoped and cropped to its
     ink box) at their places, each with Revit's view title, inside a border and title block.
@@ -224,6 +414,13 @@ def compose(sheet, drawings, svgs, boxes, project):
             f"1 : {drawing.get('scale', 100)}</text>"
         )
     footer = height - 10 - TITLE_BLOCK_MM
+    placed_schedules = ""
+    _sheet_sizes[sheet["id"]] = {}
+    for placement in sheet.get("schedules", []):
+        placed_schedules += schedule_block(project, placement, footer - 2)
+        _sheet_sizes[sheet["id"]][_key(placement)] = _sizes[_key(placement)]
+    count = len(sheet.get("schedules", []))
+    schedules_note = f" · {count} schedule{'s' if count > 1 else ''}" if count else ""
     orientation = ""
     if any(
         drawings[v["drawing"]].get("kind") == "plan" and style_of(drawings[v["drawing"]])
@@ -233,7 +430,7 @@ def compose(sheet, drawings, svgs, boxes, project):
 
         orientation = grid_north_mark(project.get("site"), width) or (
             f'<path d="M{width - 27},38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/>'
-            f'<text x="{width - 27}" y="42" text-anchor="middle" font-size="2.4">local Y</text>'
+            f'<text x="{width - 27}" y="42" text-anchor="middle" font-size="2.4">Project north</text>'
         )
     from tetragon.revisions import current, on_sheet, schedule_svg
 
@@ -253,14 +450,14 @@ def compose(sheet, drawings, svgs, boxes, project):
 <title>{name} — {number} {title}</title>
 {"".join(heads)}<style>.sheet text{{font-family:sans-serif;fill:#23333b}}</style>
 <rect width="{width}" height="{height}" fill="white"/>
-{"".join(views)}
+{"".join(views)}<g class="sheet">{placed_schedules}{legend_blocks(sheet, project)}</g>
 <g class="sheet">{"".join(titles)}{orientation}
 <rect x="10" y="10" width="{width - 20}" height="{height - 20}" fill="none" stroke="#24343b" stroke-width=".25"/>
 <path d="M10 {footer}H{width - 10} M{width - 125} {footer}V{height - 10}" stroke="#24343b" stroke-width=".25"/>
 {schedule_svg(revisions, width - 10, footer)}
 <text x="16" y="{footer + 9}" font-size="4">{name}</text>
 <text x="16" y="{footer + 17}" font-size="3.5">{title}</text>
-<text x="16" y="{footer + 25}" font-size="2.5">SHEET · {len(views)} views · {html.escape(detail)}</text>
+<text x="16" y="{footer + 25}" font-size="2.5">SHEET · {len(views)} views{schedules_note} · {html.escape(detail)}</text>
 <text x="{width - 119}" y="{footer + 12}" font-size="7" font-weight="700">{number}</text>
 <text x="{width - 119}" y="{footer + 21}" font-size="2.8">{sheet["paper"]} · as indicated</text>
 </g>

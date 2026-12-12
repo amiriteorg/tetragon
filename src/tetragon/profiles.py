@@ -687,3 +687,97 @@ def describe(problems):
         if text not in out:
             out.append(text)
     return out
+
+
+SKETCH_JOIN_MM = 0.5  # line ends this close are one point of a sketched profile
+
+
+def profile_from_detailing(drawing, ids, insertion_point):
+    """Revit's profile family sketched in a view: the detail lines and filled regions `ids` of
+    `drawing`, in its frame about `insertion_point` (x right, y up, model mm), joined end to end
+    into closed loops (ends within SKETCH_JOIN_MM meet). The largest loop is the profile, the
+    loops inside it its voids. Returns (profile, voids), each tidied to 0.1 mm; a ValueError
+    names an open end, a branch, or a loop outside the profile."""
+    from tetragon.detailing import view_frame
+    from tetragon.geometry2d import inside, validate_holes, validate_polygon
+
+    by_id = {a["id"]: a for a in drawing.get("annotations", [])}
+    missing = [i for i in ids if i not in by_id]
+    if missing or not ids:
+        raise ValueError(
+            f"{drawing['id']} has no detail lines {', '.join(missing) or '(none chosen)'}"
+        )
+    to2d = view_frame(drawing)[0]
+    px, py = float(insertion_point[0]), float(insertion_point[1])
+    loops, segments = [], []
+    for i in ids:
+        a = by_id[i]
+        points = [(to2d(p)[0] - px, to2d(p)[1] - py) for p in a["points"]]
+        if a["kind"] == "filled_region":
+            loops.append(points)
+        elif a["kind"] == "detail_line":
+            segments += [(p, q) for p, q in zip(points, points[1:], strict=False)
+                         if math.dist(p, q) > SKETCH_JOIN_MM]  # fmt: skip
+        else:
+            raise ValueError(f"{i} is a {a['kind']}: a profile is sketched in detail lines and "
+                             "filled regions")  # fmt: skip
+    # Join the lines' ends: one node per point, every node met by exactly two lines.
+    nodes = []
+
+    def node(p):
+        for k, q in enumerate(nodes):
+            if math.dist(p, q) <= SKETCH_JOIN_MM:
+                return k
+        nodes.append(p)
+        return len(nodes) - 1
+
+    edges = [(node(p), node(q)) for p, q in segments]
+    meeting = {}
+    for e, (a, b) in enumerate(edges):
+        if a == b:
+            continue
+        meeting.setdefault(a, []).append(e)
+        meeting.setdefault(b, []).append(e)
+    for k, es in meeting.items():
+        if len(es) != 2:
+            x, y = nodes[k]
+            what = "an open end" if len(es) == 1 else f"{len(es)} lines meeting"
+            raise ValueError(f"The sketch has {what} at ({x + px:.0f}, {y + py:.0f}): a "
+                             "profile's lines join end to end in closed loops")  # fmt: skip
+    used = set()
+    for start in meeting:
+        free = [e for e in meeting[start] if e not in used]
+        if not free:
+            continue
+        ring, at, e = [start], start, free[0]
+        while True:
+            used.add(e)
+            a, b = edges[e]
+            at = b if a == at else a
+            if at == start:
+                break
+            ring.append(at)
+            e = next(x for x in meeting[at] if x not in used)
+        loops.append([nodes[k] for k in ring])
+    if not loops:
+        raise ValueError("The sketch holds no closed loop")
+
+    def area(ring):
+        return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1],
+                                                             strict=True)) / 2  # fmt: skip
+
+    loops = [tidy(ring) for ring in loops]
+    loops = [[tuple(p) for p in ring] for ring in loops]
+    loops.sort(key=lambda ring: -abs(area(ring)))
+    profile, voids = loops[0], loops[1:]
+    if area(profile) < 0:
+        profile.reverse()
+    voids = [ring[::-1] if area(ring) > 0 else ring for ring in voids]
+    validate_polygon(profile)
+    outside = [ring for ring in voids if not all(inside(p, profile) for p in ring)]
+    if outside:
+        x, y = outside[0][0]
+        raise ValueError(f"A loop at ({x + px:.0f}, {y + py:.0f}) lies outside the profile: one "
+                         "profile per family, its voids inside it")  # fmt: skip
+    validate_holes(profile, voids)
+    return [list(p) for p in profile], [[list(p) for p in ring] for ring in voids]

@@ -376,8 +376,12 @@ def rainwater_obstacles(data, skip=()):
             r = math.radians(e.get("rotation_deg", 0))
             c, s = math.cos(r), math.sin(r)
             ox, oy = e.get("origin", (0, 0))
-            ring = [(ox + c * x - s * y, oy + s * x + c * y) for x, y in
-                    ((xs[0], 0), (xs[1], 0), (xs[1], p + 10), (xs[0], p + 10))]  # fmt: skip
+            local = ((xs[0], 0), (xs[1], 0), (xs[1], p + 10), (xs[0], p + 10))
+            if e.get("outline"):  # its outline 10 mm out all round
+                from tetragon.render_mesh import balcony_outline, offset_corners
+
+                local = offset_corners(balcony_outline(e)[0], -10)
+            ring = [(ox + c * x - s * y, oy + s * x + c * y) for x, y in local]
             z = level + e.get("base_mm", 0)
             out.append((e["id"], kind, ring, z - low, z + top, clear))
         elif kind == "slab":

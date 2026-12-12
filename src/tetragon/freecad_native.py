@@ -9,6 +9,7 @@ import importlib
 import json
 import math
 
+from tetragon.wall_arcs import host_for
 from tetragon.wall_joins import yields
 
 
@@ -60,7 +61,6 @@ def serial_booleans():
     (call again later), or it cannot be done here, which it reports once on FreeCAD's console."""
     if _SERIAL["state"] is not None:
         return _SERIAL["state"]
-    import ctypes
     import sys
 
     try:
@@ -72,29 +72,51 @@ def serial_booleans():
     if sys.platform != "darwin" or int(Part.OCC_VERSION.split(".")[0]) >= 8:
         _SERIAL["state"] = True
         return True
+    switched = _one_thread_pool()
+    if switched is None:
+        _SERIAL["state"] = False
+        App.Console.PrintWarning(
+            f"Tetragon: OCC {Part.OCC_VERSION}'s thread pool cannot be made serial; "
+            "booleans may crash when a child process exits.\n"
+        )
+        return False
+    if switched:
+        _SERIAL["state"] = True
+    return switched  # False: a boolean is running; the next call tries again
+
+
+def _one_thread_pool():
+    """Init OCC's default thread pool to the calling thread and no workers: True when done,
+    False when a parallel job is running (try again later), None when it cannot be done here
+    (FreeCAD's OCC doesn't export the pool's symbols)."""
+    import ctypes
+
     try:
         # Symbols of the images already loaded: FreeCAD's own OCC, never a second copy.
         loaded = ctypes.CDLL(None)
         default_pool = loaded["_ZN14OSD_ThreadPool11DefaultPoolEi"]  # DefaultPool(int)
         in_use = loaded["_ZN14OSD_ThreadPool7IsInUseEv"]  # IsInUse()
         init = loaded["_ZN14OSD_ThreadPool4InitEi"]  # Init(int)
-    except (OSError, AttributeError) as exc:
-        _SERIAL["state"] = False
-        App.Console.PrintWarning(
-            f"Tetragon: OCC {Part.OCC_VERSION}'s thread pool cannot be made serial ({exc}); "
-            "booleans may crash when a child process exits.\n"
-        )
-        return False
+    except (OSError, AttributeError):
+        return None
     default_pool.restype, default_pool.argtypes = ctypes.c_void_p, [ctypes.c_int]
     in_use.restype, in_use.argtypes = ctypes.c_bool, [ctypes.c_void_p]
     init.restype, init.argtypes = None, [ctypes.c_void_p, ctypes.c_int]
     # DefaultPool returns a reference to the pool's handle, whose first field is the pool.
     pool = ctypes.c_void_p.from_address(default_pool(-1)).value
     if in_use(pool):
-        return False  # a boolean is running; the next call tries again
-    init(pool, 1)  # the calling thread and no workers
-    _SERIAL["state"] = True
+        return False
+    init(pool, 1)
     return True
+
+
+def serial_parts():
+    """OCC's meshing and booleans on the calling thread only, in a build's part (a sheet, the
+    room audit). The parts already run side by side, a process per core, so OCC's own pool in
+    each only oversubscribes the cores: the showcase's views drew in 3.3 s instead of 3.9, with
+    the same SVGs (docs/quality-and-speed.md). Call it at the start, before any parallel job.
+    True when switched."""
+    return bool(_one_thread_pool())
 
 
 def vector(p):
@@ -108,6 +130,188 @@ def prism(points, direction):
 
     vertices = [vector(p) for p in points]
     return Part.Face(Part.makePolygon(vertices + vertices[:1])).extrude(vector(direction))
+
+
+def form_shape(spec, elevation):
+    """Revit's Model In-Place forms (models.Form): its outline extruded up its height; a Blend
+    lofted (ruled) from the outline at its base to its top outline; a Revolution, its profile
+    (radius, height) turned a full turn about the vertical axis at its axis."""
+    import Part
+
+    z = elevation + spec.get("base_mm", 0)
+    shape = spec.get("shape", "extrusion")
+    if shape == "blend":
+
+        def wire(points, height):
+            vertices = [vector((x, y, height)) for x, y in points]
+            return Part.makePolygon(vertices + vertices[:1])
+
+        return Part.makeLoft([wire(spec["outline"], z),
+                              wire(spec["top_outline"], z + spec["height_mm"])], True, True)  # fmt: skip
+    if shape == "revolution":
+        ax, ay = spec["axis"]
+        vertices = [vector((ax + r, ay, z + h)) for r, h in spec["profile"]]
+        face = Part.Face(Part.makePolygon(vertices + vertices[:1]))
+        solid = face.revolve(vector((ax, ay, z)), vector((0, 0, 1)), 360)
+        return Part.Solid(Part.Shell(solid.Faces)) if solid.ShapeType != "Solid" else solid
+    return prism([(x, y, z) for x, y in spec["outline"]], (0, 0, spec["height_mm"]))
+
+
+def curtain_system_shape(spec, host, elevation):
+    """Revit's Curtain System by Face (tetragon.curtain_system): its glass panels first, then
+    its Solid panels, its mullions and its door panels' frames, on the faces of its form
+    `host`, each centred on its face; Empty cells have none."""
+    import Part
+
+    from tetragon.curtain_system import layout, to_model
+
+    panel, depth, w = spec["grid"]["panel_mm"], spec["depth_mm"], spec["grid"]["mullion_width_mm"]
+
+    def plate(f, ring, out, thickness):
+        """A flat polygon of face f, (u, v) points, `out` off it, grown `thickness` outward."""
+        vertices = [vector(to_model(f, p, out)) for p in ring]
+        face = Part.Face(Part.makePolygon(vertices + vertices[:1]))
+        return face.extrude(vector(f["normal"]) * thickness)
+
+    from tetragon.curtain import DOOR_DEPTH_MM
+
+    door = min(depth, DOOR_DEPTH_MM)
+    panels, solid, mullions, frames = [], [], [], []
+    for f in layout(spec, host, elevation):
+        outline = None
+        for (u0, u1, v0, v1), whole in f["cells"]:
+            rect = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+            if whole:
+                panels.append(plate(f, rect, -panel / 2, panel))
+                continue
+            # A cell the face's edge crosses: the glass trimmed to the face.
+            if outline is None:
+                outline = plate(f, f["ring"], -panel / 2 - 1, panel + 2)
+            trimmed = plate(f, rect, -panel / 2, panel).common(outline)
+            panels += [s for s in trimmed.Solids if s.Volume > 1]
+        for u0, u1, v0, v1 in f["solid"]:  # Solid panels: opaque, the glass's thickness
+            solid.append(plate(f, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], -panel / 2, panel))
+        for u0, u1, v0, v1 in f["frames"]:  # door panels' stiles and rails, thinner
+            frames.append(plate(f, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], -door / 2, door))
+        for a, b in f["mullions"]:
+            length = math.dist(a, b)
+            if length < 1:
+                continue
+            nu, nv = -(b[1] - a[1]) / length * w / 2, (b[0] - a[0]) / length * w / 2
+            ring = [(a[0] + nu, a[1] + nv), (b[0] + nu, b[1] + nv),
+                    (b[0] - nu, b[1] - nv), (a[0] - nu, a[1] - nv)]  # fmt: skip
+            mullions.append(plate(f, ring, -depth / 2, depth))
+    if not panels and not mullions:
+        raise ValueError(f"{spec['id']}: its faces hold no grid")
+    return Part.makeCompound(panels + solid + mullions + frames)
+
+
+def falls_solid(outline, drains, z0, z1):
+    """A floor's top layer laid to falls (tetragon.floor_falls): flat underneath at z0, its
+    top the planes from its edges at z1 down to its drains [(point, depth_mm)]."""
+    import Part
+
+    from tetragon.floor_falls import _turning, surface
+
+    triangles = surface(outline, drains, z1)
+    ring = [tuple(p[:2]) for p in outline]
+    if _turning(ring) < 0:
+        ring = ring[::-1]  # anticlockwise, as the surface's
+
+    def face(points):
+        vertices = [vector(p) for p in points]
+        return Part.Face(Part.makePolygon(vertices + vertices[:1]))
+
+    faces = [face(t) for t in triangles]
+    faces.append(face([(x, y, z0) for x, y in reversed(ring)]))
+    for i, (ax, ay) in enumerate(ring):
+        bx, by = ring[(i + 1) % len(ring)]
+        faces.append(face([(ax, ay, z0), (bx, by, z0), (bx, by, z1), (ax, ay, z1)]))
+    solid = Part.Solid(Part.Shell(faces))
+    if solid.Volume < 0:
+        solid.reverse()
+    return solid
+
+
+def ruled_warp(outline, offsets, z0, thickness):
+    """A warped floor whose outline is two rails, the first half and the second back the
+    other way, each corner at its partner's height (a curved ramp: placing.curved_ramp), as
+    one smooth solid: its top, underside and sides ruled between the rails' splines, so plans
+    and renders show no facets. None for any other warp, or where it doesn't build."""
+    import Part
+
+    n = len(outline)
+    m = n // 2
+    if n % 2 or m < 3 or any(abs(offsets[i] - offsets[n - 1 - i]) > 1e-6 for i in range(m)):
+        return None
+    first = [(float(x), float(y), float(z)) for (x, y), z in zip(outline[:m], offsets[:m],
+                                                                  strict=True)]  # fmt: skip
+    second = [(float(x), float(y), float(z))
+              for (x, y), z in zip(outline[m:][::-1], offsets[m:][::-1], strict=True)]  # fmt: skip
+
+    def rail(points, lift):
+        curve = Part.BSplineCurve()
+        curve.interpolate([vector((x, y, z0 + z + lift)) for x, y, z in points])
+        return curve.toShape()
+
+    try:
+        a0, a1 = rail(first, 0), rail(first, thickness)
+        b0, b1 = rail(second, 0), rail(second, thickness)
+        faces = [Part.makeRuledSurface(a1, b1), Part.makeRuledSurface(a0, b0),
+                 Part.makeRuledSurface(a0, a1), Part.makeRuledSurface(b0, b1)]  # fmt: skip
+        for i in (0, m - 1):
+            (ax, ay, az), (bx, by, bz) = first[i], second[i]
+            quad = [vector(p) for p in ((ax, ay, z0 + az), (bx, by, z0 + bz),
+                                        (bx, by, z0 + bz + thickness),
+                                        (ax, ay, z0 + az + thickness))]  # fmt: skip
+            faces.append(Part.Face(Part.makePolygon([*quad, quad[0]])))
+        shell = Part.Shell(Part.makeShell(faces).Faces)
+        shell.sewShape()
+        solid = Part.Solid(Part.Shell(shell.Faces))
+        if solid.Volume < 0:
+            solid.reverse()
+        if not solid.isValid() or solid.Volume <= 0:
+            return None
+        return solid
+    except Part.OCCError:
+        return None
+
+
+def warped_solid(outline, offsets, z0, thickness):
+    """A floor layer warped through its corners' heights (models.Slab.vertex_offsets_mm,
+    tetragon.floor_falls.warped): its underside the triangulated outline at z0 plus each
+    corner's offset, its top `thickness` above, its sides plumb."""
+    import Part
+
+    from tetragon.floor_falls import _turning, warped
+
+    ruled = ruled_warp(outline, offsets, z0, thickness)
+    if ruled is not None:
+        return ruled
+    triangles = warped(outline, offsets)
+    ring = [(float(p[0]), float(p[1])) for p in outline]
+    heights = [float(v) for v in offsets]
+    if _turning(ring) < 0:
+        ring, heights = ring[::-1], heights[::-1]
+
+    def face(points):
+        vertices = [vector(p) for p in points]
+        return Part.Face(Part.makePolygon(vertices + vertices[:1]))
+
+    faces = []
+    for a, b, c in triangles:
+        faces.append(face([(*p[:2], z0 + p[2] + thickness) for p in (a, b, c)]))
+        faces.append(face([(*p[:2], z0 + p[2]) for p in (a, c, b)]))
+    for i, (ax, ay) in enumerate(ring):
+        j = (i + 1) % len(ring)
+        bx, by = ring[j]
+        za, zb = z0 + heights[i], z0 + heights[j]
+        faces.append(face([(ax, ay, za), (bx, by, zb), (bx, by, zb + thickness),
+                           (ax, ay, za + thickness)]))  # fmt: skip
+    solid = Part.Solid(Part.Shell(faces))
+    if solid.Volume < 0:
+        solid.reverse()
+    return solid
 
 
 def wall_transform(wall, elevation):
@@ -367,6 +571,16 @@ def wall_footprint(spec, neighbours, lower, upper):
                             p[1] + vx * other["thickness_mm"] / 2 * offset,
                         )
                         along = ((b[0] - a[0]) * vy - (b[1] - a[1]) * vx) / cross
+                        if how == "miter" and other.get("_arc"):
+                            # A curved wall's face, not its tangent's: where this side meets it.
+                            from tetragon.wall_arcs import face_circle, line_circle
+
+                            centre, radius = face_circle(
+                                other["_arc"], other["thickness_mm"] / 2 * offset
+                            )
+                            roots = line_circle(a, (ux, uy), centre, radius)
+                            if roots:
+                                along = min(roots, key=lambda t, along=along: abs(t - along))
                         if abs(along) > min(
                             length / 2, ol / 2, 4 * max(half, other["thickness_mm"] / 2)
                         ):
@@ -388,8 +602,16 @@ def wall_footprint(spec, neighbours, lower, upper):
 def touches(spec, other):
     """Whether the other wall's centre line passes through one of this wall's end points.
 
-    Only such walls can change a wall's footprint (see wall_footprint).
+    Only such walls can change a wall's footprint (see wall_footprint). A curved wall
+    (tetragon.wall_arcs) touches at its ends only: one of its end points must be the other's
+    joined point, as its tangent there stands in for it (joined_neighbour). Curtain walls join
+    no other.
     """
+    if spec.get("curtain") or other.get("curtain"):
+        return False  # curtain walls end square and join no other
+    if other.get("arc_mm"):  # through one of the curved wall's end points
+        return any(math.dist(p, other[k]) < 1e-6 for p in (spec["start"], spec["end"])
+                   for k in ("start", "end"))  # fmt: skip
     ox, oy = other["start"]
     dx, dy = other["end"][0] - ox, other["end"][1] - oy
     length2 = dx * dx + dy * dy
@@ -452,7 +674,21 @@ def touching(spec, walls):
     its grid (see FixedParameters.touching)."""
     if _fixed is not None and walls is _fixed.walls:
         return _fixed.touching(spec)
-    return [(o, z) for o, z in walls if o["id"] != spec["id"] and touches(spec, o)]
+    return [(joined_neighbour(spec, o), z) for o, z in walls
+            if o["id"] != spec["id"] and touches(spec, o)]  # fmt: skip
+
+
+def joined_neighbour(spec, other):
+    """The wall `spec` joins as its corner sees it: a curved one as the straight wall along
+    its tangent at the shared end (wall_arcs.tangent_proxy); any other as it is."""
+    if not other.get("arc_mm"):
+        return other
+    from tetragon.wall_arcs import tangent_proxy
+
+    for k in ("start", "end"):
+        if any(math.dist(p, other[k]) < 1e-6 for p in (spec["start"], spec["end"])):
+            return tangent_proxy(other, k)
+    return other
 
 
 def head_arch_neighbours(spec, elevation, walls):
@@ -475,6 +711,12 @@ def head_arch_neighbours(spec, elevation, walls):
 def envelope_reach(spec, elevation, pad):
     """Conservative box around a wall envelope, including its mitred end caps."""
     xs, ys = (spec["start"][0], spec["end"][0]), (spec["start"][1], spec["end"][1])
+    if spec.get("arc_mm"):
+        from tetragon.wall_arcs import polyline
+
+        line = polyline(spec)
+        xs, ys = [p[0] for p in line], [p[1] for p in line]
+        pad += spec["thickness_mm"] / 2
     bottom = elevation + spec["base_mm"]
     return (
         min(xs) - pad,
@@ -490,6 +732,9 @@ def wall_envelope(spec, elevation, neighbours, lower=None, upper=None):
     """Uncut wall/layer, split in height so unequal-height joins stay local."""
     bottom = elevation + spec["base_mm"]
     top = bottom + spec["height_mm"]
+    if spec.get("arc_mm"):
+        return joined_curve(spec, bottom, top, lower, upper,
+                            [o for o, _ in touching(spec, neighbours)])  # fmt: skip
     # Distant walls cannot change the footprint, so they add no height slices.
     spans = [
         (o, z + o["base_mm"], z + o["base_mm"] + o["height_mm"])
@@ -508,10 +753,206 @@ def wall_envelope(spec, elevation, neighbours, lower=None, upper=None):
     return shapes[0].multiFuse(shapes[1:]).removeSplitter() if len(shapes) > 1 else shapes[0]
 
 
+def curved_envelope(spec, bottom, top, lower=None, upper=None, span=None):
+    """A curved wall's solid (tetragon.wall_arcs), or one layer of it (`lower` to `upper`
+    across, + to its left): the band between two arcs, its ends square to the arc, from
+    `bottom` to `top`; along its centre line from span[0] to span[1] (its whole length by
+    default; beyond it, the arc runs on round its circle)."""
+    import Part
+
+    from tetragon.wall_arcs import at, length
+
+    lower = -spec["thickness_mm"] / 2 if lower is None else lower
+    upper = spec["thickness_mm"] / 2 if upper is None else upper
+    d0, d1 = span or (0.0, length(spec))
+
+    def point(distance, across, z=bottom):
+        (x, y), _ = at(spec, distance, across)
+        return vector((x, y, z))
+
+    outer = [point(d, lower) for d in (d0, (d0 + d1) / 2, d1)]
+    inner = [point(d, upper) for d in (d1, (d0 + d1) / 2, d0)]
+    wire = Part.Wire(
+        [
+            Part.Arc(*outer).toShape(),
+            Part.makeLine(outer[2], inner[0]),
+            Part.Arc(*inner).toShape(),
+            Part.makeLine(inner[2], outer[0]),
+        ]
+    )
+    return Part.makeCompound([Part.Face(wire).extrude(vector((0, 0, top - bottom)))])
+
+
+def joined_curve(spec, bottom, top, lower, upper, neighbours):
+    """A curved wall's solid (curved_envelope) with each end it shares with one other wall
+    joined as a straight wall's would be (tetragon.wall_joins): run on along its tangent and
+    cut to the mitre or butt line its tangent stand-in (wall_arcs.tangent_proxy) gets there."""
+    import Part
+
+    from tetragon.wall_arcs import tangent_proxy
+
+    lower = -spec["thickness_mm"] / 2 if lower is None else lower
+    upper = spec["thickness_mm"] / 2 if upper is None else upper
+    from tetragon.wall_arcs import length
+
+    t = spec["thickness_mm"]
+    joins = {}
+    for endpoint in ("start", "end"):
+        point = spec[endpoint]
+        joined = [o for o in neighbours if any(math.dist(point, o[k]) < 1e-6 for k in ("start", "end"))
+                  or not o.get("arc_mm") and _on_line(point, o)]  # fmt: skip
+        if len(joined) == 1:
+            joins[endpoint] = (joined, _mitre_to_straight(spec, endpoint, joined[0]))
+    # The band runs on round its circle past each end mitred to a straight wall, to be cut
+    # back to the line through the two walls' face intersections there.
+    extra = 4 * t
+    mitred = {e for e, (_, cap) in joins.items() if cap is not None}
+    span = (-extra if "start" in mitred else 0.0,
+            length(spec) + (extra if "end" in mitred else 0.0))  # fmt: skip
+    shape = curved_envelope(spec, bottom, top, lower, upper, span)
+    for endpoint, (joined, cap) in joins.items():
+        if cap is not None:
+            shape = _cut_beyond(shape, spec, endpoint, cap, bottom, top)
+            continue
+        proxy = tangent_proxy(spec, endpoint)
+        footprint = wall_footprint(proxy, joined, lower, upper)
+        (sx, sy), (ex, ey) = proxy["start"], proxy["end"]
+        run = math.dist((sx, sy), (ex, ey))
+        ux, uy = (ex - sx) / run, (ey - sy) / run
+
+        def world(x, y, ux=ux, uy=uy, sx=sx, sy=sy):
+            return (sx + ux * x - uy * y, sy + uy * x + ux * y)
+
+        lo, hi = (
+            (footprint[0], footprint[3]) if endpoint == "start" else (footprint[1], footprint[2])
+        )
+        cap_lo, cap_hi = world(lo[0], lo[1]), world(hi[0], hi[1])
+        out = (-ux, -uy) if endpoint == "start" else (ux, uy)  # away from the wall's body
+        reach = 4 * t + max(abs(lo[0] - (0 if endpoint == "start" else run)),
+                            abs(hi[0] - (0 if endpoint == "start" else run)))  # fmt: skip
+        # The tangent stub, out past the joint, then everything past the cap line cut away.
+        a, b = (
+            world(0 if endpoint == "start" else run, lower),
+            world(0 if endpoint == "start" else run, upper),
+        )
+        stub = [a, b, (b[0] + out[0] * reach, b[1] + out[1] * reach),
+                (a[0] + out[0] * reach, a[1] + out[1] * reach)]  # fmt: skip
+        shape = shape.fuse(prism([(x, y, bottom) for x, y in stub], (0, 0, top - bottom)))
+        vx, vy = cap_hi[0] - cap_lo[0], cap_hi[1] - cap_lo[1]
+        size = math.hypot(vx, vy) or 1.0
+        vx, vy = vx / size, vy / size
+        side = 2 * t
+        beyond = [(cap_lo[0] - vx * side, cap_lo[1] - vy * side),
+                  (cap_hi[0] + vx * side, cap_hi[1] + vy * side),
+                  (cap_hi[0] + vx * side + out[0] * 2 * reach, cap_hi[1] + vy * side + out[1] * 2 * reach),
+                  (cap_lo[0] - vx * side + out[0] * 2 * reach, cap_lo[1] - vy * side + out[1] * 2 * reach)]  # fmt: skip
+        shape = shape.cut(prism([(x, y, bottom - 1) for x, y in beyond], (0, 0, top - bottom + 2)))
+    return Part.makeCompound([s for s in shape.removeSplitter().Solids])
+
+
+def _mitre_to_straight(spec, endpoint, other):
+    """Where a curved wall's two faces meet the other wall's at a mitred shared end: the two
+    plan points (its right face's, its left face's), or None where the join is not a mitre.
+    The other is straight, or curved (handed over as its tangent stand-in,
+    wall_arcs.tangent_proxy): then its faces are its own arcs."""
+    from tetragon.wall_arcs import circle_circle, face_circle, line_circle
+    from tetragon.wall_joins import corner, join
+
+    if other.get("arc_mm"):
+        return None
+    arc = other.get("_arc")
+    p = spec[endpoint]
+    other_end = next((k for k in ("start", "end") if math.dist(p, other[k]) < 1e-6), None)
+    if arc is not None:
+        other_end = other["_arc_end"]
+    if other_end is None:
+        return None
+    how = corner(join(spec, endpoint), join(other, other_end),
+                 other.get("role", "unspecified") == spec.get("role", "unspecified"))  # fmt: skip
+    if how != "miter":
+        return None
+    ol = math.dist(other["start"], other["end"])
+    vx, vy = ((other["end"][i] - other["start"][i]) / ol for i in range(2))
+    reverse = -1 if endpoint == other_end else 1
+    half, other_half = spec["thickness_mm"] / 2, other["thickness_mm"] / 2
+    points = []
+    for side in (-1, 1):
+        centre, radius = face_circle(spec, side * half)
+        if arc is not None:  # two curved faces: where their circles cross, nearer the joint
+            crossings = circle_circle(
+                centre, radius, *face_circle(arc, other_half * side * reverse)
+            )
+            if not crossings:
+                return None
+            points.append(min(crossings, key=lambda q: math.dist(q, p)))
+            continue
+        b = (p[0] - vy * other_half * side * reverse, p[1] + vx * other_half * side * reverse)
+        roots = line_circle(b, (vx, vy), centre, radius)
+        if not roots:
+            return None
+        t = roots[0]
+        points.append((b[0] + vx * t, b[1] + vy * t))
+    return points
+
+
+def _cut_beyond(shape, spec, endpoint, cap, bottom, top):
+    """A curved wall's band, run on round its circle past `endpoint`, cut back to the line
+    through `cap` (its right and left face points there)."""
+    from tetragon.wall_arcs import at, length
+
+    total, t = length(spec), spec["thickness_mm"]
+    extra = 4 * t
+    (_, (tx, ty)) = at(spec, 0.0 if endpoint == "start" else total)
+    out = (-tx, -ty) if endpoint == "start" else (tx, ty)
+    (ax, ay), (bx, by) = cap
+    vx, vy = bx - ax, by - ay
+    size = math.hypot(vx, vy) or 1.0
+    vx, vy = vx / size, vy / size
+    side, reach = 2 * t, 3 * extra
+    beyond = [(ax - vx * side, ay - vy * side), (bx + vx * side, by + vy * side),
+              (bx + vx * side + out[0] * reach, by + vy * side + out[1] * reach),
+              (ax - vx * side + out[0] * reach, ay - vy * side + out[1] * reach)]  # fmt: skip
+    return shape.cut(prism([(x, y, bottom - 1) for x, y in beyond], (0, 0, top - bottom + 2)))
+
+
+def _on_line(point, wall):
+    """Whether a plan point lies on a straight wall's centre line."""
+    (ox, oy), (ex, ey) = wall["start"], wall["end"]
+    dx, dy = ex - ox, ey - oy
+    t = max(0, min(1, ((point[0] - ox) * dx + (point[1] - oy) * dy) / (dx * dx + dy * dy)))
+    return math.dist(point, (ox + t * dx, oy + t * dy)) < 1e-6
+
+
+def curtain_shape(spec, elevation):
+    """A curtain wall's solids (tetragon.curtain): its glass panels first, then its
+    mullions, each a box in the wall's frame."""
+    import Part
+
+    from tetragon.curtain import DOOR_DEPTH_MM, layout
+
+    parts = layout(spec)
+    depth, panel = parts["depth"], parts["panel"]
+    solids = [Part.makeBox(x1 - x0, panel, z1 - z0, vector((x0, -panel / 2, z0)))
+              for x0, x1, z0, z1 in parts["panels"]]  # fmt: skip
+    # Mullions the wall's depth; the door panels' leaf frames (the last of them) thinner.
+    first_frame = len(parts["mullions"]) - parts["frames"]
+    for i, (x0, x1, z0, z1) in enumerate(parts["mullions"]):
+        d = depth if i < first_frame else min(depth, DOOR_DEPTH_MM)
+        solids.append(Part.makeBox(x1 - x0, d, z1 - z0, vector((x0, -d / 2, z0))))
+    # Solid panels last, the glass's thickness: opaque spandrels (render_mesh: metal).
+    solids += [Part.makeBox(x1 - x0, panel, z1 - z0, vector((x0, -panel / 2, z0)))
+               for x0, x1, z0, z1 in parts.get("solid", [])]  # fmt: skip
+    return moved(Part.makeCompound(solids), wall_transform(spec, elevation))
+
+
 def wall_shape(spec, elevation, openings, neighbours=(), arch_neighbours=None):
     """`arch_neighbours` gives each opening's walls that trim its head arch (see
-    head_arch_shape), None for an untrimmed one."""
+    head_arch_shape), None for an untrimmed one. A curtain wall is its panels and mullions
+    (curtain_shape)."""
     import Part
+
+    if spec.get("curtain"):
+        return curtain_shape(spec, elevation)
 
     layers = spec["layers"] or [{"thickness_mm": spec["thickness_mm"]}]
     if abs(sum(layer["thickness_mm"] for layer in layers) - spec["thickness_mm"]) > 0.01:
@@ -520,10 +961,30 @@ def wall_shape(spec, elevation, openings, neighbours=(), arch_neighbours=None):
         )
     y = -spec["thickness_mm"] / 2
     shapes = []
+    from tetragon.wall_arcs import bulge, local_host
+
+    # A door or window in a curved wall is flat, set on the tangent at its middle: its cutter
+    # reaches through the arc's bulge across it.
     cutters = [
-        opening_cutter(o, spec, elevation, joined)
+        opening_cutter(
+            o, local_host(spec, o, 2 * bulge(spec, o["width_mm"]) + 2), elevation, joined
+        )  # fmt: skip
         for o, joined in zip(openings, arch_neighbours or [None] * len(openings), strict=True)
     ]
+    # Revit's Wall Openings (models.WallCut): a box through the wall each; on a curved wall,
+    # on the tangent at its middle, through the arc's bulge across it.
+    for cut in spec.get("cuts", []):
+        host = local_host(spec, cut, 2 * bulge(spec, cut["width_mm"]) + 2)
+        depth = host["thickness_mm"] + 2
+        box = Part.makeBox(cut["width_mm"], depth, cut["height_mm"],
+                           vector((cut["offset_mm"], -depth / 2, cut["sill_mm"])))  # fmt: skip
+        cutters.append(moved(box, wall_transform(host, elevation)))
+    # Revit's Wall Reveals (models.WallReveal): a groove in the face, horizontal ones run past
+    # the wall's ends so they carry through a mitred corner, vertical ones up past its top.
+    length, t = math.dist(spec["start"], spec["end"]), spec["thickness_mm"]
+    for reveal in spec.get("reveals", []):
+        cutters.append(moved(reveal_groove(reveal, length, t, spec["height_mm"]),
+                             wall_transform(spec, elevation)))  # fmt: skip
     envelope = wall_envelope(spec, elevation, neighbours)
     # Mitre caps reach at most four half-thicknesses of the thicker wall at a corner.
     pad = 2.5 * max(o["thickness_mm"] for o, _ in neighbours) if neighbours else 0
@@ -539,13 +1000,55 @@ def wall_shape(spec, elevation, openings, neighbours=(), arch_neighbours=None):
             cut = wall_envelope(other, z, neighbours)
             if envelope.BoundBox.intersect(cut.BoundBox):
                 cutters.append(cut)
-    for layer in layers:
+    returns = closure_returns(spec, elevation, openings) if len(layers) >= 3 else None
+    for index, layer in enumerate(layers):
         shape = wall_envelope(spec, elevation, neighbours, y, y + layer["thickness_mm"])
         for cutter in cutters:
             shape = shape.cut(cutter)
+        if returns is not None and index == 0:
+            shape = shape.fuse(returns)  # the facing layer, returned round the openings
+        elif returns is not None and index < len(layers) - 1:
+            shape = shape.cut(returns)  # the cavity, closed there
         shapes.append(shape.removeSplitter())
         y += layer["thickness_mm"]
     return Part.makeCompound(shapes) if len(shapes) > 1 else shapes[0]
+
+
+def closure_returns(spec, elevation, openings):
+    """Vectorworks' Wall Closure (models.Opening.wall_closure "exterior"): for each such door
+    or window in a layered straight wall, the outer layer returned through the layers between
+    it and the inner leaf, closure_mm wide beside each jamb, over the head and under a
+    window's sill. One shape, or None where no opening closes the wall."""
+    import Part
+
+    if spec.get("arc_mm"):
+        return None
+    layers = spec["layers"]
+    front = -spec["thickness_mm"] / 2 + layers[0]["thickness_mm"]
+    back = spec["thickness_mm"] / 2 - layers[-1]["thickness_mm"]
+    depth = back - front
+    boxes = []
+    for o in openings:
+        if o.get("wall_closure", "none") != "exterior" or depth <= 0:
+            continue
+        r = o.get("closure_mm", 108.0)
+        x0, x1 = o["offset_mm"], o["offset_mm"] + o["width_mm"]
+        z0, z1 = o["sill_mm"], o["sill_mm"] + o["height_mm"]
+        top = min(z1 + r, spec["height_mm"])
+        bottom = max(z0 - r, 0.0) if o["kind"] == "window" else z0
+        length = math.dist(spec["start"][:2], spec["end"][:2])
+        left, right = max(x0 - r, 0.0), min(x1 + r, length)
+        for a, b in ((left, x0), (x1, right)):  # the jambs, full height of the returns
+            if b - a > 1e-6:
+                boxes.append(Part.makeBox(b - a, depth, top - bottom, vector((a, front, bottom))))
+        if top - z1 > 1e-6:  # over the head
+            boxes.append(Part.makeBox(x1 - x0, depth, top - z1, vector((x0, front, z1))))
+        if z0 - bottom > 1e-6:  # under a window's sill
+            boxes.append(Part.makeBox(x1 - x0, depth, z0 - bottom, vector((x0, front, bottom))))
+    if not boxes:
+        return None
+    shape = boxes[0].multiFuse(boxes[1:]).removeSplitter() if len(boxes) > 1 else boxes[0]
+    return moved(shape, wall_transform(spec, elevation))
 
 
 def opening_shape(spec, wall, elevation, joined=None):
@@ -778,7 +1281,18 @@ def outline_roof_shape(spec):
     if pitch == 0 and len(knees) == 1:
         return prism([(x, y, -thickness) for x, y in points], (0, 0, thickness))
     gables = set(spec.get("gable_edges", []))
-    weights = [0.0 if i in gables else 1.0 for i in range(len(points))]
+    tan = math.tan(math.radians(pitch))
+    slopes = [(z1 - z0) / (t1 - t0) for (t0, z0), (t1, z1) in zip(knees, knees[1:], strict=False)]
+    # Edges sloping differently (edge_pitches_deg): an edge's wavefront moves at its weight,
+    # the first slope over its own, so every slope reaches a height at the same sweep time.
+    first = slopes[0] if slopes else tan
+    edge = spec.get("edge_pitches_deg") or []
+    weights = [
+        0.0 if i in gables
+        else first / math.tan(math.radians(edge[i])) if i < len(edge) and edge[i]
+        else 1.0
+        for i in range(len(points))
+    ]  # fmt: skip
     facets = skeleton(points, weights)
     if facets is None:
         raise ValueError(f"Roof {spec['id']}: its facets over the outline could not be worked out")
@@ -789,20 +1303,32 @@ def outline_roof_shape(spec):
         (x1, y1), (x2, y2) = points[i], points[(i + 1) % len(points)]
         length = math.hypot(x2 - x1, y2 - y1)
         ux, uy = (x2 - x1) / length, (y2 - y1) / length
+        # Its sweep time: the distance from its eave line over its weight (1 for all but a
+        # roof with its own edge pitches).
+        w = weights[i] or 1.0
         facets[i] = [
-            (x, y, max(0.0, -uy * (x - x1) + ux * (y - y1)) - overhang) for x, y, _ in facet
+            (x, y, (max(0.0, -uy * (x - x1) + ux * (y - y1)) - overhang) / w) for x, y, _ in facet
         ]
-    tan = math.tan(math.radians(pitch))
-    slopes = [(z1 - z0) / (t1 - t0) for (t0, z0), (t1, z1) in zip(knees, knees[1:], strict=False)]
-    lift = thickness * math.hypot(1, max([tan, *slopes]))
-    base = -lift - 1000.0 - overhang * max([tan, *slopes])
+    steepest = max([tan, *slopes]) / min([w for w in weights if w > 0] or [1.0])
+    lift = thickness * math.hypot(1, steepest)
+    base = -lift - 1000.0 - overhang * steepest
 
-    def mass(profile, top_tan):
+    def mass(profile, top_tan, lower=None):
+        """The fused columns under each facet's bands, each band's top `lower(edge, its
+        slope)` under the profile (0 for the roof's top)."""
+        cuts = [t for t, _ in profile[1:]]
+        segment_slopes = [
+            (z1 - z0) / (t1 - t0) for (t0, z0), (t1, z1) in zip(profile, profile[1:], strict=False)
+        ]
+        segment_slopes.append(top_tan)
         columns = []
-        for facet in facets.values():
-            for band in bands(facet, [t for t, _ in profile[1:]]):
+        for i, facet in facets.items():
+            for band in bands(facet, cuts):
+                low = min(t for _, _, t in band)
+                segment = sum(1 for c in cuts if c <= low + 1e-6)
+                drop = lower(i, segment_slopes[segment]) if lower else 0.0
                 bottom = [vector((x, y, base)) for x, y, _ in band]
-                top = [vector((x, y, height(t, profile, top_tan))) for x, y, t in band]
+                top = [vector((x, y, height(t, profile, top_tan) - drop)) for x, y, t in band]
                 faces = [
                     Part.Face(Part.makePolygon([*bottom, bottom[0]])),
                     Part.Face(Part.makePolygon([*top, top[0]])),
@@ -820,9 +1346,18 @@ def outline_roof_shape(spec):
                 if column.Volume < 0:
                     column.reverse()
                 columns.append(column)
-        return columns[0].fuse(columns[1:]).removeSplitter() if len(columns) > 1 else columns[0]
+        if len(columns) == 1:
+            return columns[0]
+        # Fuzzy by a micron: neighbouring columns' faces in a hip's plane, a rounding apart,
+        # otherwise fuse into faces folded flat along the hip (no area, but meshed as fins).
+        return columns[0].fuse(columns[1:], 0.001).removeSplitter()
 
     outer = mass(knees, tan)
+    if edge:
+        # Each facet's bands lowered by their own normal thickness: their slope over the
+        # edge's weight.
+        lowered = mass(knees, tan, lambda i, s: thickness * math.hypot(1, s / weights[i]))
+        return outer.cut(lowered).removeSplitter()
     under = underside(knees, tan, thickness) if len(knees) > 1 else None
     if under is None:
         # One slope (or knees too close for the thickness): the mass lowered as a whole.
@@ -1194,6 +1729,270 @@ def ceiling_shape(spec, elevation):
     return shape.removeSplitter()
 
 
+# A fixture's IFC class (models.Fixture), as FreeCAD names it: kitchen casework is furniture,
+# a hob an appliance, the rest sanitary terminals.
+FIXTURE_IFC = {
+    "counter": "Furniture", "tall_unit": "Furniture", "sink": "Sanitary Terminal",
+    "hob": "Electric Appliance", "wc": "Sanitary Terminal", "basin": "Sanitary Terminal",
+    "bath": "Sanitary Terminal", "shower": "Sanitary Terminal",
+}  # fmt: skip
+# Kitchen units: the worktop's thickness and its overhang over their fronts; the plinth's
+# height and how far it stands back from them. A shower tray's thickness (mm).
+WORKTOP, OVERHANG, PLINTH, PLINTH_RECESS, TRAY = 30, 20, 100, 60, 40
+
+
+PAINT_MM = 2.0  # paint's layer on its face: thin enough to be the face, thick enough to render
+
+
+def paint_shape(spec, elevation, obj):
+    """Revit's Paint (models.Paint): its host's faces on the painted side as built (a wall's
+    openings cut and joins made, a floor's or roof's slopes), only those open to the air (not
+    a layer's face inside it), each grown PAINT_MM out along its own normal (a split region
+    1 mm more), split to its region where it has one (walls)."""
+    import Part
+
+    host = next((o for o in obj.Document.Objects
+                 if getattr(o, "TetragonId", "") == spec["host"]), None)  # fmt: skip
+    if host is None or host.Shape.isNull():
+        raise ValueError(f"{spec['id']}: its host {spec['host']} is not built")
+    record = json.loads(host.Specification)
+    face_name = spec.get("face", "exterior")
+    if record["kind"] == "wall":
+        (x0, y0), (x1, y1) = record["start"], record["end"]
+        length = math.dist((x0, y0), (x1, y1))
+        ux, uy = (x1 - x0) / length, (y1 - y0) / length
+        sign = 1 if face_name == "exterior" else -1
+
+        def wanted(n):  # the exterior is the wall's local -y, the interior its +y
+            return n.x * sign * uy + n.y * -sign * ux > 0.999
+    elif face_name == "top":
+
+        def wanted(n):  # what looks up: a floor's top, a roof's slopes
+            return n.z > 0.2
+    else:
+
+        def wanted(n):  # what looks down: a soffit, an underside
+            return n.z < -0.2
+
+    solids = host.Shape.Solids
+    depth = PAINT_MM + (1.0 if spec.get("region_mm") or spec.get("outline_mm") else 0.0)
+    layers = []
+    for face in host.Shape.Faces:
+        if not isinstance(face.Surface, Part.Plane):
+            continue
+        u0, u1, v0, v1 = face.ParameterRange
+        normal = face.normalAt((u0 + u1) / 2, (v0 + v1) / 2)
+        if not wanted(normal):
+            continue
+        # Open to the air: a point just off its middle lies in none of the host's solids.
+        probe = face.CenterOfMass + normal * 1.0
+        if any(solid.isInside(probe, 0.1, False) for solid in solids):
+            continue
+        layers.append(face.extrude(normal * depth))
+    if not layers:
+        raise ValueError(f"{spec['id']}: {spec['host']} has no {face_name} face open to paint")
+    layer = Part.makeCompound(layers)
+    if spec.get("region_mm"):
+        a0, z0, a1, z1 = spec["region_mm"]
+        t = record.get("thickness_mm", 300)
+        box = Part.makeBox(a1 - a0, 2 * t + 4 * PAINT_MM, z1 - z0,
+                           vector((a0, -t - 2 * PAINT_MM, z0)))  # fmt: skip
+        layer = layer.common(moved(box, wall_transform(record, elevation)))
+        if layer.isNull() or layer.Volume <= 0:
+            raise ValueError(f"{spec['id']}: its region covers none of the wall's face")
+    if spec.get("outline_mm"):
+        # A floor's, roof's or ceiling's split face: the layer where it lies over the outline.
+        bounds = layer.BoundBox
+        ring = [vector((x, y, bounds.ZMin - 10)) for x, y in spec["outline_mm"]]
+        prism = Part.Face(Part.makePolygon([*ring, ring[0]])).extrude(
+            vector((0, 0, bounds.ZLength + 20))
+        )
+        layer = layer.common(prism)
+        if layer.isNull() or layer.Volume <= 0:
+            raise ValueError(f"{spec['id']}: its outline covers none of {spec['host']}'s face")
+    return layer
+
+
+def toposurface_shape(spec, elevation):
+    """Revit's Toposurface (models.Toposurface): its points' Delaunay triangles as its top, a
+    flat bottom `depth_mm` below its lowest point and plumb sides round its outline, one
+    closed solid."""
+    import Part
+
+    from tetragon.topography import outline, triangles
+
+    points = [(float(x), float(y), elevation + float(z)) for x, y, z in spec["points"]]
+    tris = triangles(spec["points"])
+    bottom = min(p[2] for p in points) - spec.get("depth_mm", 500)
+
+    def face(ring):
+        return Part.Face(Part.makePolygon([vector(p) for p in [*ring, ring[0]]]))
+
+    faces = [face([points[i] for i in t]) for t in tris]
+    edges = outline(tris)
+    following = dict(edges)
+    loop, start = [], edges[0][0]
+    current = start
+    while True:
+        loop.append(current)
+        current = following[current]
+        if current == start:
+            break
+    for a, b in edges:
+        (ax, ay, az), (bx, by, bz) = points[a], points[b]
+        faces.append(face([(ax, ay, bottom), (bx, by, bottom), (bx, by, bz), (ax, ay, az)]))
+    faces.append(face([(points[i][0], points[i][1], bottom) for i in reversed(loop)]))
+    solid = Part.Solid(Part.makeShell(faces))
+    if solid.Volume < 0:
+        solid.reverse()
+    return solid
+
+
+def model_font():
+    """The font Model Text is cut from: DejaVu Sans, as FreeCAD's own Python ships it with
+    matplotlib, so text builds alike on every machine; else a system sans."""
+    from pathlib import Path
+
+    candidates = []
+    try:
+        import matplotlib
+
+        candidates.append(Path(matplotlib.get_data_path()) / "fonts" / "ttf" / "DejaVuSans.ttf")
+    except ImportError:
+        pass
+    candidates += [Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+                   Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
+                   Path("C:/Windows/Fonts/arial.ttf")]  # fmt: skip
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    raise ValueError("Model Text needs a font: none of DejaVu Sans or Arial was found")
+
+
+def model_text_shape(spec, elevation):
+    """Revit's Model Text (models.ModelText): its letters' outlines as faces (holes in an O
+    or A kept), extruded `depth_mm`, standing on its baseline facing local -y or lying in plan,
+    aligned about and turned at its position."""
+    import Part
+
+    size = spec["height_mm"]
+    letters = Part.makeWireString(spec["text"], model_font(), size, 0)
+    faces = []
+    for wires in letters:
+        if not wires:
+            continue  # a space
+        made = Part.makeFace(wires, "Part::FaceMakerBullseye")
+        faces += list(made.Faces)
+    if not faces:
+        raise ValueError(f"{spec['id']}: its text has no letters to build")
+    shape = Part.makeCompound(faces)
+    box = shape.BoundBox
+    shift = {"left": -box.XMin, "center": -(box.XMin + box.XMax) / 2,
+             "right": -box.XMax}[spec.get("align", "left")]  # fmt: skip
+    solids = []
+    for face in faces:
+        moved_face = face.copy()
+        moved_face.translate(vector((shift, 0, 0)))
+        if spec.get("orientation", "vertical") == "vertical":
+            # The text's plane is x right, y up: stood up into x right, z up, its face at -y.
+            moved_face.rotate(vector((0, 0, 0)), vector((1, 0, 0)), 90)
+            solids.append(moved_face.extrude(vector((0, -spec["depth_mm"], 0))))
+        else:
+            solids.append(moved_face.extrude(vector((0, 0, spec["depth_mm"]))))
+    import FreeCAD as App
+
+    x, y = spec["position"]
+    placement = App.Placement(vector((x, y, elevation + spec.get("base_mm", 0))),
+                              App.Rotation(vector((0, 0, 1)), spec.get("rotation_deg", 0)))  # fmt: skip
+    return moved(Part.makeCompound(solids), placement)
+
+
+def fixture_shape(spec, elevation):
+    """A kitchen or bathroom fixture (models.Fixture): one solid that reads as what it is,
+    made in its own frame (its middle at 0, its front to -y, its foot at 0) and set on its
+    place, turned. A counter: units on a recessed plinth under a worktop overhanging them; a
+    tall unit; a sink unit: a counter with its bowl and drain cut in; a hob: its glass and its
+    four rings; a wall-hung WC: its pan, the bowl cut in, on the cistern behind it; a wall-hung
+    basin, its front corners rounded and its bowl cut in; a bath, hollowed; a shower: its tray
+    dished to its drain, a 10 mm glass screen along its front."""
+    import FreeCAD as App
+    import Part
+
+    w, d, h = spec["width_mm"], spec["depth_mm"], spec["height_mm"]
+    left, right, front, back = -w / 2, w / 2, -d / 2, d / 2
+
+    def box(x0, y0, z0, x1, y1, z1):
+        return Part.makeBox(x1 - x0, y1 - y0, z1 - z0, vector((x0, y0, z0)))
+
+    def rounded(solid, radius, keep=lambda edge: True):
+        """`solid` with its upright edges (those `keep` takes) rounded to `radius`."""
+        upright = [e for e in solid.Edges if abs(e.Vertexes[0].Z - e.Vertexes[-1].Z) > 1e-6]
+        return solid.makeFillet(radius, [e for e in upright if keep(e)])
+
+    def oval(x, y, a, b, z0, z1):
+        """An upright elliptic prism from z0 to z1, `a` across x and `b` along y from (x, y)."""
+        centre, across, along = vector((x, y, z0)), vector((x + a, y, z0)), vector((x, y + b, z0))
+        curve = (
+            Part.Ellipse(across, along, centre) if a >= b else Part.Ellipse(along, across, centre)
+        )
+        return Part.Face(Part.Wire(curve.toShape())).extrude(vector((0, 0, z1 - z0)))
+
+    def disc(x, y, r, z0, z1):
+        return Part.makeCylinder(r, z1 - z0, vector((x, y, z0)))
+
+    def units(top):
+        return box(left, front, top - WORKTOP, right, back, top).fuse([
+            box(left, front + OVERHANG, PLINTH, right, back, top - WORKTOP),
+            box(left, front + OVERHANG + PLINTH_RECESS, 0, right, back, PLINTH),
+        ])  # fmt: skip
+
+    kind = spec["fixture_type"]
+    if kind == "counter":
+        shape = units(h)
+    elif kind == "tall_unit":
+        shape = box(left, front, PLINTH, right, back, h).fuse(
+            box(left, front + PLINTH_RECESS, 0, right, back, PLINTH)
+        )
+    elif kind == "sink":  # the bowl 80 in from the worktop's front, the taps' deck behind it
+        bowl = rounded(box(left + 100, front + 80, h - 180, right - 100, back - 140, h + 1), 40)
+        middle = (front + 80 + back - 140) / 2
+        shape = units(h).cut(bowl).cut(disc(0, middle, 45, h - 183, h - 179))
+    elif kind == "hob":  # the big rings at the back
+        shape = box(left, front, 0, right, back, h)
+        ring = min(w, d) / 4
+        for x, y, r in ((-1, 1, 0.75), (1, 1, 0.75), (-1, -1, 0.55), (1, -1, 0.55)):
+            shape = shape.cut(disc(x * w / 4, y * d / 4, r * ring, h - 1, h + 1))
+    elif kind == "wc":  # the pan's top at 420, as a seat's
+        cistern = box(left, back - 150, 0, right, back, h)
+        reach = 0.6 * (d - 150)  # the pan's rounded front, back from its tip
+        pan = oval(0, front + reach, w / 2, reach, 250, 420).fuse(
+            box(left, front + reach, 250, right, back - 150, 420)
+        )
+        bowl = oval(0, front + 40 + (d - 220) / 2, w / 2 - 50, (d - 220) / 2, 290, 421)
+        shape = cistern.fuse(pan).cut(bowl)
+    elif kind == "basin":
+        body = rounded(box(left, front, 0, right, back, h), min(100, w / 4, d / 4),
+                       lambda edge: abs(edge.Vertexes[0].Y - front) < 1e-6)  # fmt: skip
+        reach = (d - 140) / 2  # the bowl 50 in from the front, the tap's deck behind it
+        shape = body.cut(
+            oval(0, front + 50 + reach, w / 2 - 60, reach, h - min(120, h - 30), h + 1)
+        )
+    elif kind == "bath":
+        floor = max(100, h - 420)
+        hollow = box(left + 90, front + 70, floor, right - 90, back - 70, h + 1)
+        shape = box(left, front, 0, right, back, h).cut(rounded(hollow, min(150, d / 2 - 71)))
+    else:  # a shower: the tray dished 10 mm inside its 40 mm rim, its drain in the middle
+        tray = box(left, front, 0, right, back, TRAY).cut(
+            box(left + 40, front + 40, TRAY - 10, right - 40, back - 40, TRAY + 1)
+        )
+        tray = tray.cut(disc(0, 0, 50, TRAY - 15, TRAY - 9))
+        shape = tray.fuse(box(left, front, TRAY, right, front + 10, h))
+    x, y = spec["position"]
+    turned = App.Rotation(vector((0, 0, 1)), spec.get("rotation_deg", 0))
+    place = App.Placement(vector((x, y, elevation + spec.get("base_mm", 0))), turned)
+    return moved(shape.removeSplitter(), place)
+
+
 def railing_shape(spec, elevation):
     """Revit's railing (models.Railing): its top rail swept along the path raised to its
     height, on square balusters standing plumb on the path (tetragon.railings), one compound."""
@@ -1356,6 +2155,28 @@ def gutter_run_shape(spec, elevation):
 UPE160 = (160, 70, 5.5, 9.5, 12)
 
 
+def wall_band(run, near, far, extend):
+    """A band along a run of wall edges (clockwise (start, end) pairs, inward to the right):
+    from `near` to `far` mm inward of their line, mitred at the run's corners and carried on
+    `extend` mm past both ends."""
+    from tetragon.render_mesh import line_meet
+
+    chains = []
+    for distance in (near, far):
+        lines = []
+        for a, b in run:
+            length = math.dist(a, b)
+            u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+            lines.append(((a[0] + distance * u[1], a[1] - distance * u[0]), u, length))
+        (start, u, _), (end, v, length) = lines[0], lines[-1]
+        chain = [(start[0] - u[0] * extend, start[1] - u[1] * extend)]
+        for (p, u, _), (q, v, _) in zip(lines, lines[1:], strict=False):
+            chain.append(q if abs(u[0] * v[1] - u[1] * v[0]) < 1e-9 else line_meet(p, u, q, v))
+        chain.append((end[0] + v[0] * (length + extend), end[1] + v[1] * (length + extend)))
+        chains.append(chain)
+    return chains[0] + chains[1][::-1]
+
+
 def upe_ring(points, height, width, web, flange, radius):
     """A channel ring round a clockwise outline: web outside, parallel flanges with root radii
     inside, each member mitred where it meets the next."""
@@ -1428,10 +2249,13 @@ def balcony_shape(spec, elevation):
     from tetragon.render_mesh import (
         balcony_fixings,
         balcony_outline,
+        deck_boards,
         line_meet,
+        offset_corners,
         railing_members,
         railing_segments,
         screen_panels,
+        wall_runs,
     )
 
     w, p, h, fw, t = (
@@ -1439,12 +2263,13 @@ def balcony_shape(spec, elevation):
         for k in ("width_mm", "projection_mm", "frame_height_mm", "frame_width_mm", "steel_mm")
     )
     points, _ = balcony_outline(spec)
-    splayed = bool(spec.get("left_splay_mm") or spec.get("right_splay_mm"))
+    outlined = bool(spec.get("outline"))
+    # A splayed or outline balcony's frame is a ring round its outline, its boards clipped.
+    splayed = outlined or bool(spec.get("left_splay_mm") or spec.get("right_splay_mm"))
     concrete = spec.get("construction", "steel") == "concrete"
     upe = not concrete and spec.get("frame_profile", "channel") == "upe160"
-    available, gap = p - 2 * fw, spec["board_gap_mm"]
-    count = math.ceil((available + gap) / (spec["board_mm"] + gap))
-    board = (available - (count - 1) * gap) / count
+    rows = deck_boards(spec)
+    board = rows[0][-1]
 
     def plate(inset, z, height):
         face = Part.Face(Part.makePolygon([vector((x, y, z)) for x, y in points + points[:1]]))
@@ -1470,14 +2295,62 @@ def balcony_shape(spec, elevation):
             parts = [channel.removeSplitter()]
         deck = plate(fw, -spec["deck_mm"], spec["deck_mm"])
         xs = [x for x, _ in points]
-        for i in range(count):
+        if outlined:
+            from tetragon.render_mesh import board_zones
+
+            # A member of the frame's width under each mitre where the deck's zones meet, from
+            # the ring on one side to the ring on the other, its top under the boards.
+            clear = [vector((x, y, 0)) for x, y in offset_corners(points, fw)]
+            ring = Part.Face(Part.makePolygon(clear + clear[:1]))
+            for (cx, cy), (dx, dy) in board_zones(spec)[1]:
+                reach = 4 * (max(xs) - min(xs)) + 4 * p
+                line = Part.makeLine(
+                    vector((cx, cy, 0)), vector((cx + dx * reach, cy + dy * reach, 0))
+                )
+                hits = sorted(
+                    (v.Point - vector((cx, cy, 0))).Length for v in ring.section(line).Vertexes
+                )
+                if len(hits) < 2:
+                    raise ValueError("A deck mitre must cross the balcony's clear opening")
+                a, b = hits[0] - fw / 2, hits[1] + fw / 2
+                nx, ny = -dy * fw / 2, dx * fw / 2
+                member = prism(
+                    [
+                        (cx + dx * a + nx, cy + dy * a + ny, -h),
+                        (cx + dx * b + nx, cy + dy * b + ny, -h),
+                        (cx + dx * b - nx, cy + dy * b - ny, -h),
+                        (cx + dx * a - nx, cy + dy * a - ny, -h),
+                    ],
+                    (0, 0, h - spec["deck_mm"]),
+                )
+                parts[0] = parts[0].fuse(member.common(plate(0, -h, h))).removeSplitter()
+            zones = {}
+            for polygon, u, n, at, width in rows:
+                if id(polygon) not in zones:
+                    zones[id(polygon)] = prism(
+                        [(x, y, -spec["deck_mm"]) for x, y in polygon], (0, 0, spec["deck_mm"])
+                    )
+                along = [x * u[0] + y * u[1] for x, y in polygon]
+                lo, hi = min(along) - 1, max(along) + 1
+                band = [
+                    (u[0] * a + n[0] * b, u[1] * a + n[1] * b, -spec["deck_mm"])
+                    for a, b in ((lo, at), (hi, at), (hi, at + width), (lo, at + width))
+                ]
+                pieces = prism(band, (0, 0, spec["deck_mm"])).common(zones[id(polygon)]).Solids
+                if len(pieces) != 1:
+                    raise ValueError("A deck board must cross its zone of the deck once")
+                parts.append(pieces[0])
+        for y, _ in [] if outlined else rows:
             row = Part.makeBox(
                 max(xs) - min(xs) + 2,
                 board,
                 spec["deck_mm"],
-                vector((min(xs) - 1, fw + i * (board + gap), -spec["deck_mm"])),
+                vector((min(xs) - 1, y, -spec["deck_mm"])),
             )
-            parts.append(row.common(deck).Solids[0])
+            pieces = row.common(deck).Solids
+            if len(pieces) != 1:
+                raise ValueError("A deck board row must cross the balcony's clear opening once")
+            parts.append(pieces[0])
     else:
         if upe:
             parts = [upe_ring(points, *UPE160)]
@@ -1491,27 +2364,36 @@ def balcony_shape(spec, elevation):
                 for a, b in zip(outline, outline[1:] + outline[:1], strict=True)
             ]
             parts = [channels[0].multiFuse(channels[1:]).removeSplitter()]
-        for i in range(count):
+        for y, _ in rows:
             parts.append(
-                Part.makeBox(
-                    w - 2 * fw,
-                    board,
-                    spec["deck_mm"],
-                    vector((fw, fw + i * (board + gap), -spec["deck_mm"])),
-                )
+                Part.makeBox(w - 2 * fw, board, spec["deck_mm"], vector((fw, y, -spec["deck_mm"])))
             )
     if upe:
         # The innermost board is fitted to the masonry: it runs over the rear member, cut down
-        # by the deck's thickness, to the facade, so no steel edge shows along the wall.
+        # by the deck's thickness, to the facade, so no steel edge shows along the wall. On an
+        # outline balcony one runs along each run of wall edges, past its ends over the frame.
         xs = [x for x, _ in points]
-        strip = Part.makeBox(
-            max(xs) - min(xs) + 2,
-            fw + 1,
-            spec["deck_mm"] + 1,
-            vector((min(xs) - 1, -1, -spec["deck_mm"])),
-        )
-        parts[0] = parts[0].cut(strip).removeSplitter()
-        parts.append(plate(0, -spec["deck_mm"], spec["deck_mm"]).common(strip).Solids[0])
+        if outlined:
+            strips = [
+                prism(
+                    [(x, y, -spec["deck_mm"]) for x, y in wall_band(run, -1, fw, 6 * fw)],
+                    (0, 0, spec["deck_mm"] + 1),
+                )
+                for run in wall_runs(spec)
+            ]
+        else:
+            strips = [
+                Part.makeBox(
+                    max(xs) - min(xs) + 2,
+                    fw + 1,
+                    spec["deck_mm"] + 1,
+                    vector((min(xs) - 1, -1, -spec["deck_mm"])),
+                )
+            ]
+        for strip in strips:
+            parts[0] = parts[0].cut(strip).removeSplitter()
+        for strip in strips:
+            parts.append(plate(0, -spec["deck_mm"], spec["deck_mm"]).common(strip).Solids[0])
 
     height = spec["railing_height_mm"]
     continuous = spec.get("continuous_railing", False)
@@ -1615,6 +2497,13 @@ def balcony_shape(spec, elevation):
             shape = shape.cut(prism([(x, y, -h - 10) for x, y in beyond], (0, 0, h + 3000)))
         return shape
 
+    # An outline balcony's posts are square to their run (a corner post to the run it ends),
+    # so a post that ends a run at a wall stands flat to it, whatever the wall's angle.
+    turned = {}
+
+    def turn(point, angle):
+        return turned.setdefault((round(point[0], 6), round(point[1], 6)), (point, angle))[1]
+
     for index, (a, b) in enumerate(segments):
         length = math.dist(a, b)
         ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
@@ -1626,8 +2515,15 @@ def balcony_shape(spec, elevation):
             # Posts stay square to the axes; with the UPE product detail, flats and balusters on
             # an oblique run start past the post's corner, not at its half width.
             half = post / 2 * ((abs(ux) + abs(uy)) if upe else 1)
-            sa = (start[0] + ux * half, start[1] + uy * half)
-            sb = (end[0] - ux * half, end[1] - uy * half)
+            ends = (half, half)
+            if outlined:
+                run = math.atan2(uy, ux)
+                ends = tuple(
+                    post / 2 * (abs(math.cos(run - at)) + abs(math.sin(run - at)) if upe else 1)
+                    for at in (turn(start, run), turn(end, run))
+                )
+            sa = (start[0] + ux * ends[0], start[1] + uy * ends[0])
+            sb = (end[0] - ux * ends[1], end[1] - uy * ends[1])
             top_w, top_h = members["top"]
             flats = [rail(sa, sb, top_w, top_h, height - top_h)]
             bottom_z = members["bottom_z"]
@@ -1659,7 +2555,18 @@ def balcony_shape(spec, elevation):
                             ),
                         )
                     )
-    if post:
+    if post and outlined:
+        for (x, y), angle in sorted(turned.values()):
+            square = Part.makeBox(post, post, post_top, vector((-post / 2, -post / 2, 0)))
+            parts.append(
+                moved(
+                    square,
+                    App.Placement(
+                        vector((x, y, 0)), App.Rotation(vector((0, 0, 1)), math.degrees(angle))
+                    ),
+                )
+            )
+    elif post:
         for x, y in sorted(posts):
             parts.append(
                 Part.makeBox(post, post, post_top, vector((x - post / 2, y - post / 2, 0)))
@@ -1706,12 +2613,16 @@ def balcony_shape(spec, elevation):
         if splayed:  # the clear opening: bottom face of the inset prism
             bottom = min(plate(fw, 0, 1).Faces, key=lambda f: f.CenterOfMass.z)
             opening = [(v.X, v.Y) for v in bottom.OuterWire.OrderedVertexes]
-        parts.append(
-            prism(
-                [(x, y, -h + rise * (p - fw - y) / (p - 2 * fw)) for x, y in opening],
-                (0, 0, vertical),
-            )
-        )
+        if outlined:  # it falls toward local +y across the clear opening
+            ys = [y for _, y in offset_corners(points, fw)]
+            near, far = min(ys), max(ys)
+            rise = (far - near) * slope
+            if rise + vertical + spec["deck_mm"] >= h:
+                raise ValueError("Soffit fall and thickness must clear the underside of the deck")
+            opening = [(x, y, -h + rise * (far - y) / (far - near)) for x, y in opening]
+        else:
+            opening = [(x, y, -h + rise * (p - fw - y) / (p - 2 * fw)) for x, y in opening]
+        parts.append(prism(opening, (0, 0, vertical)))
     return moved(
         Part.makeCompound(parts),
         App.Placement(
@@ -1849,8 +2760,16 @@ class ElementProxy(ArchComponent.Component):
             "ceiling": "Covering",
             # An assembly of walls, a roof and a window in the IFC (ifc_export.dormer_parts).
             "dormer": "Building Element Proxy",
+            "model_text": "Building Element Proxy",
+            "form": "Building Element Proxy",
+            "curtain_system": "Curtain Wall",
+            "toposurface": "Building Element Proxy",
+            "paint": "Covering",
         }
-        obj.IfcType = ifc[spec["kind"]]
+        if spec["kind"] == "fixture":
+            obj.IfcType = FIXTURE_IFC[spec["fixture_type"]]
+        else:
+            obj.IfcType = ifc[spec["kind"]]
 
     def update(self, obj, spec, elevation):
         """Write a changed spec onto this element, as set_properties writes a new one. Its own
@@ -1864,6 +2783,8 @@ class ElementProxy(ArchComponent.Component):
             obj.StoreyElevation = elevation
             write_dimensions(obj, spec)
             obj.Label = spec["name"] or spec["id"]
+            if spec["kind"] == "fixture":  # a WC made a bath is still a sanitary terminal
+                obj.IfcType = FIXTURE_IFC[spec["fixture_type"]]
         finally:
             self._ready = True
 
@@ -1890,24 +2811,44 @@ class ElementProxy(ArchComponent.Component):
             arches = [stored_head_arch_neighbours(o) for o in obj.Openings]
             obj.Shape = wall_shape(spec, elevation, opens, neighbours, arches)
         elif kind in ("window", "door"):
-            obj.Shape = opening_shape(
-                spec, json.loads(obj.HostSpecification), elevation, stored_head_arch_neighbours(obj)
-            )
+            from tetragon.wall_arcs import local_host
+
+            host = local_host(json.loads(obj.HostSpecification), spec)  # a curved wall's tangent
+            obj.Shape = opening_shape(spec, host, elevation, stored_head_arch_neighbours(obj))
         elif kind == "slab":
             import Part
 
             layers = spec.get("layers") or [{"thickness_mm": spec["thickness_mm"]}]
             if abs(sum(layer["thickness_mm"] for layer in layers) - spec["thickness_mm"]) > 0.01:
                 raise ValueError("Slab layer thicknesses must match the total")
+            from tetragon.floor_falls import drains_of
+            from tetragon.floor_slope import rise
+
+            # A sloped floor's layers lie on its inclined plane (tetragon.floor_slope); a floor
+            # laid to a drain has its top layer fall to it (tetragon.floor_falls).
             z, shapes = elevation + spec["base_mm"], []
-            for layer in layers:
-                shape = prism(
-                    [(x, y, z) for x, y in spec["outline"]], (0, 0, layer["thickness_mm"])
-                )
-                for hole in spec.get("openings", []):
-                    shape = shape.cut(
-                        prism([(x, y, z - 1) for x, y in hole], (0, 0, layer["thickness_mm"] + 2))
+            for index, layer in enumerate(layers):
+                if drains_of(spec) and index == len(layers) - 1:
+                    shape = falls_solid(spec["outline"], drains_of(spec), z,
+                                        z + layer["thickness_mm"])  # fmt: skip
+                elif spec.get("vertex_offsets_mm"):  # warped through its corners' heights
+                    shape = warped_solid(spec["outline"], spec["vertex_offsets_mm"], z,
+                                         layer["thickness_mm"])  # fmt: skip
+                else:
+                    shape = prism(
+                        [(x, y, z + rise(spec, (x, y))) for x, y in spec["outline"]],
+                        (0, 0, layer["thickness_mm"]),
                     )
+                offsets = spec.get("vertex_offsets_mm") or [0]
+                for hole in spec.get("openings", []):
+                    if spec.get("vertex_offsets_mm"):  # through the whole warp, from below
+                        low, span = z - 1 + min(offsets), max(offsets) - min(offsets)
+                        cutter = prism([(x, y, low) for x, y in hole],
+                                       (0, 0, span + layer["thickness_mm"] + 2))  # fmt: skip
+                    else:
+                        cutter = prism([(x, y, z - 1 + rise(spec, (x, y))) for x, y in hole],
+                                       (0, 0, layer["thickness_mm"] + 2))  # fmt: skip
+                    shape = shape.cut(cutter)
                 shapes.append(shape.removeSplitter())
                 z += layer["thickness_mm"]
             obj.Shape = Part.makeCompound(shapes) if len(shapes) > 1 else shapes[0]
@@ -1918,6 +2859,9 @@ class ElementProxy(ArchComponent.Component):
             # Each dormer on it opens the roof inside itself; the Openings links keep this live.
             for dormer in getattr(obj, "Openings", []):
                 shape = shape.cut(dormer_opening(dormer, spec, elevation)).removeSplitter()
+            # Its own openings: vertical holes and skylights square to the slope.
+            for opening in spec.get("openings", []):
+                shape = shape.cut(roof_opening_solid(spec, opening, shape)).removeSplitter()
             obj.Shape = shape
         elif kind == "dormer":
             import Part
@@ -1934,6 +2878,18 @@ class ElementProxy(ArchComponent.Component):
             obj.Shape = column_shape(spec, elevation)
         elif kind == "railing":
             obj.Shape = railing_shape(spec, elevation)
+        elif kind == "paint":
+            obj.Shape = paint_shape(spec, elevation, obj)
+        elif kind == "toposurface":
+            obj.Shape = toposurface_shape(spec, elevation)
+        elif kind == "model_text":
+            obj.Shape = model_text_shape(spec, elevation)
+        elif kind == "form":  # Model In-Place: an extrusion, a blend or a revolution
+            obj.Shape = form_shape(spec, elevation)
+        elif kind == "curtain_system":  # on its form's faces
+            obj.Shape = curtain_system_shape(spec, json.loads(obj.HostSpecification), elevation)
+        elif kind == "fixture":
+            obj.Shape = fixture_shape(spec, elevation)
         else:
             obj.Shape = sweep_shape(spec, elevation)
         # Explicit document links keep junction cuts live when a cutter changes.
@@ -1974,6 +2930,55 @@ class ElementProxy(ArchComponent.Component):
 
 def dormer_key(spec, host, elevation):
     return json.dumps([spec, host, elevation], sort_keys=True)
+
+
+def roof_opening_solid(spec, opening, roof):
+    """The solid a roof opening (models.RoofOpening) cuts from the roof's shape `roof`: its
+    plan outline as a prism through the roof, straight up ("vertical"), or square to the top
+    face over its middle ("face": a skylight's well)."""
+    import Part
+
+    box = roof.BoundBox
+    ring = [(float(x), float(y)) for x, y in opening["outline"]]
+    if opening.get("cut", "vertical") == "vertical":
+        return prism([(x, y, box.ZMin - 10) for x, y in ring], (0, 0, box.ZLength + 20))
+    cx, cy = sum(x for x, _ in ring) / len(ring), sum(y for _, y in ring) / len(ring)
+    probe = Part.makeLine(vector((cx, cy, box.ZMin - 10)), vector((cx, cy, box.ZMax + 10)))
+    hits = []
+    for face in roof.Faces:
+        b = face.BoundBox
+        if not (b.XMin - 1 <= cx <= b.XMax + 1 and b.YMin - 1 <= cy <= b.YMax + 1):
+            continue
+        for vertex in probe.section(face).Vertexes:
+            u, v = face.Surface.parameter(vertex.Point)
+            normal = face.normalAt(u, v)
+            if normal.z > 1e-6:
+                hits.append((vertex.Point.z, normal))
+    if not hits:
+        raise ValueError(f"Roof {spec['id']}: an opening's middle lies off its top")
+    z, n = max(hits, key=lambda hit: hit[0])
+    n = vector((n.x, n.y, n.z))
+    n.normalize()
+    on = [(x, y, z - (n.x * (x - cx) + n.y * (y - cy)) / n.z) for x, y in ring]
+    reach = 3 * spec.get("thickness_mm", 200) + 200
+    start = [(x - n.x * reach, y - n.y * reach, h - n.z * reach) for x, y, h in on]
+    return prism(start, (n.x * 2 * reach, n.y * 2 * reach, n.z * 2 * reach))
+
+
+def reveal_groove(reveal, length, thickness, height):
+    """The solid a wall reveal cuts, in the wall's local frame (x along it, y across, its
+    exterior at -y, z up from its base)."""
+    from tetragon.placing import reveal_profile
+
+    sign, face = (1, -thickness / 2) if reveal["side"] == "exterior" else (-1, thickness / 2)
+    profile = reveal_profile(reveal)
+    if reveal.get("direction", "horizontal") == "vertical":
+        x0, z0 = reveal["offset_mm"], reveal.get("z_mm", 0.0)
+        points = [(x0 + a, face + sign * d, z0) for a, d in profile]
+        return prism(points, (0, 0, height - z0 + 1))
+    z0 = reveal.get("z_mm", 0.0)
+    points = [(-2 * thickness, face + sign * d, z0 + a) for a, d in profile]
+    return prism(points, (length + 4 * thickness, 0, 0))
 
 
 def dormer_opening(obj, host, elevation):
@@ -2068,7 +3073,7 @@ class FixedParameters:
             for p in (spec["start"], spec["end"]):
                 near.update(self.lines.near((p[0], p[1], p[0], p[1])))
             self._touching[key] = [
-                self.walls[i]
+                (joined_neighbour(spec, self.walls[i][0]), self.walls[i][1])
                 for i in sorted(near)
                 if self.walls[i][0]["id"] != spec["id"] and touches(spec, self.walls[i][0])
             ]
@@ -2169,6 +3174,8 @@ def capped_shape(shape, caps):
     Then each upward-facing face's prism is cut again shifted 0.75 mm each way, so that
     neighbours overlap; it only removes what stands above the roof's top surface.
     """
+    import Part
+
     top, roofs = shape.BoundBox.ZMax, max(cap.BoundBox.ZMax for cap in caps)
     undersides, others, tops = [], [], []
     for cap in caps:
@@ -2197,8 +3204,13 @@ def capped_shape(shape, caps):
     result = tidy(result)
     if sound(result) or len(tools) < 2:
         return result
-    region = tidy(tools[0].multiFuse(tools[1:]))
-    if region.isValid():
+    # The fuse can fail outright ("Null shape": a church's tower wall under its stand-in roof,
+    # where hip facets meet a fraction of a millimetre apart); the shifted cut below still runs.
+    try:
+        region = tidy(tools[0].multiFuse(tools[1:]))
+    except (ValueError, Part.OCCError):
+        region = None
+    if region is not None and region.isValid():
         fused = tidy(shape.cut(region))
         if sound(fused) and fused.Volume > 0 and all(fused.common(c).Volume < 1 for c in caps):
             return fused
@@ -2227,6 +3239,8 @@ def add_element(doc, spec, elevation, floor):
     ElementProxy(obj, spec, elevation)
     obj.Label = spec["name"] or spec["id"]
     floor.addObject(obj)
+    if spec.get("void"):  # an in-place void only cuts (models.Form.void): never seen
+        obj.Visibility = False
     if App.GuiUp:
         import ArchComponent
 
@@ -2235,9 +3249,12 @@ def add_element(doc, spec, elevation, floor):
 
 
 def link_element(objects, spec):
-    """Link an element to the elements that trim and cap it."""
+    """Link an element to the elements that trim and cap it; paint to its wall, which it is
+    built on, so it follows the wall (paint_shape)."""
     obj = objects[spec["id"]]
     obj.TrimBy = [objects[id] for id in spec.get("trim_by", [])]
+    if spec["kind"] == "paint":
+        obj.TrimBy = [objects[spec["host"]]]
     obj.CapBy = [objects[id] for id in spec.get("cap_by", [])]
 
 
@@ -2280,6 +3297,8 @@ def build_document(project):
                 obj.HostSpecification = json.dumps(specs[spec["host"]])
                 host = objects[spec["host"]]
                 host.Openings = host.Openings + [obj]
+            elif spec["kind"] == "curtain_system":  # built from its form's record
+                objects[spec["id"]].HostSpecification = json.dumps(specs[spec["host"]])
         refresh_head_arch_neighbours(doc)
         with fixed_parameters(doc):
             doc.recompute()
@@ -2307,7 +3326,7 @@ def build_document(project):
             if spec["kind"] not in ("window", "door") or not spec.get("head_arch"):
                 continue
             joined = stored_head_arch_neighbours(objects[spec["id"]])
-            arch = head_arch_shape(spec, specs[spec["host"]], levels[spec["storey"]], joined)
+            arch = head_arch_shape(spec, host_for(specs, spec), levels[spec["storey"]], joined)
             for other in project["elements"]:
                 if other["id"] in (spec["id"], spec["host"]) or other["kind"] not in (
                     "balcony",
@@ -2334,6 +3353,14 @@ def build_document(project):
             raise ValueError(
                 "Wall join validation failed: " + json.dumps(report["wall_joins"]["issues"])
             )
+        # In-place voids only cut (models.Form.void): hidden. Masses only host (models.Form.mass):
+        # seen through in the workbench (style_object). Neither is an element of the building's
+        # drawings, renders and exports.
+        voids = {s["id"] for s in project["elements"] if s.get("void")}
+        for id in voids:
+            objects[id].Visibility = False
+        masses = {s["id"] for s in project["elements"] if s.get("mass")}
+        objects = {id: obj for id, obj in objects.items() if id not in voids | masses}
         if App.GuiUp:
             import FreeCADGui as Gui
 
@@ -2516,8 +3543,9 @@ def sync_document(doc, project, design=None):
         link_element(objects, specs[id])
     hosted = {}
     for spec in project["elements"]:
-        if spec["kind"] in ("window", "door", "dormer"):
-            hosted.setdefault(spec["host"], []).append(objects[spec["id"]])
+        if spec["kind"] in ("window", "door", "dormer", "curtain_system"):
+            if spec["kind"] != "curtain_system":
+                hosted.setdefault(spec["host"], []).append(objects[spec["id"]])
             if spec["id"] in written or spec["host"] in written:
                 value = json.dumps(specs[spec["host"]])
                 obj = objects[spec["id"]]
@@ -2606,7 +3634,9 @@ def inspect_objects(objects):
         valid = object_valid(obj)
         if not valid:
             invalid.append(id)
-        bb = shape.BoundBox
+        # An element whose build failed has no shape to measure: reported invalid, not raised.
+        built = valid or (not shape.isNull() and shape.isValid())
+        bb = shape.BoundBox if built else None
         rows.append(
             {
                 "id": id,
@@ -2614,10 +3644,12 @@ def inspect_objects(objects):
                 "ifc_type": obj.IfcType,
                 "material": obj.MaterialName,
                 "valid": valid,
-                "volume_m3": shape.Volume / 1e9,
-                "surface_area_m2": shape.Area / 1e6,
-                "solids": len(shape.Solids),
-                "bounds_mm": [bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax],
+                "volume_m3": shape.Volume / 1e9 if built else 0.0,
+                "surface_area_m2": shape.Area / 1e6 if built else 0.0,
+                "solids": len(shape.Solids) if built else 0,
+                "bounds_mm": [bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax]
+                if built
+                else [],
             }
         )
     return {
@@ -2649,6 +3681,12 @@ def style_object(obj):
         "column": (0.74, 0.74, 0.71),
         "railing": (0.20, 0.21, 0.22),
         "ceiling": (0.93, 0.93, 0.91),
+        "fixture": (0.94, 0.94, 0.92),
+        "model_text": (0.18, 0.19, 0.20),
+        "form": (0.70, 0.70, 0.68),
+        "curtain_system": (0.23, 0.27, 0.28),
+        "toposurface": (0.47, 0.58, 0.36),
+        "paint": (0.80, 0.78, 0.72),
     }
     color = (
         (0.88, 0.87, 0.82)
@@ -2687,8 +3725,9 @@ def style_object(obj):
         "metal": palette["balcony"],
     }
     solids, colors = obj.Shape.Solids, []
+    host = json.loads(obj.HostSpecification) if kind == "curtain_system" else None
     for index, solid in enumerate(solids):
-        role = material_role(spec, index, len(solids))
+        role = material_role(spec, index, len(solids), host)
         sill, arch = opening_parts(spec, len(solids))
         own, shade, own_named = spec, color, named_material
         if kind == "dormer":
@@ -2714,6 +3753,8 @@ def style_object(obj):
     obj.ViewObject.LineWidth = 1.0
     if len(colors) == len(obj.Shape.Faces):
         obj.ViewObject.DiffuseColor = colors
+    if spec.get("mass"):  # Revit's In-Place Mass: seen through, to model by its faces
+        obj.ViewObject.Transparency = 70
 
 
 def inspect_wall_joins(objects):

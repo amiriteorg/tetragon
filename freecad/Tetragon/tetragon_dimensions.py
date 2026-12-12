@@ -115,12 +115,20 @@ def refresh():
     if found is None:
         return
     session, view, element = found
+    import tetragon_grips
+
+    from tetragon import grips
+
     dims = placing.selection_dimensions(session.project["elements"], element)
-    if not dims:
+    handles = grips.grips(session.project["elements"], element)
+    if not dims and not handles:
         return
-    storey = next(s for s in session.project["storeys"] if s["id"] == element["storey"])
+    storeys = session.project["storeys"]
+    storey = next((s for s in storeys if s["id"] == element.get("storey")), storeys[0])
     z = storey["elevation_mm"] + 5
     node = drawing(dims, z)
+    grip_node, preview = tetragon_grips.node(handles, z)
+    node.addChild(grip_node)  # Revit's grips, over the temporary dimensions
     import tetragon_views
 
     # In the view's overlay, ahead of a plan's clip planes (tetragon_views.layers).
@@ -139,6 +147,8 @@ def refresh():
         "node": node,
         "clicks": clicks,
         "editor": None,
+        "preview": preview,
+        "drag": None,
     }
 
 
@@ -250,8 +260,9 @@ def dimension_at(shown, position):
 
 
 class Clicks(QtCore.QObject):
-    """The view's mouse clicks on a temporary dimension's number: they open its edit box and
-    go no further, so they neither select nor navigate."""
+    """The view's mouse clicks on a temporary dimension's number (they open its edit box) and
+    drags of a grip (tetragon_grips): both go no further, so they neither select nor
+    navigate."""
 
     BUTTONS = (
         QtCore.QEvent.MouseButtonPress,
@@ -260,20 +271,53 @@ class Clicks(QtCore.QObject):
     )
 
     def eventFilter(self, widget, event):
+        # An exception out of an event filter takes FreeCAD down: say what failed and let the
+        # event go on.
+        try:
+            return self.filtered(widget, event)
+        except Exception:
+            import traceback
+
+            import FreeCAD as App
+
+            if _state["shown"] is not None:
+                _state["shown"]["drag"] = None
+            App.Console.PrintError("Tetragon grips: " + traceback.format_exc())
+            return False
+
+    def filtered(self, widget, event):
+        import tetragon_grips
+
         shown = _state["shown"]
-        if shown is None or event.type() not in self.BUTTONS:
+        if shown is None:
             return False
-        if event.button() != Qt.LeftButton:
+        kind = event.type()
+        dragging = shown.get("drag") is not None
+        if kind == QtCore.QEvent.MouseMove and dragging:
+            tetragon_grips.move(shown, self.position(widget, event))
+            return True
+        if kind not in self.BUTTONS or event.button() != Qt.LeftButton:
             return False
-        ratio = widget.devicePixelRatioF()
-        point = event.position()
-        position = (point.x() * ratio, (widget.height() - point.y()) * ratio)
+        position = self.position(widget, event)
+        # Revit's grips: a press on one drags it until the button comes up.
+        if kind == QtCore.QEvent.MouseButtonPress and tetragon_grips.press(shown, position):
+            return True
+        if dragging:
+            if kind == QtCore.QEvent.MouseButtonRelease:
+                QtCore.QTimer.singleShot(0, lambda: tetragon_grips.release(shown, position))
+            return True
         dim = dimension_at(shown, position)
         if dim is None:
             return False
         if event.type() == QtCore.QEvent.MouseButtonRelease:
             QtCore.QTimer.singleShot(0, lambda: edit(dim))
         return True
+
+    @staticmethod
+    def position(widget, event):
+        ratio = widget.devicePixelRatioF()
+        point = event.position()
+        return (point.x() * ratio, (widget.height() - point.y()) * ratio)
 
 
 def edit(dim):
@@ -343,6 +387,10 @@ def commit(dim, text):
         return
     clear_editor()
     if not records:
+        return
+    why = placing.pin_refusal(shown["session"].project["elements"], records)
+    if why:  # Revit's Pin: a pinned element's temporary dimensions don't move it
+        tetragon_place.message(f"{why}.", error=True)
         return
     element = shown["element"]
     label = f"{element.get('name') or element['id']} to {value:g}"

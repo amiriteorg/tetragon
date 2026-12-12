@@ -226,7 +226,7 @@ def detail_views(project, balcony_id, scale=20):
         },
     ]
     if balcony.soffit_mm:
-        from tetragon.render_mesh import balcony_fixings, screen_panels
+        from tetragon.render_mesh import balcony_fixings, deck_extents, screen_panels
 
         # 1:10 shows the plate best, but sections are not cropped: rods, brackets and screens
         # taller than about 1.7 m (an A3 sheet's drawing height) need 1:20.
@@ -244,6 +244,13 @@ def detail_views(project, balcony_id, scale=20):
             + math.sin(angle) * balcony.width_mm / 2
             + math.cos(angle) * balcony.projection_mm / 2,
         ]
+        if balcony.outline:  # its deck need not start at its origin
+            x0, x1, y0, y1 = deck_extents(dump)
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            centre = [
+                balcony.origin[0] + math.cos(angle) * cx - math.sin(angle) * cy,
+                balcony.origin[1] + math.sin(angle) * cx + math.cos(angle) * cy,
+            ]
         views.append(
             {
                 **common,
@@ -306,6 +313,25 @@ def dimension_annotations(spec, elevation, drawing, detailed=False, *, depth_sid
     w, p, h = spec["width_mm"], spec["projection_mm"], spec["railing_height_mm"]
     # A splayed side widens the front edge beyond the rear edge (0..w).
     x0, x1 = -spec.get("left_splay_mm", 0), w + spec.get("right_splay_mm", 0)
+    side_x, y0, ends = 0, 0, None
+    if spec.get("outline"):
+        from tetragon.render_mesh import balcony_outline, deck_extents
+
+        # An outline balcony: its width is its extent along local x, on its front line (its
+        # furthest y), and its depth the edge that ends its railing at a wall on the chosen side.
+        x0, x1, y0, p = deck_extents(spec)
+        side_x = x0
+        points, labels = balcony_outline(spec)
+        labels = labels + ["wall"]
+        count = len(points)
+        ends = []  # (wall end, free end, outward unit normal), the outline being clockwise
+        for j in range(count):
+            a, b = points[j], points[(j + 1) % count]
+            if labels[j] == "wall" or "wall" not in (labels[j - 1], labels[(j + 1) % count]):
+                continue
+            length = math.dist(a, b)
+            out = (-(b[1] - a[1]) / length, (b[0] - a[0]) / length)
+            ends.append((a, b, out) if labels[j - 1] == "wall" else (b, a, out))
     z = elevation + spec["base_mm"]
     proof = spec["evidence"]
     prefix = spec["id"]
@@ -367,7 +393,15 @@ def dimension_annotations(spec, elevation, drawing, detailed=False, *, depth_sid
         # A width's label stays centred on it; a depth too short for its label stands beside
         # it (user, 2026-11-24: the labels "ligner et rod").
         dim("width", point(x0, p), point(x1, p), 16 if detailed else 5, away((-s, -c)), "centre")
-        dim("depth", point(x, 0), point(x, p), 16 if detailed else 5, away(side), "beside")
+        if ends:
+            # The end on the chosen side, measured along its edge from the wall, outside it.
+            (wx, wy), (fx, fy), (nx, ny) = (max if x == x1 else min)(
+                ends, key=lambda e: e[0][0] + e[1][0]
+            )
+            out = (c * nx - s * ny, -(s * nx + c * ny))  # on paper, y down
+            dim("depth", point(wx, wy), point(fx, fy), 16 if detailed else 5, away(out), "beside")
+        else:
+            dim("depth", point(x, 0), point(x, p), 16 if detailed else 5, away(side), "beside")
     elif is_front:
         # Whole-facade chains stay immediately below the balcony, clear of the
         # next storey's opening heads. Projection is dimensioned in plan/side.
@@ -383,13 +417,13 @@ def dimension_annotations(spec, elevation, drawing, detailed=False, *, depth_sid
         if is_side:
             dim(
                 "projection",
-                point(0, 0, -spec["frame_height_mm"]),
-                point(0, p, -spec["frame_height_mm"]),
+                point(side_x, y0, -spec["frame_height_mm"]),
+                point(side_x, p, -spec["frame_height_mm"]),
             )
-            ends = [point(0, 0), point(0, p)]
+            corners = [point(side_x, y0), point(side_x, p)]
         else:
-            ends = [point(x0, p), point(x1, p)]
-        endpoint = max(ends, key=lambda pt: projected(pt)[0])
+            corners = [point(x0, p), point(x1, p)]
+        endpoint = max(corners, key=lambda pt: projected(pt)[0])
         dim("guard", endpoint, [endpoint[0], endpoint[1], z + h], 12, "right")
         dim("frame", [endpoint[0], endpoint[1], z - spec["frame_height_mm"]], endpoint, 24, "right")
     if detailed:

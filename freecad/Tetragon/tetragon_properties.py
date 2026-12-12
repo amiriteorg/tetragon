@@ -192,9 +192,16 @@ class PropertiesPalette(QtGui.QWidget):
         layout.addWidget(self.types)
         row = QtGui.QHBoxLayout()
         self.category = QtGui.QLabel("")
+        # Revit's drop-down for several categories: Common, or one category's elements.
+        self.narrow = QtGui.QComboBox()
+        self.narrow.setAccessibleName("Category filter")
+        self.narrow.activated.connect(self._narrowed)
+        self.narrow.hide()
+        self.narrowed = (None, None)  # (the selection's ids, the category chosen for them)
         self.edit_type = QtGui.QPushButton("Edit Type")
         self.edit_type.clicked.connect(self.open_type_properties)
         row.addWidget(self.category, 1)
+        row.addWidget(self.narrow, 1)
         row.addWidget(self.edit_type)
         layout.addLayout(row)
         self.grid = Grid()
@@ -277,6 +284,8 @@ class PropertiesPalette(QtGui.QWidget):
         self.drawing = self.annotation = None
         editable = bool(session and session.can_edit())
         self.types.clear()
+        self.narrow.hide()
+        self.category.show()
         if not elements and self.show_view(session, editable):
             return
         if not elements:
@@ -292,6 +301,22 @@ class PropertiesPalette(QtGui.QWidget):
             )
             return
         kinds = {e["kind"] for e in elements}
+        if len(kinds) > 1:
+            # Revit's drop-down: Common, or one category's elements, the selection as it is.
+            ids = [e["id"] for e in elements]
+            choices = properties.category_choices(elements)
+            chosen = self.narrowed[1] if self.narrowed[0] == ids else None
+            self.narrowed = (ids, chosen)
+            self.narrow.clear()
+            for label, kind in choices:
+                self.narrow.addItem(label, kind)
+            self.narrow.setCurrentIndex(max(0, self.narrow.findData(chosen)))
+            self.narrow.show()
+            self.category.hide()
+            if chosen in kinds:
+                elements = [e for e in elements if e["kind"] == chosen]
+                self.elements = elements
+                kinds = {chosen}
         project_elements = session.project["elements"] if session else elements
         if properties.is_stair(elements, project_elements):
             # A stair is one element, as in Revit, though Tetragon builds it from parts.
@@ -331,8 +356,9 @@ class PropertiesPalette(QtGui.QWidget):
             obj = objects.get(element["id"])
             metric = {}
             if element["kind"] == "wall":
-                (x0, y0), (x1, y1) = element["start"], element["end"]
-                metric["length_mm"] = round(((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5, 1)
+                from tetragon.wall_arcs import length
+
+                metric["length_mm"] = round(length(element), 1)  # along a curved wall's arc
             try:
                 metric["volume_m3"] = round(obj.Shape.Volume / 1e9, 3)
             except (AttributeError, RuntimeError):
@@ -398,7 +424,8 @@ class PropertiesPalette(QtGui.QWidget):
         self.types.setEnabled(False)
         self.category.setText(f"{name} (1)")
         self.edit_type.setEnabled(False)
-        groups = properties.annotation_palette(annotation, drawing)
+        project = self.session.project if self.session is not None else None
+        groups = properties.annotation_palette(annotation, drawing, project)
         self.grid.fill(groups, lambda row: editor(row, self.commit_annotation, editable))
         self.status.setText("" if editable else "Go live in the project browser to edit it.")
         return True
@@ -416,7 +443,10 @@ class PropertiesPalette(QtGui.QWidget):
         try:
             if drawing is None:
                 raise ValueError("Its view is gone")
-            record = properties.annotation_edited(drawing, self.annotation, row["key"], value)
+            from tetragon.detail_components import family_map
+
+            record = properties.annotation_edited(drawing, self.annotation, row["key"], value,
+                                                  family_map(self.session.project))  # fmt: skip
         except (TypeError, ValueError) as exc:
             self.reported(False, f"{exc}.")
             return
@@ -501,6 +531,10 @@ class PropertiesPalette(QtGui.QWidget):
             self.status.setStyleSheet("")
         self.view.message(text)
         self.later()
+
+    def _narrowed(self, index):
+        self.narrowed = (self.narrowed[0], self.narrow.itemData(index))
+        self.refresh()
 
     def _type_chosen(self, index):
         source = self.types.itemData(index)

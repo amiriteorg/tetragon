@@ -23,9 +23,13 @@ BLUE = (0.0, 0.44, 1.0)
 SNAP_PIXELS = 12
 # The annotation tools that work in a section or elevation's plane as in a plan.
 SECTION_TOOLS = ("dimension", "text", "detail_line", "filled_region", "masking_region",
-                 "revision_cloud")  # fmt: skip
+                 "revision_cloud", "detail_component", "repeating_detail", "legend",
+                 "user_keynote", "keynote_legend", "create_detail_group",
+                 "place_detail_group", "create_detail_family",
+                 "create_profile_family")  # fmt: skip
 LEVEL_SNAP_MM = 50.0
-_state = {"tool": None, "bar": None}
+# site_pending: ids of trees, hedges and lawns placed whose edit isn't saved yet (SiteTool).
+_state = {"tool": None, "bar": None, "site_pending": []}
 
 
 def dimensions():
@@ -47,8 +51,9 @@ def session_for(doc):
     return tetragon_live._state["sessions"].get(doc.Name) if doc is not None else None
 
 
-def start(kind):
-    """Start placing walls, doors or windows in the active live model."""
+def start(kind, template=None):
+    """Start placing walls, doors or windows in the active live model; with `template`, the
+    Type Selector's type to start with (Create Similar's)."""
     import FreeCAD as App
     import tetragon_live
 
@@ -79,8 +84,23 @@ def start(kind):
         "slab": FloorTool,
         "roof": RoofTool,
         "dormer": DormerTool,
+        "extruded_roof": ExtrudedRoofTool,
+        "place_group": PlaceGroupTool,
+        "scope_box": ScopeBoxTool,
+        "model_text": ModelTextTool,
+        "model_line": ModelLineTool,
+        "toposurface": ToposurfaceTool,
         "stair": StairTool,
+        "shaft": ShaftTool,
+        "roof_opening_face": RoofOpeningTool,
+        "roof_opening_vertical": RoofOpeningTool,
+        "wall_opening": WallOpeningTool,
+        "ramp": RampTool,
+        "tree": TreeTool,
+        "hedge": PlantingTool,
+        "lawn": PlantingTool,
         "column": ColumnTool,
+        "fixture": FixtureTool,
         "railing": RailingTool,
         "railing_stair": RailingStairTool,
         "ceiling": CeilingTool,
@@ -92,10 +112,27 @@ def start(kind):
         "rotate": RotateTool,
         "trim": TrimTool,
         "slope": SlopeTool,
+        "drain": DrainTool,
+        "sub_elements": SubElementsTool,
+        "in_place": InPlaceFormTool,
+        "in_place_mass": InPlaceMassTool,
+        "in_place_blend": BlendTool,
+        "in_place_revolve": RevolveTool,
+        "curtain_system": CurtainSystemTool,
+        "wall_by_face": WallByFaceTool,
+        "floor_by_face": FloorByFaceTool,
+        "roof_by_face": RoofByFaceTool,
+        "door_panel": DoorPanelTool,
+        "curtain_panel": CurtainPanelTool,
         "boundary": BoundaryTool,
         "attach": AttachTool,
         "detach": AttachTool,
         "wall_joins": WallJoinsTool,
+        "join_geometry": JoinGeometryTool,
+        "paint": PaintTool,
+        "split_face": PaintTool,
+        "unjoin_geometry": JoinGeometryTool,
+        "switch_join_order": JoinGeometryTool,
         "demolish": DemolishTool,
         "section": SectionTool,
         "elevation": ElevationTool,
@@ -106,6 +143,10 @@ def start(kind):
         "paste_level": PickLevelTool,
         "level": LevelTool,
         "mirror": MirrorTool,
+        "mirror_pick": MirrorPickTool,
+        "array_radial": RadialArrayTool,
+        "trim_single": TrimSingleTool,
+        "trim_multiple": TrimSingleTool,
         "offset": OffsetTool,
         "split": SplitTool,
         "array": ArrayTool,
@@ -117,6 +158,16 @@ def start(kind):
         "text": TextTool,
         "tag": AnnotationTool,
         "detail_line": DetailLineTool,
+        "create_detail_group": DetailGroupTool,
+        "create_detail_family": DetailGroupTool,
+        "create_profile_family": DetailGroupTool,
+        "place_detail_group": DetailGroupTool,
+        "detail_component": DetailComponentTool,
+        "repeating_detail": DetailComponentTool,
+        "legend": LegendTool,
+        "element_keynote": KeynoteTool,
+        "user_keynote": KeynoteTool,
+        "keynote_legend": KeynoteTool,
         "spot_elevation": SpotElevationTool,
         "filled_region": RegionTool,
         "revision_cloud": RevisionCloudTool,
@@ -126,7 +177,11 @@ def start(kind):
     if kind in ("move", "copy") and held is not None and not selected:
         tool = DatumMoveTool(session, view, kind, held[:2])
     else:
-        tool = tools[kind](session, view, kind)
+        _state["similar"] = template  # Tool.__init__ takes it as its template
+        try:
+            tool = tools[kind](session, view, kind)
+        finally:
+            _state["similar"] = None
     if not tool.ready():
         return None
     _state["last"] = kind
@@ -138,6 +193,47 @@ def start(kind):
 def finish():
     if _state["tool"] is not None:
         _state["tool"].finish()
+
+
+def draw_mode(mode):
+    """The contextual tab's Draw panel: how the running tool draws (tetragon.ribbon)."""
+    tool = _state["tool"]
+    if tool is None:
+        message("Start a tool that draws first (Wall, Floor, Roof, Detail Line…).", error=True)
+        return
+    tool.set_draw_mode(mode)
+
+
+def finish_edit_mode():
+    """Revit's Finish Edit Mode: the sketch finished and saved, as Enter."""
+    if _state["tool"] is not None:
+        _state["tool"].enter()
+
+
+def cancel_edit_mode():
+    """Revit's Cancel Edit Mode: the sketch dropped, the tool ended, nothing saved."""
+    if _state["tool"] is not None:
+        _state["tool"].finish()
+        message("Edit mode cancelled: nothing saved.")
+
+
+def ribbon_context(tool):
+    """The running tool's contextual tab on the ribbon: "Modify | Place Wall", its Draw panel."""
+    try:
+        import tetragon_ribbon
+
+        tetragon_ribbon.show_tool(tool, options_bar().title.text())
+    except (ImportError, RuntimeError):
+        pass
+
+
+def snap_override(kind):
+    """Revit's snap override keys (SE, SM, SI, SN, SP, SO; SS for none) on the running tool."""
+    tool = _state["tool"]
+    if tool is None:
+        message("A snap override takes a running tool's next click: start one first.", error=True)
+        return
+    tool.override_snap(kind)
 
 
 def repeat():
@@ -152,6 +248,14 @@ class Tool:
     kind = None
     typed = ""  # Revit's listening dimension: a length typed while drawing (mm)
     cursor = None  # the last snapped point under the cursor
+    draw_modes = ()  # the Draw panel's ways this tool draws (tetragon.ribbon.DRAW_BUTTONS)
+    draw_mode = None
+    sketch = False  # a sketch: Finish and Cancel Edit Mode on its contextual tab
+    snap_override = None  # Revit's snap override (SE, SM, SI, SN, SP, SO) for the next click
+    snap_turn = 0  # Tab's step through the snaps in reach, until the cursor moves on
+    ortho = False  # Shift held: square to the last point, as Revit's Shift constrains
+    position = None  # the cursor's last place in the view
+    _tab_at = None
 
     def __init__(self, session, view, kind):
         self.session, self.view, self.kind = session, view, kind
@@ -160,7 +264,7 @@ class Tool:
         self.mark = None  # the snap mark the next preview draws: (point, what, size)
         self.preview = None
         self.level = self.default_level()
-        self.template = self.default_template()
+        self.template = _state.get("similar") or self.default_template()
 
     # ---------------------------------------------------------------- setup
 
@@ -209,6 +313,7 @@ class Tool:
         # In the view's overlay, ahead of a plan's clip planes (tetragon_views.layers).
         tetragon_views.layers(self.view)[0].addChild(self.preview)
         options_bar().show_for(self)
+        ribbon_context(self)
         dimensions().clear()  # a tool draws its own
         self.selecting(False)
         self.prompt()
@@ -249,6 +354,13 @@ class Tool:
         if _state["tool"] is self:
             _state["tool"] = None
         options_bar().hide_tool()
+        try:  # the contextual tab goes, or the selection's comes back
+            import tetragon_ribbon
+
+            tetragon_ribbon.hide_context()
+            QtCore.QTimer.singleShot(0, tetragon_ribbon.selection_changed)
+        except ImportError:
+            pass
         message("")
         QtCore.QTimer.singleShot(0, dimensions().refresh)
 
@@ -291,13 +403,54 @@ class Tool:
             return
         if event.getButton() == coin.SoMouseButtonEvent.BUTTON1:
             info.setHandled()
+            self.ortho = bool(event.wasShiftDown())
             self.click(event.getPosition().getValue())
+            if self.snap_override is not None or self.snap_turn:  # good for one click
+                self.snap_override, self.snap_turn, self._tab_at = None, 0, None
         elif event.getButton() == coin.SoMouseButtonEvent.BUTTON2:
             info.setHandled()
             self.escape()
 
     def on_move(self, info):
-        self.move(info.getEvent().getPosition().getValue())
+        event = info.getEvent()
+        position = event.getPosition().getValue()
+        self.ortho = bool(event.wasShiftDown())
+        if self._tab_at is not None and math.dist(position, self._tab_at) > 3:
+            self.snap_turn, self._tab_at = 0, None  # Tab's choice holds only where it was made
+        self.position = position
+        self.move(position)
+
+    def cycle_snap(self):
+        """Revit's Tab: the next of the snaps in reach of the cursor (tetragon_view's keys)."""
+        if self.position is None:
+            return
+        self.snap_turn += 1
+        self._tab_at = self.position
+        self.move(self.position)
+        count = getattr(self, "snap_count", 1)
+        message(f"Tab: {self.snapped_to or 'as picked'} ({self.snap_turn % count + 1} of {count}).")
+
+    def override_snap(self, kind):
+        """Revit's snap overrides: the next click snaps only to `kind` (placing.SNAP_OVERRIDES),
+        or as usual again with None."""
+        self.snap_override = kind
+        names = {"endpoint": "endpoints", "midpoint": "midpoints", "intersection":
+                 "intersections", "nearest": "the nearest line", "perpendicular":
+                 "perpendicular", "off": "nothing: the point as picked"}  # fmt: skip
+        if kind is None:
+            message("Snap override off.")
+        else:
+            message(f"The next click snaps to {names[kind]}. SS turns it off.")
+        if self.position is not None:
+            self.move(self.position)
+
+    def snap_others(self):
+        """Other elements' plan outlines on this level, for snapping (placing.snap_outlines),
+        worked out once a revision."""
+        key = (self.session.project.get("revision"), self.level, len(self.pending))
+        if getattr(self, "_others", (None, None))[0] != key:
+            self._others = (key, placing.snap_outlines(self.known(), self.level))
+        return self._others[1]
 
     def on_key(self, info):
         from pivy import coin
@@ -318,6 +471,32 @@ class Tool:
 
     def ready(self):
         return True
+
+    def set_draw_mode(self, mode):
+        """The Draw panel's choice: by lines, a rectangle, picked lines or picked walls."""
+        if mode not in self.draw_modes:
+            message(f"{options_bar().title.text()} doesn't draw that way.", error=True)
+            return
+        self.draw_mode = mode
+        self.drawing_changed()
+
+    def drawing_changed(self):
+        """The way to draw changed: the sketch starts again, the bars show the choice."""
+        self.draw([])
+        options_bar().show_for(self)
+        ribbon_context(self)
+        self.prompt()
+
+    def picked_line(self, position):
+        """The line a Pick Lines click takes: a wall's face or centre line, a jamb or a grid
+        line near the cursor, or None."""
+        point = self.plan_point(position)
+        if point is None:
+            return None
+        return placing.line_near(
+            self.session.project["elements"], point, self.tolerance(position), self.level,
+            "faces", self.session.project.get("grids", []),
+        )[1]  # fmt: skip
 
     def value_set(self):
         """The Options Bar's number changed."""
@@ -374,7 +553,12 @@ class Tool:
             return None
         tolerance = self.tolerance(position)
         grids = self.session.project.get("grids", [])
-        point, self.snapped_to = placing.snap(point, self.walls(), tolerance, start, grids)
+        candidates = placing.snaps(
+            point, self.walls(), tolerance, start, grids, others=self.snap_others(),
+            override=self.snap_override, ortho=self.ortho and start is not None,
+        )  # fmt: skip
+        self.snap_count = len(candidates)
+        point, self.snapped_to = candidates[self.snap_turn % len(candidates)]
         self.mark = (point, self.snapped_to, tolerance / 2)
         self.cursor = point
         return point
@@ -390,7 +574,16 @@ class Tool:
         it), or a point at its own height (a dormer's outline on a slope)."""
         return (p[0], p[1], (p[2] if len(p) > 2 else z) + (10 if label else 0))
 
-    def save(self, record, label):
+    def pinned(self, records=(), removed=()):
+        """Revit's Pin: whether these records would move a pinned element (saying so), which
+        refuses the edit."""
+        why = placing.pin_refusal(self.session.project["elements"], records, removed)
+        if why:
+            message(f"{why}.", error=True)
+        return why is not None
+
+    def save(self, record, label, drawings=()):
+        """Save a new record (and, in the same edit, `drawings` it changes: its tag)."""
         self.pending.append(record)
 
         def done(ok, text):
@@ -398,7 +591,7 @@ class Tool:
                 self.pending.remove(record)
             message(text if not ok else f"{label} placed.", error=not ok)
 
-        self.session.edit([record], (), label, done)
+        self.session.edit([record], (), label, done, drawings=drawings)
 
     def save_all(self, records, label):
         """Save several new records in one edit (one undo), as `save` saves one."""
@@ -507,6 +700,70 @@ class ColumnTool(Tool):
             self.draw([[*outline, outline[0]]])
 
 
+class FixtureTool(Tool):
+    """Revit's casework and plumbing fixtures (Architecture › Build › Component ▾ Fixture):
+    its type chosen in the Type Selector (the project's, then a counter, tall unit, sink unit,
+    hob, WC, basin, bath and shower at their standard sizes). Near a wall its back goes to the
+    wall's face, square to it, and its side to a corner or to a fixture already on that face
+    (placing.fixture_on_wall), so a kitchen's units run on; elsewhere it stands where clicked,
+    snapped as walls are, and Space turns it 90°. A tick marks its front. Each click places
+    one, until Esc."""
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.turn = 0.0
+        self.position = None  # the cursor's last place, for Space to turn the preview there
+
+    def prompt(self):
+        message(
+            "Fixture: click where it stands; near a wall its back goes to the wall. Space turns "
+            "it; Esc to finish."
+        )
+
+    def record_at(self, position):
+        """The fixture a click here would place, or None in a view along the level."""
+        point = self.plan_point(position)
+        if point is None:
+            message("Pick points in a plan or 3D view.", error=True)
+            return None
+        known = self.known()
+        record = placing.fixture(known, self.level, point, self.template_record(), self.turn)
+        fixtures = [e for e in known if e["kind"] == "fixture" and e["storey"] == self.level]
+        tolerance = self.tolerance(position)
+        on_wall = placing.fixture_on_wall(record, self.walls(), point, 2 * tolerance, fixtures)
+        if on_wall is not None:
+            self.mark, self.snapped_to = None, "wall face"
+            return on_wall
+        point = self.snapped(position)
+        return placing.fixture(known, self.level, point, self.template_record(), self.turn)
+
+    def show(self, record):
+        outline = placing.column_outline(record)
+        front = midpoint(outline[0], outline[1])
+        x, y = record["position"]
+        self.draw([[*outline, outline[0]], [front, (x, y)]])
+
+    def move(self, position):
+        self.position = position
+        record = self.record_at(position)
+        if record is not None:
+            self.show(record)
+
+    def click(self, position):
+        record = self.record_at(position)
+        if record is None:
+            return
+        label = properties.type_name(record)
+        self.save(record, f"{label} ({record['id']})")
+
+    def space(self):
+        """Space turns the fixture being placed 90°, as in Revit (tetragon_view.EditingKeys);
+        against a wall it stays square to it."""
+        self.turn = (self.turn + 90.0) % 360.0
+        if self.position is not None:
+            self.move(self.position)
+
+
 class RailingTool(Tool):
     """Revit's Railing (Architecture › Circulation › Railing: Sketch Path): its type chosen in
     the Type Selector (the project's, then Revit's 1000, 1100 and 900 mm railings); click its
@@ -600,10 +857,13 @@ class WallTool(Tool):
     check_label, check_name = "Chain", "chain"
     choice_label, choice_name = "Location Line", "location"
     choices = placing.LOCATION_LINES
+    draw_modes = ("line", "arc", "rectangle", "pick_lines")
+    draw_mode = "line"
 
     def __init__(self, session, view, kind):
         super().__init__(session, view, kind)
         self.start_point = None
+        self.arc_end = None  # Start-End-Radius Arc: the end, before the bulge is clicked
         self.chain = True
         self.previous = None  # the chain's last wall: (its id, the point it was drawn to)
         self.first = None  # and its first: (its id, the point it was drawn from)
@@ -623,12 +883,51 @@ class WallTool(Tool):
         _state["wall_location"] = value
 
     def prompt(self):
-        if self.start_point is None:
+        if self.draw_mode == "pick_lines":
+            message("Wall, Pick Lines: click a line to put a wall on it. Esc to finish.")
+        elif self.draw_mode == "rectangle":
+            corner = "the first corner" if self.start_point is None else "the opposite corner"
+            message(f"Wall, Rectangle: click {corner}. Esc to finish.")
+        elif self.draw_mode == "arc":
+            step = ("the start" if self.start_point is None else "the end"
+                    if self.arc_end is None else "how far its middle bulges")  # fmt: skip
+            message(f"Wall, Start-End-Radius Arc: click {step}. Esc to finish.")
+        elif self.start_point is None:
             message("Wall: click the start point. Esc to finish.")
         else:
             message("Wall: click the end point. Esc ends the chain.")
 
+    def drawing_changed(self):
+        self.start_point = self.arc_end = None
+        self.previous = self.first = None
+        super().drawing_changed()
+
+    def arced(self, start, end, through):
+        """The curved wall from `start` to `end` whose middle stands where `through` is off the
+        chord (tetragon.wall_arcs), on its centre line; a half circle at most."""
+        record = placing.wall(
+            self.known(), start, end, self.level, self.template_record(), self.height
+        )
+        record.setdefault("thickness_mm", 300.0)
+        chord = math.dist(start, end)
+        nx, ny = -(end[1] - start[1]) / chord, (end[0] - start[0]) / chord
+        bulge = (through[0] - start[0]) * nx + (through[1] - start[1]) * ny
+        bulge = max(-chord / 2, min(chord / 2, bulge))
+        if abs(bulge) < 1:
+            raise ValueError("Click off the line for the arc's bulge")
+        record["arc_mm"] = round(bulge, 1)
+        return record
+
+    def rectangle(self, a, b):
+        """The four walls round a rectangle from corner `a` to `b` (placing.rectangle_walls)."""
+        return placing.rectangle_walls(
+            self.known(), a, b, self.level, self.template_record(), self.height, self.location
+        )
+
     def pick(self, position):
+        if self.draw_mode == "arc" and self.arc_end is not None:
+            # An arc's bulge: no angle from the start to snap to, only the model's points.
+            return self.snapped(position, None)
         return self.snapped(position, self.start_point)
 
     def drawn(self, start, end):
@@ -640,11 +939,40 @@ class WallTool(Tool):
         return placing.located(record, self.location)
 
     def move(self, position):
+        if self.draw_mode == "pick_lines":
+            line = self.picked_line(position)
+            self.draw([list(line)] if line is not None else [])
+            return
         point = self.pick(position)
         if point is None:
             return
         if self.start_point is None:
             self.draw(cross(point))
+            return
+        if self.draw_mode == "arc":
+            if self.arc_end is None:
+                self.rubber_band(self.start_point, point)
+                return
+            from tetragon import wall_arcs
+
+            try:
+                record = self.arced(self.start_point, self.arc_end, point)
+            except ValueError:
+                self.draw([[self.start_point, self.arc_end]])
+                return
+            half = record["thickness_mm"] / 2
+            lines = [wall_arcs.polyline(record, across) for across in (-half, 0, half)]
+            radius = wall_arcs.circle(record)[1]
+            self.draw(lines, [(wall_arcs.at(record, wall_arcs.length(record) / 2)[0],
+                               f"R {radius:.0f}")])  # fmt: skip
+            return
+        if self.draw_mode == "rectangle":
+            try:
+                records = self.rectangle(self.start_point, point)
+            except ValueError:
+                self.draw(cross(point))
+                return
+            self.draw([line for r in records for line in placing.element_lines(r)])
             return
         faces = []
         if math.dist(self.start_point, point) >= 1:  # the wall's faces, as Revit previews it
@@ -658,6 +986,17 @@ class WallTool(Tool):
         return next((e for e in reversed(self.known()) if e["id"] == ref[0]), None)
 
     def click(self, position):
+        if self.draw_mode == "pick_lines":
+            line = self.picked_line(position)
+            if line is None:
+                message("Click on a wall's face or centre line, a jamb or a grid.", error=True)
+                return
+            record = placing.wall_on_line(
+                self.known(), line, self.level, self.template_record(), self.height,
+                self.location,
+            )  # fmt: skip
+            self.save(record, f"Wall {record['id']}")
+            return
         point = self.pick(position)
         if point is not None:
             self.place(point)
@@ -668,6 +1007,37 @@ class WallTool(Tool):
     def place(self, point):
         if self.start_point is None:
             self.start_point = point
+            self.prompt()
+            return
+        if self.draw_mode == "arc":
+            if self.arc_end is None:
+                if math.dist(self.start_point, point) < 1:
+                    message("Click the arc's end away from its start.", error=True)
+                    return
+                self.arc_end = point
+                self.prompt()
+                return
+            try:
+                record = self.arced(self.start_point, self.arc_end, point)
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.save(record, f"Wall {record['id']}")
+            # Chained, the next arc or line starts where this one ends.
+            self.start_point = self.arc_end if self.chain else None
+            self.arc_end = None
+            self.draw([])
+            self.prompt()
+            return
+        if self.draw_mode == "rectangle":
+            try:
+                records = self.rectangle(self.start_point, point)
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.save_all(records, f"Walls {records[0]['id']}–{records[-1]['id']}")
+            self.start_point = None
+            self.draw([])
             self.prompt()
             return
         try:
@@ -694,7 +1064,7 @@ class WallTool(Tool):
 
     def escape(self):
         if self.start_point is not None:
-            self.start_point = None
+            self.start_point = self.arc_end = None
             self.previous = self.first = None
             self.draw([])
             self.prompt()
@@ -704,7 +1074,33 @@ class WallTool(Tool):
 
 class OpeningTool(Tool):
     """Revit's Door and Window: point at a wall, click to place it there. A door opens to the
-    side of the wall the cursor is on, its swing drawn as the cursor moves."""
+    side of the wall the cursor is on, its swing drawn as the cursor moves. With Tag on
+    Placement (on, as in Revit, and kept between uses) the plan in front gets a live tag of
+    it in the same edit (placing.tag)."""
+
+    check_label, check_name = "Tag on Placement", "tag_on_placement"
+
+    @property
+    def tag_on_placement(self):
+        return _state.get("tag_on_placement", True)
+
+    @tag_on_placement.setter
+    def tag_on_placement(self, on):
+        _state["tag_on_placement"] = on
+
+    def tagged(self, record):
+        """The plan in front with a tag of the new record, as a list, or [] where there's no
+        plan to tag on (a 3D view, a section, an outline drawing) or the box is off."""
+        import tetragon_views
+
+        if not self.tag_on_placement:
+            return []
+        drawing_id = (tetragon_views.active_record() or {}).get("spec", {}).get("drawing")
+        drawing = next((d for d in self.session.project["drawings"] if d["id"] == drawing_id), None)
+        if drawing is None or drawing.get("kind") != "plan" or placing.annotatable(drawing):
+            return []
+        elements = [*self.session.project["elements"], record]
+        return [placing.tag(drawing, elements, record["id"])]
 
     def prompt(self):
         if self.kind == "door":
@@ -760,7 +1156,7 @@ class OpeningTool(Tool):
         except ValueError as exc:
             message(str(exc), error=True)
             return
-        self.save(record, f"{SINGULAR[self.kind]} {record['id']}")
+        self.save(record, f"{SINGULAR[self.kind]} {record['id']}", self.tagged(record))
 
 
 def midpoint(a, b):
@@ -772,23 +1168,78 @@ def cross(point, size=150):
     return [[(x - size, y), (x + size, y)], [(x, y - size), (x, y + size)]]
 
 
-class FloorTool(Tool):
+class PolygonSketch:
+    """A boundary sketched point by point, as Revit's Boundary Line: each click a corner,
+    snapped as walls are; the first corner again (or Enter) closes it. The tool keeps the
+    corners in `self.points`."""
+
+    def sketch_move(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if not self.points:
+            self.draw(cross(point))
+            return
+        closing = [[point, self.points[0]]] if len(self.points) >= 2 else []
+        self.draw([self.points + [point], *closing])
+
+    def sketch_click(self, position):
+        """Add the corner clicked; True when the click closes the boundary instead."""
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return False
+        if len(self.points) >= 3 and math.dist(point, self.points[0]) <= self.tolerance(position):
+            return True
+        self.points.append(point)
+        self.prompt()
+        return False
+
+
+class FloorTool(PolygonSketch, Tool):
     """Revit's Floor: sketch the boundary point by point (the first point again or Enter
     finishes it), or tick Pick Walls and click the walls around it in order, then Enter. Esc
     drops the sketch."""
 
     check_label, check_name = "Pick Walls", "pick_walls"
+    draw_modes = ("line", "rectangle", "pick_lines", "pick_walls")
+    sketch = True
 
     def __init__(self, session, view, kind):
         super().__init__(session, view, kind)
-        self.points, self.walls_picked = [], []
+        self.points, self.walls_picked, self.lines = [], [], []
         self.pick_walls = False
+        self.shape = "line"  # how the boundary is sketched when not by Pick Walls
+
+    @property
+    def draw_mode(self):
+        return "pick_walls" if self.pick_walls else self.shape
+
+    @draw_mode.setter
+    def draw_mode(self, mode):
+        self.pick_walls = mode == "pick_walls"
+        if mode != "pick_walls":
+            self.shape = mode
+
+    def drawing_changed(self):
+        self.points, self.walls_picked, self.lines = [], [], []
+        super().drawing_changed()
+
+    def check_set(self):
+        """Pick Walls ticked or cleared in the Options Bar: as the Draw panel's choice."""
+        self.drawing_changed()
 
     def prompt(self):
         if self.pick_walls:
             message(
                 f"Floor: click the walls around it in order ({len(self.walls_picked)}); Enter finishes."
             )
+        elif self.shape == "pick_lines":
+            message(
+                f"Floor: click the lines round it in order ({len(self.lines)}); Enter finishes."
+            )
+        elif self.shape == "rectangle":
+            corner = "the first corner" if not self.points else "the opposite corner"
+            message(f"Floor, Rectangle: click {corner}.")
         elif not self.points:
             message("Floor: click the boundary's first point.")
         else:
@@ -798,14 +1249,20 @@ class FloorTool(Tool):
         if self.pick_walls:
             self.draw([[w["start"], w["end"]] for w in self.walls_picked])
             return
-        point = self.snapped(position, self.points[-1] if self.points else None)
-        if point is None:
+        if self.shape == "pick_lines":
+            line = self.picked_line(position)
+            self.draw([*(list(p) for p in self.lines), *([list(line)] if line else [])])
             return
-        if not self.points:
-            self.draw(cross(point))
+        if self.shape == "rectangle" and self.points:
+            point = self.snapped(position, self.points[0])
+            if point is None:
+                return
+            try:
+                self.draw([placing.rectangle(self.points[0], point)])
+            except ValueError:
+                self.draw(cross(point))
             return
-        closing = [[point, self.points[0]]] if len(self.points) >= 2 else []
-        self.draw([self.points + [point], *closing])
+        self.sketch_move(position)
 
     def click(self, position):
         if self.pick_walls:
@@ -819,36 +1276,1583 @@ class FloorTool(Tool):
             self.move(position)
             self.prompt()
             return
-        point = self.snapped(position, self.points[-1] if self.points else None)
-        if point is None:
+        if self.shape == "pick_lines":
+            line = self.picked_line(position)
+            if line is None:
+                message("Click on a wall's face or centre line, a jamb or a grid.", error=True)
+                return
+            self.lines.append(line)
+            self.move(position)
+            self.prompt()
             return
-        if len(self.points) >= 3 and math.dist(point, self.points[0]) <= self.tolerance(position):
+        if self.shape == "rectangle" and self.points:
+            point = self.snapped(position, self.points[0])
+            if point is None:
+                return
+            try:
+                self.points = placing.rectangle(self.points[0], point)[:4]
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
             self.enter()
             return
-        self.points.append(point)
-        self.prompt()
+        if self.sketch_click(position):
+            self.enter()
 
     def enter(self):
         try:
-            outline = (
-                placing.outline_from_walls(self.walls_picked) if self.pick_walls else self.points
-            )
+            if self.pick_walls:
+                outline = placing.outline_from_walls(self.walls_picked)
+            elif self.shape == "pick_lines":
+                outline = placing.outline_from_lines(self.lines)
+            else:
+                outline = self.points
             record = placing.floor(self.known(), outline, self.level, self.template_record())
         except ValueError as exc:
             message(str(exc), error=True)
             return
-        self.points, self.walls_picked = [], []
+        self.points, self.walls_picked, self.lines = [], [], []
         self.draw([])
         self.save(record, f"Floor {record['id']}")
         self.prompt()
 
     def escape(self):
-        if self.points or self.walls_picked:
-            self.points, self.walls_picked = [], []
+        if self.points or self.walls_picked or self.lines:
+            self.points, self.walls_picked, self.lines = [], [], []
             self.draw([])
             self.prompt()
         else:
             self.finish()
+
+
+class InPlaceFormTool(PolygonSketch, Tool):
+    """Revit's Model In-Place, an Extrusion (Architecture › Component › Model In-Place): sketch
+    its outline point by point or as a rectangle (the first point again or Enter finishes it),
+    and it is extruded from the level up the Options Bar's Height (placing.in_place_form): a
+    plinth, a planter, a chimney stack. With the Options Bar's Form at Void it cuts what it
+    meets instead (placing.void_cuts): a niche, a notch, a hole; at Mass it is Revit's In-Place
+    Mass, to model by face (CurtainSystemTool). Esc drops the sketch."""
+
+    value_label, value_name = "Height", "height_mm"
+    choice_label, choice_name = "Form", "form"
+    choices = [("Solid", "solid"), ("Void", "void"), ("Mass", "mass")]
+    start_form = "solid"
+    draw_modes = ("line", "rectangle")
+    draw_mode = "line"
+    sketch = True
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.points, self.height_mm, self.form = [], 1000.0, self.start_form
+
+    @property
+    def title(self):
+        return "In-Place Mass" if self.form == "mass" else "Model In-Place"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def drawing_changed(self):
+        self.points = []
+        super().drawing_changed()
+
+    def prompt(self):
+        if self.draw_mode == "rectangle":
+            corner = "the first corner" if not self.points else "the opposite corner"
+            message(f"Model In-Place, Rectangle: click {corner}.")
+        elif not self.points:
+            message("Model In-Place: click its outline's first point.")
+        else:
+            message("Model In-Place: click the next point; the first point or Enter extrudes it.")
+
+    def move(self, position):
+        if self.draw_mode == "rectangle" and self.points:
+            point = self.snapped(position, self.points[0])
+            if point is None:
+                return
+            try:
+                self.draw([placing.rectangle(self.points[0], point)])
+            except ValueError:
+                self.draw(cross(point))
+            return
+        self.sketch_move(position)
+
+    def click(self, position):
+        if self.draw_mode == "rectangle" and self.points:
+            point = self.snapped(position, self.points[0])
+            if point is None:
+                return
+            try:
+                self.points = placing.rectangle(self.points[0], point)[:4]
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.enter()
+            return
+        if self.draw_mode == "rectangle":
+            point = self.snapped(position)
+            if point is not None:
+                self.points = [point]
+                self.prompt()
+            return
+        if self.sketch_click(position):
+            self.enter()
+
+    def enter(self):
+        void = self.form == "void"
+        try:
+            record = placing.in_place_form(self.session.project, self.level,
+                                           [p[:2] for p in self.points],
+                                           float(self.height_mm or 0), void=void,
+                                           mass=self.form == "mass")  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        cut = placing.void_cuts(self.session.project, record) if void else []
+        self.points = []
+        self.draw([])
+        note = f" It cuts {', '.join(r['id'] for r in cut)}." if cut else (
+            " It meets nothing to cut." if void else "")  # fmt: skip
+        self.session.edit([record, *cut], (), f"Model In-Place {record['id']}",
+                          lambda ok, text: message(text + note if ok else text,
+                                                   error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class BlendTool(PolygonSketch, Tool):
+    """Revit's Model In-Place, a Blend (Create › Blend): sketch its base boundary point by
+    point (the first point again or Enter closes it), then its top boundary with as many
+    corners, and it lofts from the one at its level to the other the Options Bar's Height
+    above (placing.in_place_blend): a tapering chimney, a hopper, a massing frustum. Its Form
+    is Solid, Void (it cuts what it meets) or Mass. Esc drops the sketch."""
+
+    value_label, value_name = "Height", "height_mm"
+    choice_label, choice_name = "Form", "form"
+    choices = [("Solid", "solid"), ("Void", "void"), ("Mass", "mass")]
+    sketch = True
+    title = "Blend"
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.points, self.base, self.height_mm, self.form = [], None, 3000.0, "solid"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        if self.base is None:
+            message("Blend: sketch its base boundary; the first point again or Enter closes it.")
+        else:
+            message(f"Blend: sketch its top boundary, {len(self.base)} corners in the base's "
+                    "order; the first point again or Enter closes it.")  # fmt: skip
+
+    def move(self, position):
+        self.sketch_move(position)
+        if self.base is not None and self.preview is not None:
+            base = [*self.base, self.base[0]]
+            point = self.snapped(position, self.points[-1] if self.points else None)
+            lines = [base]
+            if point is not None:
+                lines.append([*self.points, point] if self.points else [point, point])
+            self.draw(lines)
+
+    def click(self, position):
+        if self.sketch_click(position):
+            self.enter()
+
+    def enter(self):
+        if len(self.points) < 3:
+            message("A boundary needs three corners or more.", error=True)
+            return
+        if self.base is None:
+            self.base, self.points = [p[:2] for p in self.points], []
+            self.prompt()
+            return
+        top = [p[:2] for p in self.points]
+        if len(top) != len(self.base):
+            message(f"The top needs {len(self.base)} corners, as its base: it has {len(top)}.",
+                    error=True)  # fmt: skip
+            return
+        void = self.form == "void"
+        try:
+            record = placing.in_place_blend(self.session.project, self.level, self.base, top,
+                                            float(self.height_mm or 0), void=void,
+                                            mass=self.form == "mass")  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        cut = placing.void_cuts(self.session.project, record) if void else []
+        self.points, self.base = [], None
+        self.draw([])
+        self.session.edit([record, *cut], (), f"Blend {record['id']}",
+                          lambda ok, text: message(text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.points or self.base is not None:
+            self.points, self.base = [], None
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class InPlaceMassTool(InPlaceFormTool):
+    """Revit's In-Place Mass (Massing & Site › Conceptual Mass): Model In-Place with its Form
+    at Mass. A massing shape, seen through, to lay curtain systems on (CurtainSystemTool); no
+    drawing, render or export shows it."""
+
+    start_form = "mass"
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.height_mm = 6000.0
+
+
+class CurtainSystemTool(Tool):
+    """Revit's Curtain System by Face (Massing & Site › Model by Face › Curtain System): click
+    the faces of an in-place form or mass to select them (near an edge of its outline: that
+    side; inside it: its top; again: off), then Enter (Create System) lays a curtain grid on
+    them, its bays and rows no larger than the Options Bar's Spacing
+    (placing.curtain_system_by_face). Faces of one form at a time. Esc drops the selection."""
+
+    value_label, value_name = "Spacing", "spacing_mm"
+    title = "Curtain System"
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.form, self.faces, self.spacing_mm = None, [], 1500.0
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        if not self.faces:
+            message("Curtain System: click a form's faces (near an edge: its side; inside: its "
+                    "top). Enter creates the system.")  # fmt: skip
+        else:
+            message(f"Curtain System: {', '.join(self.faces)} of {self.form['id']} selected. "
+                    "Click more faces, or Enter to create the system.")  # fmt: skip
+
+    def move(self, position):
+        self.show()
+
+    def show(self):
+        """The selected faces in blue: a side's edge, the top's outline, drawn over the form's
+        top (at the level they would lie inside it, under its cut)."""
+        if self.form is None:
+            self.draw([])
+            return
+        top = self.elevation() + self.form.get("base_mm", 0) + self.form["height_mm"] + 10
+        ring = [(p[0], p[1], top) for p in self.form["outline"]]
+        lines = []
+        for key in self.faces:
+            if key == "top":
+                lines.append([*ring, ring[0]])
+            else:
+                i = int(key.split(":")[1])
+                lines.append([ring[i], ring[(i + 1) % len(ring)]])
+        self.draw(lines)
+
+    def click(self, position):
+        point = self.plan_point(position)
+        found = placing.form_face_at(self.known(), point, self.tolerance(position),
+                                     self.level) if point else None  # fmt: skip
+        if found is None:
+            message("Click a face of an in-place form or mass.", error=True)
+            return
+        form, key = found
+        if self.form is None or form["id"] != self.form["id"]:
+            self.form, self.faces = form, []
+        if key in self.faces:
+            self.faces.remove(key)
+        else:
+            from tetragon.curtain_system import face
+
+            try:
+                face(form, key, 0.0)
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.faces.append(key)
+        self.show()
+        self.prompt()
+
+    def enter(self):
+        if self.form is None or not self.faces:
+            message("Select a form's faces first.", error=True)
+            return
+        spacing = float(self.spacing_mm or 0)
+        try:
+            record = placing.curtain_system_by_face(self.session.project, self.form["id"],
+                                                    self.faces, spacing, spacing)  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        name = self.form.get("name") or self.form["id"]
+        self.form, self.faces = None, []
+        self.draw([])
+        self.session.edit([record], (), f"Curtain System on {name}",
+                          lambda ok, text: message(f"{record['id']} lies on {name}." if ok
+                                                   else text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.faces:
+            self.form, self.faces = None, []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class WallByFaceTool(CurtainSystemTool):
+    """Revit's Wall by Face (Massing & Site › Model by Face › Wall): click the side faces of an
+    in-place form or mass (near an edge of its outline; again: off), then Enter puts a wall of
+    the Type Selector's type on each, from its base up its height, its Options Bar's Location
+    Line on the face (placing.walls_by_face). Esc drops the selection."""
+
+    value_label = None
+    choice_label, choice_name = "Location Line", "location"
+    choices = placing.LOCATION_LINES
+    title = "Wall by Face"
+    element = "wall"
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.location = "finish-exterior"
+
+    def types(self):
+        own = properties.project_types(self.session.project["elements"], self.element)
+        return own + placing.built_in_types(self.element, [name for name, _, _ in own])
+
+    def default_template(self):
+        return Tool.default_template(self)
+
+    def template_record(self):
+        if self.template is None:
+            return None
+        found = next((e for e in self.session.project["elements"] if e["id"] == self.template),
+                     None)  # fmt: skip
+        return found or placing.built_in_record(self.element, self.template)
+
+    def prompt(self):
+        picked = f" {', '.join(self.faces)} of {self.form['id']} selected." if self.faces else ""
+        message(f"Wall by Face: click a form's sides (near an edge of its outline).{picked} Enter "
+                "places the walls.")  # fmt: skip
+
+    def click(self, position):
+        point = self.plan_point(position)
+        found = placing.form_face_at(self.known(), point, self.tolerance(position),
+                                     self.level) if point else None  # fmt: skip
+        if found is None or found[1] == "top":
+            message("Click near an edge of an in-place form or mass: its side.", error=True)
+            return
+        super().click(position)
+
+    def enter(self):
+        if self.form is None or not self.faces:
+            message("Select a form's sides first.", error=True)
+            return
+        try:
+            records = placing.walls_by_face(self.session.project, self.form["id"], self.faces,
+                                            self.template_record(), self.location)  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        name = self.form.get("name") or self.form["id"]
+        self.form, self.faces = None, []
+        self.draw([])
+        self.session.edit(records, (), f"Wall by Face on {name}",
+                          lambda ok, text: message(f"{len(records)} walls on {name}." if ok
+                                                   else text, error=not ok))  # fmt: skip
+        self.prompt()
+
+
+class FloorByFaceTool(WallByFaceTool):
+    """Revit's Floor by Face (Massing & Site › Model by Face › Floor) on Mass Floors: click
+    inside an in-place form or mass and a floor of the Type Selector's type goes in at each
+    level it spans, its boundary the form's section there (placing.floors_by_face)."""
+
+    choice_label = None
+    title = "Floor by Face"
+    element = "slab"
+
+    def prompt(self):
+        message("Floor by Face: click inside a form or mass: a floor at each level it spans.")
+
+    def move(self, position):
+        pass
+
+    def click(self, position):
+        point = self.plan_point(position)
+        found = placing.form_face_at(self.known(), point, self.tolerance(position),
+                                     self.level) if point else None  # fmt: skip
+        if found is None:
+            message("Click inside an in-place form or mass.", error=True)
+            return
+        form = found[0]
+        try:
+            records = placing.floors_by_face(self.session.project, form["id"],
+                                             self.template_record())  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        name = form.get("name") or form["id"]
+        self.session.edit(records, (), f"Floor by Face in {name}",
+                          lambda ok, text: message(f"{len(records)} floors in {name}." if ok
+                                                   else text, error=not ok))  # fmt: skip
+
+    def enter(self):
+        pass
+
+
+class RoofByFaceTool(FloorByFaceTool):
+    """Revit's Roof by Face (Massing & Site › Model by Face › Roof): click inside an in-place
+    form or mass and a roof of the Type Selector's type goes on the Options Bar's Faces: its
+    top (flat), or a blend's sloped sides (rising along them, flat over the top), its
+    underside on them (placing.roof_by_face). On a revolution, its curved top: a dome or a
+    cone, faceted round its axis."""
+
+    title = "Roof by Face"
+    element = "roof"
+    choice_label, choice_name = "Faces", "faces"
+    choices = [("Top", "top"), ("Sloped Sides", "sides")]
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.faces = "top"
+
+    def prompt(self):
+        message("Roof by Face: click inside a form or mass: a roof on its top.")
+
+    def click(self, position):
+        point = self.plan_point(position)
+        found = placing.form_face_at(self.known(), point, self.tolerance(position),
+                                     self.level, curved=True) if point else None  # fmt: skip
+        if found is None:
+            message("Click inside an in-place form or mass.", error=True)
+            return
+        form = found[0]
+        from tetragon.curtain_system import face_keys
+
+        faces = (None if self.faces == "top"
+                 else [k for k in face_keys(form) if k != "top"])  # fmt: skip
+        try:
+            records = placing.roofs_by_face(self.session.project, form["id"],
+                                            self.template_record(), faces)  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        name = form.get("name") or form["id"]
+        made = ", ".join(r["id"] for r in records)
+        self.session.edit(records, (), f"Roof by Face on {name}",
+                          lambda ok, text: message(f"{made} on {name}." if ok
+                                                   else text, error=not ok))  # fmt: skip
+
+
+class ShaftTool(PolygonSketch, Tool):
+    """Revit's Shaft Opening (Architecture › Opening › Shaft): sketch its outline point by point
+    or as a rectangle (the first point again or Enter finishes it), and it cuts the floors and
+    ceilings from the view's level up to the Options Bar's Top Constraint
+    (placing.shaft_cut) in one edit. Esc drops the sketch."""
+
+    choice_label, choice_name = "Top Constraint", "top"
+    draw_modes = ("line", "rectangle")
+    draw_mode = "line"
+    sketch = True
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.points = []
+        above = self.levels_above()
+        self.top = above[0][1] if above else None
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def levels_above(self):
+        levels = sorted(self.session.project["storeys"], key=lambda s: s["elevation_mm"])
+        base = next(s["elevation_mm"] for s in levels if s["id"] == self.level)
+        return [(s["name"], s["id"]) for s in levels if s["elevation_mm"] > base]
+
+    @property
+    def choices(self):
+        return self.levels_above()
+
+    def drawing_changed(self):
+        self.points = []
+        super().drawing_changed()
+
+    def prompt(self):
+        if self.draw_mode == "rectangle":
+            corner = "the first corner" if not self.points else "the opposite corner"
+            message(f"Shaft, Rectangle: click {corner}.")
+        elif not self.points:
+            message("Shaft: click its outline's first point.")
+        else:
+            message("Shaft: click the next point; the first point or Enter finishes it.")
+
+    def move(self, position):
+        if self.draw_mode == "rectangle" and self.points:
+            point = self.snapped(position, self.points[0])
+            if point is None:
+                return
+            try:
+                self.draw([placing.rectangle(self.points[0], point)])
+            except ValueError:
+                self.draw(cross(point))
+            return
+        self.sketch_move(position)
+
+    def click(self, position):
+        if self.draw_mode == "rectangle" and self.points:
+            point = self.snapped(position, self.points[0])
+            if point is None:
+                return
+            try:
+                self.points = placing.rectangle(self.points[0], point)[:4]
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.enter()
+            return
+        if self.draw_mode == "rectangle":
+            point = self.snapped(position)
+            if point is not None:
+                self.points = [point]
+                self.prompt()
+            return
+        if self.sketch_click(position):
+            self.enter()
+
+    def enter(self):
+        if self.top is None:
+            message("A shaft needs a level above this one to run up to.", error=True)
+            return
+        try:
+            records = placing.shaft_cut(self.session.project, self.points, self.level, self.top)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.points = []
+        self.draw([])
+        ids = ", ".join(r["id"] for r in records)
+        self.session.edit(records, (), f"Shaft through {ids}",
+                          lambda ok, text: message(text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class RoofOpeningTool(PolygonSketch, Tool):
+    """Revit's By Face and Vertical openings in a roof (Architecture › Opening): sketch the
+    opening's outline over a roof point by point or as a rectangle (the first point again or
+    Enter finishes it); it is cut through the roof under it, square to the slope (By Face, a
+    skylight's) or straight down (Vertical), in one edit (placing.roof_opened). Esc drops the
+    sketch."""
+
+    draw_modes = ("line", "rectangle")
+    draw_mode = "line"
+    sketch = True
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.points = []
+
+    @property
+    def cut(self):
+        return "face" if self.kind == "roof_opening_face" else "vertical"
+
+    @property
+    def title(self):
+        return "Create Opening by Face" if self.cut == "face" else "Create Vertical Opening"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def ready(self):
+        if not any(e["kind"] == "roof" for e in self.session.project["elements"]):
+            message("There is no roof to open: place a roof first.", error=True)
+            return False
+        return super().ready()
+
+    def prompt(self):
+        name = "Opening by Face" if self.cut == "face" else "Vertical Opening"
+        if self.draw_mode == "rectangle":
+            corner = "the first corner" if not self.points else "the opposite corner"
+            message(f"{name}, Rectangle: click {corner} over a roof.")
+        elif not self.points:
+            message(f"{name}: click its outline's first point over a roof.")
+        else:
+            message(f"{name}: click the next point; the first point or Enter finishes it.")
+
+    def roof_under(self, points):
+        """The roof whose footprint holds the whole outline, the lowest first."""
+        from tetragon.dormers import roof_points
+        from tetragon.geometry2d import inside
+
+        levels = {s["id"]: s["elevation_mm"] for s in self.session.project["storeys"]}
+        roofs = sorted((e for e in self.session.project["elements"] if e["kind"] == "roof"),
+                       key=lambda r: levels.get(r["storey"], 0) + r.get("eaves_mm", 0))  # fmt: skip
+        for roof in roofs:
+            footprint = roof_points({"roof_type": "gable", **roof})
+            if all(inside(tuple(p[:2]), footprint) for p in points):
+                return roof
+        return None
+
+    def move(self, position):
+        if self.draw_mode == "rectangle" and self.points:
+            point = self.snapped(position, self.points[0])
+            if point is None:
+                return
+            try:
+                self.draw([placing.rectangle(self.points[0], point)])
+            except ValueError:
+                self.draw(cross(point))
+            return
+        self.sketch_move(position)
+
+    def click(self, position):
+        if self.draw_mode == "rectangle" and self.points:
+            point = self.snapped(position, self.points[0])
+            if point is None:
+                return
+            try:
+                self.points = placing.rectangle(self.points[0], point)[:4]
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.enter()
+            return
+        if self.draw_mode == "rectangle":
+            point = self.snapped(position)
+            if point is not None:
+                self.points = [point]
+                self.prompt()
+            return
+        if self.sketch_click(position):
+            self.enter()
+
+    def enter(self):
+        if len(self.points) < 3:
+            message("An opening's outline needs three points or more.", error=True)
+            return
+        roof = self.roof_under(self.points)
+        if roof is None:
+            message("Sketch the opening inside one roof's footprint.", error=True)
+            return
+        try:
+            record = placing.roof_opened(roof, [p[:2] for p in self.points], self.cut)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.points = []
+        self.draw([])
+        self.session.edit([record], (), f"Opening in {roof['id']}",
+                          lambda ok, text: message(text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class SiteTool(Tool):
+    """What the site's tools share: no Type Selector, the ground floor's plan, and the Options
+    Bar's Remove, which makes a click take away the tree, hedge or lawn under it."""
+
+    check_label, check_name = "Remove", "removing"
+    removing = False
+
+    @property
+    def title(self):
+        """The Options Bar's "Modify | ..." for each site tool."""
+        return {"tree": "Place Tree", "hedge": "Sketch Hedge",
+                "lawn": "Create Lawn Boundary"}[self.kind]  # fmt: skip
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def default_level(self):
+        """Site planting stands on the ground: the lowest level, whichever plan is in front
+        (only the ground floor's plan draws it, as its sheets do)."""
+        return min(self.session.project["storeys"], key=lambda s: s["elevation_mm"])["id"]
+
+    def check_set(self):
+        self.drawing_changed()
+
+    def taken(self):
+        """Ids placed and not saved yet, by any site tool since (held in the module's state,
+        so a tool started again mid-save still sees them): a click before the last is saved
+        takes the next id."""
+        return set(_state["site_pending"])
+
+    def plant(self, label, **batch):
+        """Save new site records (`trees` or `plantings`) in one edit, their ids held as
+        pending until it is saved or refused."""
+        ids = [r["id"] for rows in batch.values() for r in rows]
+        _state["site_pending"].extend(ids)
+
+        def done(ok, text):
+            for id in ids:
+                if id in _state["site_pending"]:
+                    _state["site_pending"].remove(id)
+            message(f"{label} placed." if ok else text, error=not ok)
+
+        self.session.edit(label=label, done=done, **batch)
+
+    def remove_at(self, position):
+        """Remove's click: the planting under the cursor taken away, in one edit."""
+        from tetragon.landscape import planting_at
+
+        point = self.plan_point(position)
+        if point is None:
+            return
+        hit = planting_at(self.session.project, point, self.tolerance(position))
+        if hit is None:
+            message("Remove: click on a tree, hedge or lawn.", error=True)
+            return
+        collection, found = hit
+        self.session.edit(label=f"Remove {found}", **{"remove_" + collection: [found]},
+                          done=lambda ok, text: message(f"{found} removed." if ok else text,
+                                                        error=not ok))  # fmt: skip
+
+
+class TreeTool(SiteTool):
+    """Vectorworks' Plant tool, Revit's Site Component (Massing & Site › Model Site › Tree):
+    the species in the Options Bar, its crown radius beside it; the canopy follows the cursor,
+    snapped as walls are, and each click plants one, until Esc. Plans and renders show it
+    (tetragon.landscape)."""
+
+    value_label, value_name = "Crown Radius", "crown"
+    choice_label, choice_name = "Species", "species"
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.crown, self.species = 2600.0, "deciduous"
+
+    @property
+    def choices(self):
+        from tetragon.landscape import SPECIES
+
+        return [(name.capitalize(), name) for name in SPECIES]
+
+    def prompt(self):
+        if self.removing:
+            message("Tree, Remove: click a tree, hedge or lawn to take it away; Esc to finish.")
+        else:
+            message("Tree: click where it stands; Esc to finish.")
+
+    def value_set(self):
+        if self.cursor is not None:
+            self.preview_at(self.cursor)
+
+    def preview_at(self, point):
+        from tetragon.landscape import lobed
+
+        ring = lobed(point[0], point[1], self.crown)
+        self.draw([[*ring, ring[0]], *cross(point)])
+
+    def move(self, position):
+        if self.removing:
+            return
+        point = self.snapped(position)
+        if point is not None:
+            self.preview_at(point)
+
+    def click(self, position):
+        from tetragon.landscape import placed_tree
+
+        if self.removing:
+            self.remove_at(position)
+            return
+        point = self.snapped(position)
+        if point is None:
+            return
+        try:
+            tree = placed_tree(self.session.project, point, self.species, self.crown,
+                               taken=self.taken())  # fmt: skip
+        except ValueError as exc:
+            message(str(exc).splitlines()[-1], error=True)
+            return
+        self.plant(f"Tree {tree['id']}", trees=[tree])
+
+
+class PlantingTool(PolygonSketch, SiteTool):
+    """Vectorworks' Landscape Area and hedge (Massing & Site › Model Site › Hedge, Lawn): a
+    hedge sketched along its line point by point, Enter (or Finish) planting it, its width in
+    the Options Bar; a lawn's outline sketched as a floor's, the first point again or Enter
+    closing it. Esc drops the sketch."""
+
+    sketch = True
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.points, self.width = [], 700.0
+
+    @property
+    def value_label(self):
+        return "Width" if self.kind == "hedge" else None
+
+    value_name = "width"
+
+    def drawing_changed(self):
+        self.points = []
+        super().drawing_changed()
+
+    def prompt(self):
+        name = self.kind.capitalize()
+        if self.removing:
+            message(f"{name}, Remove: click a tree, hedge or lawn to take it away.")
+        elif not self.points:
+            message(f"{name}: click its first point.")
+        elif self.kind == "hedge":
+            message("Hedge: click the next point; Enter finishes it.")
+        else:
+            message("Lawn: click the next point; the first point or Enter closes it.")
+
+    def show(self, point=None):
+        """The sketch so far, to `point`: a hedge's band, a lawn's outline."""
+        from tetragon.landscape import band
+
+        points = [*self.points, *([point] if point is not None else [])]
+        if self.kind == "hedge" and len(points) >= 2 and math.dist(points[-2], points[-1]) > 1:
+            outline = band(points, self.width / 2)
+            self.draw([points, [*outline, outline[0]]])
+        elif points:
+            closing = [[points[-1], points[0]]] if self.kind == "lawn" and len(points) > 2 else []
+            self.draw([points, *closing] if len(points) > 1 else cross(points[0]))
+
+    def move(self, position):
+        if self.removing:
+            return
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is not None:
+            self.show(point)
+
+    def click(self, position):
+        if self.removing:
+            self.remove_at(position)
+            return
+        if self.kind == "lawn":
+            if self.sketch_click(position):
+                self.enter()
+            return
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is not None and (not self.points or math.dist(point, self.points[-1]) > 1):
+            self.points.append(point)
+            self.prompt()
+
+    def enter(self):
+        from tetragon.landscape import placed_planting
+
+        least = 2 if self.kind == "hedge" else 3
+        if len(self.points) < least:
+            message(f"A {self.kind} needs {least} points or more.", error=True)
+            return
+        try:
+            record = placed_planting(self.session.project, self.kind, self.points, self.width,
+                                     taken=self.taken())  # fmt: skip
+        except ValueError as exc:
+            message(str(exc).splitlines()[-1], error=True)
+            return
+        self.points = []
+        self.draw([])
+        self.plant(f"{self.kind.capitalize()} {record['id']}", plantings=[record])
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class RampTool(Tool):
+    """Revit's Ramp by its runs (Architecture › Circulation › Ramp): click the middle of its
+    foot, then each turn, then the middle of its head, and Enter (or Finish) to place it; each
+    turn is a flat landing (placing.ramp_run). By Center-ends Arc (the Draw panel): click the
+    arc's centre, the middle of its foot, then the middle of its head, which places it
+    (placing.curved_ramp; the side the head is clicked on turns it). Width, Rise (to the level
+    above, or a height) and Railings in the Options Bar. It places a sloped floor per flight
+    (a warped one round an arc), its landings and a railing each side, and says where it is
+    steeper than 1:12. Esc drops the run, then finishes."""
+
+    draw_modes = ("line", "center_arc")
+    draw_mode = "line"
+
+    value_label, value_name = "Width", "width"
+    check_label, check_name = "Railings", "railings"
+    choice_label, choice_name = "Rise", "rise"
+    # The Options Bar's combo keeps text data: "level" (to the level above) or millimetres.
+    choices = [
+        ("To level above", "level"),
+        *((f"{r} mm", str(r)) for r in (150, 300, 450, 600, 900)),
+    ]
+    sketch = True
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.points = []
+        self.width, self.railings, self.rise = placing.RAMP_WIDTH_MM, True, "level"
+
+    @property
+    def title(self):
+        return "Create Ramp"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        if self.draw_mode == "center_arc":
+            step = ("its arc's centre", "the middle of its foot",
+                    "the middle of its head")[min(len(self.points), 2)]  # fmt: skip
+            message(f"Ramp, Center-ends Arc: click {step}. Esc to finish.")
+        elif not self.points:
+            message("Ramp: click the middle of its foot. Esc to finish.")
+        else:
+            message("Ramp: click a turn (a landing) or the middle of its head; Enter places it. "
+                    "Esc drops it.")  # fmt: skip
+
+    def drawing_changed(self):
+        self.points = []
+        super().drawing_changed()
+
+    def made(self, points):
+        rise = None if self.rise == "level" else float(self.rise)
+        if self.draw_mode == "center_arc":
+            centre, foot, head = points
+            radius = math.dist(centre[:2], foot[:2])
+            far = math.dist(centre[:2], head[:2]) or 1.0
+            # The head on the arc, where its click points from the centre; the side of the
+            # foot's radius it is on turns the ramp that way.
+            end = (centre[0] + (head[0] - centre[0]) * radius / far,
+                   centre[1] + (head[1] - centre[1]) * radius / far)  # fmt: skip
+            clockwise = ((foot[0] - centre[0]) * (head[1] - centre[1])
+                         - (foot[1] - centre[1]) * (head[0] - centre[0])) < 0  # fmt: skip
+            return placing.curved_ramp(self.session.project, self.level, foot[:2], end,
+                                       centre[:2], clockwise, self.width, rise,
+                                       railings=self.railings)  # fmt: skip
+        if len(points) == 2:
+            return placing.ramp(self.session.project, self.level, points[0], points[1],
+                                self.width, rise, railings=self.railings)  # fmt: skip
+        return placing.ramp_run(self.session.project, self.level, points, self.width, rise,
+                                railings=self.railings)  # fmt: skip
+
+    def move(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if not self.points or (self.draw_mode == "center_arc" and len(self.points) == 1):
+            if self.points:
+                self.rubber_band(self.points[-1], point)
+            else:
+                self.draw(cross(point))
+            return
+        try:
+            records, _ = self.made([*self.points, point])
+        except ValueError:
+            self.rubber_band(self.points[-1], point)
+            return
+        rings = [[*r["outline"], r["outline"][0]] for r in records if r["kind"] == "slab"]
+        from tetragon.floor_slope import arrow
+
+        sloped = next(r for r in records if r.get("slope") or r.get("vertex_offsets_mm"))
+        label = arrow(sloped)[1]
+        self.draw([*rings, [*self.points, point]], [(point, label)])
+
+    def click(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if self.points and math.dist(point[:2], self.points[-1][:2]) < 1:
+            return
+        self.points.append(point)
+        if self.draw_mode == "center_arc" and len(self.points) == 3:
+            self.enter()  # its head clicked: the arc is placed
+            return
+        self.prompt()
+
+    def enter(self):
+        if self.draw_mode == "center_arc" and len(self.points) != 3:
+            message("A curved ramp needs its centre, its foot and its head.", error=True)
+            return
+        if len(self.points) < 2:
+            message("A ramp needs its foot and its head: click both, then Enter.", error=True)
+            return
+        try:
+            records, notes = self.made(self.points)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.points = []
+        self.draw([])
+        label = f"Ramp {records[0]['id'].split('_')[-1]}"
+        note = (" " + notes[0] + ".") if notes else ""
+        self.session.edit(records, (), label,
+                          lambda ok, text: message(text + note if ok else text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class WallOpeningTool(Tool):
+    """Revit's Wall Opening (Architecture › Opening › Wall): click a wall where the hole's one
+    side is, then its other side along the same wall; the Options Bar's Height and Sill size
+    it (placing.wall_cut). Esc to finish."""
+
+    value_label, value_name = "Height", "height"
+    choice_label, choice_name = "Sill", "sill"
+    # The Options Bar's combo keeps text data: the sill in millimetres.
+    choices = [(f"{s} mm", str(s)) for s in (0, 300, 600, 900, 1200)]
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.first = None  # (wall, point) of the first click
+        self.height, self.sill = 2100.0, "0"
+
+    @property
+    def title(self):
+        return "Wall Opening"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        side = "one side" if self.first is None else "its other side, along the same wall"
+        message(f"Wall Opening: click {side}. Esc to finish.")
+
+    def wall_at(self, position):
+        point = self.plan_point(position)
+        if point is None:
+            return None, None
+        walls = [e for e in self.known() if e["kind"] == "wall"]
+        element, _ = placing.line_near(walls, point, self.tolerance(position) * 2, self.level)
+        return element, point
+
+    def move(self, position):
+        wall, point = self.wall_at(position)
+        if wall is None:
+            self.draw([])
+            return
+        if self.first is None or self.first[0]["id"] != wall["id"]:
+            self.draw(cross(point))
+            return
+        self.draw([[self.first[1], point]], [(point, f"{math.dist(self.first[1], point):.0f}")])
+
+    def click(self, position):
+        wall, point = self.wall_at(position)
+        if wall is None:
+            message("Click on a wall.", error=True)
+            return
+        if self.first is None or self.first[0]["id"] != wall["id"]:
+            self.first = (wall, point)
+            self.prompt()
+            return
+        try:
+            record = placing.wall_cut(wall, self.first[1], point, float(self.sill), self.height)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.first = None
+        self.draw([])
+        name = wall.get("name") or wall["id"]
+        self.session.edit([record], (), f"Wall Opening in {name}",
+                          lambda ok, text: message(text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.first is not None:
+            self.first = None
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class ExtrudedRoofTool(Tool):
+    """Revit's Roof by Extrusion: click where the roof's run starts and ends, then a point to
+    one side for its span (across the run, centred on it); the Options Bar's Shape (barrel,
+    gable, shed) and Rise give its section, its eaves at the level's height. It is placed as a
+    sweep in roofing material (placing.extruded_roof). Esc to finish."""
+
+    value_label, value_name = "Rise", "rise"
+    choice_label, choice_name = "Shape", "shape"
+    choices = [("Barrel", "barrel"), ("Gable", "gable"), ("Shed", "shed")]
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.points, self.rise, self.shape = [], 1500.0, "barrel"
+
+    @property
+    def title(self):
+        return "Roof by Extrusion"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        step = ("where its run starts", "where its run ends",
+                "to one side, for its span")[len(self.points)]  # fmt: skip
+        message(f"Roof by Extrusion: click {step}. Esc to finish.")
+
+    def made(self, point):
+        (a, b), span = self.points, 2 * self.across(point)
+        storey = next(s for s in self.session.project["storeys"] if s["id"] == self.level)
+        line = placing.roof_line(self.shape, span, self.rise)
+        return placing.extruded_roof(self.session.project, self.level, a, b, line,
+                                     storey["height_mm"])  # fmt: skip
+
+    def across(self, point):
+        (ax, ay), (bx, by) = self.points
+        run = math.dist((ax, ay), (bx, by)) or 1.0
+        return abs((bx - ax) * (point[1] - ay) - (by - ay) * (point[0] - ax)) / run
+
+    def move(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if not self.points:
+            self.draw(cross(point))
+        elif len(self.points) == 1:
+            self.rubber_band(self.points[0], point)
+        else:
+            (ax, ay), (bx, by) = self.points
+            run = math.dist((ax, ay), (bx, by)) or 1.0
+            nx, ny = -(by - ay) / run, (bx - ax) / run
+            h = self.across(point)
+            ring = [(ax + nx * h, ay + ny * h), (bx + nx * h, by + ny * h),
+                    (bx - nx * h, by - ny * h), (ax - nx * h, ay - ny * h)]  # fmt: skip
+            self.draw([[*ring, ring[0]], [(ax, ay), (bx, by)]], [(point, f"span {2 * h:.0f}")])
+
+    def click(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if len(self.points) < 2:
+            self.points.append(point)
+            self.prompt()
+            return
+        try:
+            record = self.made(point)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.points = []
+        self.draw([])
+        self.session.edit([record], (), f"Roof by Extrusion {record['id'].split('_')[-1]}",
+                          lambda ok, text: message(text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class ToposurfaceTool(Tool):
+    """Revit's Toposurface (Massing & Site › Toposurface, Place Point): click each surveyed
+    point at the Options Bar's Elevation (above the level), and Enter (or Finish) to make the
+    surface from them, at least three (placing.toposurface). Esc drops the points, then
+    finishes."""
+
+    value_label, value_name = "Elevation", "point_height"
+    sketch = True
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        # Its points' height above the level (not Tool.elevation, the level's own height).
+        self.points, self.point_height = [], 0.0
+
+    @property
+    def title(self):
+        return "Edit Surface"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        message(f"Toposurface: click a point at elevation {float(self.point_height or 0):g} "
+                f"({len(self.points)} so far); Enter makes the surface. Esc drops them.")  # fmt: skip
+
+    def move(self, position):
+        point = self.snapped(position)
+        if point is not None:
+            marks = [line for p in self.points for line in cross(p[:2], 60)]
+            self.draw([*marks, *cross(point)])
+
+    def click(self, position):
+        point = self.snapped(position)
+        if point is None:
+            return
+        self.points.append((point[0], point[1], float(self.point_height or 0)))
+        self.prompt()
+
+    def enter(self):
+        try:
+            record = placing.toposurface(self.session.project, self.level, self.points)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.points = []
+        self.draw([])
+        self.session.edit([record], (), "Toposurface", lambda ok, text: message(text, error=not ok))
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class ModelLineTool(Tool):
+    """Revit's Model Line (LI): click point after point on the plan's level, Enter (or Finish)
+    to make the line, its Line Style in the Options Bar (tetragon.model_lines). Esc drops the
+    points, then finishes."""
+
+    choice_label, choice_name = "Line Style", "line_style"
+    choices = [("Thin Lines", "thin"), ("Medium Lines", "medium"), ("Wide Lines", "wide"),
+               ("Dash", "dashed"), ("Hidden Lines", "hidden")]  # fmt: skip
+    sketch = True
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.points, self.line_style = [], "thin"
+
+    @property
+    def title(self):
+        return "Place Lines"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        step = "its first point" if not self.points else "the next point; Enter finishes it"
+        message(f"Model Line: click {step}. Esc to finish.")
+
+    def move(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if self.points:
+            self.draw([[*self.points, point]])
+        else:
+            self.draw(cross(point))
+
+    def click(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if not self.points or math.dist(point[:2], self.points[-1][:2]) > 1:
+            self.points.append(point)
+        self.prompt()
+
+    def enter(self):
+        from tetragon.model_lines import placed
+
+        try:
+            record = placed(self.session.project, self.level,
+                            [(p[0], p[1], 0.0) for p in self.points], self.line_style)  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.points = []
+        self.draw([])
+        self.session.edit((), (), f"Model Line {record['id']}",
+                          lambda ok, text: message(text, error=not ok), model_lines=[record])  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class ModelTextTool(Tool):
+    """Revit's Model Text (Architecture › Model › Model Text): type the text, then click where
+    its baseline starts (standing, facing down the plan: turn it with Rotate) or where it lies;
+    the Options Bar's Height and Orientation size and stand it (placing.model_text). Esc to
+    finish."""
+
+    value_label, value_name = "Height", "height"
+    choice_label, choice_name = "Orientation", "orientation"
+    choices = [("Standing", "vertical"), ("Lying", "horizontal")]
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.height, self.orientation, self.text = 300.0, "vertical", None
+
+    @property
+    def title(self):
+        return "Place Model Text"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def ask(self):
+        """The text to place, from a dialog; None when cancelled."""
+        text, ok = QtGui.QInputDialog.getText(None, "Model Text", "Text:", text=self.text or "")
+        return text.strip() if ok and text.strip() else None
+
+    def prompt(self):
+        message("Model Text: click where its baseline starts. Esc to finish.")
+
+    def move(self, position):
+        point = self.snapped(position)
+        if point is not None:
+            width = 0.6 * float(self.height or 300) * max(len(self.text or "Text"), 1)
+            self.draw([*cross(point), [point, (point[0] + width, point[1])]])
+
+    def click(self, position):
+        point = self.snapped(position)
+        if point is None:
+            return
+        text = self.ask()
+        if text is None:
+            return
+        self.text = text
+        try:
+            record = placing.model_text(self.session.project, self.level, point, text,
+                                        float(self.height or 300), orientation=self.orientation)  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.draw([])
+        self.session.edit([record], (), f"Model Text {text!r}",
+                          lambda ok, done: message(done, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        self.finish()
+
+
+class ScopeBoxTool(Tool):
+    """Revit's Scope Box (View › Create › Scope Box): two opposite corners in a plan, then its
+    name; views put on it in Properties (Scope Box) crop to it and follow it
+    (tetragon.scope_boxes). Esc to finish."""
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.first = None
+
+    @property
+    def title(self):
+        return "Scope Box"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def ask(self):
+        """The box's name, from a dialog; None when cancelled."""
+        taken = {b["name"] for b in self.session.project.get("scope_boxes", [])}
+        n = 1
+        while f"Scope Box {n}" in taken:
+            n += 1
+        name, ok = QtGui.QInputDialog.getText(None, "Scope Box", "Name:", text=f"Scope Box {n}")
+        return name.strip() if ok and name.strip() else None
+
+    def prompt(self):
+        corner = "its first corner" if self.first is None else "the opposite corner"
+        message(f"Scope Box: click {corner}. Esc to finish.")
+
+    def move(self, position):
+        point = self.snapped(position, self.first)
+        if point is None:
+            return
+        if self.first is None:
+            self.draw(cross(point))
+            return
+        try:
+            self.draw([placing.rectangle(self.first, point)])
+        except ValueError:
+            self.draw(cross(point))
+
+    def click(self, position):
+        from tetragon.scope_boxes import box_set
+
+        point = self.snapped(position, self.first)
+        if point is None:
+            return
+        if self.first is None:
+            self.first = point
+            self.prompt()
+            return
+        (x0, x1), (y0, y1) = sorted((self.first[0], point[0])), sorted((self.first[1], point[1]))
+        name = self.ask()
+        if name is None:
+            return
+        self.first = None
+        self.draw([])
+        try:
+            _, views, box = box_set(self.session.project, {
+                "name": name, "min_mm": [round(x0, 1), round(y0, 1)],
+                "max_mm": [round(x1, 1), round(y1, 1)]})  # fmt: skip
+        except ValueError as exc:
+            message(str(exc).splitlines()[-1], error=True)
+            self.prompt()
+            return
+        self.session.edit((), (), f"Scope Box {name}", lambda ok, text: message(text, error=not ok),
+                          drawings=views, scope_boxes=[box])  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.first is not None:
+            self.first = None
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class PlaceGroupTool(Tool):
+    """Revit's Place Model Group: the Options Bar's Group chooses the group and its Rotation
+    turns it; each click places another instance with its origin there, copied from the
+    group's first instance (tetragon.model_groups.placed). Its walls preview as lines. Esc to
+    finish."""
+
+    value_label, value_name = "Rotation", "rotation"
+    choice_label, choice_name = "Group", "group"
+
+    def __init__(self, session, view, kind):
+        from tetragon import model_groups
+
+        found = model_groups.groups(session.project["elements"])
+        self.choices = [(g["name"], group_id) for group_id, g in found.items()]
+        self.group = self.choices[0][1] if self.choices else None
+        self.rotation = 0.0
+        super().__init__(session, view, kind)
+
+    @property
+    def title(self):
+        return "Place Model Group"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def ready(self):
+        if not self.choices:
+            message("There are no model groups: select elements and Create Group first.",
+                    error=True)  # fmt: skip
+            return False
+        return super().ready()
+
+    def prompt(self):
+        message("Place Model Group: click where its origin goes. Esc to finish.")
+
+    def placed(self, point):
+        from tetragon import model_groups
+
+        return model_groups.placed(self.session.project["elements"], self.group, point,
+                                   float(self.rotation or 0))  # fmt: skip
+
+    def move(self, position):
+        point = self.snapped(position)
+        if point is None:
+            return
+        try:
+            records = self.placed(point)
+        except ValueError:
+            self.draw(cross(point))
+            return
+        lines = [[r["start"], r["end"]] for r in records if r["kind"] == "wall"]
+        lines += [[*r["outline"], r["outline"][0]] for r in records if r.get("outline")]
+        self.draw([*cross(point), *[[tuple(p[:2]) for p in line] for line in lines]])
+
+    def click(self, position):
+        point = self.snapped(position)
+        if point is None:
+            return
+        try:
+            records = self.placed(point)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.draw([])
+        instance = records[0]["group"]["instance"]
+        self.session.edit(records, (), f"Place Model Group {instance}",
+                          lambda ok, text: message(text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        self.finish()
 
 
 class RoofTool(Tool):
@@ -863,6 +2867,19 @@ class RoofTool(Tool):
     choice_label, choice_name = "Rafter Cut", "rafter"
     choices = (("Two Cut - Plumb", "two_cut_plumb"), ("Plumb Cut", "plumb"))
     check_label, check_name = "Pick Walls", "pick_walls"
+    draw_modes = ("rectangle", "pick_walls")
+    sketch = True
+
+    @property
+    def draw_mode(self):
+        return "pick_walls" if self.pick_walls else "rectangle"
+
+    @draw_mode.setter
+    def draw_mode(self, mode):
+        self.pick_walls = mode == "pick_walls"
+
+    def drawing_changed(self):
+        self.check_set()
 
     def __init__(self, session, view, kind):
         self.rafter = "two_cut_plumb"
@@ -889,6 +2906,7 @@ class RoofTool(Tool):
         self.points, self.walls_picked = [], []
         self.draw([])
         options_bar().show_for(self)
+        ribbon_context(self)
         self.prompt()
 
     def prompt(self):
@@ -1141,6 +3159,8 @@ class SelectionTool(Tool):
         if not self.ids:
             message(f"Select the elements to {self.verb} first.", error=True)
             return False
+        if self.kind in ("move", "rotate"):  # Revit's Pin: they stay where they are
+            return not self.pinned(removed=self.ids)
         return True
 
     def types(self):
@@ -1154,6 +3174,8 @@ class SelectionTool(Tool):
         return f"{n} element{'s' if n != 1 else ''}"
 
     def commit(self, records, label):
+        if self.pinned(records):
+            return
         self.session.edit(records, (), label, lambda ok, text: message(text, error=not ok))
         self.finish()
 
@@ -1168,21 +3190,26 @@ class SelectionTool(Tool):
 
 class MoveTool(SelectionTool):
     """Revit's Move (MV) and Copy (CO) on the selection: click the start point, then the end.
-    Doors and windows slide along their walls."""
+    Doors and windows slide along their walls. Copy's Multiple, as Revit's, keeps the start
+    point: each click places another copy, until Esc."""
 
     def __init__(self, session, view, kind):
         self.base = None
         self.verb = kind
         self.disjoin = False
+        self.multiple = False
         if kind == "move":  # Revit's Move keeps joined walls joined unless Disjoin is ticked
             self.check_label, self.check_name = "Disjoin", "disjoin"
+        else:
+            self.check_label, self.check_name = "Multiple", "multiple"
         super().__init__(session, view, kind)
 
     def prompt(self):
         verb = "Move" if self.kind == "move" else "Copy"
         count = len(self.ids)
         step = "the start point" if self.base is None else "the end point"
-        message(f"{verb} {count} element{'s' if count != 1 else ''}: click {step}.")
+        more = "; Esc to finish" if self.kind == "copy" and self.multiple and self.base else ""
+        message(f"{verb} {count} element{'s' if count != 1 else ''}: click {step}{more}.")
 
     def move(self, position):
         point = self.snapped(position, self.base)
@@ -1218,9 +3245,15 @@ class MoveTool(SelectionTool):
                     return
         else:
             records = placing.copied(self.known(), self.ids, dx, dy)
+        if self.pinned(records):
+            return
         verb = "Moved" if self.kind == "move" else "Copied"
         count = len(self.ids)
         label = f"{verb} {count} element{'s' if count != 1 else ''}"
+        if self.kind == "copy" and self.multiple:  # the start stays for the next copy
+            self.save_all(records, label)
+            self.prompt()
+            return
         self.session.edit(records, (), label, lambda ok, text: message(text, error=not ok))
         self.finish()
 
@@ -1269,6 +3302,117 @@ class ViewPlane:
         model = view_frame(section)[1](p, self.depth())
         look = tuple(self.view.getViewDirection())
         return tuple(m - 5 * d for m, d in zip(model, look, strict=True))  # toward the viewer
+
+
+class RevolveTool(ViewPlane, Tool):
+    """Revit's Model In-Place, a Revolve (Create › Revolve). In plan: click its axis, then its
+    radius, and the Options Bar's Profile (a dome, a cone or a cylinder) turns a full turn
+    about the axis up to the Options Bar's Height (placing.revolve_profile,
+    in_place_revolution): a cupola, a finial's cone, a round column base. In a section or
+    elevation, as Revit sketches one on a work plane: click its axis, then its profile's
+    corners on one side of it, and Enter turns that profile about the axis
+    (placing.section_revolve). Esc to start over."""
+
+    value_label, value_name = "Height", "height_mm"
+    choice_label, choice_name = "Profile", "profile"
+    choices = [("Dome", "dome"), ("Cone", "cone"), ("Cylinder", "cylinder")]
+    title = "Revolve"
+
+    def __init__(self, session, view, kind):
+        import tetragon_views
+
+        self.record = tetragon_views.active_record()
+        super().__init__(session, view, kind)
+        self.axis, self.height_mm, self.profile, self.points = None, 2000.0, "dome", []
+
+    def drawing(self):
+        drawing_id = (self.record or {}).get("spec", {}).get("drawing")
+        return next((d for d in self.session.project["drawings"] if d["id"] == drawing_id), None)
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        if self.section() is not None:
+            message("Revolve: click its axis." if self.axis is None else
+                    "Revolve: click its profile's corners on one side of the axis; Enter turns "
+                    "it.")  # fmt: skip
+            return
+        message("Revolve: click its axis." if self.axis is None else
+                "Revolve: click its radius.")  # fmt: skip
+
+    def move(self, position):
+        point = self.snapped(position, self.axis)
+        if point is None:
+            return
+        if self.section() is not None:  # the axis line, the profile so far
+            if self.axis is None:
+                self.draw([[(point[0], point[1] - 3000), (point[0], point[1] + 3000)]])
+                return
+            axis = [(self.axis[0], self.axis[1] - 3000), (self.axis[0], self.axis[1] + 9000)]
+            self.draw([axis, [*self.points, point[:2]]])
+            return
+        if self.axis is None:
+            self.draw(cross(point))
+            return
+        r = math.dist(self.axis[:2], point[:2])
+        ring = [(self.axis[0] + r * math.cos(t / 24 * 2 * math.pi),
+                 self.axis[1] + r * math.sin(t / 24 * 2 * math.pi)) for t in range(25)]  # fmt: skip
+        self.draw([ring, [self.axis, point]], [(point, f"{r:.0f}")])
+
+    def click(self, position):
+        point = self.snapped(position, self.axis)
+        if point is None:
+            return
+        if self.axis is None:
+            self.axis = point
+            self.prompt()
+            return
+        if self.section() is not None:
+            self.points.append(tuple(point[:2]))
+            return
+        try:
+            profile = placing.revolve_profile(self.profile, math.dist(self.axis[:2], point[:2]),
+                                              float(self.height_mm or 0))  # fmt: skip
+            record = placing.in_place_revolution(self.session.project, self.level,
+                                                 self.axis[:2], profile)  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.axis = None
+        self.draw([])
+        self.session.edit([record], (), f"Revolve {record['id']}",
+                          lambda ok, text: message(text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def enter(self):
+        """In a section or elevation: the profile sketched turned about its axis."""
+        if self.section() is None or self.axis is None:
+            return
+        try:
+            axis, profile = placing.section_revolve(self.section(), self.elevation(),
+                                                    self.axis[0], self.points)  # fmt: skip
+            record = placing.in_place_revolution(self.session.project, self.level, axis,
+                                                 profile)  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.axis, self.points = None, []
+        self.draw([])
+        self.session.edit([record], (), f"Revolve {record['id']}",
+                          lambda ok, text: message(text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.axis is not None or self.points:
+            self.axis, self.points = None, []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
 
 
 class CalloutTool(ViewPlane, Tool):
@@ -1416,7 +3560,10 @@ class DatumMoveTool(ViewPlane, Tool):
             self.draw(cross(point))
             return
         if self.datum_kind == "annotation":
-            lines = view_tools.annotation_lines(self.moved(point), self.drawing())
+            from tetragon.detail_components import family_map
+
+            lines = view_tools.annotation_lines(self.moved(point), self.drawing(),
+                                                family_map(self.session.project))  # fmt: skip
             self.rubber_band(self.base, point, lines)
             return
         lines = view_tools.datum_lines(self.datum_kind, self.moved(point))
@@ -1475,13 +3622,24 @@ class DatumMoveTool(ViewPlane, Tool):
 class AnnotationTool(ViewPlane, Tool):
     """Revit's Aligned Dimension (DI) and Text (TX), saved with the view's drawing: a
     dimension by two points, then a string as each click after adds a reference to it (Esc
-    ends the string), a note by one point and its text."""
+    ends the string), a note by one point and its text. The dimension's Options Bar Pick at
+    Entire Walls dimensions a whole wall instead: click it, then where its string goes, and
+    one string runs along it through its ends, openings and the walls it meets
+    (placing.wall_dimension_string), following them as they move."""
+
+    choice_name = "pick"
+    choices = [("Individual References", "references"), ("Entire Walls", "walls")]
+
+    @property
+    def choice_label(self):
+        return "Pick" if self.kind == "dimension" else None
 
     def __init__(self, session, view, kind):
         import tetragon_views
 
         self.record = tetragon_views.active_record()
         self.points = []
+        self.pick, self.wall = "references", None  # Entire Walls: the wall picked
         # The string being drawn: the drawing as last sent with it (the next reference adds to
         # that, whether or not its save is done) and its id.
         self.string = None
@@ -1501,7 +3659,9 @@ class AnnotationTool(ViewPlane, Tool):
             message(reason, error=True)
             return False
         if self.section() is not None and self.kind not in SECTION_TOOLS:
-            names = "Aligned Dimension, Text, Detail Line, Region and Revision Cloud"
+            names = (
+                "Aligned Dimension, Text, Detail Line, Region, Revision Cloud and Detail Component"
+            )
             message(f"{self.name()} works in floor plans. In a section or elevation: {names}.",
                     error=True)  # fmt: skip
             return False
@@ -1520,6 +3680,9 @@ class AnnotationTool(ViewPlane, Tool):
     def prompt(self):
         if self.kind == "tag":
             message("Tag by Category: click an element to tag it. Esc to finish.")
+        elif self.kind == "dimension" and self.pick == "walls":
+            message("Aligned Dimension, Entire Walls: click where the string goes."
+                    if self.wall else "Aligned Dimension, Entire Walls: click a wall.")  # fmt: skip
         elif self.string is not None:
             message("Aligned Dimension: click the next reference to add it to the string. "
                     "Esc to end the string.")  # fmt: skip
@@ -1536,7 +3699,52 @@ class AnnotationTool(ViewPlane, Tool):
         else:
             self.draw(cross(point, 80))
 
+    def entire_wall(self, position):
+        """Entire Walls: the first click picks a wall, the second places its string there."""
+        if self.wall is None:
+            element = element_at(self, position)
+            if element is None or element["kind"] != "wall":
+                message("Click a wall to dimension it.", error=True)
+                return
+            self.wall = element
+            self.prompt()
+            return
+        point = self.plan_point(position)
+        if point is None:
+            return
+        wall, self.wall = self.wall, None
+        (x0, y0), (x1, y1) = wall["start"][:2], wall["end"][:2]
+        length = math.dist((x0, y0), (x1, y1))
+        # Past which face, how far: the click's distance from the centre line, to its right
+        # (Tetragon's exterior) positive.
+        right = ((point[0] - x0) * (y1 - y0) - (point[1] - y0) * (x1 - x0)) / length
+        offset = (abs(right) - wall["thickness_mm"] / 2) * (1 if right >= 0 else -1)
+        if abs(right) <= wall["thickness_mm"] / 2:
+            message("Click outside the wall, where its string goes.", error=True)
+            self.prompt()
+            return
+        try:
+            annotation = placing.wall_dimension_string(self.session.project["elements"],
+                                                       self.drawing(), wall,
+                                                       offset_mm=offset)  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        drawing = self.drawing()
+        drawing = {**drawing, "annotations": [*drawing.get("annotations", []), annotation]}
+        self.session.edit(
+            (),
+            (),
+            f"Dimension on {drawing['title']}",
+            lambda ok, text: message(text, error=not ok),
+            drawings=[drawing],
+        )
+        self.prompt()
+
     def click(self, position):
+        if self.kind == "dimension" and self.pick == "walls":
+            self.entire_wall(position)
+            return
         point = self.snapped(position, self.points[-1] if self.points else None)
         if point is None:
             return
@@ -1546,11 +3754,9 @@ class AnnotationTool(ViewPlane, Tool):
                 if element is None:
                     message("Click on a Tetragon element to tag it.", error=True)
                     return
-                from tetragon.properties import type_name
-
-                drawing = placing.note(
-                    self.drawing(), point, element.get("name") or type_name(element)
-                )
+                at = None if element["kind"] in ("window", "door") else point  # clear of it
+                drawing = placing.tag(self.drawing(), self.session.project["elements"],
+                                      element["id"], at, self.depth())  # fmt: skip
             elif not self.points:
                 self.points = [point]
                 self.prompt()
@@ -1580,8 +3786,8 @@ class AnnotationTool(ViewPlane, Tool):
         self.prompt()
 
     def escape(self):
-        if self.points:
-            self.points, self.string = [], None
+        if self.points or self.wall is not None:
+            self.points, self.string, self.wall = [], None, None
             self.draw([])
             self.prompt()
         else:
@@ -1803,6 +4009,16 @@ class DetailLineTool(AnnotationTool):
 
     choice_label, choice_name = "Draw", "shape"
     check_label, check_name = "Chain", "chain"
+    draw_modes = ("line", "rectangle")
+
+    @property
+    def draw_mode(self):
+        return self.shape
+
+    @draw_mode.setter
+    def draw_mode(self, mode):
+        self.shape = mode
+        self.points = []
 
     def __init__(self, session, view, kind):
         self.shape, self.chain = "line", True
@@ -1891,6 +4107,576 @@ class DetailLineTool(AnnotationTool):
         self.prompt()
 
 
+class DetailComponentTool(AnnotationTool):
+    """Revit's Detail Component (CM) and Repeating Detail Component, saved with the view's
+    drawing: the component chosen in the Type Selector (a timber or steel section, a brick, a
+    block, batt insulation, a gutter; tetragon.detail_components). A detail component is one
+    click, turned by the Options Bar's Rotation; a repeating detail is two, the line its
+    components are laid along, on its left."""
+
+    def __init__(self, session, view, kind):
+        self.type_selector = True
+        self.rotation = 0.0
+        if kind == "detail_component":
+            self.value_label, self.value_name = "Rotation", "rotation"
+        super().__init__(session, view, kind)
+
+    @property
+    def title(self):
+        return "Detail Component" if self.kind == "detail_component" else "Repeating Detail"
+
+    def families(self):
+        from tetragon.detail_components import family_map
+
+        return family_map(self.session.project)
+
+    def types(self):
+        """The library's components, then the project's own detail families."""
+        from tetragon.detail_components import COMPONENTS
+
+        used = [
+            a.get("component")
+            for a in (self.drawing() or {}).get("annotations", [])
+            if a["kind"] == self.kind  # each tool keeps to its own, as Revit's do
+        ]
+        names = [(key, label) for key, (label, *_) in COMPONENTS.items()]
+        names += [(key, family["name"]) for key, family in self.families().items()]
+        return [(label, key, used.count(key)) for key, label in names]
+
+    def default_template(self):
+        types = [t for t in self.types() if t[2]]
+        if types:
+            return max(types, key=lambda t: t[2])[1]
+        return "timber_section" if self.kind == "detail_component" else "brick"
+
+    def prompt(self):
+        if self.kind == "detail_component":
+            message("Detail Component: click where it goes. Esc to finish.")
+        else:
+            step = "the start point" if not self.points else "the end point"
+            message(f"Repeating Detail: click {step}. Esc to finish.")
+
+    def symbols_at(self, point):
+        """The component's symbols as they would be placed, as lines in the view."""
+        from tetragon.view_tools import detail_lines
+
+        drawing = self.drawing()
+        try:
+            if self.kind == "detail_component":
+                placed = placing.detail_component(
+                    drawing, point, self.template or "timber_section", float(self.rotation or 0),
+                    z=self.depth(), families=self.families(),
+                )  # fmt: skip
+            else:
+                placed = placing.repeating_detail(
+                    drawing, self.points[0], point, self.template or "brick", z=self.depth(),
+                    families=self.families(),
+                )  # fmt: skip
+        except ValueError:
+            return None
+        return detail_lines(placed["annotations"][-1], drawing, self.families())
+
+    def move(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if self.kind == "repeating_detail" and not self.points:
+            self.draw(cross(point, 80))
+            return
+        lines = self.symbols_at(point)
+        if lines:
+            lines = lines + ([[self.points[0], point]] if self.points else [])
+            self.draw([list(line) for line in lines])
+        elif self.points:
+            self.rubber_band(self.points[0], point)
+
+    def click(self, position):
+        point = self.snapped(position, self.points[-1] if self.points else None)
+        if point is None:
+            return
+        if self.kind == "repeating_detail" and not self.points:
+            self.points = [point]
+            self.prompt()
+            return
+        try:
+            if self.kind == "detail_component":
+                drawing = placing.detail_component(
+                    self.drawing(), point, self.template or "timber_section",
+                    float(self.rotation or 0), z=self.depth(), families=self.families(),
+                )  # fmt: skip
+            else:
+                drawing = placing.repeating_detail(
+                    self.drawing(), self.points[0], point, self.template or "brick",
+                    z=self.depth(), families=self.families(),
+                )  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.points = []
+        self.draw([])
+        self.session.edit(
+            (),
+            (),
+            f"{self.title} on {drawing['title']}",
+            lambda ok, text: message(text, error=not ok),
+            drawings=[drawing],
+        )
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class LegendTool(AnnotationTool):
+    """Revit's Legend, saved with the view's drawing: a click places a legend keying what the
+    view draws (its fill patterns, line styles and detail components), its top left corner
+    there, at its size on paper; its title and rows are edited in Properties or over MCP."""
+
+    title = "Legend"
+
+    def prompt(self):
+        message("Legend: click where its top left corner goes. Esc to finish.")
+
+    def move(self, position):
+        point = self.snapped(position)
+        if point is not None:
+            self.draw(cross(point, 80))
+
+    def click(self, position):
+        point = self.snapped(position)
+        if point is None:
+            return
+        try:
+            drawing = placing.legend(self.drawing(), point, z=self.depth())
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.draw([])
+        self.session.edit(
+            (),
+            (),
+            f"Legend on {drawing['title']}",
+            lambda ok, text: message(text, error=not ok),
+            drawings=[drawing],
+        )
+        self.finish()
+
+    def escape(self):
+        self.finish()
+
+
+class KeynoteTool(AnnotationTool):
+    """Revit's Keynote (Annotate › Tag › Keynote), saved with the view's drawing
+    (tetragon.keynotes). Element Keynote: click an element, then where its keynote stands; it
+    shows the element's Keynote type parameter and follows it. User Keynote: the Options Bar's
+    Key from the keynote table, then click what it notes (its leader's end) and where it
+    stands. Keynote Legend: a click places a legend of the view's keynotes, its top left
+    corner there. Esc drops a first click, then finishes."""
+
+    choice_label, choice_name = "Key", "key"
+
+    def __init__(self, session, view, kind):
+        rows = (session.project or {}).get("keynotes", [])
+        if kind == "user_keynote":
+            self.choices = [(f"{r['key']}  {r['text']}", r["key"]) for r in rows]
+            self.key = rows[0]["key"] if rows else None
+        else:
+            self.choice_label = self.choice_name = None
+        self.first = None  # the element keynoted, or what a user keynote notes
+        super().__init__(session, view, kind)
+
+    @property
+    def title(self):
+        return {"element_keynote": "Element Keynote", "user_keynote": "User Keynote",
+                "keynote_legend": "Keynote Legend"}[self.kind]  # fmt: skip
+
+    def name(self):
+        return self.title
+
+    def ready(self):
+        if self.kind == "user_keynote" and not self.choices:
+            message("User Keynote: the project has no keynote table yet (Manage › Keynoting "
+                    "Settings, or MCP set_keynote_table).", error=True)  # fmt: skip
+            return False
+        return super().ready()
+
+    def prompt(self):
+        if self.kind == "keynote_legend":
+            message("Keynote Legend: click where its top left corner goes. Esc to finish.")
+        elif self.first is None:
+            what = "an element to keynote" if self.kind == "element_keynote" else "what it notes"
+            message(f"{self.title}: click {what}. Esc to finish.")
+        else:
+            message(f"{self.title}: click where the keynote goes.")
+
+    def move(self, position):
+        point = self.snapped(position)
+        if point is None:
+            return
+        if self.first is not None and self.kind == "user_keynote":
+            self.rubber_band(self.first, point)
+        else:
+            self.draw(cross(point, 80))
+
+    def click(self, position):
+        from tetragon import keynotes
+
+        point = self.snapped(position)
+        if point is None:
+            return
+        elements = self.session.project["elements"]
+        try:
+            if self.kind == "keynote_legend":
+                drawing = keynotes.legend_placed(self.drawing(), point, z=self.depth())
+            elif self.first is None:
+                if self.kind == "element_keynote":
+                    element = element_at(self, position)
+                    if element is None:
+                        message("Click on a Tetragon element to keynote it.", error=True)
+                        return
+                    self.first = element["id"]
+                else:
+                    self.first = point
+                self.prompt()
+                return
+            elif self.kind == "element_keynote":
+                drawing = keynotes.placed(self.drawing(), elements, point,
+                                          element_id=self.first, z=self.depth())  # fmt: skip
+            else:
+                drawing = keynotes.placed(self.drawing(), elements, point, key=self.key,
+                                          leader_end=self.first, z=self.depth())  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.first = None
+        self.draw([])
+        self.session.edit((), (), f"{self.title} on {drawing['title']}",
+                          lambda ok, text: message(text, error=not ok), drawings=[drawing])  # fmt: skip
+        if self.kind == "keynote_legend":
+            self.finish()
+        else:
+            self.prompt()
+
+    def escape(self):
+        if self.first is not None:
+            self.first = None
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
+class DetailGroupTool(AnnotationTool):
+    """Revit's Detail Groups in a view (tetragon.detail_groups). Create Detail Group: click two
+    corners of a window, and the detailing wholly inside it (detail lines, regions, detail
+    components, repeating details and text not yet in a group) becomes one group, named in a
+    dialog, its origin the window's middle. Place Detail Group: the Options Bar's Group
+    chooses one and its Rotation turns it; each click places another instance with its origin
+    there, in this view or any seen the same way. Esc drops a first corner, then finishes."""
+
+    choice_name = "group"
+
+    def __init__(self, session, view, kind):
+        from tetragon import detail_groups
+
+        self.group, self.rotation = None, 0.0
+        if kind == "place_detail_group":
+            found = detail_groups.groups(session.project)
+            self.choices = [(g["name"], group_id) for group_id, g in found.items()]
+            self.group = self.choices[0][1] if self.choices else None
+            self.value_label, self.value_name = "Rotation", "rotation"
+        else:
+            self.choices = []
+        super().__init__(session, view, kind)
+
+    @property
+    def choice_label(self):
+        return "Group" if self.kind == "place_detail_group" else None
+
+    @property
+    def title(self):
+        return {"place_detail_group": "Place Detail Group",
+                "create_detail_family": "Create Detail Family",
+                "create_profile_family": "Create Profile Family"}.get(self.kind,
+                                                                      "Create Detail Group")  # fmt: skip
+
+    def name(self):
+        return self.title
+
+    def ready(self):
+        if self.kind == "place_detail_group" and not self.choices:
+            message("There are no detail groups: Create Detail Group round a view's detailing "
+                    "first.", error=True)  # fmt: skip
+            return False
+        return super().ready()
+
+    def prompt(self):
+        if self.kind == "place_detail_group":
+            message("Place Detail Group: click where its origin goes. Esc to finish.")
+        elif self.kind == "create_profile_family" and getattr(self, "sketch_ids", None):
+            message("Create Profile Family: click its insertion point (its origin, which a "
+                    "sweep's path runs through). Esc to finish.")  # fmt: skip
+        else:
+            step = "a first corner" if not self.points else "the opposite corner"
+            what = {"create_detail_family": "the detail lines and regions to draw it from",
+                    "create_profile_family": "the profile's closed detail lines"}.get(
+                        self.kind, "the detailing")  # fmt: skip
+            message(f"{self.title}: click {step} of a window round {what}. Esc to finish.")
+
+    def inside(self, first, second):
+        """The ids of the view's detailing wholly inside the window, not in a group yet."""
+        from tetragon.detail_groups import GROUPABLE
+        from tetragon.detailing import view_frame
+
+        drawing = self.drawing()
+        to2d = view_frame(drawing)[0]
+        (x0, x1), (y0, y1) = sorted((first[0], second[0])), sorted((first[1], second[1]))
+        found = []
+        for a in drawing.get("annotations", []):
+            if (a["kind"] not in GROUPABLE or a.get("group") or a.get("element_id")
+                    or a.get("space", "model") != "model"):  # fmt: skip
+                continue
+            if self.kind in ("create_detail_family", "create_profile_family") and a[
+                    "kind"] not in ("detail_line", "filled_region"):  # fmt: skip
+                continue
+            seen = [to2d(p) for p in [*a["points"], *a.get("leader", [])]]
+            if all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in seen):
+                found.append(a["id"])
+        return found
+
+    def placed(self, point):
+        from tetragon import detail_groups
+
+        project, _ = detail_groups.placed(self.session.project, self.group, self.drawing()["id"],
+                                          point, float(self.rotation or 0))  # fmt: skip
+        return next(d for d in project["drawings"] if d["id"] == self.drawing()["id"])
+
+    def move(self, position):
+        point = self.snapped(position)
+        if point is None:
+            return
+        if self.kind == "create_profile_family" and getattr(self, "sketch_ids", None):
+            self.draw(cross(point, 80))
+            return
+        if self.kind in ("create_detail_group", "create_detail_family", "create_profile_family"):
+            if self.points:
+                (ax, ay), (bx, by) = self.points[0], point
+                self.draw([[(ax, ay), (bx, ay), (bx, by), (ax, by), (ax, ay)]])
+            else:
+                self.draw(cross(point, 80))
+            return
+        from tetragon.view_tools import annotation_lines
+
+        try:
+            drawing = self.placed(point)
+        except ValueError:
+            self.draw(cross(point, 80))
+            return
+        old = {a["id"] for a in self.drawing().get("annotations", [])}
+        lines = [list(line) for a in drawing["annotations"] if a["id"] not in old
+                 for line in annotation_lines(a, drawing)]  # fmt: skip
+        self.draw([*cross(point, 80), *lines])
+
+    def click(self, position):
+        point = self.snapped(position)
+        if point is None:
+            return
+        if self.kind == "place_detail_group":
+            try:
+                drawing = self.placed(point)
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.draw([])
+            self.session.edit((), (), f"Place Detail Group on {drawing['title']}",
+                              lambda ok, text: message(text, error=not ok),
+                              drawings=[drawing])  # fmt: skip
+            self.prompt()
+            return
+        if self.kind == "create_profile_family" and getattr(self, "sketch_ids", None):
+            ids, self.sketch_ids = self.sketch_ids, None
+            self.draw([])
+            self.create_profile_family(ids, self.sketch_vertex(ids, point, position))
+            return
+        if not self.points:
+            self.points = [point]
+            self.prompt()
+            return
+        first, self.points = self.points[0], []
+        self.draw([])
+        ids = self.inside(first, point)
+        middle = ((first[0] + point[0]) / 2, (first[1] + point[1]) / 2)
+        if not ids:
+            what = ("detail lines or filled regions" if self.kind == "create_detail_family"
+                    else "detail lines, regions, detail components and text not in a group yet")  # fmt: skip
+            message(f"No {what} lie wholly inside that window.", error=True)
+            self.prompt()
+            return
+        if self.kind == "create_detail_family":
+            self.create_family(ids, middle)
+            return
+        if self.kind == "create_profile_family":
+            self.sketch_ids = ids
+            self.prompt()
+            return
+        self.create(ids, middle)
+
+    def sketch_vertex(self, ids, point, position):
+        """`point`, or the sketch's line end within the snap distance of it: an insertion
+        point picked on the profile's corner is that corner exactly."""
+        from tetragon.detailing import view_frame
+
+        to2d = view_frame(self.drawing())[0]
+        ends = [to2d(p) for a in self.drawing().get("annotations", []) if a["id"] in ids
+                for p in a["points"]]  # fmt: skip
+        near = min(ends, key=lambda e: math.dist(e, point[:2]), default=None)
+        if near is not None and math.dist(near, point[:2]) <= self.tolerance(position):
+            return (near[0], near[1])
+        return point
+
+    def create_profile_family(self, ids, insertion, name=None, kind=None, height=None):
+        """Revit's profile family sketched in this view: `ids` joined into a closed profile and
+        its voids about `insertion` (tetragon.profiles.profile_from_detailing), named `name`
+        and of `kind` (sweep, cornice or gutter) or as the dialogs ask, saved to the library
+        (save-family, as Studio's profile editor saves). Of kind "form", sketched in a plan:
+        a Generic Model family, the outline extruded `height`; of kind "revolve", sketched in a
+        section or elevation with the insertion point on its axis at its foot: the profile
+        turned about it (studio.form_family_payload)."""
+        import json
+        import re
+
+        from tetragon import studio as logic
+        from tetragon.profiles import profile_from_detailing
+
+        try:
+            profile, voids = profile_from_detailing(self.drawing(), ids, insertion)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            self.prompt()
+            return
+        if name is None:
+            name, ok = QtGui.QInputDialog.getText(None, "Create Profile Family", "Name:",
+                                                  text="Profile 1")  # fmt: skip
+            if not ok or not name.strip():
+                self.prompt()
+                return
+        if kind is None:
+            kind, ok = QtGui.QInputDialog.getItem(None, "Create Profile Family", "Family:",
+                                                  ["sweep", "cornice", "gutter", "form",
+                                                   "blend", "revolve"], 0, False)  # fmt: skip
+            if not ok:
+                self.prompt()
+                return
+        if kind in ("form", "blend") and height is None:
+            height, ok = QtGui.QInputDialog.getDouble(None, "Create Profile Family",
+                                                      "Height (mm):", 1000.0, 1.0, 100000.0, 0)  # fmt: skip
+            if not ok:
+                self.prompt()
+                return
+        stem = re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_") or "profile"
+        family_id = (stem if stem[0].isalpha() else f"profile_{stem}")[:56]
+        try:
+            if kind in ("form", "blend", "revolve"):
+                shape = {"form": "extrusion", "revolve": "revolution"}.get(kind, kind)
+                payload = logic.form_family_payload(family_id, str(name), self.drawing(), ids,
+                                                    insertion, height, shape=shape)  # fmt: skip
+            else:
+                payload = logic.profile_family_payload(family_id, str(name), kind, profile,
+                                                       voids)  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        path = self.session.scratch(f"profile-{payload['id']}.json")
+        path.write_text(json.dumps(payload))
+
+        def done(code, out, err):
+            ok, data = logic.parse_cli_result(code, out, err)
+            tool = "Component" if ok and data["kind"] == "form" else "Sweep"
+            message(f"{data['name']} is a {data['kind']} family ({data['id']}): place it with "
+                    f"{tool}." if ok else data, error=not ok)  # fmt: skip
+            self.saved_family = data if ok else None
+
+        self.session.cli(["save-family", str(path)], done, key=f"save-family-{payload['id']}")
+        self.prompt()
+
+    def create_family(self, ids, insertion, name=None):
+        """Revit's Detail Item family from the view's detailing: `ids` about `insertion` (the
+        window's middle), named `name` or as the dialog asks; its id made from the name."""
+        import re
+
+        from tetragon.detail_components import COMPONENTS, family_from_detailing
+
+        families = {f["id"] for f in self.session.project.get("detail_families", [])}
+        if name is None:
+            n = 1
+            while f"Detail Family {n}" in {f["name"] for f in
+                                           self.session.project.get("detail_families", [])}:  # fmt: skip
+                n += 1
+            name, ok = QtGui.QInputDialog.getText(None, "Create Detail Family", "Name:",
+                                                  text=f"Detail Family {n}")  # fmt: skip
+            if not ok:
+                self.prompt()
+                return
+        stem = re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_") or "detail"
+        stem = stem if stem[0].isalpha() else f"detail_{stem}"
+        family_id, n = stem[:56], 2
+        while family_id in families or family_id in COMPONENTS:
+            family_id, n = f"{stem[:52]}_{n}", n + 1
+        try:
+            family = family_from_detailing(self.drawing(), ids, family_id, str(name), insertion)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.session.edit((), (), f"Create Detail Family {name}",
+                          lambda ok, text: message(
+                              f"{name} is a detail family: place it with Component." if ok
+                              else text, error=not ok),
+                          detail_families=[family])  # fmt: skip
+        self.prompt()
+
+    def create(self, ids, origin, name=None):
+        """Group `ids` round `origin`, named `name` or as the dialog asks."""
+        from tetragon import detail_groups
+
+        if name is None:
+            taken = {g["name"] for g in detail_groups.groups(self.session.project).values()}
+            n = 1
+            while f"Detail Group {n}" in taken:
+                n += 1
+            name, ok = QtGui.QInputDialog.getText(None, "Create Detail Group", "Name:",
+                                                  text=f"Detail Group {n}")  # fmt: skip
+            if not ok:
+                self.prompt()
+                return
+        try:
+            project, membership = detail_groups.grouped(self.session.project,
+                                                        self.drawing()["id"], ids, name, origin)  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        drawing = next(d for d in project["drawings"] if d["id"] == self.drawing()["id"])
+        count = len(ids)
+        self.session.edit((), (), f"Create Detail Group {membership['name']}",
+                          lambda ok, text: message(
+                              f"Grouped {count} as {membership['name']}." if ok else text,
+                              error=not ok),
+                          drawings=[drawing])  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+            return
+        self.finish()
+
+
 class RegionTool(AnnotationTool):
     """Revit's Filled Region and Masking Region, saved with the view's drawing: sketch the
     boundary point by point (the first point again, or Enter, finishes it; Esc drops it). A
@@ -1898,6 +4684,9 @@ class RegionTool(AnnotationTool):
     Line Style in the Options Bar."""
 
     choice_label, choice_name = "Line Style", "line_style"
+    draw_modes = ("line", "rectangle")
+    draw_mode = "line"
+    sketch = True
 
     def __init__(self, session, view, kind):
         from tetragon.detailing import LINE_STYLES
@@ -1938,6 +4727,10 @@ class RegionTool(AnnotationTool):
                 "Esc drops it."
             )
 
+    def drawing_changed(self):
+        self.points = []
+        super().drawing_changed()
+
     def move(self, position):
         point = self.snapped(position, self.points[-1] if self.points else None)
         if point is None:
@@ -1945,12 +4738,26 @@ class RegionTool(AnnotationTool):
         if not self.points:
             self.draw(cross(point))
             return
+        if self.draw_mode == "rectangle":
+            try:
+                self.draw([placing.rectangle(self.points[0], point)])
+            except ValueError:
+                self.draw(cross(point))
+            return
         closing = [[point, self.points[0]]] if len(self.points) >= 2 else []
         self.draw([self.points + [point], *closing])
 
     def click(self, position):
         point = self.snapped(position, self.points[-1] if self.points else None)
         if point is None:
+            return
+        if self.draw_mode == "rectangle" and self.points:
+            try:
+                self.points = placing.rectangle(self.points[0], point)[:4]
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.enter()
             return
         if len(self.points) >= 3 and math.dist(point, self.points[0]) <= self.tolerance(position):
             self.enter()
@@ -2211,6 +5018,8 @@ class TrimTool(Tool):
             return
         self.first = None
         self.draw([])
+        if self.pinned(records):
+            return
         ids = ", ".join(r["id"] for r in records if r["kind"] == "wall")
         self.session.edit(
             records, (), f"Corner {ids}", lambda ok, text: message(text, error=not ok)
@@ -2280,8 +5089,16 @@ class DemolishTool(Tool):
 
 
 class SlopeTool(Tool):
-    """Revit's Defines Slope for a roof by footprint (Edit Footprint): click an edge of an
-    outline roof to make it slope up from its eave, or stand as a gable; Esc to finish."""
+    """Revit's Defines Slope: click an edge of a roof by footprint to make it slope up from its
+    eave, or stand as a gable; or an edge of a floor of this level to make the floor rise the
+    Options Bar's Slope (per cent; falling where negative) away from it, or flat again
+    (placing.floor_sloped). Esc to finish."""
+
+    value_label, value_name = "Slope %", "slope_pct"
+
+    def __init__(self, session, view, kind):
+        self.slope_pct = 1.5  # a balcony's or terrace's usual fall, in per cent
+        super().__init__(session, view, kind)
 
     def types(self):
         return []
@@ -2292,7 +5109,7 @@ class SlopeTool(Tool):
     def prompt(self):
         message(
             "Defines Slope: click an edge of a roof by footprint to make it slope, or stand as "
-            "a gable."
+            "a gable; or an edge of a floor to slope it by the Options Bar's Slope %."
         )
 
     def edge_at(self, position):
@@ -2301,10 +5118,23 @@ class SlopeTool(Tool):
             return None
         return placing.footprint_edge(self.known(), point, 2 * self.tolerance(position))
 
+    def floor_at(self, position):
+        point = self.plan_point(position)
+        if point is None:
+            return None
+        return placing.floor_edge(self.known(), point, 2 * self.tolerance(position), self.level)
+
     def move(self, position):
         found = self.edge_at(position)
         if found is None:
-            self.draw([])
+            floor = self.floor_at(position)
+            if floor is None:
+                self.draw([])
+                return
+            slab, index = floor
+            ring = slab["outline"]
+            self.draw([[ring[index], ring[(index + 1) % len(ring)]]],
+                      [(ring[index], f"{self.slope_pct:g} %")])  # fmt: skip
             return
         roof, index = found
         ring = placing.footprint(roof)
@@ -2313,7 +5143,18 @@ class SlopeTool(Tool):
     def click(self, position):
         found = self.edge_at(position)
         if found is None:
-            message("Click on an edge of a roof by footprint.", error=True)
+            floor = self.floor_at(position)
+            if floor is None:
+                message("Click on an edge of a roof by footprint or of a floor.", error=True)
+                return
+            slab, index = floor
+            record = placing.floor_sloped(slab, index, self.slope_pct)
+            name = slab.get("name") or slab["id"]
+            what = (f"slopes {self.slope_pct:g} % from edge {index + 1}" if record.get("slope")
+                    else "is flat again")  # fmt: skip
+            self.session.edit([record], (), f"Defines Slope {name} edge {index + 1}",
+                              lambda ok, text: message(f"{name} {what}." if ok else text,
+                                                       error=not ok))  # fmt: skip
             return
         roof, index = found
         try:
@@ -2331,6 +5172,484 @@ class SlopeTool(Tool):
                 f"Edge {index + 1} of {name} {what}." if ok else text, error=not ok
             ),
         )
+
+
+class DrainTool(Tool):
+    """Revit's Add Point on a floor laid to falls (Modify | Floors › Shape Editing): click on a
+    floor of this level where a drain goes, the Options Bar's Depth the fall there; a click
+    elsewhere on it adds another. The top layer then falls from its edges to its drains
+    (tetragon.floor_falls). A click on a drain takes it away. Esc to finish."""
+
+    title = "Add Drain"  # the Options Bar's "Modify | Add Drain"
+    value_label, value_name = "Depth", "depth_mm"
+
+    def __init__(self, session, view, kind):
+        self.depth_mm = 20.0
+        super().__init__(session, view, kind)
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        message("Drain: click on a floor where its drain goes (on a drain: take it away). "
+                "Esc to finish.")  # fmt: skip
+
+    def move(self, position):
+        from tetragon import floor_falls
+
+        point = self.plan_point(position)  # not snapped: a drain sits in the floor, off walls
+        slab = placing.floor_under(self.known(), point, self.level) if point else None
+        if slab is None:
+            self.draw([] if point is None else cross(point))
+            return
+        drains = [*floor_falls.drains_of(slab), (tuple(point[:2]), self.depth_mm)]
+        try:  # the falls as they would be with this drain too
+            lines = floor_falls.fall_lines(slab["outline"], drains)
+        except ValueError:
+            lines = []
+        for at, _ in drains:
+            lines += floor_falls.symbol(at)
+        self.draw(lines, [(point, f"−{self.depth_mm:g}")])
+
+    def click(self, position):
+        point = self.plan_point(position)  # not snapped: a drain sits in the floor, off walls
+        slab = placing.floor_under(self.known(), point, self.level) if point else None
+        if slab is None:
+            message("Click on a floor of this level.", error=True)
+            return
+        try:
+            record = placing.floor_drained(slab, point, self.depth_mm,
+                                           2 * self.tolerance(position))  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        name = slab.get("name") or slab["id"]
+        count = len(record.get("drains") or ([1] if record.get("drain") else []))
+        what = (f"falls to its {count} drains" if count > 1
+                else "falls to its drain" if count else "has no drain")  # fmt: skip
+        self.session.edit([record], (), f"Drain {name}",
+                          lambda ok, text: message(f"{name} {what}." if ok else text,
+                                                   error=not ok))  # fmt: skip
+
+
+class SubElementsTool(Tool):
+    """Revit's Modify Sub Elements on a floor (Modify | Floors › Shape Editing): click near a
+    floor's corner on this level and it stands the Options Bar's Elevation above the floor, the
+    floor warped through its corners (placing.floor_corner_raised); 0 puts it back. Esc to
+    finish."""
+
+    title = "Modify Sub Elements"
+    value_label, value_name = "Elevation", "elevation_mm"
+
+    def __init__(self, session, view, kind):
+        self.elevation_mm = 0.0
+        super().__init__(session, view, kind)
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        message("Modify Sub Elements: click near a floor's corner to set its Elevation. Esc to "
+                "finish.")  # fmt: skip
+
+    def found(self, position):
+        point = self.plan_point(position)
+        if point is None:
+            return None, None
+        hit = placing.floor_corner_at(self.known(), point, self.level,
+                                      3 * self.tolerance(position))  # fmt: skip
+        return point, hit
+
+    def move(self, position):
+        point, hit = self.found(position)
+        if hit is None:
+            self.draw([] if point is None else cross(point))
+            return
+        slab, index = hit
+        corner = tuple(slab["outline"][index][:2])
+        now = (slab.get("vertex_offsets_mm") or [0] * len(slab["outline"]))[index]
+        self.draw(cross(corner), [(corner, f"{now:g} → {float(self.elevation_mm):g}")])
+
+    def click(self, position):
+        _, hit = self.found(position)
+        if hit is None:
+            message("Click near a corner of a floor of this level.", error=True)
+            return
+        slab, index = hit
+        try:
+            record = placing.floor_corner_raised(slab, index, float(self.elevation_mm))
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        name = slab.get("name") or slab["id"]
+        what = (f"corner {index + 1} at {float(self.elevation_mm):g}"
+                if record.get("vertex_offsets_mm") else "flat again")  # fmt: skip
+        self.session.edit([record], (), f"Modify Sub Elements {name}",
+                          lambda ok, text: message(f"{name}: {what}." if ok else text,
+                                                   error=not ok))  # fmt: skip
+
+
+class CurtainPanelTool(Tool):
+    """Revit's curtain panel type changed (select a panel, its Type Selector): click a curtain
+    wall's bay and its panels become the Options Bar's Panel: Solid (an opaque spandrel), Empty
+    (none) or Glass again (placing.curtain_panel_set). A door's bay stays its door's. On a
+    curtain system: near its form's side, that face's bay; inside, its top's cell there
+    (placing.system_panel_set). Esc to finish."""
+
+    title = "Curtain Panel"
+    choice_label, choice_name = "Panel", "panel"
+    choices = [("Solid", "solid"), ("Empty", "empty"), ("Glass", "glass")]
+
+    def __init__(self, session, view, kind):
+        self.panel = "solid"
+        super().__init__(session, view, kind)
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        message(f"Curtain Panel: click a curtain wall's or curtain system's bay to make it "
+                f"{self.panel}. Esc to finish.")  # fmt: skip
+
+    def move(self, position):
+        pass
+
+    def click(self, position):
+        point = self.plan_point(position)
+        found = placing.curtain_bay_at(self.known(), point, self.tolerance(position),
+                                       self.level) if point else None  # fmt: skip
+        if found is None and point is not None:
+            self.system_click(point, self.tolerance(position))
+            return
+        if found is None:
+            message("Click on a curtain wall's bay.", error=True)
+            return
+        wall, bay = found
+        try:
+            record = placing.curtain_panel_set(wall, bay, self.panel)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        name = wall.get("name") or wall["id"]
+        self.session.edit([record], (), f"Curtain Panel {name} bay {bay + 1}",
+                          lambda ok, text: message(f"Bay {bay + 1} of {name} is {self.panel}."
+                                                   if ok else text, error=not ok))  # fmt: skip
+
+    def system_click(self, point, tolerance):
+        """A curtain system's cell: near its form's side, that face's bay; inside it, the top's
+        cell there (placing.system_cell_at, system_panel_set)."""
+        found = placing.system_cell_at(self.known(), point, tolerance, self.level)
+        if found is None:
+            message("Click on a curtain wall's bay, or a curtain system's.", error=True)
+            return
+        system, form, face, bay, row = found
+        try:
+            record = placing.system_panel_set(system, form, face, bay, self.panel, row)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        where = f"{face} bay {bay + 1}" + ("" if row is None else f" row {row + 1}")
+        self.session.edit([record], (), f"Curtain Panel {system['id']} {where}",
+                          lambda ok, text: message(f"{where} of {system['id']} is {self.panel}."
+                                                   if ok else text, error=not ok))  # fmt: skip
+
+
+class DoorPanelTool(Tool):
+    """Revit's curtain panel changed to a door panel: click a curtain wall's bay to make it a
+    glazed door (the Options Bar's Leaves: one or two), or glass again where it is a door
+    (tetragon.curtain). Esc to finish."""
+
+    title = "Door Panel"  # the Options Bar's "Modify | Door Panel"
+    choice_label, choice_name = "Leaves", "leaves"
+    # The Options Bar's combo keeps text data: "1" or "2" leaves.
+    choices = [("Single", "1"), ("Double", "2")]
+
+    def __init__(self, session, view, kind):
+        self.leaves = "1"
+        super().__init__(session, view, kind)
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        message("Door Panel: click a curtain wall's bay to make it a door, or glass again. "
+                "Esc to finish.")  # fmt: skip
+
+    def hit(self, position):
+        point = self.plan_point(position)
+        if point is None:
+            return None
+        return placing.curtain_bay_at(self.known(), point, 2 * self.tolerance(position), self.level)
+
+    def move(self, position):
+        from tetragon.curtain import bays
+
+        found = self.hit(position)
+        if found is None:
+            self.draw([])
+            return
+        wall, bay = found
+        (ax, ay), (bx, by) = wall["start"][:2], wall["end"][:2]
+        length = math.dist((ax, ay), (bx, by))
+        ux, uy = (bx - ax) / length, (by - ay) / length
+        count = bays(wall)
+        a, b = bay * length / count, (bay + 1) * length / count
+        half = wall["thickness_mm"] / 2 + 100
+        box = [(ax + ux * t - uy * n, ay + uy * t + ux * n)
+               for t, n in ((a, -half), (b, -half), (b, half), (a, half), (a, -half))]  # fmt: skip
+        is_door = any(d["bay"] == bay for d in wall["curtain"].get("doors", []))
+        self.draw([box], [(box[0], "Glass" if is_door else "Door")])
+
+    def click(self, position):
+        found = self.hit(position)
+        if found is None:
+            self.system_click(position)
+            return
+        wall, bay = found
+        try:
+            record = placing.door_panel_toggled(wall, bay, int(self.leaves))
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        door = any(d["bay"] == bay for d in record["curtain"].get("doors", []))
+        name = wall.get("name") or wall["id"]
+        what = "a door" if door else "glass again"
+        self.session.edit([record], (), f"Door Panel {name} bay {bay + 1}",
+                          lambda ok, text: message(f"Bay {bay + 1} of {name} is {what}."
+                                                   if ok else text, error=not ok))  # fmt: skip
+
+    def system_click(self, position):
+        """Door Panel on a curtain system: near its form's side, that face's bay made a door
+        panel of the Options Bar's Leaves, or glass again where it is one
+        (placing.system_cell_at, system_door_set)."""
+        point = self.plan_point(position)
+        found = placing.system_cell_at(self.known(), point, 2 * self.tolerance(position),
+                                       self.level) if point else None  # fmt: skip
+        if found is None or found[2] == "top":
+            message("Click a curtain wall's bay, or near a curtain system's side.", error=True)
+            return
+        system, form, face, bay, _ = found
+        is_door = any((d["face"], d["bay"]) == (face, bay) for d in system.get("doors", []))
+        try:
+            record = placing.system_door_set(system, form, face, bay,
+                                             None if is_door else int(self.leaves))  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        what = "glass again" if is_door else "a door"
+        self.session.edit([record], (), f"Door Panel {system['id']} {face} bay {bay + 1}",
+                          lambda ok, text: message(f"{face} bay {bay + 1} of {system['id']} is "
+                                                   f"{what}." if ok else text, error=not ok))  # fmt: skip
+
+
+class PaintTool(PolygonSketch, Tool):
+    """Revit's Paint and Split Face (Modify › Geometry › Paint, Split Face): the Options Bar's
+    Material painted on a wall's face, the side clicked, or a floor's or roof's top or a
+    ceiling's soffit. Paint is one click. Split Face on a wall is two clicks along it, where
+    the part starts and where it ends, from its base up to the Options Bar's Height (0: its
+    top); on a floor, roof or ceiling, a click on it and then its part's outline sketched in
+    plan, corner by corner (the first corner again, Enter or Finish closes it). Each is one
+    edit (placing.painted). Esc drops a sketch, then finishes."""
+
+    choice_label, choice_name = "Material", "material"
+    choices = [(m, m) for m in placing.PAINT_MATERIALS]
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.material, self.first = placing.PAINT_MATERIALS[0], None
+        self.part_height = 0.0
+        self.host, self.points = None, []  # a floor's, roof's or ceiling's split face sketch
+        if kind == "split_face":
+            self.value_label, self.value_name = "Height", "part_height"
+            self.sketch = True
+
+    @property
+    def title(self):
+        return "Split Face" if self.kind == "split_face" else "Paint"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        if self.kind == "paint":
+            message("Paint: click a wall on the side to paint. Esc to finish.")
+        elif self.host is not None:
+            step = "its first corner" if not self.points else "the next corner; Enter closes it"
+            message(f"Split Face: sketch the part of {self.host[0]['id']}: click {step}.")
+        elif self.first is None:
+            message("Split Face: click a wall, on the side to paint, where the part starts; "
+                    "or a floor, roof or ceiling to sketch its part.")  # fmt: skip
+        else:
+            message("Split Face: click where the part ends along the wall.")
+
+    def move(self, position):
+        if self.host is not None:
+            self.sketch_move(position)
+
+    def side_and_along(self, wall, point):
+        """The face clicked (exterior: the wall's local -y side) and how far along it."""
+        (x0, y0), (x1, y1) = wall["start"], wall["end"]
+        length = math.dist((x0, y0), (x1, y1)) or 1.0
+        ux, uy = (x1 - x0) / length, (y1 - y0) / length
+        left = -uy * (point[0] - x0) + ux * (point[1] - y0)
+        along = ux * (point[0] - x0) + uy * (point[1] - y0)
+        return ("exterior" if left < 0 else "interior"), max(0.0, min(length, along))
+
+    def click(self, position):
+        if self.host is not None:  # sketching a floor's, roof's or ceiling's part
+            if self.sketch_click(position):
+                self.enter()
+            return
+        element, point = pick_at(self, position)
+        if element is not None and element["kind"] == "paint":  # painted over: its host
+            element = next((e for e in self.session.project["elements"]
+                            if e["id"] == element["host"]), None)  # fmt: skip
+        if element is not None and element["kind"] in ("slab", "roof", "ceiling"):
+            # A floor or roof is painted on its top, a ceiling on its soffit.
+            face = "bottom" if element["kind"] == "ceiling" else "top"
+            if self.kind == "split_face":
+                self.host, self.points, self.first = (element, face), [], None
+                self.prompt()
+                return
+            self.paint(element, face, None)
+            return
+        if element is None or element["kind"] != "wall" or point is None:
+            message("Click on a wall (the side to paint), a floor, a roof or a ceiling.",
+                    error=True)  # fmt: skip
+            return
+        face, along = self.side_and_along(element, point)
+        region = None
+        if self.kind == "split_face":
+            if self.first is None or self.first[0] != element["id"]:
+                self.first = (element["id"], along)
+                self.prompt()
+                return
+            low, high = sorted((self.first[1], along))
+            top = float(self.part_height or 0) or element["height_mm"]
+            region = (low, 0.0, high, min(top, element["height_mm"]))
+            self.first = None
+        self.paint(element, face, region)
+
+    def enter(self):
+        if self.host is None:
+            return
+        if len(self.points) < 3:
+            message("Split Face: sketch three corners or more.", error=True)
+            return
+        (element, face), outline = self.host, [p[:2] for p in self.points]
+        self.host, self.points = None, []
+        self.draw([])
+        self.paint(element, face, None, outline)
+
+    def paint(self, element, face, region, outline=None):
+        try:
+            record = placing.painted(self.session.project, element["id"], face, self.material,
+                                     region_mm=region, outline_mm=outline)  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            self.prompt()
+            return
+        self.session.edit([record], (), f"{self.title} {element['id']} {face}",
+                          lambda ok, text: message(text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.host is not None:
+            self.host, self.points = None, []
+            self.draw([])
+            self.prompt()
+        elif self.first is not None:
+            self.first = None
+            self.prompt()
+        else:
+            self.finish()
+
+
+class JoinGeometryTool(Tool):
+    """Revit's Join Geometry (JG), Unjoin Geometry and Switch Join Order: click the first
+    element, then the second; joined, the first cuts the second where they meet
+    (tetragon.model_joins). Each pair is one edit; the tool stays for the next. Esc to
+    finish."""
+
+    def __init__(self, session, view, kind):
+        super().__init__(session, view, kind)
+        self.first = None
+
+    @property
+    def title(self):
+        return {"join_geometry": "Join Geometry", "unjoin_geometry": "Unjoin Geometry",
+                "switch_join_order": "Switch Join Order"}[self.kind]  # fmt: skip
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        if self.first is None:
+            which = "the element that cuts" if self.kind == "join_geometry" else "one element"
+            message(f"{self.title}: click {which}. Esc to finish.")
+        else:
+            which = "the element it cuts" if self.kind == "join_geometry" else "the other"
+            message(f"{self.title}: click {which}.")
+
+    def move(self, position):
+        pass
+
+    def click(self, position):
+        from tetragon import model_joins
+
+        element = element_at(self, position)
+        if element is None:
+            message("Click on a Tetragon element.", error=True)
+            return
+        if self.first is None:
+            if element["kind"] not in model_joins.JOINABLE:
+                message(f"A {element['kind']} doesn't join: pick a wall, floor, roof, sweep, "
+                        "ceiling, column, balcony or stair.", error=True)  # fmt: skip
+                return
+            self.first = element["id"]
+            self.prompt()
+            return
+        action = {"join_geometry": model_joins.joined, "unjoin_geometry": model_joins.unjoined,
+                  "switch_join_order": model_joins.switched}[self.kind]  # fmt: skip
+        first, self.first = self.first, None
+        try:
+            records = action(self.session.project["elements"], first, element["id"])
+        except ValueError as exc:
+            message(str(exc), error=True)
+            self.prompt()
+            return
+        if not records:
+            message(f"{first} already cuts {element['id']}.")
+            self.prompt()
+            return
+        self.session.edit(records, (), f"{self.title}: {first} and {element['id']}",
+                          lambda ok, text: message(text, error=not ok))  # fmt: skip
+        self.prompt()
+
+    def escape(self):
+        if self.first is not None:
+            self.first = None
+            self.prompt()
+        else:
+            self.finish()
 
 
 class WallJoinsTool(Tool):
@@ -2482,8 +5801,8 @@ class AttachTool(Tool):
 
 
 class BoundaryTool(Tool):
-    """Revit's Edit Boundary (a floor) and Edit Footprint (a roof by footprint): the selected
-    floor or roof, or the one clicked, shows its boundary with a square at each corner and a
+    """Revit's Edit Boundary (a floor or a ceiling) and Edit Footprint (a roof by footprint):
+    the selected floor, ceiling or roof, or the one clicked, shows its boundary with a square at each corner and a
     plus at each edge's middle. Click a corner, then where it goes; click a plus to add a
     corner there and place it; with Remove Vertex ticked, a click on a corner removes it.
     Enter (or Finish) saves the boundary in one edit; Esc cancels the edit."""
@@ -2525,7 +5844,7 @@ class BoundaryTool(Tool):
 
     def prompt(self):
         if self.target is None:
-            message("Edit Boundary: click a floor or a roof by footprint.")
+            message("Edit Boundary: click a floor, a ceiling or a roof by footprint.")
         elif self.picked is not None:
             message("Edit Boundary: click where the corner goes. Esc leaves it.")
         elif self.removing:
@@ -2581,7 +5900,7 @@ class BoundaryTool(Tool):
             element = element_at(self, position)
             try:
                 if element is None:
-                    raise ValueError("Click a floor or a roof by footprint.")
+                    raise ValueError("Click a floor, a ceiling or a roof by footprint.")
                 self.start_on(element)
             except ValueError as exc:
                 message(str(exc), error=True)
@@ -2628,6 +5947,8 @@ class BoundaryTool(Tool):
             record = placing.boundary_edited(self.target, self.points, self.edges)
         except ValueError as exc:
             message(str(exc), error=True)
+            return
+        if self.pinned([record]):
             return
         name = self.target.get("name") or self.target["id"]
         label = "Edit Footprint" if self.target["kind"] == "roof" else "Edit Boundary"
@@ -2873,8 +6194,8 @@ class GridTool(Tool):
 
 class RoomTool(Tool):
     """Revit's Room (RM): point inside walls to see the room a click would place, its outline
-    at their faces and its area; click to place it, named on (Room 1, Room 2, …) and tagged
-    where clicked. One room per space, as Revit places them; the tool stays on. The spaces are
+    at their faces and its area; click to place it, named on (Room 1, Room 2, …), numbered on
+    from the last room's number (1, 2, …; 101, 102, …) and tagged where clicked. One room per space, as Revit places them; the tool stays on. The spaces are
     the room audit's (tetragon.room_audit.RoomRegions), so a placed room passes it; they are
     worked out once for the level's walls as they stand."""
 
@@ -2889,8 +6210,9 @@ class RoomTool(Tool):
         return None
 
     def prompt(self):
-        name = placing.next_room_name(self.session.project.get("rooms", []))
-        message(f"{name}: click inside walls to place it.")
+        rooms = self.session.project.get("rooms", [])
+        name, number = placing.next_room_name(rooms), placing.next_room_number(rooms)
+        message(f"{name} (number {number}): click inside walls to place it.")
 
     def region(self, position):
         """(point, outline, why): the space under the cursor, or None and why no room fits."""
@@ -2939,6 +6261,7 @@ class RoomTool(Tool):
         room = {
             "id": placing.new_id(rooms, "room"),
             "name": name,
+            "number": placing.next_room_number(rooms),
             "storey": self.level,
             "outline": outline,
             "label_position": [round(point[0], 1), round(point[1], 1)],
@@ -2953,21 +6276,41 @@ class RoomTool(Tool):
         self.session.edit((), (), name, done, rooms=[room])
 
 
-class CeilingTool(RoomTool):
+class CeilingTool(PolygonSketch, RoomTool):
     """Revit's Ceiling (Architecture › Build), as its Automatic Ceiling: point inside walls to
     see the ceiling a click would place over the room they bound (the room audit's space, as
     Room's, at the walls' faces); its type in the Type Selector (the project's, then Revit's
     plasterboard and acoustic tile ceilings), its underside's height above the level in the
-    Options Bar. Each click places one, until Esc; a room with a ceiling gets no second."""
+    Options Bar. Each click places one, until Esc; a room with a ceiling gets no second. With
+    Sketch ticked, Revit's Sketch Ceiling: its boundary point by point, the first point again
+    or Enter finishing it, Esc dropping it."""
 
     value_label, value_name = "Height Offset", "height"
+    check_label, check_name = "Sketch", "sketching"
+    draw_modes = ("line", "rectangle")
+    sketch = True
 
     def __init__(self, session, view, kind):
         super().__init__(session, view, kind)
+        self.sketching, self.points = False, []
+        self.shape = "line"
         record = self.template_record() or {}
         self.height = float(
             record.get("height_mm") or placing.DEFAULT_TYPES["ceiling"]["height_mm"]
         )
+
+    @property
+    def draw_mode(self):
+        return self.shape if self.sketching else None
+
+    @draw_mode.setter
+    def draw_mode(self, mode):
+        self.sketching = True
+        self.shape = mode
+
+    def drawing_changed(self):
+        self.points = []
+        super().drawing_changed()
 
     def types(self):
         return Tool.types(self)
@@ -2975,14 +6318,79 @@ class CeilingTool(RoomTool):
     def default_template(self):
         return Tool.default_template(self)
 
+    def check_set(self):
+        """Sketch was ticked or cleared: start again."""
+        self.drawing_changed()
+
     def prompt(self):
-        message("Ceiling: click inside walls to place one over the room they bound; Esc ends.")
+        if not self.sketching:
+            message("Ceiling: click inside walls to place one over the room they bound; Esc ends.")
+        elif self.shape == "rectangle":
+            corner = "the first corner" if not self.points else "the opposite corner"
+            message(f"Sketch Ceiling, Rectangle: click {corner}.")
+        elif not self.points:
+            message("Sketch Ceiling: click the boundary's first point.")
+        else:
+            message(
+                "Sketch Ceiling: click the next point; the first point or Enter finishes, Esc "
+                "drops it."
+            )
 
     def move(self, position):
+        if self.sketching:
+            if self.shape == "rectangle" and self.points:
+                point = self.snapped(position, self.points[0])
+                if point is None:
+                    return
+                try:
+                    self.draw([placing.rectangle(self.points[0], point)])
+                except ValueError:
+                    self.draw(cross(point))
+                return
+            self.sketch_move(position)
+            return
         _, outline, _ = self.region(position)
         self.draw([[tuple(p) for p in outline + outline[:1]]] if outline else [])
 
+    def enter(self):
+        if not self.sketching:
+            return
+        try:
+            record = placing.ceiling(
+                self.known(), self.level, self.points, self.template_record(), self.height
+            )
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.points = []
+        self.draw([])
+        self.save(record, f"Ceiling {record['id']}")
+        self.prompt()
+
+    def escape(self):
+        if self.sketching and self.points:
+            self.points = []
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
     def click(self, position):
+        if self.sketching:
+            if self.shape == "rectangle" and self.points:
+                point = self.snapped(position, self.points[0])
+                if point is None:
+                    return
+                try:
+                    self.points = placing.rectangle(self.points[0], point)[:4]
+                except ValueError as exc:
+                    message(str(exc), error=True)
+                    return
+                self.enter()
+                return
+            if self.sketch_click(position):
+                self.enter()
+            return
         _, outline, why = self.region(position)
         if outline is None:
             message(f"{why}.", error=True)
@@ -3182,9 +6590,11 @@ class RotateTool(SelectionTool):
 
     verb = "rotate"
     value_label, value_name = "Angle", "angle"
+    check_label, check_name = "Copy", "copy"
 
     def __init__(self, session, view, kind):
         self.angle = None
+        self.copy = False  # Revit's Rotate moves the selection unless Copy is ticked
         super().__init__(session, view, kind)
 
     def prompt(self):
@@ -3228,6 +6638,10 @@ class RotateTool(SelectionTool):
         self.value_set()
 
     def rotate(self, degrees):
+        if self.copy:
+            records = placing.rotated_copies(self.known(), self.ids, self.points[0], degrees)
+            self.commit(records, f"Rotated copies of {self.count()} {degrees:g}°")
+            return
         records = placing.rotated_all(
             self.session.project["elements"], self.ids, self.points[0], degrees
         )
@@ -3332,6 +6746,190 @@ class ArrayTool(SelectionTool):
         self.commit(records, f"Arrayed {self.count()}, {int(self.number)} members")
 
 
+class MirrorPickTool(SelectionTool):
+    """Revit's Mirror - Pick Axis (MM): click a line, a wall's face or centre line, a door's or
+    window's jamb or a grid, and the selection is mirrored about it. Copy is on by default, as
+    in Revit."""
+
+    verb = "mirror"
+    check_label, check_name = "Copy", "copy"
+    title = "Mirror - Pick Axis"
+
+    def __init__(self, session, view, kind):
+        self.copy = True
+        super().__init__(session, view, kind)
+
+    def prompt(self):
+        message(f"Mirror {self.count()}: click the line to mirror about.")
+
+    def line_at(self, position):
+        point = self.plan_point(position)
+        if point is None:
+            return None
+        return placing.line_near(
+            self.session.project["elements"], point, self.tolerance(position), self.level,
+            "faces", self.session.project.get("grids", []),
+        )[1]  # fmt: skip
+
+    def move(self, position):
+        line = self.line_at(position)
+        self.draw([list(line)] if line is not None else [])
+
+    def click(self, position):
+        line = self.line_at(position)
+        if line is None:
+            message("Click on a wall's face, a door's or window's edge or a grid.", error=True)
+            return
+        try:
+            records = placing.mirrored_all(self.known(), self.ids, *line, copy=self.copy)
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.commit(records, f"Mirrored {self.count()}")
+
+
+class RadialArrayTool(SelectionTool):
+    """Revit's radial Array: click the centre, then a start ray and an end ray (snapped to
+    15°); Number counts the members, the selection the first; Move To: Last, Revit's default,
+    puts the last at the end ray and spaces the others between (a full turn spaces them round
+    it), 2nd the second. Each member is a copy of its own, as the linear Array's."""
+
+    verb = "array"
+    title = "Radial Array"
+    value_label, value_name = "Number", "number"
+    choice_label, choice_name = "Move To", "last"
+    choices = (("Last", True), ("2nd", False))
+
+    def __init__(self, session, view, kind):
+        self.number = 4.0
+        self.last = True
+        super().__init__(session, view, kind)
+
+    def prompt(self):
+        steps = ("the centre", "the start ray", "the end ray")
+        message(f"Radial Array {self.count()}: click {steps[len(self.points)]}.")
+
+    between = RotateTool.between
+
+    def move(self, position):
+        point = self.snapped(position, self.points[0] if self.points else None)
+        if point is None:
+            return
+        if not self.points:
+            self.draw(cross(point))
+        elif len(self.points) == 1:
+            self.rubber_band(self.points[0], point)
+        else:
+            centre, start = self.points
+            self.draw([[start, centre, point]], [(point, f"{self.between(point):.0f}°")])
+
+    def click(self, position):
+        point = self.snapped(position, self.points[0] if self.points else None)
+        if point is None:
+            return
+        if len(self.points) < 2:
+            self.points.append(point)
+            self.prompt()
+            return
+        degrees = self.between(point)
+        if abs(degrees) < 0.01:  # back where the start ray began: once round
+            degrees = 360.0
+        try:
+            records = placing.arrayed_radial(
+                self.known(), self.ids, self.points[0], degrees, self.number or 0, self.last
+            )
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        self.commit(records, f"Radial array of {self.count()}, {int(self.number)} members")
+
+
+class TrimSingleTool(Tool):
+    """Revit's Trim/Extend Single Element and Trim/Extend Multiple Elements: click the boundary
+    (a wall's face or centre line, a door's or window's jamb or a grid), then the part of a wall
+    to keep: it is trimmed or extended to where its centre line meets the boundary. Single
+    picks a new boundary after each wall; Multiple keeps it for every wall clicked, until Esc.
+    """
+
+    def __init__(self, session, view, kind):
+        self.boundary = None
+        super().__init__(session, view, kind)
+
+    @property
+    def title(self):
+        return "Trim/Extend " + ("Multiple Elements" if self.kind == "trim_multiple" else
+                                 "Single Element")  # fmt: skip
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        if self.boundary is None:
+            message(f"{self.title}: click the boundary to trim or extend to.")
+        else:
+            message(f"{self.title}: click the part of a wall to keep. Esc for another boundary.")
+
+    def line_at(self, position):
+        point = self.plan_point(position)
+        if point is None:
+            return None
+        return placing.line_near(
+            self.session.project["elements"], point, self.tolerance(position), self.level,
+            "faces", self.session.project.get("grids", []),
+        )[1]  # fmt: skip
+
+    def move(self, position):
+        line = self.line_at(position) if self.boundary is None else None
+        lines = [list(self.boundary)] if self.boundary is not None else []
+        if line is not None:
+            lines.append(list(line))
+        self.draw(lines)
+
+    def click(self, position):
+        if self.boundary is None:
+            line = self.line_at(position)
+            if line is None:
+                message("Click on a wall's face, a door's or window's edge or a grid.", error=True)
+                return
+            self.boundary = line
+            self.draw([list(line)])
+            self.prompt()
+            return
+        wall = element_at(self, position)
+        point = self.plan_point(position)
+        if wall is None or wall["kind"] != "wall" or point is None:
+            message("Click on a wall, on the part to keep.", error=True)
+            return
+        try:
+            records = placing.extended_to(
+                self.session.project["elements"], wall, self.boundary, point
+            )
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        if self.pinned(records):  # Revit's Pin: a pinned wall keeps its ends
+            return
+        name = wall.get("name") or wall["id"]
+        self.session.edit(
+            records, (), f"Trim/Extend {name}", lambda ok, text: message(text, error=not ok)
+        )
+        if self.kind != "trim_multiple":
+            self.boundary = None
+            self.draw([])
+        self.prompt()
+
+    def escape(self):
+        if self.boundary is not None:
+            self.boundary = None
+            self.draw([])
+            self.prompt()
+        else:
+            self.finish()
+
+
 class SplitTool(Tool):
     """Revit's Split Element (SL): click a wall, sweep or gutter where it is to be cut; the part
     beyond the cut becomes an element of its own, with the doors and windows standing in it.
@@ -3375,7 +6973,9 @@ class SplitTool(Tool):
                 if e["kind"] == "wall" and e["storey"] == element["storey"]
                 and e["id"] != element["id"]
             ]  # fmt: skip
-            plan, _ = placing.snap(plan, others, self.tolerance(position))
+            plan, _ = placing.snap(
+                plan, others, self.tolerance(position), faces=False, extend=False
+            )
         return element, plan, point[2]
 
     def move(self, position):
@@ -3421,6 +7021,9 @@ class SplitTool(Tool):
             )
         except ValueError as exc:
             message(str(exc), error=True)
+            self.prompt()
+            return
+        if self.pinned(records, removed):
             self.prompt()
             return
         label = f"Split {element.get('name') or element['id']}"
@@ -3499,6 +7102,8 @@ class OffsetTool(Tool):
         if wall is None:
             message("Click on a wall's face, on the side to offset it to.", error=True)
             return
+        if self.pinned(records):
+            return
         verb = "Offset a copy of" if self.copy else "Offset"
         label = f"{verb} {wall.get('name') or wall['id']} {self.distance:g} mm"
         self.session.edit(records, (), label, lambda ok, text: message(text, error=not ok))
@@ -3573,6 +7178,8 @@ class AlignTool(Tool):
             return
         grid = element["kind"] == "grid"
         name = f"Grid {element['name']}" if grid else element.get("name") or element["id"]
+        if records and not grid and self.pinned(records):
+            return
         if records:
             self.session.edit(
                 () if grid else records,
@@ -3687,12 +7294,56 @@ class StairTool(Tool):
     treads, risers, stringers and landing slabs."""
 
     value_label, value_name = "Actual Run Width", "width"
+    draw_modes = ("line", "spiral", "risers")
+    draw_mode = "line"
 
     def __init__(self, session, view, kind):
         self.start_point = None
         self.picks = []
+        self.lines = []  # Riser Lines: the riser lines sketched so far, each [left, right]
         self.width = placing.STAIR_WIDTH_MM
+        self.clockwise = False
         super().__init__(session, view, kind)
+
+    @property
+    def check_label(self):
+        """The Options Bar's check box: Clockwise for a spiral (it turns either way); Winders
+        for runs (each quarter-turn landing a winder turn, placing.with_winders)."""
+        return "Clockwise" if self.draw_mode == "spiral" else "Winders"
+
+    @property
+    def check_name(self):
+        return "clockwise" if self.draw_mode == "spiral" else "winders"
+
+    @property
+    def winders(self):
+        """Revit remembers the stair's turn type from one stair to the next."""
+        return _state.get("stair_winders", False)
+
+    @winders.setter
+    def winders(self, on):
+        _state["stair_winders"] = on
+
+    def drawing_changed(self):
+        self.start_point, self.picks, self.lines = None, [], []
+        super().drawing_changed()
+
+    @property
+    def sketch(self):
+        """Riser Lines is a sketch: Finish and Cancel Edit Mode on its contextual tab."""
+        return self.draw_mode == "risers"
+
+    def sketched(self):
+        """The stair the riser lines sketched so far make (placing.sketched_stair)."""
+        return placing.sketched_stair(self.session.project, self.level, self.lines)
+
+    def spiral(self, start):
+        """The spiral stair from the clicked centre to `start` (placing.spiral_stair): the
+        Actual Run Width where it leaves a post, else the radius less a 100 mm post."""
+        radius = math.dist(self.start_point, start)
+        width = self.width if self.width <= radius - 100 else None
+        return placing.spiral_stair(self.session.project, self.level, self.start_point, start,
+                                    width, self.clockwise)  # fmt: skip
 
     def types(self):
         return []
@@ -3701,7 +7352,15 @@ class StairTool(Tool):
         return None
 
     def prompt(self, layout=None):
-        if self.start_point is None:
+        if self.draw_mode == "risers":
+            end = "left" if self.start_point is None else "right"
+            message(f"Stair, Riser Lines: click riser {len(self.lines) + 1}'s {end} end, in "
+                    "climbing order; Enter or Finish places the stair.")  # fmt: skip
+            return
+        if self.draw_mode == "spiral":
+            step = "its centre" if self.start_point is None else "its first riser's outer end"
+            message(f"Stair, Spiral Full-Step: click {step}. Esc to finish.")
+        elif self.start_point is None:
             message("Stair: click the middle of its first riser.")
         elif layout is None:
             message("Stair: click where the run ends.")
@@ -3721,8 +7380,29 @@ class StairTool(Tool):
         point = self.snapped(position, self.start_point if not self.picks else self.picks[-1])
         if point is None:
             return
+        if self.draw_mode == "risers":
+            lines = [*self.lines, *([[self.start_point, point]] if self.start_point else [])]
+            sides = [[line[0] for line in lines], [line[1] for line in lines]]
+            label = f"{len(lines)} risers" if lines else ""
+            self.draw([*lines, *(side for side in sides if len(side) > 1),
+                       *(cross(point) if self.start_point is None else [])],
+                      [(point, label)] if label else [])  # fmt: skip
+            return
         if self.start_point is None:
             self.draw(cross(point))
+            return
+        if self.draw_mode == "spiral":
+            from tetragon.stair_details import stair_plan
+
+            try:
+                record = self.spiral(point)
+            except ValueError:
+                self.rubber_band(self.start_point, point)
+                return
+            symbol = stair_plan(record, math.inf)
+            run = record["runs"][0]
+            label = f"R {run['spiral']['radius_mm']:.0f}, {run['risers']} risers"
+            self.draw([*symbol["below"], symbol["walk"]], [(point, label)])
             return
         try:
             layout = self.layout([*self.picks, point], complete=False)
@@ -3737,8 +7417,31 @@ class StairTool(Tool):
         point = self.snapped(position, self.start_point if not self.picks else self.picks[-1])
         if point is None:
             return
+        if self.draw_mode == "risers":
+            if self.start_point is None:
+                self.start_point = point
+            else:
+                if math.dist(self.start_point, point) < 300:
+                    message("A riser line is 300 mm or longer.", error=True)
+                    return
+                self.lines.append([self.start_point, point])
+                self.start_point = None
+            self.prompt()
+            return
         if self.start_point is None:
             self.start_point = point
+            self.prompt()
+            return
+        if self.draw_mode == "spiral":
+            try:
+                record = self.spiral(point)
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.start_point = None
+            self.draw([])
+            label = f"Spiral Stair {record['id'].split('_')[-1]}"
+            self.session.edit([record], (), label, lambda ok, text: message(text, error=not ok))
             self.prompt()
             return
         try:
@@ -3753,23 +7456,41 @@ class StairTool(Tool):
             self.prompt(layout)
 
     def enter(self):
+        if self.draw_mode == "risers":
+            try:
+                record = self.sketched()
+            except ValueError as exc:
+                message(str(exc), error=True)
+                return
+            self.start_point, self.lines = None, []
+            self.draw([])
+            label = f"Stair {record['id'].split('_')[-1]}"
+            self.session.edit([record], (), label, lambda ok, text: message(text, error=not ok))
+            self.prompt()
+            return
         if not self.picks:
             message("Click where the first run ends.", error=True)
             return
         self.place(self.layout(self.picks, complete=True))
 
     def place(self, layout):
-        """Save the stair as one stair element (tetragon.models.Stair)."""
+        """Save the stair as one stair element (tetragon.models.Stair), its quarter turns wound
+        with Winders on."""
         self.start_point, self.picks = None, []
         self.draw([])
         record = placing.stair_record(layout)
+        if self.winders and record["landings"]:
+            try:
+                record = placing.with_winders(record)
+            except ValueError as exc:
+                message(f"{exc}; placed with landings.", error=True)
         label = f"Stair {record['id'].split('_')[-1]}"
         self.session.edit([record], (), label, lambda ok, text: message(text, error=not ok))
         self.prompt()
 
     def escape(self):
-        if self.start_point is not None:
-            self.start_point, self.picks = None, []
+        if self.start_point is not None or self.lines:
+            self.start_point, self.picks, self.lines = None, [], []
             self.draw([])
             self.prompt()
         else:
@@ -3831,8 +7552,9 @@ class LibraryTool(Tool):
     def family(self):
         return next((row for row in self.families if row[1] == self.template), None)
 
-    def place(self, parameters, label):
-        """Instantiate the chosen family with these instance values and save it."""
+    def place(self, parameters, label, after=None):
+        """Instantiate the chosen family with these instance values and save it (`after`
+        maps the instantiated record to the one saved)."""
         import json
 
         from tetragon import studio as logic
@@ -3854,7 +7576,7 @@ class LibraryTool(Tool):
             if not ok:
                 message(record, error=True)
                 return
-            self.save(record, f"{label} {record_id}")
+            self.save(after(record) if after else record, f"{label} {record_id}")
 
         self.session.cli(
             ["instantiate-family", row[1], "--parameters", str(path)],
@@ -3865,19 +7587,52 @@ class LibraryTool(Tool):
 
 class ComponentTool(LibraryTool):
     """Revit's Place a Component (CM): a door, window or balcony family from the library,
-    hosted on the wall clicked, centred there."""
+    hosted on the wall clicked, centred there; or a form family (Revit's loadable Generic
+    Model, saved from an in-place form) placed where clicked, its shape about its insertion
+    point there, Space turning it 90° as in Revit."""
 
-    kinds = ("window", "door", "balcony")
+    kinds = ("window", "door", "balcony", "form")
+    turn = 0.0
+    position = None
+
+    def is_form(self):
+        row = self.family()
+        return row is not None and row[2].get("kind") == "form"
 
     def prompt(self):
         row = self.family()
         name = row[0] if row else "a family"
-        message(f"Component ({name}): click on a wall. Esc to finish.")
+        where = "click where it goes (Space turns it)" if self.is_form() else "click on a wall"
+        message(f"Component ({name}): {where}. Esc to finish.")
+
+    def space(self):
+        """Space turns the form being placed 90°, as in Revit (tetragon_view.EditingKeys)."""
+        if self.is_form():
+            self.turn = (self.turn + 90.0) % 360.0
+            if self.position is not None:
+                self.move(self.position)
+
+    def form_values(self):
+        """The chosen family's values: a saved family's record holds them in `parameters`."""
+        row = self.family()
+        return dict(row[2].get("parameters", row[2])) if row else {}
+
+    def form_at(self, point):
+        """The chosen form family's shape placed at `point`, turned by the tool's turn."""
+        from tetragon.library import placed_form
+
+        return placed_form(self.form_values(), point[:2], self.turn)
 
     def host_at(self, position):
         return OpeningTool.host_at(self, position)
 
     def move(self, position):
+        if self.is_form():
+            self.position = position
+            point = self.plan_point(position)
+            outline = (self.form_at(point).get("outline") or []) if point else []
+            self.draw([[*map(tuple, outline), tuple(outline[0])]] if outline else [])
+            return
         host, point = self.host_at(position)
         row = self.family()
         if host is None or row is None:
@@ -3908,6 +7663,19 @@ class ComponentTool(LibraryTool):
             self.draw([corners])
 
     def click(self, position):
+        if self.is_form():
+            from tetragon.library import placed_form
+
+            point = self.plan_point(position)
+            if point is None:
+                return
+            if not self.form_values().get("outline"):
+                message("This form family keeps no shape of its own: save it again from an "
+                        "in-place form (Save Family from Element).", error=True)  # fmt: skip
+                return
+            at, turn = (point[0], point[1]), self.turn
+            self.place({}, "Form", after=lambda record: placed_form(record, at, turn))
+            return
         host, point = self.host_at(position)
         row = self.family()
         if host is None or row is None:
@@ -4210,6 +7978,7 @@ class OptionsBar(QtGui.QToolBar):
             "stair": "Create Stair",
             "railing": "Create Railing Path",
             "callout": "Callout",
+            "fixture": "Fixture",
             "dimension": "Aligned Dimension",
             "angular_dimension": "Angular Dimension",
             "tag": "Tag by Category",
@@ -4299,6 +8068,8 @@ class OptionsBar(QtGui.QToolBar):
     def _choice(self, index):
         if self.tool is not None and getattr(self.tool, "choice_label", None):
             setattr(self.tool, self.tool.choice_name, self.choice.itemData(index))
+            if self.tool.draw_modes:  # Detail Line's Draw: the ribbon's Draw panel follows
+                ribbon_context(self.tool)
 
     def _chain(self, on):
         if self.tool is not None and getattr(self.tool, "check_label", None):

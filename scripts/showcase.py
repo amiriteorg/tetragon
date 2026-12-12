@@ -4,6 +4,7 @@ finished, as the website and README show it. Fictional: no site, no survey.
 The QA leaves the ground floor for its tools to finish; here it is finished as they finish it:
 the left flat's kitchen and bath walls and windows, the right flat's bath, both flats' floors,
 the stair to the first floor and the first floor's left balcony. The bike shed gets its roof.
+Every flat below the roof storey gets its kitchen and bathroom fitted (fixtures).
 
     python scripts/showcase.py WORKSPACE [--id showcase]
 
@@ -20,7 +21,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import qa_block  # noqa: E402
-from qa_block import CORE_X, DEPTH, LENGTH, SHED, balcony, flats, rectangle  # noqa: E402
+from qa_block import (  # noqa: E402
+    CORE_X,
+    DEPTH,
+    FACADE,
+    KITCHEN,
+    LENGTH,
+    PARTITION,
+    PARTY,
+    SHED,
+    SPINE,
+    SPINE_Y,
+    balcony,
+    flats,
+    rectangle,
+)
 
 from tetragon import placing  # noqa: E402
 
@@ -40,6 +55,43 @@ def north_stair(project, storey):
     layout = placing.stair_layout(project, storey, STAIR_START_N, list(STAIR_PICKS_N),
                                   prefix=f"stair_{storey}")  # fmt: skip
     return placing.stair_record(layout)
+
+
+GAP = 10.0  # fixtures stand this clear of the walls' faces
+
+
+def fixtures(storey):
+    """A storey's two flats' kitchens and bathrooms, the right flat's the left's mirror image.
+    The kitchen's run along its party wall: a tall unit by the spine wall, a counter with the
+    hob on it, the sink unit and a counter, all clear of the kitchen's door and the balcony
+    door's swing. Along the bathroom's inner wall, past its door's swing: the basin and a
+    wall-hung WC; at the courtyard end a shower across the room (left) or a bath (right)."""
+
+    def fixture(id, kind, x, y, rotation, side, **size):
+        x, rotation = (x, rotation) if side == "l" else (LENGTH - x, -rotation % 360)
+        return {"kind": "fixture", "id": f"{storey}_{id}_{side}", "storey": storey,
+                "fixture_type": kind, "position": [x, y], "rotation_deg": rotation, **size}  # fmt: skip
+
+    wall = PARTY / 2 + GAP  # the run's back, against the party wall
+    run = SPINE_Y + SPINE / 2 + GAP  # where it starts, at the spine wall
+    bath = KITCHEN[0] + PARTITION / 2 + GAP  # the bathroom's inner wall
+    end = DEPTH - FACADE / 2 - GAP  # the bathroom's courtyard end
+    out = []
+    for side in ("l", "r"):
+        out += [
+            fixture("tall_unit", "tall_unit", wall + 300, run + 300, 90, side),
+            fixture("counter_hob", "counter", wall + 300, run + 1200, 90, side, width_mm=1200.0),
+            fixture("hob", "hob", wall + 290, run + 1200, 90, side),  # 50 in from the front
+            fixture("sink", "sink", wall + 300, run + 2100, 90, side),
+            fixture("counter", "counter", wall + 300, run + 3000, 90, side, width_mm=1200.0),
+            fixture("basin", "basin", bath + 200, 6500.0, 90, side),
+            fixture("wc", "wc", bath + 270, 7200.0, 90, side),
+        ]
+    room = KITCHEN[0] + PARTITION / 2, qa_block.FRONT[0] - PARTITION / 2  # the bathroom's width
+    out.append(fixture("shower", "shower", sum(room) / 2, end - 450, 0, "l",
+                       width_mm=room[1] - room[0] - 2 * GAP))  # fmt: skip
+    out.append(fixture("bath", "bath", bath + 350, end - 850, 90, "r"))
+    return out
 
 
 def project(id="showcase", name=TITLE):
@@ -69,6 +121,8 @@ def project(id="showcase", name=TITLE):
             e["offset_mm"] = 8400.0 if e["host"].endswith("cl") else DEPTH - 9400.0
     host = next(e for e in elements if e["id"] == "first_n")
     elements.append(balcony("first_balcony_l", "first", host, 2000.0))
+    for storey in ("ground", "first", "second", "third"):  # the roof storey's lofts are open
+        elements += fixtures(storey)
     # The bike shed's roof: a mono-pitch roof over its walls, falling to the courtyard.
     x0, y0, x1, y1 = SHED
     elements.append({
@@ -92,10 +146,19 @@ def project(id="showcase", name=TITLE):
     for drawing in data["drawings"]:
         if drawing["id"] == "aa":
             drawing["direction"] = -1
+    # Sheet numbers in the series a practice files them in: elevations A-2xx, sections A-3xx.
+    numbers = {"south": "A-201", "aa": "A-301"}
+    for drawing in data["drawings"]:
+        drawing["sheet_number"] = drawing.get("sheet_number") or numbers.get(drawing["id"], "")
     # The stairwell's name on its floor south of the stair, clear of the flights' treads.
     for room in data["rooms"]:
         if room["name"] == "Stairwell":
             room["label_position"] = [(CORE_X[0] + CORE_X[1]) / 2, 2400.0]
+    # A bathroom's name on its clear floor past the WC, before the shower (left) or the bath.
+    for room in data["rooms"]:
+        if room["name"] == "Bath":
+            x = sum(p[0] for p in room["outline"]) / len(room["outline"])
+            room["label_position"] = [x, 8230.0 if x < CORE_X[0] else 7830.0]
     # The first floor's ceilings: plasterboard in the living rooms and bedrooms, acoustic tiles
     # in the kitchens, baths and halls; and its reflected ceiling plan.
     tiles = ("Kitchen", "Bath", "Hall")
@@ -113,6 +176,7 @@ def project(id="showcase", name=TITLE):
          "position_mm": 4200, "sheet_number": "A-102", "detail": "architectural",
          "color_scheme": "name"},
         {"id": "north", "title": "Courtyard elevation", "kind": "elevation", "axis": "y",
+         "sheet_number": "A-202",
          "direction": 1, "paper": "A2", "detail": "architectural"},
         {"id": "first_rcp", "title": "1st floor", "kind": "plan", "axis": "z",
          "position_mm": 5300, "sheet_number": "A-121", "detail": "architectural",
@@ -317,10 +381,11 @@ def main():
 
     workspace = Workspace(args.workspace)
     project_ = Project.model_validate(project(args.id))
+    expected = None
     if (workspace.project_dir(args.id) / "project.json").exists():
-        current = workspace.load(args.id)
-        project_ = project_.model_copy(update={"revision": current.revision})
-    workspace.save(project_)
+        # Saved over the existing project as its next revision.
+        expected = workspace.load(args.id).revision
+    workspace.save(project_, expected_revision=expected)
     from tetragon.config import Settings
     from tetragon.service import Tetragon
 

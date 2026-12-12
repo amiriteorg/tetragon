@@ -3,6 +3,8 @@
 import json
 import math
 
+from tetragon.wall_arcs import host_for
+
 
 def line_meet(p, u, q, v):
     """Intersection of the 2D lines p + t u and q + s v."""
@@ -10,11 +12,39 @@ def line_meet(p, u, q, v):
     return (p[0] + u[0] * t, p[1] + u[1] * t)
 
 
-def balcony_outline(spec):
-    """Deck outline in balcony coordinates, rear-left round to rear-right; the rear edge closes it.
+def _outline_order(spec):
+    """An outline balcony's edges clockwise, as (index as drawn, start, end), starting after a
+    run of wall edges so that the last edge is a wall; and whether the outline was drawn
+    anticlockwise (its edges then run backwards here)."""
+    points = [tuple(p) for p in spec["outline"]]
+    n = len(points)
+    walls = set(spec.get("wall_edges", []))
+    edges = [(i, points[i], points[(i + 1) % n]) for i in range(n)]
+    area = sum(a[0] * b[1] - b[0] * a[1] for _, a, b in edges)
+    backwards = area > 0
+    if backwards:
+        edges = [(i, b, a) for i, a, b in reversed(edges)]
+    ends = [j for j in range(n) if edges[j][0] in walls and edges[(j + 1) % n][0] not in walls]
+    k = ends[-1] if ends else n - 1
+    return edges[k + 1 :] + edges[: k + 1], backwards
 
-    Returns the points and one edge label per edge ("left", "front", "right").
+
+def balcony_outline(spec):
+    """Deck outline in balcony coordinates, clockwise seen from above, and one label per edge
+    but the last, which closes it and always stands against a wall.
+
+    The rectangle and its splays run rear-left round to rear-right, labelled "left", "front"
+    and "right", the rear edge closing them. An outline balcony (spec "outline") starts after a
+    run of its wall edges; each edge is labelled "wall" or with its index in the outline as
+    drawn (edge i runs from point i to i + 1), whichever way round that was.
     """
+    if spec.get("outline"):
+        order, _ = _outline_order(spec)
+        walls = set(spec.get("wall_edges", []))
+        return (
+            [a for _, a, _ in order],
+            ["wall" if i in walls else i for i, _, _ in order[:-1]],
+        )
     w, p = spec["width_mm"], spec["projection_mm"]
     sl, sr = spec.get("left_splay_mm", 0), spec.get("right_splay_mm", 0)
     dl = spec.get("left_splay_depth_mm", 0) or p
@@ -36,12 +66,209 @@ def balcony_outline(spec):
     return left + right, labels
 
 
+def offset_corners(points, distance):
+    """A clockwise outline's corners moved `distance` inward (to the right of each edge),
+    where the offset edges meet; a straight corner moves square to its edges."""
+    lines = []
+    for a, b in zip(points, points[1:] + points[:1], strict=True):
+        length = math.dist(a, b)
+        u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+        lines.append(((a[0] + distance * u[1], a[1] - distance * u[0]), u))
+    corners = []
+    for j, (q, v) in enumerate(lines):
+        p, u = lines[j - 1]
+        if abs(u[0] * v[1] - u[1] * v[0]) < 1e-9:
+            corners.append(q)  # in line: the offset start of the edge
+        else:
+            corners.append(line_meet(p, u, q, v))
+    return corners
+
+
+def outline_runs(spec, edges, corners, backwards):
+    """Railing segments along an outline balcony's railed edges, from corner to corner, with
+    its openings left out. An opening's offset runs from the edge's first point as drawn."""
+    segments = []
+    for j, label in enumerate(edges):
+        if label == "wall":
+            continue
+        a, b = corners[j], corners[(j + 1) % len(corners)]
+        length = math.dist(a, b)
+        openings = []
+        for o in spec.get("railing_openings", []):
+            if o["edge"] != label:
+                continue
+            start = length - o["offset_mm"] - o["width_mm"] if backwards else o["offset_mm"]
+            openings.append({"offset_mm": start, "width_mm": o["width_mm"]})
+        cursor = 0
+        for opening in sorted(openings, key=lambda o: o["offset_mm"]) + [
+            {"offset_mm": length, "width_mm": 0}
+        ]:
+            stop = opening["offset_mm"]
+            if stop < cursor - 1e-6 or stop + opening["width_mm"] > length + 1e-6:
+                raise ValueError("Railing openings must fit their edge without overlapping")
+            if stop - cursor < 80 and (stop - cursor > 1e-6 or not openings):
+                raise ValueError("Every railing segment must be at least 80 mm")
+            if stop - cursor > 1e-6:
+                segments.append(
+                    tuple(
+                        tuple(a[i] + (b[i] - a[i]) * d / length for i in (0, 1))
+                        for d in (cursor, stop)
+                    )
+                )
+            cursor = stop + opening["width_mm"]
+    return segments
+
+
+def deck_extents(spec):
+    """The deck's extents in balcony coordinates: (x0, x1, y0, y1)."""
+    points, _ = balcony_outline(spec)
+    xs, ys = [x for x, _ in points], [y for _, y in points]
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def _rows(start, available, spec):
+    gap = spec["board_gap_mm"]
+    count = math.ceil((available + gap) / (spec["board_mm"] + gap))
+    board = (available - (count - 1) * gap) / count
+    return [(start + i * (board + gap), board) for i in range(count)]
+
+
+def _clip(polygon, point, normal):
+    """The part of a polygon on the side of the line through `point` that `normal` points to."""
+    out = []
+    for a, b in zip(polygon, polygon[1:] + polygon[:1], strict=True):
+        da = (a[0] - point[0]) * normal[0] + (a[1] - point[1]) * normal[1]
+        db = (b[0] - point[0]) * normal[0] + (b[1] - point[1]) * normal[1]
+        if da >= 0:
+            out.append(a)
+        if (da >= 0) != (db >= 0):
+            t = da / (da - db)
+            out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+    return out
+
+
+def _area(polygon):
+    return (
+        sum(
+            a[0] * b[1] - b[0] * a[1]
+            for a, b in zip(polygon, polygon[1:] + polygon[:1], strict=True)
+        )
+        / 2
+    )
+
+
+def board_zones(spec):
+    """An outline balcony's deck zones, as Revit would split a floor's span direction: one per
+    leg of its walls, a leg ending where the walls turn round a corner of the building (the
+    deck's corner there is reflex). Each zone's boards run along its leg's longest wall edge;
+    neighbouring zones meet on the mitre, the corner's bisector, and a frame member runs under
+    the joint. Returns the zones (clear-opening polygon, board direction u, inward normal n)
+    and the mitres (corner, bisector direction into the deck)."""
+    points, labels = balcony_outline(spec)
+    labels = labels + ["wall"]
+    count = len(points)
+    clear = offset_corners(points, spec["frame_width_mm"])
+    edges = []
+    for a, b in zip(points, points[1:] + points[:1], strict=True):
+        length = math.dist(a, b)
+        edges.append(((b[0] - a[0]) / length, (b[1] - a[1]) / length, length))
+    legs, mitres, current = [], [], []
+    for j in range(count):
+        if labels[j] != "wall":
+            if current:
+                legs.append(current)
+            current = []
+            continue
+        if current:
+            (ux, uy, _), (vx, vy, _) = edges[j - 1], edges[j]
+            if ux * vy - uy * vx > 1e-9:  # a left turn on the clockwise outline: reflex
+                legs.append(current)
+                current = []
+                bisector = (uy + vy, -ux - vx)
+                size = math.hypot(*bisector)
+                mitres.append((points[j], (bisector[0] / size, bisector[1] / size), j))
+        current.append(j)
+    if current:
+        legs.append(current)
+    zones = []
+    for leg in legs:
+        polygon = clear
+        for corner, (dx, dy), j in mitres:
+            if j == leg[0]:  # the leg starts at this mitre: keep its far side
+                side = (-dy, dx)
+            elif j == leg[-1] + 1:
+                side = (dy, -dx)
+            else:
+                continue
+            ahead = points[(leg[0] + 1) % count] if j == leg[0] else points[leg[-1]]
+            if (ahead[0] - corner[0]) * side[0] + (ahead[1] - corner[1]) * side[1] < 0:
+                side = (-side[0], -side[1])
+            polygon = _clip(polygon, corner, side)
+        ux, uy, _ = max((edges[j] for j in leg), key=lambda e: e[2])
+        zones.append((polygon, (ux, uy), (uy, -ux)))
+    total = _area(clear)
+    if len(zones) > 1 and abs(sum(_area(z) for z, _, _ in zones) - total) > 1e-6 * abs(total) + 1:
+        raise ValueError(
+            "An outline balcony's deck zones, split on the mitres where its walls turn, overlap"
+        )
+    for polygon, _, n in zones:
+        across = [x * n[0] + y * n[1] for x, y in polygon]
+        turns = [
+            b > a for a, b in zip(across, across[1:] + across[:1], strict=True) if abs(b - a) > 1e-6
+        ]
+        if len(polygon) < 3 or sum(t != turns[i - 1] for i, t in enumerate(turns)) > 2:
+            raise ValueError(
+                "An outline balcony's boards run along its walls, and each board must cross "
+                "its zone of the deck once"
+            )
+    return zones, [(corner, d) for corner, d, _ in mitres]
+
+
+def deck_boards(spec):
+    """The deck boards' rows. On a rectangle (and its splays), rows across local y as (y of
+    the row's facade side, board width): they fill the frame's clear opening, gap_mm apart,
+    from frame_width_mm in front of the facade to as far short of the front. On an outline
+    balcony, rows across each zone of board_zones, from its wall out, as (zone polygon, u, n,
+    distance along n of the row's wall side, board width)."""
+    fw = spec["frame_width_mm"]
+    if not spec.get("outline"):
+        return _rows(fw, spec["projection_mm"] - 2 * fw, spec)
+    rows = []
+    for polygon, u, n in board_zones(spec)[0]:
+        across = [x * n[0] + y * n[1] for x, y in polygon]
+        rows += [
+            (polygon, u, n, at, width)
+            for at, width in _rows(min(across), max(across) - min(across), spec)
+        ]
+    return rows
+
+
+def wall_runs(spec):
+    """An outline balcony's runs of consecutive wall edges, each as its list of (start, end)
+    edges clockwise; on a rectangle, its rear edge alone."""
+    points, labels = balcony_outline(spec)
+    closed = list(zip(points, points[1:] + points[:1], strict=True))
+    runs, current = [], []
+    for edge, label in zip(closed, labels + ["wall"], strict=True):
+        if label == "wall":
+            current.append(edge)
+        elif current:
+            runs.append(current)
+            current = []
+    return runs + [current]
+
+
 def railing_segments(spec):
     """Railing runs (left, front, right) between the openings, in balcony coordinates.
 
     The railing follows the deck outline 20 mm inside its side and front edges, starting
-    20 mm in front of the facade.
+    20 mm in front of the facade. On an outline balcony it runs 20 mm inside every edge but
+    the wall edges, each run ending 20 mm in front of the walls at its ends.
     """
+    if spec.get("outline"):
+        points, labels = balcony_outline(spec)
+        _, backwards = _outline_order(spec)
+        return outline_runs(spec, labels + ["wall"], offset_corners(points, 20), backwards)
     points, labels = balcony_outline(spec)
     lines = []
     for a, b in zip(points, points[1:], strict=False):
@@ -127,7 +354,7 @@ ROD_MM, ROD_OFFSET_MM, ROD_PIN_MM = 20, 40, (50, 45)
 
 def fixing_sides(spec):
     """The ends a rod or bracket can fix: railed and square (no splay); a wall closes the others."""
-    if spec.get("mounting", "none") in ("none", "cantilever"):
+    if spec.get("mounting", "none") in ("none", "cantilever") or spec.get("outline"):
         return []
     return [
         side
@@ -249,8 +476,28 @@ def own_colour(spec, role):
     )
 
 
-def material_role(spec, index, count):
+def material_role(spec, index, count, host=None):
+    """A solid's render material. `host`: a curtain system's form, which its parts follow."""
     kind = spec["kind"]
+    if kind == "toposurface":  # the site's ground: the render's lawn
+        return "lawn"
+    if kind == "paint":  # a face's finish: by its material, tinted by its colour
+        material = spec.get("material", "").lower()
+        if "brick" in material or "masonry" in material:
+            return "brick"
+        if "timber" in material or "wood" in material:
+            return "deck"
+        if "zinc" in material:
+            return "zinc"
+        return "plaster"
+    if kind == "form":  # Model In-Place: by its material
+        material = spec.get("material", "").lower()
+        for word, role in (("brick", "brick"), ("timber", "deck"), ("wood", "deck"),
+                           ("zinc", "zinc"), ("glass", "glass"), ("concrete", "concrete"),
+                           ("steel", "metal"), ("metal", "metal")):  # fmt: skip
+            if word in material:
+                return role
+        return "plaster"
     if kind == "dormer":
         from tetragon.dormers import part_record
 
@@ -286,17 +533,22 @@ def material_role(spec, index, count):
                 return "concrete"  # the slab; the railing follows it
             boards = 0
         else:
-            available = spec["projection_mm"] - 2 * spec["frame_width_mm"]
-            boards = math.ceil(
-                (available + spec["board_gap_mm"]) / (spec["board_mm"] + spec["board_gap_mm"])
-            )
-            # A UPE frame's fitted rear board follows the boards.
+            boards = len(deck_boards(spec))
+            # A UPE frame's fitted rear boards follow the boards, one per run of wall edges.
             if spec.get("frame_profile", "channel") == "upe160":
-                boards += 1
+                boards += len(wall_runs(spec))
         # Hardwood handrails follow the deck boards, one per railing run.
         if spec.get("handrail_width_mm", 0) > 0:
             boards += len(railing_segments(spec))
         return "deck" if 1 <= index <= boards else "metal"
+    if kind == "curtain_system":  # its glass, then its Solid panels and mullions
+        from tetragon.curtain_system import opaque_count
+
+        return "glass" if host and index < count - opaque_count(spec, host) else "metal"
+    if kind == "wall" and spec.get("curtain"):
+        from tetragon.curtain import panel_count
+
+        return "glass" if index < panel_count(spec) else "metal"  # panels, then mullions
     if kind == "cornice" and "brick" in material:
         return "brick"  # a brick band, e.g. a plinth cornice (sokkelgesims)
     if "plinth" in material or "concrete" in material:
@@ -388,8 +640,9 @@ def export_mesh(objects, project, path):
     for spec in project["elements"]:
         groups = {}
         solids = objects[spec["id"]].Shape.Solids
+        host = specs.get(spec.get("host")) if spec["kind"] == "curtain_system" else None
         for index, solid in enumerate(solids):
-            role = material_role(spec, index, len(solids))
+            role = material_role(spec, index, len(solids), host)
             # A sill or head arch takes its own colour, never the opening's; a dormer's roof
             # and window theirs, never its cladding's.
             sill, arch = opening_parts(spec, len(solids))
@@ -408,7 +661,7 @@ def export_mesh(objects, project, path):
             group = groups.setdefault((role, color, stik), {"vertices": [], "triangles": []})
             if stik:
                 vertices, faces, uv = stik_mesh(
-                    solid, spec, specs[spec["host"]], levels[spec["storey"]]
+                    solid, spec, host_for(specs, spec), levels[spec["storey"]]
                 )
                 group.setdefault("uv", []).extend(uv)
             else:
@@ -426,6 +679,10 @@ def export_mesh(objects, project, path):
             if stik:
                 # The worker's stik texture: joints across u at whole multiples of this.
                 entry["joint_pitch_m"] = STIK_PITCH_MM / 1000
+            if spec["kind"] == "toposurface":
+                # Its lowest surveyed point, where the render's flat ground goes under it.
+                low = levels[spec["storey"]] + min(p[2] for p in spec["points"])
+                entry["terrain_low_m"] = round(low / 1000, 4)
             meshes.append(entry)
     payload = {
         "schema_version": 1,
@@ -438,8 +695,10 @@ def export_mesh(objects, project, path):
                 "id": e["id"],
                 "origin_m": [v / 1000 for v in e["origin"]],
                 "rotation_deg": e["rotation_deg"],
-                "width_m": e["width_mm"] / 1000,
-                "projection_m": e["projection_mm"] / 1000,
+                # Staging dresses a rectangular deck; an outline balcony's is not one, so
+                # it is left bare (rendering.balcony_staging_plan skips it).
+                "width_m": 0 if e.get("outline") else e["width_mm"] / 1000,
+                "projection_m": 0 if e.get("outline") else e["projection_mm"] / 1000,
                 "deck_elevation_m": (
                     next(s["elevation_mm"] for s in project["storeys"] if s["id"] == e["storey"])
                     + e["base_mm"]

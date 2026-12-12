@@ -240,12 +240,15 @@ def test_a_views_properties_are_revits_view_scale_detail_level_view_range_and_na
     assert rows["Cut Plane Offset"]["value"] == 1200 and rows["Cut Plane Offset"]["editable"]
     assert rows["View Name"]["value"] == "First" and not rows["Sheet Number"]["editable"]
     assert [r["label"] for r in groups["Extents"]] == [
-        "Crop View", "Crop Region Visible", "Associated Level", "Cut Plane Offset"
+        "Crop View", "Crop Region Visible", "Associated Level", "Cut Plane Offset", "View Depth",
+        "Rotation on Sheet", "Scope Box",
     ]  # fmt: skip
     # A section has no view range to set, only its crop; an odd scale is offered as it is.
     section = {"id": "a", "title": "A", "kind": "section", "axis": "x", "scale": 75}
     groups = dict(properties.view_palette(section, project))
-    assert [r["label"] for r in groups["Extents"]] == ["Crop View", "Crop Region Visible"]
+    assert [r["label"] for r in groups["Extents"]] == [
+        "Crop View", "Crop Region Visible", "Scope Box",
+    ]  # fmt: skip
     assert 75 in groups["Graphics"][0]["spec"]["values"]
 
     def edit(key, value, view="plan_1"):
@@ -297,3 +300,37 @@ def test_crop_view_gives_a_view_revits_first_crop_region_round_the_model():
     with pytest.raises(ValueError, match="section box"):
         properties.view_edited(project, "m", "crop_view", True, extent)
     assert "Extents" not in dict(properties.view_palette(model, project))
+
+
+def test_a_plans_view_depth_and_underlay_are_its_view_range():
+    """Revit's View Depth and Underlay for a plan: the palette offers them (the levels below
+    as underlays), view_edited sets and clears them, and a section takes neither."""
+    project = {
+        "storeys": [
+            {"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000},
+            {"id": "first", "name": "First", "elevation_mm": 3000, "height_mm": 3000},
+        ],
+        "drawings": [{"id": "p", "title": "First", "kind": "plan", "axis": "z",
+                      "position_mm": 4200},
+                     {"id": "s", "title": "S", "kind": "section", "axis": "x"}],
+    }  # fmt: skip
+    plan = project["drawings"][0]
+    rows = {r["key"]: r for _, group in properties.view_palette(plan, project) for r in group}
+    assert rows["view_depth"]["value"] == 0 and rows["view_depth"]["editable"]
+    assert rows["underlay"]["spec"]["labels"] == ["None", "Ground"]
+    deep = properties.view_edited(project, "p", "view_depth", -1500)
+    assert deep["view_depth_mm"] == -1500
+    under = properties.view_edited(project, "p", "underlay", "ground")
+    assert under["underlay"] == "ground"
+    cleared = properties.view_edited({**project, "drawings": [under]}, "p", "underlay", "")
+    assert "underlay" not in cleared
+    with pytest.raises(ValueError, match="0 or less"):
+        properties.view_edited(project, "p", "view_depth", 500)
+    with pytest.raises(ValueError, match="a plan's"):
+        properties.view_edited(project, "s", "underlay", "ground")
+    from tetragon.view_tools import view_spec
+
+    spec = view_spec({**plan, "view_depth_mm": -1500}, project)
+    assert ((0, 0, 1), 3000 - 1500 - 1) in spec["clips"]
+    spec = view_spec({**plan, "underlay": "ground"}, project)
+    assert ((0, 0, 1), -1) in spec["clips"]  # down to the underlay's level

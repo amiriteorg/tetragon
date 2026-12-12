@@ -37,7 +37,7 @@ def test_shortcuts_are_revits_two_letter_keys_each_once():
     keys = [keys for _, _, keys, _ in view_tools.SHORTCUTS if keys]
     assert len(keys) == len(set(keys))
     # Two letters in sequence, except Revit's own modifier keys for editing.
-    editing = {"Ctrl+O", "Ctrl+Z", "Ctrl+Y", "Ctrl+C", "Ctrl+V", "Del"}
+    editing = {"Ctrl+O", "Ctrl+Z", "Ctrl+Y", "Ctrl+C", "Ctrl+V", "Del", "Ctrl+Left"}
     assert all(
         k in editing or (len(k.split(", ")) == 2 and k.replace(", ", "").isalpha()) for k in keys
     )
@@ -49,6 +49,13 @@ def test_shortcuts_are_revits_two_letter_keys_each_once():
     assert named["Reset Temporary Hide/Isolate"] == "H, R"
     assert named["Select All Instances"] == "S, A"
     assert named["Copy to Clipboard"] == "Ctrl+C" and named["Paste from Clipboard"] == "Ctrl+V"
+    # Revit's Pin, Unpin, Create Similar and Reveal Hidden Elements keys; and Tetragon's for
+    # the tools Revit leaves without (Floor, Roof, Ceiling, Section, Elevation).
+    assert (named["Pin"], named["Unpin"], named["Create Similar"]) == ("P, N", "U, P", "C, S")
+    assert named["Reveal Hidden Elements"] == "R, H"
+    assert [named[n] for n in ("Floor", "Roof", "Ceiling", "Section", "Elevation")] == [
+        "F, L", "R, F", "C, E", "S, C", "E, V"
+    ]  # fmt: skip
     rows = view_tools.shortcut_rows()
     assert ("ZF", "Zoom to Fit", "Fit the model in the view") in rows
     assert set(view_tools.VISUAL_STYLES) <= {c for c, *_ in view_tools.SHORTCUTS}
@@ -89,6 +96,21 @@ def test_temporary_hide_and_isolate_add_up_and_reset_shows_only_what_they_hid(pr
     ]
     state.reset()
     assert state.isolate_categories(records, ids, ["window"]) == ["wall"]
+
+
+def test_reveal_hidden_shows_whats_hidden_until_off_and_unhide_keeps_it_shown():
+    """Revit's Reveal Hidden Elements (RH): on, the hidden elements show in magenta; hiding
+    more while on keeps them shown, tinted; Unhide in View shows one for good; off, the rest
+    hide again."""
+    state = view_tools.RevealHidden()
+    assert not state.active and state.summary() == "" and state.hidden(["a"]) == []
+    assert state.reveal(["a", "b", "c", "d"], visible=["a", "d"]) == ["b", "c"]
+    assert state.active and state.summary().startswith("Reveal Hidden Elements: 2 hidden")
+    assert state.hidden(["a", "b"]) == ["a"]  # b is shown tinted already
+    assert state.unhidden(["c", "d"]) == ["c"]  # d was never hidden
+    assert state.conceal() == ["b", "a"] and not state.active
+    assert state.unhidden(["b"]) == []
+    assert view_tools.REVEAL_COLOR == (0.75, 0.0, 0.6)
 
 
 def test_visibility_graphics_rows_show_each_category_state(project_data):
@@ -163,7 +185,8 @@ def test_ribbon_buttons_are_registered_commands_with_icons(monkeypatch):
     assert {"Tetragon_PasteAlignedLevels", "Tetragon_PasteAlignedCurrentView"} <= set(commands())
     icons = {button[2] for _, panels in RIBBON for _, buttons in panels for button in buttons}
     assert all((workbench.ICONS / f"{icon}.svg").is_file() for icon in icons)
-    assert [tab for tab, _ in RIBBON] == ["Architecture", "Annotate", "View", "Modify", "Manage"]
+    assert [tab for tab, _ in RIBBON] == ["Architecture", "Annotate", "Massing & Site", "View", "Modify",
+                                         "Manage"]  # fmt: skip
 
 
 def registered(monkeypatch):
@@ -198,25 +221,42 @@ def test_ribbon_stacks_small_buttons_three_to_a_column_as_revit():
     def shape(tab, panel):
         return [(kind, [b[0] for b in stack]) for kind, stack in ribbon.columns(panels[tab, panel])]
 
-    # Revit's crowded panels: Modify's twelve tools in four columns of three, Temporary
-    # Hide/Isolate in one, Paste large beside Copy to Clipboard and Match Type.
+    # Revit's crowded panels: Modify's fourteen tools in columns of three, Pin and Unpin
+    # with Delete; Temporary Hide/Isolate's five and Hide in View's three; Paste large beside
+    # Copy to Clipboard and Match Type.
     modify = shape("Modify", "Modify")
-    assert [kind for kind, _ in modify] == [ribbon.SMALL] * 4
-    assert [len(stack) for _, stack in modify] == [3, 3, 3, 3]
+    assert [kind for kind, _ in modify] == [ribbon.SMALL] * 5
+    assert [len(stack) for _, stack in modify] == [3, 3, 3, 3, 2]
+    assert modify[3][1] == ["Tetragon_Pin", "Tetragon_Unpin", "Tetragon_Delete"]
     assert shape("View", "Temporary Hide/Isolate") == [
         (
             ribbon.SMALL,
-            ["Tetragon_HideElement", "Tetragon_IsolateCategory", "Tetragon_ResetTemporary"],
+            ["Tetragon_HideElement", "Tetragon_IsolateElement", "Tetragon_HideCategory"],
+        ),
+        (ribbon.SMALL, ["Tetragon_IsolateCategory", "Tetragon_ResetTemporary"]),
+    ]
+    assert shape("View", "Hide in View") == [
+        (
+            ribbon.SMALL,
+            ["Tetragon_HideInView", "Tetragon_UnhideInView", "Tetragon_RevealHidden"],
         )
+    ]
+    # Revit's Create panel: Create Group (with Ungroup and Update Group), then Create Similar.
+    assert shape("Modify", "Create") == [
+        (ribbon.SMALL, ["Tetragon_CreateGroup", "Tetragon_Ungroup", "Tetragon_UpdateGroup"]),
+        (ribbon.SMALL, ["Tetragon_CreateSimilar"]),
+    ]
+    assert shape("Modify", "Doors & Windows") == [
+        (ribbon.SMALL, ["Tetragon_FlipHand", "Tetragon_FlipFacing"])
     ]
     assert shape("Modify", "Clipboard") == [
         ("large", ["Tetragon_Paste"]),
         (ribbon.SMALL, ["Tetragon_CopyToClipboard", "Tetragon_MatchType"]),
     ]
-    assert shape("Architecture", "Build")[-1] == (
-        ribbon.SMALL,
-        ["Tetragon_DefinesSlope", "Tetragon_Gutter", "Tetragon_Sweep"],
-    )
+    assert shape("Architecture", "Build")[-2:] == [
+        (ribbon.SMALL, ["Tetragon_DefinesSlope", "Tetragon_Gutter", "Tetragon_Sweep"]),
+        (ribbon.SMALL, ["Tetragon_Drain", "Tetragon_DoorPanel", "Tetragon_CurtainPanel"]),
+    ]
     # The primary tools stay large.
     for command in ("Tetragon_Wall", "Tetragon_Door", "Tetragon_Modify", "Tetragon_Properties"):
         assert all(
@@ -491,18 +531,21 @@ def test_plans_mark_sections_and_elevations_as_revit_does():
     ]  # fmt: skip
     markers = {m["label"]: m for m in view_tools.view_markers({"drawings": drawings}, box, size)}
     assert sorted(markers) == ["A-A", "B-B", "Elevation 1 - a", "South"]
-    aa = markers["A-A"]  # along y at x = 7230, looking -x (direction 1), named east of its foot
+    aa = markers["A-A"]  # along y at x = 7230, looking -x (direction 1), named east of both heads
     assert aa["line"] == ((7230, -800), (7230, 10800)) and aa["heads"] == list(aa["line"])
     assert aa["look"] == (-1, 0) and aa["justify"] == "LEFT" and aa["label_at"] == (7790, -800)
-    bb = markers["B-B"]  # along x, looking +y, named under its west head
+    assert aa["labels_at"] == [(7790, -800), (7790, 10800)]
+    bb = markers["B-B"]  # along x, looking +y, named under both heads
     assert bb["line"] == ((-800, 5000), (16800, 5000)) and bb["look"] == (0, 1)
     assert bb["justify"] == "CENTER" and bb["label_at"] == (-800, 4040)
+    assert bb["labels_at"] == [(-800, 4040), (16800, 4040)]
     # 5 sizes south, past the section heads, its arrow north, 4 sizes east of A-A's line (it
     # was 770 off it); named to the east
     south = markers["South"]
     assert south["drawings"] == ["south", "p_south"] and south["heads"] == [(8830, -2000)]
     assert south["look"] == (0, 1) and south["line"] is None  # to its east, one marker for two
     assert (south["label_at"], south["justify"]) == ((9390, -2000), "LEFT")
+    assert south["labels_at"] == [(9390, -2000)]
     east = markers["Elevation 1 - a"]  # where it was placed, east of the model, looking west
     assert east["heads"] == [(25000, 6600)] and east["look"] == (-1, 0)  # north of B-B's
     assert (east["label_at"], east["justify"]) == ((25000, 7560), "CENTER")  # over it

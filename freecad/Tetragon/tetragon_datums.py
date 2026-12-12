@@ -83,7 +83,10 @@ def hit_at(record, position):
         return None
     pixels = round(PICK_PIXELS * screen_scale(view))
     tolerance = math.dist(tuple(view.getPoint(x, y)), tuple(view.getPoint(x + pixels, y)))
-    found = annotation_at(drawing, point, tolerance)
+    from tetragon.detail_components import family_map
+
+    found = annotation_at(drawing, point, tolerance, family_map(project)) or keynote_at(
+        project, drawing, point, tolerance)  # fmt: skip
     if found is not None:
         return "annotation", found
     if in_section(drawing):
@@ -93,6 +96,21 @@ def hit_at(record, position):
     if found is None and region_at(drawing, point) is not None:
         found = "annotation", region_at(drawing, point)
     return found
+
+
+def keynote_at(project, drawing, point, tolerance):
+    """The keynote whose box or leader a click falls on, as the view draws it now (an Element
+    keynote at its element: tetragon.keynotes.resolve), or None."""
+    from tetragon.dimension_refs import resolve_drawing
+    from tetragon.view_tools import annotation_at
+
+    keyed = {a["id"]: a for a in drawing.get("annotations", []) if a["kind"] == "keynote"}
+    if not keyed:
+        return None
+    drawn = resolve_drawing(drawing, project)
+    notes = [a for a in drawn["annotations"] if a["id"] in keyed]
+    found = annotation_at({**drawn, "annotations": notes}, point, tolerance)
+    return keyed[found["id"]] if found is not None else None
 
 
 class Picks(QtCore.QObject):
@@ -207,7 +225,9 @@ def select(record, kind, datum):
     for child in (pick, material, style):
         node.addChild(child)
     if kind == "annotation":
-        lines = annotation_lines(datum, drawing)
+        from tetragon.detail_components import family_map
+
+        lines = annotation_lines(datum, drawing, family_map(tetragon_views.project_of(record)))
         name = ANNOTATION_NAMES[datum["kind"]]
     else:
         lines, name = datum_lines(kind, datum), datum_name(kind, datum)

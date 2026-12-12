@@ -18,11 +18,23 @@ SHORTCUTS = (
     ("Tetragon_Wall", "Wall", "W, A", "Place walls: click the start, then each end"),
     ("Tetragon_Door", "Door", "D, R", "Place doors: click on a wall"),
     ("Tetragon_Window", "Window", "W, N", "Place windows: click on a wall"),
-    ("Tetragon_Floor", "Floor", "", "Sketch a floor's boundary; Enter finishes it"),
+    ("Tetragon_Floor", "Floor", "F, L", "Sketch a floor's boundary; Enter finishes it"),
     ("Tetragon_Component", "Component", "C, M", "Place a door, window or balcony family on a wall"),
     ("Tetragon_Column", "Column", "C, L", "Place columns: click where each stands; Space turns it"),
+    (
+        "Tetragon_Fixture",
+        "Fixture",
+        "",
+        "Place kitchen and bathroom fixtures: near a wall, its back to the wall and its side to "
+        "a corner or the unit beside it; Space turns it",
+    ),
     ("Tetragon_Railing", "Railing", "", "Sketch a railing's path; Enter finishes it"),
-    ("Tetragon_Ceiling", "Ceiling", "", "Place a ceiling: click inside the walls of a room"),
+    (
+        "Tetragon_Ceiling",
+        "Ceiling",
+        "C, E",
+        "Place a ceiling: click inside the walls of a room, or tick Sketch and draw its boundary",
+    ),
     (
         "Tetragon_Callout",
         "Callout",
@@ -42,12 +54,80 @@ SHORTCUTS = (
         "",
         "A cornice or sweep along picked walls, or points; Enter finishes it",
     ),
-    ("Tetragon_Roof", "Roof", "", "Roof by Footprint: two corners along an edge, then its width"),
+    (
+        "Tetragon_Roof",
+        "Roof",
+        "R, F",
+        "Roof by Footprint: two corners along an edge, then its width",
+    ),
+    (
+        "Tetragon_ExtrudedRoof",
+        "Roof by Extrusion",
+        "",
+        "A roof drawn in section and run along a line: click its start and end, then its side "
+        "for the span; Shape and Rise in the Options Bar",
+    ),
     (
         "Tetragon_Dormer",
         "Dormer",
         "",
         "Place a dormer: click on a roof slope where its front goes; it opens the roof",
+    ),
+    (
+        "Tetragon_Ramp",
+        "Ramp",
+        "",
+        "A ramp by its run: click the middle of its foot, then its head; Width and Rise in the "
+        "Options Bar",
+    ),
+    (
+        "Tetragon_WallOpening",
+        "Wall Opening",
+        "",
+        "A rectangular hole through a wall: click its two sides on the wall; Height and Sill in "
+        "the Options Bar",
+    ),
+    (
+        "Tetragon_OpeningByFace",
+        "Opening by Face",
+        "",
+        "Sketch an opening over a roof, cut square to its slope: a skylight's well",
+    ),
+    (
+        "Tetragon_VerticalOpening",
+        "Vertical Opening",
+        "",
+        "Sketch an opening over a roof, cut straight down through it: a chimney's or shaft's hole",
+    ),
+    (
+        "Tetragon_Shaft",
+        "Shaft",
+        "",
+        "Cut a shaft through the floors and ceilings up to a level: sketch its outline",
+    ),
+    (
+        "Tetragon_Toposurface",
+        "Toposurface",
+        "",
+        "Model the site's ground from points: click each at the Elevation typed, Enter to finish",
+    ),
+    (
+        "Tetragon_Tree",
+        "Tree",
+        "",
+        "Plant a tree on the site: its species and crown in the Options Bar, then click",
+    ),
+    (
+        "Tetragon_Hedge",
+        "Hedge",
+        "",
+        "A hedge on the site: click along its line, Enter finishes it",
+    ),
+    (
+        "Tetragon_Lawn",
+        "Lawn",
+        "",
+        "A lawn on the site: sketch its outline, the first point again closes it",
     ),
     (
         "Tetragon_Stair",
@@ -65,6 +145,12 @@ SHORTCUTS = (
     ("Tetragon_Copy", "Copy", "C, O", "Copy the selection: click the start point, then the end"),
     ("Tetragon_Rotate", "Rotate", "R, O", "Rotate the selection: the centre, then two rays"),
     ("Tetragon_Mirror", "Mirror - Draw Axis", "D, M", "Mirror the selection about a drawn axis"),
+    (
+        "Tetragon_MirrorPickAxis",
+        "Mirror - Pick Axis",
+        "M, M",
+        "Mirror the selection about a line you click: a wall's face, a jamb or a grid",
+    ),
     ("Tetragon_Dimension", "Aligned Dimension", "D, I", "Dimension two points in this view"),
     (
         "Tetragon_AngularDimension",
@@ -80,6 +166,13 @@ SHORTCUTS = (
         "Tag an element in this view with its mark or type",
     ),
     (
+        "Tetragon_TagAll",
+        "Tag All Not Tagged",
+        "",
+        "Tag every door, window or other element of the categories chosen on this plan that "
+        "has no tag yet; the tags follow their elements",
+    ),
+    (
         "Tetragon_SpotElevation",
         "Spot Elevation",
         "E, L",
@@ -90,6 +183,76 @@ SHORTCUTS = (
         "Detail Line",
         "D, L",
         "Draw detail lines in this view, in a line style: two clicks a line, or a rectangle",
+    ),
+    (
+        "Tetragon_DetailComponent",
+        "Detail Component",
+        "",
+        "Place a detail component in this view: a timber or steel section, a brick, a block, "
+        "insulation or a gutter, from the Type Selector",
+    ),
+    (
+        "Tetragon_RepeatingDetail",
+        "Repeating Detail",
+        "",
+        "Lay a detail component along a line in this view, as brick or block coursing: two "
+        "clicks",
+    ),
+    (
+        "Tetragon_CreateDetailFamily",
+        "Create Detail Family",
+        "",
+        "Save this view's detail lines and filled regions as a detail family: click two "
+        "corners of a window round them, then name it; place it with Component",
+    ),
+    (
+        "Tetragon_CreateProfileFamily",
+        "Create Profile Family",
+        "",
+        "Save a profile sketched in this view's detail lines as a sweep, cornice or gutter "
+        "family, or an outline sketched in a plan as a form family: click two corners of a "
+        "window round its closed lines, then its insertion point, then name it; place it with "
+        "Sweep, or a form with Component",
+    ),
+    (
+        "Tetragon_DetailGroup",
+        "Place Detail Group",
+        "",
+        "Place another instance of a detail group in this view, or any seen the same way: "
+        "choose the group and its rotation, then click where its origin goes",
+    ),
+    (
+        "Tetragon_CreateDetailGroup",
+        "Create Detail Group",
+        "",
+        "Group this view's detailing: click two corners of a window round the detail lines, "
+        "regions, components and text to group, then name it",
+    ),
+    (
+        "Tetragon_Legend",
+        "Legend",
+        "",
+        "Place a legend keying this view's fill patterns, line styles and detail components; "
+        "it keeps its size on paper",
+    ),
+    (
+        "Tetragon_ElementKeynote",
+        "Element Keynote",
+        "",
+        "Keynote an element in this plan: its Keynote type parameter, boxed, with a leader; it "
+        "follows the element",
+    ),
+    (
+        "Tetragon_UserKeynote",
+        "User Keynote",
+        "",
+        "Keynote what you click with a key from the keynote table, boxed, with a leader",
+    ),
+    (
+        "Tetragon_KeynoteLegend",
+        "Keynote Legend",
+        "",
+        "Place a legend of this view's keynotes: each key beside its text, kept up to date",
     ),
     (
         "Tetragon_RevisionCloud",
@@ -111,10 +274,23 @@ SHORTCUTS = (
     ),
     ("Tetragon_Trim", "Trim/Extend to Corner", "T, R", "Run two walls to where they meet"),
     (
+        "Tetragon_TrimSingle",
+        "Trim/Extend Single Element",
+        "",
+        "Click a boundary, then a wall's part to keep: it runs to the boundary",
+    ),
+    (
+        "Tetragon_TrimMultiple",
+        "Trim/Extend Multiple Elements",
+        "",
+        "Click a boundary, then the part to keep of each wall to run to it",
+    ),
+    (
         "Tetragon_EditBoundary",
         "Edit Boundary",
         "",
-        "Edit a floor's boundary or a roof's footprint: move, add or remove its corners",
+        "Edit a floor's or ceiling's boundary or a roof's footprint: move, add or remove its "
+        "corners",
     ),
     (
         "Tetragon_AttachTopBase",
@@ -128,6 +304,39 @@ SHORTCUTS = (
         "Detach Top/Base",
         "",
         "Detach the walls' tops from a roof, floor or sweep: the walls, then it",
+    ),
+    (
+        "Tetragon_Paint",
+        "Paint",
+        "",
+        "Paint a wall's face with a material from the Options Bar: click the wall on the side "
+        "to paint",
+    ),
+    (
+        "Tetragon_SplitFace",
+        "Split Face",
+        "",
+        "Paint part of a wall's face: click where the part starts and ends along the wall, on "
+        "the side to paint, up to the Options Bar's Height",
+    ),
+    (
+        "Tetragon_JoinGeometry",
+        "Join Geometry",
+        "J, G",
+        "Join two elements where they meet: click the one that cuts, then the one it cuts (a "
+        "column then a floor, a roof then a wall)",
+    ),
+    (
+        "Tetragon_UnjoinGeometry",
+        "Unjoin Geometry",
+        "",
+        "Unjoin two elements: click one, then the other; neither cuts the other",
+    ),
+    (
+        "Tetragon_SwitchJoinOrder",
+        "Switch Join Order",
+        "",
+        "Make the other of two joined elements cut: click one, then the other",
     ),
     (
         "Tetragon_WallJoins",
@@ -147,7 +356,98 @@ SHORTCUTS = (
         "Tetragon_DefinesSlope",
         "Defines Slope",
         "",
-        "Click an edge of a roof by footprint to make it slope, or stand as a gable",
+        "Click an edge of a roof by footprint to make it slope, or stand as a gable; or a "
+        "floor's edge to slope it by the Options Bar's Slope %",
+    ),
+    (
+        "Tetragon_ModelInPlace",
+        "Model In-Place",
+        "",
+        "Model a one-off element in the project, an extrusion: sketch its outline, its height "
+        "the Options Bar's",
+    ),
+    (
+        "Tetragon_InPlaceBlend",
+        "Blend",
+        "",
+        "Model in place a blend: sketch its base boundary, then its top with as many corners; "
+        "it lofts between them up the Options Bar's Height",
+    ),
+    (
+        "Tetragon_InPlaceRevolve",
+        "Revolve",
+        "",
+        "Model in place a revolve: click its axis, then its radius; the Options Bar's Profile "
+        "(dome, cone, cylinder) turns about it up to its Height",
+    ),
+    (
+        "Tetragon_InPlaceMass",
+        "In-Place Mass",
+        "",
+        "Model a massing shape in the project: sketch its outline, its height the Options Bar's; "
+        "seen through, it holds curtain systems on its faces and stays out of drawings and renders",
+    ),
+    (
+        "Tetragon_CurtainSystem",
+        "Curtain System",
+        "",
+        "Click faces of an in-place form or mass (near an edge: its side; inside: its top), then "
+        "Enter: a curtain grid on them, bays no larger than the Options Bar's Spacing",
+    ),
+    (
+        "Tetragon_WallByFace",
+        "Wall by Face",
+        "",
+        "Click the sides of an in-place form or mass (near an edge), then Enter: a wall of the "
+        "Type Selector's type on each, its Location Line on the face",
+    ),
+    (
+        "Tetragon_FloorByFace",
+        "Floor by Face",
+        "",
+        "Click inside an in-place form or mass: a floor of the Type Selector's type at each "
+        "level it spans, its boundary the form's section there",
+    ),
+    (
+        "Tetragon_UpdateToFace",
+        "Update to Face",
+        "",
+        "Make the selected walls, floors and roofs made by face again from their form or mass as "
+        "it is now",
+    ),
+    (
+        "Tetragon_RoofByFace",
+        "Roof by Face",
+        "",
+        "Click inside an in-place form or mass: a flat roof of the Type Selector's type on its "
+        "top, its underside on it",
+    ),
+    (
+        "Tetragon_ModifySubElements",
+        "Modify Sub Elements",
+        "",
+        "Click near a floor's corner to stand it at the Options Bar's Elevation above the "
+        "floor: the floor warps through its corners (0 puts it back)",
+    ),
+    (
+        "Tetragon_Drain",
+        "Drain",
+        "",
+        "Click on a floor where its drain goes: its top layer falls to it by the Options Bar's "
+        "Depth (on a drain: take it away)",
+    ),
+    (
+        "Tetragon_CurtainPanel",
+        "Curtain Panel",
+        "",
+        "Click a curtain wall's bay to make its panels the Options Bar's Panel: Solid (an opaque "
+        "spandrel), Empty or Glass",
+    ),
+    (
+        "Tetragon_DoorPanel",
+        "Door Panel",
+        "",
+        "Click a curtain wall's bay to make it a glazed door (single or double), or glass again",
     ),
     (
         "Tetragon_Offset",
@@ -167,11 +467,17 @@ SHORTCUTS = (
         "A, R",
         "Copies of the selection in a row: the start point, then the end",
     ),
-    ("Tetragon_Section", "Section", "", "Draw a section line in a plan; its view opens"),
+    (
+        "Tetragon_ArrayRadial",
+        "Radial Array",
+        "",
+        "Copies of the selection round a centre: the centre, then the start and end rays",
+    ),
+    ("Tetragon_Section", "Section", "S, C", "Draw a section line in a plan; its view opens"),
     (
         "Tetragon_Elevation",
         "Elevation",
-        "",
+        "E, V",
         "Click in a plan where to look at the building from; its view opens",
     ),
     ("Tetragon_FloorPlan", "Floor Plan", "", "Make a floor plan view of a level"),
@@ -192,6 +498,26 @@ SHORTCUTS = (
         "Duplicate with Detailing",
         "",
         "Duplicate the view in front with its dimensions, notes and tags; the copy opens",
+    ),
+    (
+        "Tetragon_DuplicateDependent",
+        "Duplicate as Dependent",
+        "",
+        "Duplicate this view as a dependent: it shows this view, with its own crop and sheet, "
+        "and follows its changes",
+    ),
+    (
+        "Tetragon_Matchline",
+        "Matchline",
+        "",
+        "Place matchlines on this view (or its parent) where its dependent views meet, each "
+        "side labelled with the sheet the other part is on",
+    ),
+    (
+        "Tetragon_ScopeBox",
+        "Scope Box",
+        "",
+        "Draw a scope box in a plan, two corners: views put on it in Properties crop to it",
     ),
     (
         "Tetragon_Schedule",
@@ -242,8 +568,81 @@ SHORTCUTS = (
     ("Tetragon_Undo", "Undo", "Ctrl+Z", "Undo the last edit to the project"),
     ("Tetragon_Redo", "Redo", "Ctrl+Y", "Redo the edit undone"),
     ("Tetragon_Delete", "Delete", "Del", "Delete the selected elements from the project"),
-    ("Tetragon_FlipHand", "Flip Hand", "", "Swap the side the selected doors are hinged on"),
-    ("Tetragon_FlipFacing", "Flip Facing", "", "Swap the side the selected doors open to"),
+    (
+        "Tetragon_FlipHand",
+        "Flip Hand",
+        "",
+        "Swap the side the selected doors are hinged on, and mirror the selected windows' panes",
+    ),
+    (
+        "Tetragon_MultistoryStairs",
+        "Multistory Stairs",
+        "",
+        "Repeat the selected stair on each level up to a top level you choose, with its railings",
+    ),
+    (
+        "Tetragon_WallReveal",
+        "Wall Reveal",
+        "",
+        "Cut a horizontal groove along the selected walls' face: its height above the base, size "
+        "and face in the dialog",
+    ),
+    ("Tetragon_FlipFacing", "Flip Facing", "",
+     "Swap the side the selected doors open to; turn selected walls round, exterior to interior"),
+    (
+        "Tetragon_Pin",
+        "Pin",
+        "P, N",
+        "Pin the selected elements where they are: Move, Rotate, Align, Trim and Delete leave "
+        "them until they are unpinned",
+    ),
+    ("Tetragon_Unpin", "Unpin", "U, P", "Unpin the selected elements, so they can move again"),
+    (
+        "Tetragon_CreateGroup",
+        "Create Group",
+        "G, P",
+        "Make the selected elements one model group, with the doors and windows their walls "
+        "host; Place Model Group places it again",
+    ),
+    (
+        "Tetragon_Ungroup",
+        "Ungroup",
+        "",
+        "Free the selected elements' group instances: their members become plain elements",
+    ),
+    (
+        "Tetragon_UpdateGroup",
+        "Update Group",
+        "",
+        "After editing one instance of a model group, rebuild its other instances from it, "
+        "each where it stands (Revit's Finish Edit Group)",
+    ),
+    (
+        "Tetragon_ModelLine",
+        "Model Line",
+        "L, I",
+        "Draw model lines on this level, point after point (Enter to finish), in a line style: "
+        "every view of the level and its sections and elevations show them",
+    ),
+    (
+        "Tetragon_ModelText",
+        "Model Text",
+        "",
+        "Place letters built in 3D: a house number or sign on a facade, or text lying in plan",
+    ),
+    (
+        "Tetragon_PlaceGroup",
+        "Place Model Group",
+        "",
+        "Place another instance of a model group: choose the group and its rotation, then click "
+        "where its origin goes",
+    ),
+    (
+        "Tetragon_CreateSimilar",
+        "Create Similar",
+        "C, S",
+        "Place another element of the selected one's type: its tool starts with that type",
+    ),
     (
         "Tetragon_CopyToClipboard",
         "Copy to Clipboard",
@@ -318,6 +717,12 @@ SHORTCUTS = (
     ("Tetragon_HideInView", "Hide in View: Elements", "E, H", "Hide the selected elements"),
     ("Tetragon_UnhideInView", "Unhide in View: Elements", "E, U", "Show the selected elements"),
     (
+        "Tetragon_RevealHidden",
+        "Reveal Hidden Elements",
+        "R, H",
+        "Show the hidden elements in magenta, to select and unhide them (EU); again to hide them",
+    ),
+    (
         "Tetragon_VisibilityGraphics",
         "Visibility/Graphics",
         "V, V",
@@ -329,6 +734,24 @@ SHORTCUTS = (
         "Select All Instances",
         "S, A",
         "Select every element of the selected elements' types",
+    ),
+    (
+        "Tetragon_SelectAllVisible",
+        "Select All Instances: Visible in View",
+        "",
+        "Select every element of the selected elements' types that the view in front shows",
+    ),
+    (
+        "Tetragon_Filter",
+        "Filter",
+        "",
+        "Narrow the selection to the categories ticked, as Revit's Filter",
+    ),
+    (
+        "Tetragon_SelectPrevious",
+        "Select Previous",
+        "Ctrl+Left",
+        "Select again what was selected before",
     ),
     ("Tetragon_Wireframe", "Wireframe", "W, F", "Visual style: wireframe"),
     ("Tetragon_HiddenLine", "Hidden Line", "H, L", "Visual style: hidden line"),
@@ -356,7 +779,48 @@ SHORTCUTS = (
         "Put the selected elements, with what they host, in a design option or the main model",
     ),
     ("Tetragon_KeyboardShortcuts", "Keyboard Shortcuts", "K, S", "List these shortcuts"),
-)
+    # The contextual tab's Draw panel and Mode (tetragon.ribbon.tool_context).
+    ("Tetragon_DrawLine", "Line", "", "Draw by lines: click each point"),
+    ("Tetragon_DrawArc", "Start-End-Radius Arc", "",
+     "Draw a curved wall: click its start, its end, then how far its middle bulges"),
+    ("Tetragon_DrawCenterArc", "Center-ends Arc", "",
+     "Draw a curved run: click its centre, then the middle of its foot, then of its head"),
+    ("Tetragon_DrawSpiral", "Spiral Full-Step", "",
+     "Draw a spiral stair: click its centre, then its first riser's outer end"),
+    ("Tetragon_DrawRisers", "Riser Lines", "",
+     "Sketch a stair by its riser lines: click each from its left end to its right, in "
+     "climbing order; Enter or Finish places it"),
+    ("Tetragon_DrawRectangle", "Rectangle", "", "Draw a rectangle: click two opposite corners"),
+    ("Tetragon_DrawPickLines", "Pick Lines", "",
+     "Draw along lines you click: walls' faces or centre lines, jambs, grids"),
+    ("Tetragon_DrawPickWalls", "Pick Walls", "", "Draw round walls you click, in order"),
+    ("Tetragon_FinishEditMode", "Finish Edit Mode", "", "Finish the sketch and save it"),
+    ("Tetragon_CancelEditMode", "Cancel Edit Mode", "", "Leave the sketch without saving it"),
+    # Revit's snap overrides, for the running tool's next click.
+    ("Tetragon_SnapEndpoints", "Snap to Endpoints", "S, E",
+     "The next click snaps only to ends, in three times the reach"),
+    ("Tetragon_SnapMidpoints", "Snap to Midpoints", "S, M",
+     "The next click snaps only to midpoints, in three times the reach"),
+    ("Tetragon_SnapIntersections", "Snap to Intersections", "S, I",
+     "The next click snaps only to where lines cross, in three times the reach"),
+    ("Tetragon_SnapNearest", "Snap to Nearest", "S, N",
+     "The next click snaps onto the nearest line: a wall's, an element's edge or a grid"),
+    ("Tetragon_SnapPerpendicular", "Snap to Perpendicular", "S, P",
+     "The next click snaps to the foot of the perpendicular from the last point"),
+    ("Tetragon_SnapsOff", "Snaps Off", "S, O", "The next click takes the point as picked"),
+    ("Tetragon_SnapOverrideOff", "Turn Override Off", "S, S", "Snap as usual again"),
+)  # fmt: skip
+
+# The snap override each of those commands sets (tetragon.placing.SNAP_OVERRIDES; None: off).
+SNAP_COMMANDS = {
+    "Tetragon_SnapEndpoints": "endpoint",
+    "Tetragon_SnapMidpoints": "midpoint",
+    "Tetragon_SnapIntersections": "intersection",
+    "Tetragon_SnapNearest": "nearest",
+    "Tetragon_SnapPerpendicular": "perpendicular",
+    "Tetragon_SnapsOff": "off",
+    "Tetragon_SnapOverrideOff": None,
+}
 
 # Revit's visual styles as FreeCAD's draw styles: Std_DrawStyle's items, by index (as is,
 # points, wireframe, hidden line, no shading, shaded, flat lines). Revit's Shaded shows edges
@@ -483,6 +947,154 @@ class TemporaryVisibility:
         )
 
 
+# Revit's Reveal Hidden Elements draws what is hidden in this colour, and frames the view in it.
+REVEAL_COLOR = (0.75, 0.0, 0.6)
+
+
+class RevealHidden:
+    """Revit's Reveal Hidden Elements (RH) for one model: while it is on, the hidden elements
+    show, in REVEAL_COLOR, to be selected and unhidden; off, those still hidden hide again.
+
+    `revealed` is the ids shown because they were hidden. Each call returns the ids whose look
+    changes: to show tinted, to show as they are, or to hide.
+    """
+
+    def __init__(self):
+        self.revealed = None  # off; a list while on
+
+    @property
+    def active(self):
+        return self.revealed is not None
+
+    def reveal(self, ids, visible):
+        """Turn it on: the ids of these elements not visible, to show tinted."""
+        visible = set(visible)
+        self.revealed = [id for id in ids if id not in visible]
+        return list(self.revealed)
+
+    def hidden(self, ids):
+        """These were hidden while it is on: they stay shown, tinted (Revit's EH in this mode).
+        The ids to tint."""
+        if not self.active:
+            return []
+        ids = [id for id in ids if id not in self.revealed]
+        self.revealed.extend(ids)
+        return ids
+
+    def unhidden(self, ids):
+        """These were shown for good (Unhide in View, a category shown in Visibility/Graphics,
+        Reset): they keep showing, as they are. The ids to restyle."""
+        if not self.active:
+            return []
+        ids = set(ids)
+        back = [id for id in self.revealed if id in ids]
+        self.revealed = [id for id in self.revealed if id not in ids]
+        return back
+
+    def conceal(self):
+        """Turn it off: the ids to hide again."""
+        hide, self.revealed = self.revealed or [], None
+        return hide
+
+    def summary(self):
+        if not self.active:
+            return ""
+        count = len(self.revealed)
+        return (
+            f"Reveal Hidden Elements: {count} hidden element{'s' if count != 1 else ''} in "
+            "magenta. Unhide in View (EU) shows one for good; RH again hides the rest."
+        )
+
+
+# ---------------------------------------------------------------- selection
+
+
+def drag_mode(start, end):
+    """Revit's selection box: dragged left to right it is a window, taking what lies wholly
+    inside it; right to left a crossing, taking what it touches."""
+    return "window" if end[0] >= start[0] else "crossing"
+
+
+def boxed(outlines, corner, other, crossing=False):
+    """The ids a selection box between two screen corners takes, in `outlines`' order: each
+    id's outline is a list of screen polylines ([(x, y), …]; a closed one ends where it
+    starts). A window takes an outline wholly inside the box; a crossing one the box touches:
+    a point inside it, an edge across it, or the box inside a closed outline."""
+    from tetragon.placing import inside, segment_crossing
+
+    x0, x1 = sorted((corner[0], other[0]))
+    y0, y1 = sorted((corner[1], other[1]))
+    box = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    edges = list(zip(box, box[1:] + box[:1], strict=True))
+
+    def within(p):
+        return x0 <= p[0] <= x1 and y0 <= p[1] <= y1
+
+    out = []
+    for id, lines in outlines.items():
+        points = [p for line in lines for p in line]
+        if not points:
+            continue
+        if not crossing:
+            if all(within(p) for p in points):
+                out.append(id)
+            continue
+        touched = any(within(p) for p in points)
+        touched = touched or any(
+            segment_crossing((a, b), edge) is not None
+            for line in lines
+            for a, b in zip(line, line[1:], strict=False)
+            for edge in edges
+        )
+        touched = touched or any(
+            len(line) > 3 and tuple(line[0]) == tuple(line[-1]) and inside(line[:-1], box[0])
+            for line in lines
+        )
+        if touched:
+            out.append(id)
+    return out
+
+
+def combined(current, picked, how=None):
+    """A selection after picking `picked`, as Revit's keys have it: Ctrl ("add") adds them,
+    Shift ("remove") takes them out, else they are the selection. Ids in order, once each."""
+    if how == "add":
+        return list(dict.fromkeys([*current, *picked]))
+    if how == "remove":
+        gone = set(picked)
+        return [id for id in current if id not in gone]
+    return list(dict.fromkeys(picked))
+
+
+def tab_groups(hit_ids, chains=None):
+    """What Revit's Tab selects in turn under the cursor: the nearest element, then, for a
+    wall, the chain of walls joined to it (`chains`: a wall's id to its chain's ids), then
+    each element behind it. Each a list of ids, once each."""
+    groups = []
+    for id in hit_ids:
+        for group in ([id], (chains or {}).get(id) or []):
+            if group and group not in groups:
+                groups.append(list(group))
+    return groups
+
+
+def filter_rows(elements, ids):
+    """Revit's Filter for a selection: (kind, category name, count) of each kind in it, in
+    category order."""
+    ids = set(ids)
+    counts = {}
+    for element in elements:
+        if element["id"] in ids:
+            counts[element["kind"]] = counts.get(element["kind"], 0) + 1
+    return [(kind, name, counts[kind]) for kind, name in CATEGORIES.items() if kind in counts]
+
+
+def filtered(elements, ids, kinds):
+    """The ids of the selection whose kinds are ticked in the Filter."""
+    kinds, ids = set(kinds), set(ids)
+    return [e["id"] for e in elements if e["id"] in ids and e["kind"] in kinds]
+
+
 def category_rows(elements, visible):
     """Visibility/Graphics' model categories: (kind, name, count, shown) for each kind present,
     shown being True, False or None for some of them."""
@@ -559,17 +1171,37 @@ def view_spec(drawing, project):
             spec["cut"] = ((0, 0, -1), -position)
             spec["clips"] = [((0, 0, -1), -position)]
             if level:
-                # View depth to the level, as Revit's default view range: a slab's top shows.
-                spec["clips"].append(((0, 0, 1), level["elevation_mm"] - 1))
+                # View depth to the level, as Revit's default view range (a slab's top shows),
+                # or its View Depth below it; down to its Underlay level, drawn halftone
+                # (tetragon.view_graphics.live_ids).
+                bottom = level["elevation_mm"] + (drawing.get("view_depth_mm") or 0)
+                underlay = next((s for s in storeys if s["id"] == drawing.get("underlay")), None)
+                if underlay is not None:
+                    bottom = min(bottom, underlay["elevation_mm"])
+                spec["clips"].append(((0, 0, 1), bottom - 1))
         return spec
     if kind == "axonometric":
         spec.update(direction=(-1, 1, -1), style="Shaded")
         return spec
     axis = drawing["axis"]
     direction = (-sign, 0, 0) if axis == "x" else (0, -sign, 0) if axis == "y" else (0, 0, -sign)
+    angle = drawing.get("angle_deg") or 0.0
+    if angle:
+        # An oblique view (tetragon.oblique) looks along its axis turned by its angle; its
+        # cut's distance is the same, measured along the turned direction.
+        from tetragon.oblique import turn_point
+
+        spec["axis_direction"] = direction  # its camera: the axis view's, turned
+        direction = (*turn_point(direction[:2], angle, 9), 0)
+        spec["angle_deg"] = angle
+        # Its crop region is measured in its turned frame: the live view shows it uncropped.
+        for key in ("crop_axes", "crop_region", "crop", "crop_visible"):
+            spec.pop(key, None)
     spec["direction"] = direction
     if kind == "section":
         point = {"x": (position, 0, 0), "y": (0, position, 0), "z": (0, 0, position)}[axis]
+        if angle:
+            point = (*turn_point(point[:2], angle), point[2])
         distance = sum(d * p for d, p in zip(direction, point, strict=True))
         spec["cut"] = (direction, distance)
         spec["clips"] = [(direction, distance)]
@@ -778,9 +1410,10 @@ def screen_scale(view) -> float:
 
 def snap_glyph(point, what, size):
     """Revit's snap mark at a snapped plan point, `size` from its middle to its edge, as
-    polylines: a square at an end, a triangle at a midpoint, a cross where lines cross and an
-    hourglass on a line, a grid or a level (Revit's Nearest); nothing for an angle or the
-    increment."""
+    polylines: a square at an end, a triangle at a midpoint, a cross where lines cross, an
+    hourglass on a line, a grid, a level or another element's edge (Revit's Nearest), a right
+    angle at a perpendicular's foot and a plus on a line's extension; nothing for an angle,
+    the orthogonal or the increment."""
     x, y = point
     low, high, left, right = y - size, y + size, x - size, x + size
     if what == "endpoint":
@@ -789,8 +1422,12 @@ def snap_glyph(point, what, size):
         return [[(left, low), (right, low), (x, high), (left, low)]]
     if what == "intersection":
         return [[(left, low), (right, high)], [(left, high), (right, low)]]
-    if what in ("on wall", "on grid", "on level"):
+    if what in ("on wall", "on grid", "on level", "nearest"):
         return [[(left, high), (right, high), (left, low), (right, low), (left, high)]]
+    if what == "perpendicular":
+        return [[(left, high), (left, low), (right, low)], [(left, y), (x, y), (x, low)]]
+    if what == "extension":
+        return [[(left, y), (right, y)], [(x, low), (x, high)]]
     return []
 
 
@@ -835,9 +1472,37 @@ def view_markers(project, box, size, reach=None, cut_mm=None, plan=None):
     the existing plan its existing facades, the demolition plan its demolition facades.
 
     [{"kind", "drawings": [ids], "label", "look", "heads": [centres], "line": a section's
-    (start, end) or None, "label_at", "justify": "LEFT", "RIGHT" or "CENTER"}]"""
+    (start, end) or None, "label_at", "labels_at": [points], "justify": "LEFT", "RIGHT" or
+    "CENTER"}]"""
     xmin, ymin, xmax, ymax = box
     clear, out_of_heads = 2 * size, 5 * size
+    oblique = [d for d in project.get("drawings", []) if d.get("angle_deg")]
+    if oblique:
+        # An oblique view's marker is its axis view's in its turned frame (tetragon.oblique),
+        # turned back: each on its own, the others as before.
+        from tetragon.oblique import turn_point
+
+        square = {**project, "drawings": [d for d in project["drawings"]
+                                          if not d.get("angle_deg")]}  # fmt: skip
+        out = view_markers(square, box, size, reach, cut_mm, plan)
+        corners = [(x, y) for x in (xmin, xmax) for y in (ymin, ymax)]
+        for drawing in oblique:
+            angle = drawing["angle_deg"]
+            turned = [turn_point(c, -angle) for c in corners]
+            frame_box = (min(p[0] for p in turned), min(p[1] for p in turned),
+                         max(p[0] for p in turned), max(p[1] for p in turned))  # fmt: skip
+            axis_view = {k: v for k, v in drawing.items() if k != "angle_deg"}
+            for marker in view_markers({**project, "drawings": [axis_view]}, frame_box, size,
+                                       reach, cut_mm, plan):  # fmt: skip
+                back = dict(marker)
+                back["heads"] = [tuple(turn_point(h, angle)) for h in marker["heads"]]
+                back["labels_at"] = [tuple(turn_point(h, angle)) for h in marker["labels_at"]]
+                back["label_at"] = tuple(turn_point(marker["label_at"], angle))
+                back["look"] = tuple(turn_point(marker["look"], angle, 9))
+                if marker["line"]:
+                    back["line"] = tuple(tuple(turn_point(h, angle)) for h in marker["line"])
+                out.append(back)
+        return out
 
     def phase_set(drawing):
         return drawing.get("phase", "new"), drawing.get("phase_filter", "show_complete")
@@ -873,9 +1538,11 @@ def view_markers(project, box, size, reach=None, cut_mm=None, plan=None):
             start, end = [(position, v) if along == 0 else (v, position) for v in ends]
             key = ("section", drawing["axis"], round(position, 1), look)
             marker = {"kind": "section", "line": (start, end), "heads": [start, end]}
-            # Its name beside its first head, on the side away from where it looks.
+            # Its name beside both heads, on the side away from where it looks.
             side = (-look[0], -look[1])
             label_at, justify = marker_label(start, side, size)
+            end_label_at, _ = marker_label(end, side, size)
+            labels_at = [label_at, end_label_at]
         else:
             out = -look[along]  # the side the marker stands on, away from where it looks
             face = (xmin, xmax)[out > 0] if along == 0 else (ymin, ymax)[out > 0]
@@ -896,6 +1563,7 @@ def view_markers(project, box, size, reach=None, cut_mm=None, plan=None):
             marker = {"kind": "elevation", "line": None, "heads": [point]}
             # Its name beside it, to the right of where it looks.
             label_at, justify = marker_label(point, (look[1], -look[0]), size)
+            labels_at = [label_at]
         if key in markers:
             known = markers[key]
             known["drawings"].append(drawing["id"])
@@ -903,7 +1571,8 @@ def view_markers(project, box, size, reach=None, cut_mm=None, plan=None):
                 known["titles"].append(drawing["title"])
             continue
         markers[key] = dict(marker, drawings=[drawing["id"]], titles=[drawing["title"]],
-                            look=look, label_at=label_at, justify=justify)  # fmt: skip
+                            look=look, label_at=label_at, labels_at=labels_at,
+                            justify=justify)  # fmt: skip
     out = []
     for marker in markers.values():
         titles = marker.pop("titles")
@@ -956,7 +1625,8 @@ def polygon_area(points):
 
 
 def room_tags(project, level):
-    """Revit's room tags for a floor plan's level: (point, name, area in m²)."""
+    """Revit's room tags for a floor plan's level: (point, name, area in m²); a numbered
+    room's name has its number on the line under it, as Revit's room tag shows both."""
     tags = []
     for room in project.get("rooms", []):
         if room["storey"] != level:
@@ -966,7 +1636,8 @@ def room_tags(project, level):
             sum(x for x, _ in outline) / len(outline),
             sum(y for _, y in outline) / len(outline),
         )
-        tags.append((tuple(point), room["name"], round(polygon_area(outline) / 1e6, 1)))
+        name = f"{room['name']}\n{room['number']}" if room.get("number") else room["name"]
+        tags.append((tuple(point), name, round(polygon_area(outline) / 1e6, 1)))
     return tags
 
 
@@ -1066,6 +1737,13 @@ def view_point(drawing, point, direction):
     (tetragon.detailing.view_frame), or None for a ray along the plane."""
     from tetragon.detailing import view_frame
 
+    if drawing.get("angle_deg"):  # an oblique view: its axis view's, in its turned frame
+        from tetragon.oblique import turn_point
+
+        angle = drawing["angle_deg"]
+        axis_view = {k: v for k, v in drawing.items() if k != "angle_deg"}
+        return view_point(axis_view, turn_point(list(point), -angle, 9),
+                          turn_point(list(direction), -angle, 9))  # fmt: skip
     axis = {"x": 0, "y": 1}[drawing["axis"]]
     if abs(direction[axis]) < 1e-9:
         return None
@@ -1083,6 +1761,14 @@ def section_snap(point, drawing, project, tolerance, start=None):
     from tetragon.detailing import view_frame
     from tetragon.grids import crossing
 
+    if drawing.get("angle_deg"):  # an oblique view: its axis view's, its grids turned
+        from tetragon.oblique import turn_point
+
+        angle = drawing["angle_deg"]
+        grids = [dict(g, start=turn_point(g["start"], -angle), end=turn_point(g["end"], -angle))
+                 for g in project.get("grids", [])]  # fmt: skip
+        axis_view = {k: v for k, v in drawing.items() if k != "angle_deg"}
+        return section_snap(point, axis_view, {**project, "grids": grids}, tolerance, start)
     x, y = point
     to2d = view_frame(drawing)[0]
     position = drawing.get("position_mm", 0)
@@ -1128,6 +1814,7 @@ ANNOTATION_NAMES = {
     "dimension": "Dimension",
     "angular_dimension": "Angular Dimension",
     "note": "Text",
+    "tag": "Tag",
     "street": "Text",
     "address": "Text",
     "level": "Spot Elevation",
@@ -1137,6 +1824,10 @@ ANNOTATION_NAMES = {
     "masking_region": "Masking Region",
     "detail_line": "Detail Lines",
     "revision_cloud": "Revision Cloud",
+    "detail_component": "Detail Component",
+    "repeating_detail": "Repeating Detail",
+    "legend": "Legend",
+    "keynote": "Keynote",
 }
 TEXT_KINDS = ("note", "street", "address")
 
@@ -1165,12 +1856,12 @@ def text_box(annotation, drawing):
     return box(annotation, size, note_origin(annotation, drawing))
 
 
-def annotation_at(drawing, point, tolerance_mm):
+def annotation_at(drawing, point, tolerance_mm, families=None):
     """What a click at a point in the view selects among its annotations, as Revit selects
     them: a note whose text or leader it falls on, else the nearest dimension line, line or
     region edge within the tolerance. The annotation, or None; a region's inside is
     region_at's."""
-    from tetragon.detailing import REGIONS
+    from tetragon.detailing import REGIONS, inside
     from tetragon.placing import segment_distance
 
     to2d = seen(drawing)
@@ -1195,6 +1886,24 @@ def annotation_at(drawing, point, tolerance_mm):
                 for line in lines
                 for segment in zip(line, line[1:], strict=False)
             )
+            if distance <= tolerance_mm and (best is None or distance < best[0]):
+                best = (distance, a)
+            continue
+        if a["kind"] == "legend":  # anywhere in its box
+            ring = legend_frame(a, drawing)
+            if inside(point, ring):
+                return a
+            continue
+        if a["kind"] in ("detail_component", "repeating_detail"):
+            # Its symbols: a click inside one's outline, or near one of its lines.
+            lines = detail_lines(a, drawing, families)
+            if any(inside(point, line) for line in lines if line[0] == line[-1]):
+                return a
+            distance = min(
+                (segment_distance(segment, point)
+                 for line in lines for segment in zip(line, line[1:], strict=False)),
+                default=math.inf,
+            )  # fmt: skip
             if distance <= tolerance_mm and (best is None or distance < best[0]):
                 best = (distance, a)
             continue
@@ -1225,7 +1934,7 @@ def region_at(drawing, point):
     return None
 
 
-def annotation_lines(annotation, drawing):
+def annotation_lines(annotation, drawing, families=None):
     """The polylines a selected annotation is highlighted by, in its view: a note's box and
     leader."""
     from tetragon.detailing import REGIONS
@@ -1248,7 +1957,35 @@ def annotation_lines(annotation, drawing):
         return spot_marker(*points[0], drawing.get("scale", 100))[0]
     if annotation["kind"] == "angular_dimension":
         return angular_lines(annotation, drawing)
+    if annotation["kind"] in ("detail_component", "repeating_detail"):
+        return detail_lines(annotation, drawing, families)
+    if annotation["kind"] == "legend":
+        ring = legend_frame(annotation, drawing)
+        return [[*ring, ring[0]]]
     return [points]
+
+
+def legend_frame(annotation, drawing):
+    """A legend's box in its view, as the live view draws it at its scale (tetragon.legends)."""
+    from tetragon.legends import layout
+
+    scale = drawing.get("scale", 100)
+    x, y = seen(drawing)(annotation["points"][0])
+    ox, oy = annotation.get("offset_mm", (0, 0))
+    x, y = x + ox * scale, y - oy * scale
+    return [(x + qx * scale, y + qy * scale) for qx, qy in layout(annotation)["frame"]]
+
+
+def detail_lines(annotation, drawing, families=None):
+    """A detail component's or repeating detail's polylines in its view (tetragon.
+    detail_components): its lines, then its solids' and hatched shapes' outlines, closed.
+    `families`: the project's detail families (detail_components.family_map)."""
+    from tetragon.detail_components import drawn
+
+    points = [seen(drawing)(p) for p in annotation["points"]]
+    shapes = drawn(annotation, points, families=families)
+    closed = [[*poly, poly[0]] for poly in shapes["solids"] + [p for p, _ in shapes["hatches"]]]
+    return [*shapes["lines"], *closed]
 
 
 def angular_lines(annotation, drawing):

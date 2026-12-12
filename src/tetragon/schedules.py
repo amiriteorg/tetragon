@@ -1,5 +1,5 @@
 """Revit's schedules (View › Schedules › Schedule/Quantities) of a Tetragon project: its doors,
-windows, walls, floors, stairs, railings, columns, dormers and rooms as tables, and a Material Takeoff of its walls'
+windows, walls, floors, stairs, railings, columns, dormers, plumbing fixtures and rooms as tables, and a Material Takeoff of its walls'
 and floors' layers, worked out from the project's records.
 
 Standard library only: the FreeCAD workbench imports this module. A schedule is a view of the
@@ -106,6 +106,19 @@ SCHEDULES = {
             ("height_mm", "Railing Height", "mm", "type"),
         ),
     ),
+    # Revit's Plumbing Fixture Schedule: the fixtures that are plumbing (PLUMBING), not the
+    # kitchen's casework or its hob.
+    "fixture": (
+        "Plumbing Fixture Schedule",
+        (
+            ("name", "Mark", "", "instance"),
+            ("type", "Type", "", None),
+            ("level", "Level", "", None),
+            ("width_mm", "Width", "mm", "type"),
+            ("depth_mm", "Depth", "mm", "type"),
+            ("base_mm", "Elevation from Level", "mm", "instance"),
+        ),
+    ),
     "dormer": (
         "Dormer Schedule",
         (
@@ -122,6 +135,7 @@ SCHEDULES = {
     "room": (
         "Room Schedule",
         (
+            ("number", "Number", "", "room"),
             ("name", "Name", "", "room"),
             ("level", "Level", "", None),
             ("perimeter", "Perimeter", "mm", None),
@@ -160,11 +174,24 @@ SCHEDULES = {
             ("description", "Current Revision Description", "", None),
         ),
     ),
+    # Vectorworks' plant schedule: the site's trees, hedges and lawns (plant_table).
+    "plant": (
+        "Plant Schedule",
+        (
+            ("plant", "Plant", "", None),
+            ("form", "Form", "", None),
+            ("height", "Height", "", None),
+            ("spread", "Spread / Width", "", None),
+            ("quantity", "Quantity", "", None),
+        ),
+    ),
 }
 # The categories a material takeoff counts, as Revit names them.
 TAKEOFF = {
     "wall": "Walls", "slab": "Floors", "roof": "Roofs", "column": "Columns", "ceiling": "Ceilings"
 }  # fmt: skip
+# The fixture types Revit counts as Plumbing Fixtures.
+PLUMBING = {"sink", "wc", "basin", "bath", "shower"}
 # Summed under a schedule, as Revit's Calculate Totals does.
 TOTALS = {"area", "length"}
 
@@ -187,6 +214,8 @@ def perimeter(points):
 def available(project):
     """The schedules a project has something for: [(kind, title)], in SCHEDULES' order."""
     kinds = {e["kind"] for e in project["elements"]}
+    if not _members(project, "fixture"):
+        kinds.discard("fixture")
     if project.get("rooms"):
         kinds.add("room")
     if kinds & TAKEOFF.keys():
@@ -195,6 +224,8 @@ def available(project):
         kinds.add("area")
     if project.get("sheets") or any(d.get("sheet_number") for d in project.get("drawings", [])):
         kinds.add("sheet")
+    if project.get("trees") or project.get("plantings"):
+        kinds.add("plant")
     return [(kind, title) for kind, (title, _) in SCHEDULES.items() if kind in kinds]
 
 
@@ -259,6 +290,10 @@ def text(value, unit):
 def _members(project, kind):
     if kind == "room":
         return list(project.get("rooms", []))
+    if kind == "fixture":
+        return [
+            e for e in project["elements"] if e["kind"] == kind and e["fixture_type"] in PLUMBING
+        ]
     # An older stair's treads and landings are floors by kind, and a stair by name.
     return [e for e in project["elements"] if e["kind"] == kind and stair_of(e["id"]) is None]
 
@@ -274,6 +309,8 @@ def table(project, kind, itemize=True):
         return sheet_table(project)
     if kind == "area":
         return area_table(project)
+    if kind == "plant":
+        return plant_table(project, itemize)
     title, fields = SCHEDULES[kind]
     columns = [{"key": k, "label": label, "unit": u, "edit": e} for k, label, u, e in fields]
     levels = {s["id"]: s for s in project["storeys"]}
@@ -502,6 +539,59 @@ def area_table(project):
     }
 
 
+# The species tetragon.landscape draws, as a plant schedule names them.
+PLANT_NAMES = {
+    "deciduous": "Deciduous tree", "linden": "Tilia (linden)", "elm": "Ulmus (elm)",
+    "plane": "Platanus (plane)", "birch": "Betula (birch)", "blossom": "Prunus (flowering cherry)",
+}  # fmt: skip
+
+
+def plant_table(project, itemize=False):
+    """Vectorworks' plant schedule: the site's trees (tetragon.landscape), a row per species and
+    size with its count (or per tree with `itemize`), then its hedges (their length) and lawns
+    (their area), each a row per size."""
+    title, fields = SCHEDULES["plant"]
+    columns = [{"key": k, "label": label, "unit": u, "edit": e} for k, label, u, e in fields]
+    groups = {}
+    for tree in project.get("trees", []):
+        species = tree.get("species", "deciduous")
+        key = ("tree", tree["id"]) if itemize else ("tree", species,
+                                                    tree["crown_radius_mm"], tree["height_mm"])  # fmt: skip
+        group = groups.setdefault(key, {"ids": [], "record": tree})
+        group["ids"].append(tree["id"])
+    for planting in project.get("plantings", []):
+        if planting["kind"] == "hedge":
+            key = ("hedge", planting["id"]) if itemize else (
+                "hedge", planting["width_mm"], planting["height_mm"])  # fmt: skip
+        else:
+            key = ("lawn", planting["id"]) if itemize else ("lawn",)
+        group = groups.setdefault(key, {"ids": [], "record": planting, "amount": 0.0})
+        group["ids"].append(planting["id"])
+        pts = planting["points"]
+        if planting["kind"] == "hedge":
+            group["amount"] += sum(math.dist(a, b) for a, b in zip(pts, pts[1:], strict=False))
+        else:
+            group["amount"] += polygon_area(pts) / 1e6
+    rows = []
+    order = {"tree": 0, "hedge": 1, "lawn": 2}
+    for key, group in sorted(groups.items(), key=lambda kv: (order[kv[0][0]], str(kv[0][1:]))):
+        record, form = group["record"], key[0]
+        if form == "tree":
+            values = [PLANT_NAMES.get(record.get("species"), record.get("species", "")), "Tree",
+                      f"{record['height_mm'] / 1000:.1f} m",
+                      f"{2 * record['crown_radius_mm'] / 1000:.1f} m", str(len(group["ids"]))]  # fmt: skip
+        elif form == "hedge":
+            values = ["Hedge", "Hedge", f"{record['height_mm'] / 1000:.1f} m",
+                      f"{record['width_mm'] / 1000:.1f} m", f"{group['amount'] / 1000:.1f} m"]  # fmt: skip
+        else:
+            values = ["Lawn", "Lawn", "", "", f"{group['amount']:.2f} m²"]
+        rows.append({"ids": group["ids"], "values": values, "cells": values,
+                     "count": len(group["ids"])})  # fmt: skip
+    trees = len(project.get("trees", []))
+    return {"kind": "plant", "title": title, "itemize": itemize, "columns": columns,
+            "rows": rows, "total": f"Trees: {trees}"}  # fmt: skip
+
+
 def sheet_table(project):
     """Revit's Sheet List: a row per sheet in number order, a sheet of several views and each
     view numbered to print alone, with its current revision (tetragon.revisions: the latest
@@ -577,9 +667,9 @@ def edited(project, kind, ids, key, typed):
         value = typed.strip()
     ids = set(ids)
     if scope == "room":
-        if not value:
+        if not value and key == "name":
             raise ValueError("A room needs a name")
-        rooms = [dict(r, name=value) for r in project.get("rooms", []) if r["id"] in ids]
+        rooms = [dict(r, **{key: value}) for r in project.get("rooms", []) if r["id"] in ids]
         return {"elements": [], "rooms": rooms}
     members = _members(project, kind)
     if scope == "type":
@@ -625,3 +715,79 @@ def delimited(schedule):
         writer.writerow(cells + ([] if itemized else [row["count"]]))
     writer.writerow([schedule["total"]])
     return buffer.getvalue()
+
+
+# ---------------------------------------------------------------- reading schedules a page at a time
+
+MAX_ROWS = 1000
+
+
+def scheduled(project, phase="new", design=None):
+    """The project (a dict) its schedules count, as a package writes them: one design (the
+    main model and each option set's primary option, or the option `design` {set id: option
+    id} chooses), in a phase: "new" the proposal (what stands at its end), "existing" the
+    building as it stood. A project without phases has one state."""
+    from tetragon import design_options, phasing
+
+    if phase not in ("new", "existing"):
+        raise ValueError("A schedule's phase is new (the proposal) or existing")
+    everything = design_options.state(project, design)
+    if phase == "existing" and phasing.phased(everything):
+        return phasing.state(everything, "existing")
+    return phasing.proposal(everything)
+
+
+def listed(project, phase="new", design=None):
+    """The schedules the project has something for: [{kind, title, rows}]."""
+    data = scheduled(project, phase, design)
+    return [
+        {"kind": kind, "title": title, "rows": len(table(data, kind)["rows"])}
+        for kind, title in available(data)
+    ]
+
+
+def page(project, kind, itemize=True, phase="new", design=None, cursor=None, limit=200,
+         csv_text=False):  # fmt: skip
+    """One schedule, `limit` (1-1000) rows at a time from `cursor` (the next_cursor of the
+    page before; refused once the project has changed): {kind, title, itemize, columns,
+    rows, total (Revit's Grand total line, over every row), row_count, next_cursor}, or
+    with `csv_text` the page as CSV (title, header, its rows, the total) under "csv" in place
+    of columns and rows."""
+    kinds = [k for k in SCHEDULES]
+    if kind not in kinds:
+        raise ValueError(f"Unknown schedule {kind}; use {', '.join(kinds)}")
+    data = scheduled(project, phase, design)
+    schedule = table(data, kind, itemize)
+    revision = project.get("revision", 0)
+    key = f"{kind}-{'items' if itemize else 'types'}-{phase}"
+    start = 0
+    if cursor:
+        try:
+            at, offset, query = cursor.split(":")
+            at, start = int(at), max(0, int(offset))
+        except ValueError:
+            raise ValueError("Invalid cursor; pass next_cursor from the previous page") from None
+        if at != revision:
+            raise ValueError(
+                f"The project changed since this cursor (revision {at}, now {revision}); "
+                "start again without a cursor"
+            )
+        if query != key:
+            raise ValueError("This cursor belongs to another schedule; pass the same arguments")
+    limit = max(1, min(int(limit), MAX_ROWS))
+    rows = schedule["rows"][start : start + limit]
+    end = start + len(rows)
+    out = {
+        "kind": schedule["kind"],
+        "title": schedule["title"],
+        "itemize": schedule["itemize"],
+        "columns": schedule["columns"],
+        "rows": rows,
+        "total": schedule["total"],
+        "row_count": len(schedule["rows"]),
+        "next_cursor": f"{revision}:{end}:{key}" if end < len(schedule["rows"]) else None,
+    }
+    if csv_text:
+        out["csv"] = delimited({**schedule, "rows": rows})
+        del out["columns"], out["rows"]
+    return out

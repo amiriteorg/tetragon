@@ -131,6 +131,15 @@ def screenshot(name):
     result["screenshots"].append(f"{name}.png")
 
 
+def select(doc, ids):
+    """Select the model's objects for these Tetragon ids, so Properties shows the first."""
+    Gui.Selection.clearSelection()
+    for obj in doc.Objects:
+        if getattr(obj, "TetragonId", "") in ids:
+            Gui.Selection.addSelection(doc.Name, obj.Name)
+    settle(600)
+
+
 def frame(path):
     """The main window with every visible 3D view's own frame drawn in: tiled views all show."""
     main = Gui.getMainWindow()
@@ -210,7 +219,7 @@ def motion(doc, browser, session):
     Gui.SendMsgToActiveView("ViewSelection")
     settle(800)
     Gui.Selection.clearSelection()
-    view.getCameraNode().scaleHeight(1.5)
+    view.getCameraNode().scaleHeight(1.8)
     for window in (plan, three_d):
         window.showNormal()
     area.tileSubWindows()
@@ -224,7 +233,12 @@ def motion(doc, browser, session):
         moments.append({"edit": label, "saved_frame": count[0], "revision": saved})
         reached = grab(240, lambda: (session.project or {}).get("revision") == saved)
         moments[-1].update(reached_frame=count[0], reached=reached)
+        # What changed, selected: highlighted in the 3D view, Properties showing the first.
+        doc_now = session.document()
+        if doc_now is not None:
+            select(doc_now, {e["id"] for e in changes.get("elements", [])})
         grab(3.0)
+        Gui.Selection.clearSelection()
 
     data = service.workspace.load("showcase").model_dump(mode="json")
     elements = {e["id"]: e for e in data["elements"]}
@@ -330,16 +344,20 @@ def run():
     open_row(browser, "view/first")
     active_view()
     zoom_in()
-    settle(2000)
+    select(doc, {"first_bath_r"})  # a fixture: Properties shows its type and sizes
+    settle(1400)
     screenshot("ui-plan")
 
     # Section A-A, the reflected ceiling plan and the callout of the stair.
-    for key, name in (("view/aa", "ui-section"), ("view/first_rcp", "ui-rcp"),
-                      ("view/stair_callout", "ui-callout")):  # fmt: skip
+    for key, name, chosen in (("view/aa", "ui-section", "stair_first"),
+                              ("view/first_rcp", "ui-rcp", "ceiling_first_living_l"),
+                              ("view/stair_callout", "ui-callout", "stair_first")):  # fmt: skip
+        Gui.Selection.clearSelection()
         open_row(browser, key)
         active_view()
         zoom_in()
-        settle(1500)
+        select(doc, {chosen})
+        settle(900)
         screenshot(name)
 
     # The Window Schedule.
@@ -349,6 +367,7 @@ def run():
     schedule = tetragon_schedules._open.get((doc.Name, "window"))
     wait_until(lambda: schedule is not None, 30)
     active_view()
+    select(doc, {"second_ws3"})
     screenshot("ui-schedule")
 
     # The ribbon's tabs, each as it stands.

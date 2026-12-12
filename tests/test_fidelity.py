@@ -744,6 +744,32 @@ def test_north_south_balcony_depth_dimension_takes_the_side_asked(rotation):
     assert ends["left"] > ends["right"]  # model y up is up the plan
 
 
+def test_a_plan_depth_label_that_would_stand_on_a_bay_is_seen_to():
+    """The owner's review (the bays "arent really connected"): a street front's depth label
+    stood on the bay beside its balcony, its white backing over the bay's walls. How much of
+    a label would stand on a wall is measured: most of it on a bay's front, a little of it on
+    a shallow risalit's front, none of it in the open street."""
+    from tetragon.architectural_drawings import depth_label_on_walls
+    from tetragon.models import Balcony
+
+    b = Balcony(id="balcony", storey="ground", width_mm=2600, projection_mm=900).model_dump()
+    plan = dict(kind="plan", axis="z", direction=1)
+    centre = (1300, 450)
+    for side, x in (("left", -2000), ("right", 2600 + 2000)):
+        dims = dimension_annotations(b, 0, plan, depth_side=side)
+        # a bay: its front 725 out along the facade and its side wall from the facade out to
+        # it; a risalit: its shallow front 150 out
+        near = x + (500 if side == "left" else -500)
+        bay = [dict(start=[x - 1500, 725], end=[x + 1500, 725], thickness_mm=300),
+               dict(start=[near, 0], end=[near, 725], thickness_mm=300)]  # fmt: skip
+        risalit = dict(start=[x - 1500, 150], end=[x + 1500, 150], thickness_mm=300)
+        far = dict(start=[x - 600, 5000], end=[x + 600, 5000], thickness_mm=300)
+        on_bay = depth_label_on_walls(dims, centre, bay, 250)
+        on_risalit = depth_label_on_walls(dims, centre, [risalit], 250)
+        assert on_bay > on_risalit > 0, (side, on_bay, on_risalit)
+        assert depth_label_on_walls(dims, centre, [far], 250) == 0, side
+
+
 def test_plan_dimension_labels_centre_widths_and_stand_depths_beside():
     """User, 2026-11-24 ("placering af dimension tags, ligner et rod"): a Ca. width stays
     centred on its line even when its text is longer, and a depth too short for its text

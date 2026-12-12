@@ -103,6 +103,8 @@ def test_failed_parts_are_done_again_by_the_worker_with_the_same_outputs(freecad
     calls = worker(freecad, without, "no-parts")
     assert calls["code"] == 0 and calls["drawn here"] > 0, calls
     a, b = (json.loads((f / "result.json").read_text())["report"] for f in (with_parts, without))
+    # Each report says where its build's time went: measurements, not outputs, so they differ.
+    assert a.pop("timings_s")["total"] > 0 and b.pop("timings_s")["total"] > 0
     assert a == b
     project = json.loads((with_parts / "request.json").read_text())["project"]
     for drawing in project["drawings"]:
