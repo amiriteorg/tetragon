@@ -15,4 +15,7 @@ output/
 *.step
 *.ifc
 .DS_Store
-
+.agents/evidence/
+.eng-evidence/
+.worktrees/
+.agents/**/__pycache__/

@@ -41,6 +41,8 @@ def _cross(a, b):
 
 def _unit(a):
     length = math.sqrt(_dot(a, a))
+    if length < 1e-9:
+        raise ValueError("Degenerate curtain system face (zero-area or twisted)")
     return (a[0] / length, a[1] / length, a[2] / length)
 
 
@@ -51,10 +53,39 @@ def _area(ring):
     )
 
 
+ROUND_CHORD_MM = 25.0  # a curved side's flat facets stand this far off the curve at most
+
+
+def round_band(form):
+    """A revolution's upright curved side: (radius, low, high) mm of the longest stretch of its
+    profile standing straight up at its widest radius (a cylinder's band), or None."""
+    profile = [tuple(map(float, p)) for p in form["profile"]]
+    reach = max(r for r, _ in profile)
+    bands = [(abs(z1 - z0), min(z0, z1), max(z0, z1))
+             for (r0, z0), (r1, z1) in zip(profile, profile[1:] + profile[:1], strict=True)
+             if abs(r0 - r1) < 1 and r0 >= reach - 1 and abs(z1 - z0) >= 100]  # fmt: skip
+    if not bands:
+        return None
+    _, low, high = max(bands)
+    return reach, low, high
+
+
+def round_facets(form):
+    """How many flat facets a revolution's upright curved side is laid in: enough that each
+    stands within ROUND_CHORD_MM of the curve (0 without such a side)."""
+    band = round_band(form)
+    if band is None:
+        return 0
+    step = 2 * math.acos(max(-1.0, 1 - ROUND_CHORD_MM / band[0]))
+    return min(360, max(8, math.ceil(2 * math.pi / step)))
+
+
 def face_keys(form):
-    """The faces of a form a curtain system can lie on, flat or not: "side:N" and "top"."""
+    """The faces of a form a curtain system can lie on, flat or not: "side:N" and "top"; a
+    revolution's upright curved side as its flat facets "round:K" (round_facets), anticlockwise
+    from its axis's east."""
     if form.get("shape", "extrusion") == "revolution":
-        return []
+        return [f"round:{k}" for k in range(round_facets(form))]
     return [f"side:{i}" for i in range(len(form["outline"]))] + ["top"]
 
 
@@ -63,10 +94,22 @@ def face(form, key, elevation):
     "u", "v": its grid's directions}. ValueError for a face the form hasn't or that isn't flat."""
     if key not in face_keys(form):
         if form.get("shape") == "revolution":
-            raise ValueError(f"{form['id']} is a revolution: its faces are curved, and a curtain "
-                             "system lies on flat faces")  # fmt: skip
+            raise ValueError(f"{form['id']} is a revolution: a curtain system lies on its upright "
+                             "curved side's facets (round, or round:0 to round:"
+                             f"{max(0, round_facets(form) - 1)})")  # fmt: skip
         raise ValueError(f"{form['id']} has no face {key}: its faces are side:0 to "
                          f"side:{len(form['outline']) - 1} and top")  # fmt: skip
+    if key.startswith("round:"):  # a facet of a revolution's upright curved side
+        radius, low, high = round_band(form)
+        n, k = round_facets(form), int(key.split(":")[1])
+        (cx, cy), z0 = form["axis"], elevation + form.get("base_mm", 0)
+        a, b = 2 * math.pi * k / n, 2 * math.pi * (k + 1) / n
+        p, q = ((cx + radius * math.cos(t), cy + radius * math.sin(t)) for t in (a, b))
+        points = [(*p, z0 + low), (*q, z0 + low), (*q, z0 + high), (*p, z0 + high)]
+        mid = (a + b) / 2
+        normal = (math.cos(mid), math.sin(mid), 0.0)
+        u = _unit((-normal[1], normal[0], 0.0))
+        return {"points": points, "normal": normal, "u": u, "v": _cross(normal, u)}
     z0 = elevation + form.get("base_mm", 0)
     z1 = z0 + form["height_mm"]
     base = [tuple(p) for p in form["outline"]]
@@ -282,16 +325,24 @@ def panel_cells(system, form):
     faces = {f["key"]: f["grid"] for f in layout(system, form, 0.0)}
     for door in system.get("doors", []):
         bays = sorted({bay for bay, _ in faces[door["face"]]})
+        if not bays:
+            raise ValueError(f"{system['id']}: {door['face']} has no bays for a door")
         if door["bay"] not in bays:
             raise ValueError(f"{system['id']}: {door['face']} has bays {bays[0]} to {bays[-1]}")
     for panel in system.get("panels", []):
         cells = faces[panel["face"]]
         bays = sorted({bay for bay, _ in cells})
+        if not bays:
+            raise ValueError(f"{system['id']}: {panel['face']} has no bays")
         if panel["bay"] not in bays:
             raise ValueError(f"{system['id']}: {panel['face']} has bays {bays[0]} to {bays[-1]}")
         row = panel.get("row")
         if row is not None and (panel["bay"], row) not in cells:
             rows = sorted(r for b, r in cells if b == panel["bay"])
+            if not rows:
+                raise ValueError(
+                    f"{system['id']}: bay {panel['bay']} of {panel['face']} has no rows"
+                )
             raise ValueError(f"{system['id']}: bay {panel['bay']} of {panel['face']} has rows "
                              f"{rows[0]} to {rows[-1]}")  # fmt: skip
 

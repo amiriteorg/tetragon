@@ -243,8 +243,8 @@ def test_ribbon_stacks_small_buttons_three_to_a_column_as_revit():
     ]
     # Revit's Create panel: Create Group (with Ungroup and Update Group), then Create Similar.
     assert shape("Modify", "Create") == [
-        (ribbon.SMALL, ["Tetragon_CreateGroup", "Tetragon_Ungroup", "Tetragon_UpdateGroup"]),
-        (ribbon.SMALL, ["Tetragon_CreateSimilar"]),
+        (ribbon.SMALL, ["Tetragon_CreateGroup", "Tetragon_EditGroup", "Tetragon_UpdateGroup"]),
+        (ribbon.SMALL, ["Tetragon_Ungroup", "Tetragon_CreateSimilar"]),
     ]
     assert shape("Modify", "Doors & Windows") == [
         (ribbon.SMALL, ["Tetragon_FlipHand", "Tetragon_FlipFacing"])
@@ -253,9 +253,10 @@ def test_ribbon_stacks_small_buttons_three_to_a_column_as_revit():
         ("large", ["Tetragon_Paste"]),
         (ribbon.SMALL, ["Tetragon_CopyToClipboard", "Tetragon_MatchType"]),
     ]
-    assert shape("Architecture", "Build")[-2:] == [
+    assert shape("Architecture", "Build")[-3:] == [
         (ribbon.SMALL, ["Tetragon_DefinesSlope", "Tetragon_Gutter", "Tetragon_Sweep"]),
         (ribbon.SMALL, ["Tetragon_Drain", "Tetragon_DoorPanel", "Tetragon_CurtainPanel"]),
+        (ribbon.SMALL, ["Tetragon_CurtainGrid"]),
     ]
     # The primary tools stay large.
     for command in ("Tetragon_Wall", "Tetragon_Door", "Tetragon_Modify", "Tetragon_Properties"):
@@ -323,7 +324,7 @@ def test_each_command_icon_is_a_drawing_of_its_own():
 
 def test_menu_icons_take_the_themes_ink(monkeypatch, tmp_path):
     """FreeCAD draws a command's Pixmap as it is: Tetragon's go to FreeCAD's cache in the
-    theme's text colour, as the ribbon's."""
+    theme's text colour and accent, as the ribbon's."""
     monkeypatch.setitem(
         sys.modules, "FreeCAD", SimpleNamespace(getUserCachePath=lambda: str(tmp_path))
     )
@@ -335,6 +336,11 @@ def test_menu_icons_take_the_themes_ink(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "tetragon_studio", SimpleNamespace(icon_ink=lambda: "#202020"))
     light = Path(workbench.pixmap("Tetragon_Wall"))
     assert light.parent.name == "202020" and "#202020" in light.read_text()
+    # The accent takes the theme's glacier where the studio gives one (icon_accent).
+    monkeypatch.setitem(sys.modules, "tetragon_studio",
+                        SimpleNamespace(icon_ink=lambda: "#202020", icon_accent=lambda: "#3d7f96"))  # fmt: skip
+    tinted = Path(workbench.pixmap("Tetragon_Wall")).read_text()
+    assert "#0070FF" not in tinted and "#3d7f96" in tinted and "#202020" in tinted
     # A cache it can't write, or no theme to ask: the icon as drawn.
     monkeypatch.setitem(sys.modules, "tetragon_studio", SimpleNamespace())
     assert workbench.pixmap("Tetragon_Wall") == workbench.icon("ribbon-wall")

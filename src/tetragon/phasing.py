@@ -73,7 +73,7 @@ def state(project, phase):
     for element in kept:
         links = {
             key: [i for i in element[key] if i in ids]
-            for key in ("cap_by", "trim_by")
+            for key in ("cap_by", "base_by", "trim_by")
             if element.get(key) and set(element[key]) - ids
         }
         elements.append(dict(element, **links) if links else element)

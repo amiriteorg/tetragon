@@ -60,7 +60,8 @@ def facades(project, north_angle_deg=0.0):
         tx, ty = (x1 - x0) / length, (y1 - y0) / length
         nx, ny = ty, -tx  # outward: right of start->end
         offset = nx * x0 + ny * y0
-        key = (round(math.degrees(math.atan2(ny, nx)) / 2), round(offset / 0.15))
+        angle_bin = round((math.degrees(math.atan2(ny, nx)) % 360) / 2) % 180
+        key = (angle_bin, round(offset / 0.15))
         z0 = (storeys.get(wall.get("storey"), 0) + wall.get("base_mm", 0)) / 1000
         lines.setdefault(key, []).append(
             dict(

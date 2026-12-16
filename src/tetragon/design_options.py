@@ -12,7 +12,7 @@ in one never hosts or joins an element in another. A door or window in an option
 a wall of the main model; one of the main model may not stand in an option's wall.
 """
 
-LINKS = ("cap_by", "trim_by")
+LINKS = ("cap_by", "base_by", "trim_by")
 
 
 def option_sets(project):

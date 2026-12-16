@@ -41,7 +41,8 @@ DIRECTION_ANGLE = {"north": 0, "east": 90, "south": 180, "west": 270}
 
 # ---------------------------------------------------------------- theme
 
-# Tetragon brand: white surfaces with #0070FF blue as the accent (logo: assets/icon.svg).
+# Tetragon's studio panels: white surfaces with #0070FF blue as the accent. (The ribbon's
+# icons take tetragon.sh's glacier instead: icon_accent.)
 LIGHT = {
     "surface": "#f4f6f9",
     "card": "#ffffff",
@@ -332,13 +333,17 @@ def svg_pixmap(name, color, size, ratio=2.0, accent=None, opacity=1.0):
     return _icon_cache[key]
 
 
-def svg_icon(name, color, size=16, checked_color=None, disabled_color=None, disabled_opacity=1.0):
-    """A QIcon of an SVG in color; disabled, its ink and its accent both in disabled_color at
-    disabled_opacity, so a greyed-out icon is one grey, not grey with a blue still in it."""
+def svg_icon(name, color, size=16, checked_color=None, disabled_color=None, disabled_opacity=1.0,
+             accent=None):  # fmt: skip
+    """A QIcon of an SVG in color, its accent in `accent` where given; disabled, its ink and its
+    accent both in disabled_color at disabled_opacity, so a greyed-out icon is one grey, not
+    grey with the accent still in it."""
     icon = QtGui.QIcon()
-    icon.addPixmap(svg_pixmap(name, color, size), QtGui.QIcon.Normal, QtGui.QIcon.Off)
+    icon.addPixmap(svg_pixmap(name, color, size, accent=accent), QtGui.QIcon.Normal,
+                   QtGui.QIcon.Off)  # fmt: skip
     if checked_color:
-        icon.addPixmap(svg_pixmap(name, checked_color, size), QtGui.QIcon.Normal, QtGui.QIcon.On)
+        icon.addPixmap(svg_pixmap(name, checked_color, size, accent=accent), QtGui.QIcon.Normal,
+                       QtGui.QIcon.On)  # fmt: skip
     if disabled_color:
         faded = svg_pixmap(
             name, disabled_color, size, accent=disabled_color, opacity=disabled_opacity
@@ -680,6 +685,18 @@ def icon_ink():
     """The colour Tetragon's icons take in FreeCAD's theme (its text colour): the ribbon's,
     and the command icons' in FreeCAD's menus."""
     return "#e8e8e8" if freecad_prefers_dark() else "#202020"
+
+
+# The icons' accent (drawn #0070FF, what a command makes) in FreeCAD's theme: tetragon.sh's
+# glacier on a dark ribbon, a deeper glacier on a light one, where the pale one would fall
+# under 3:1 (1.3:1 on FreeCAD's light grey; the deep one 3.8:1, the pale one 9:1 on dark).
+GLACIER = "#a9d6e5"
+GLACIER_DEEP = "#3d7f96"
+
+
+def icon_accent():
+    """The colour an icon's accent takes in FreeCAD's theme: the ribbon's and the menus'."""
+    return GLACIER if freecad_prefers_dark() else GLACIER_DEEP
 
 
 def find_studio(widget):
@@ -3476,6 +3493,113 @@ class LayersEditor(QtGui.QWidget):
         self.total.setText(f"Total {total:g} mm" if self.rows else "No layers: build-up unknown")
 
 
+class StackEditor(QtGui.QWidget):
+    """Revit's stacked wall structure (tetragon.stacked_walls): its parts as rows, the top one
+    first as Revit lists them, each its material, height (Variable: the rest of the wall),
+    thickness and offset (+ inward), with add and remove. A part's layers and colour, which
+    the rows don't show, are kept as they were."""
+
+    changed = QtCore.Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.layout_ = QtGui.QVBoxLayout(self)
+        self.layout_.setContentsMargins(0, 0, 0, 0)
+        self.layout_.setSpacing(4)
+        self.rows = []  # bottom part first, as Wall.stack holds them
+        # Column headings over the rows, as Revit's stacked wall table has them.
+        heads = [label(text, "small") for text in ("Material", "Height", "Thickness", "Offset")]
+        for head in heads[1:]:
+            head.setFixedWidth(96)
+        spacer = QtGui.QWidget()
+        spacer.setFixedWidth(24)
+        self.heads = QtGui.QWidget()
+        self.heads.setLayout(hbox(*heads, spacer, spacing=4))
+        self.heads.layout().setStretch(0, 1)
+        self.layout_.addWidget(self.heads)
+        self.add = button("Add part", "plus", "ghost", small=True, slot=self._add)
+        self.note = label("", "small")
+        self.layout_.addLayout(hbox(self.add, None, self.note))
+
+    def _add(self, part=None):
+        top = part is None
+        part = dict(part or {"thickness_mm": 300})
+        material = QtGui.QLineEdit(part.get("material", ""))
+        material.setPlaceholderText("Wall's material")
+        material.setAccessibleName("Part material")
+        height = number_box({"type": "number", "min": 0, "unit": "mm"})
+        height.setSpecialValueText("Variable")
+        height.setValue(part.get("height_mm") or 0)
+        height.setAccessibleName("Part height")
+        thickness = number_box({"type": "number", "min": 0, "exclusive_min": True, "unit": "mm"})
+        thickness.setValue(part["thickness_mm"])
+        thickness.setAccessibleName("Part thickness")
+        offset = number_box({"type": "number", "min": -2000, "max": 2000, "unit": "mm"})
+        offset.setValue(part.get("offset_mm", 0))
+        offset.setAccessibleName("Part offset")
+        offset.setToolTip("Its centre line off the wall's, + toward the inside")
+        for box in (height, thickness, offset):
+            box.setFixedWidth(96)
+        remove = button(icon="close", variant="ghost", small=True, tip="Remove part")
+        row = QtGui.QWidget()
+        row.setLayout(hbox(material, height, thickness, offset, remove, spacing=4))
+        entry = (row, part, material, height, thickness, offset)
+        remove.clicked.connect(lambda: self._remove(entry))
+        material.textEdited.connect(lambda _: self.changed.emit())
+        for box in (height, thickness, offset):
+            box.valueChanged.connect(lambda _: (self.show_note(), self.changed.emit()))
+        if top and self.rows and not self.rows[-1][3].value():
+            # A new part goes on top, taking the rest of the wall: the old top gets a height.
+            self.rows[-1][3].setValue(1000)
+        self.rows.append(entry)
+        self.layout_.insertWidget(1, row)  # the top part first, under the headings
+        studio = find_studio(self)
+        if studio:
+            studio.paint_icons(row)
+        self.show_note()
+        self.changed.emit()
+
+    def _remove(self, entry):
+        self.rows.remove(entry)
+        entry[0].deleteLater()
+        self.show_note()
+        self.changed.emit()
+
+    def value(self):
+        out = []
+        for _, part, material, height, thickness, offset in self.rows:
+            record = {k: v for k, v in part.items()
+                      if k not in ("material", "height_mm", "thickness_mm", "offset_mm")}  # fmt: skip
+            if height.value():
+                record["height_mm"] = height.value()
+            record["thickness_mm"] = thickness.value()
+            if offset.value():
+                record["offset_mm"] = offset.value()
+            if material.text().strip():
+                record["material"] = material.text().strip()
+            out.append(record)
+        return out
+
+    def set_value(self, stack):
+        self.blockSignals(True)
+        for entry in list(self.rows):
+            self.rows.remove(entry)
+            entry[0].deleteLater()
+        for part in stack or []:
+            self._add(part)
+        self.blockSignals(False)
+        self.show_note()
+
+    def show_note(self):
+        self.heads.setVisible(bool(self.rows))
+        if not self.rows:
+            self.note.setText("A basic wall: add parts to stack it")
+            return
+        fixed = sum(row[3].value() for row in self.rows)
+        top = "" if self.rows[-1][3].value() else ", the top one taking the rest"
+        self.note.setText(f"{len(self.rows)} parts, {fixed:g} mm given{top}")
+
+
 class FieldRow(QtCore.QObject):
     """One parameter: its editor, a changed-from-family marker, a reset button and errors."""
 
@@ -3518,6 +3642,9 @@ class FieldRow(QtCore.QObject):
         elif self.name == "layers" and items.get("type") == "object":
             self.editor = LayersEditor()
             self.editor.changed.connect(self._edited)
+        elif self.name == "stack" and items.get("type") == "object":
+            self.editor = StackEditor()
+            self.editor.changed.connect(self._edited)
         else:
             self.editor = QtGui.QPlainTextEdit()
             self.editor.setProperty("code", True)
@@ -3556,7 +3683,7 @@ class FieldRow(QtCore.QObject):
             return editor.isChecked()
         if kind == "enum":
             return editor.currentData()
-        if isinstance(editor, (LayersEditor, IdChecklist, ProfileField)):
+        if isinstance(editor, (LayersEditor, StackEditor, IdChecklist, ProfileField)):
             return editor.value()
         if isinstance(editor, QtGui.QLineEdit) and kind == "string":
             text = editor.text().strip()
@@ -3582,7 +3709,7 @@ class FieldRow(QtCore.QObject):
             editor.setChecked(bool(value))
         elif kind == "enum":
             editor.setCurrentIndex(max(0, editor.findData(value)))
-        elif isinstance(editor, (LayersEditor, IdChecklist, ProfileField)):
+        elif isinstance(editor, (LayersEditor, StackEditor, IdChecklist, ProfileField)):
             editor.set_value(value)
         elif isinstance(editor, QtGui.QLineEdit):
             text = (value or "") if kind == "string" else logic.format_number_list(value)

@@ -180,7 +180,7 @@ def frosted(name):
     mat = material(name, (0.76, 0.88, 1.0), 0.45)
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     # Half the light passes: at 0.8 the panel showed mostly what lies behind it and read grey,
-    # not white/light blue (renders of 2026-11-19).
+    # not white/light blue (measured in balcony renders).
     bsdf.inputs["Transmission Weight"].default_value = 0.55
     bsdf.inputs["IOR"].default_value = 1.52
     return mat
@@ -205,7 +205,7 @@ def flatten_banding(image, window):
 
     def even(profile):
         # A circular moving average: the map tiles, so its ends meet.
-        wrapped = numpy.concatenate([profile[-window:], profile, profile[:window]])
+        wrapped = numpy.pad(profile, window, mode="wrap")
         smooth = numpy.convolve(wrapped, weights, mode="same")[window:-window]
         return profile.mean() / numpy.maximum(smooth, 1e-6)
 
@@ -568,6 +568,7 @@ class PhotorealAssetLib:
         self.root = Path(root_dir)
         self.manifest = json.loads((self.root / "manifest.json").read_text())
         self._templates = {}
+        self._imported = {}
 
     def texture_spec(self, key):
         spec = self.manifest.get("textures", {}).get(key)
@@ -788,16 +789,17 @@ class PhotorealAssetLib:
         else:
             links.new(mix_lt.outputs["Shader"], out.inputs["Surface"])
 
-    def load_collection(self, asset_id, keep_meshes=None, leaf_translucency=0.28):
-        key = (asset_id, tuple(sorted(keep_meshes)) if keep_meshes else None)
-        if key in self._templates:
-            return self._templates[key]
+    def _import_asset(self, asset_id):
+        if asset_id in self._imported:
+            return self._imported[asset_id]
         spec = self.manifest.get("models", {}).get(asset_id)
         if not spec:
-            return None, None
+            self._imported[asset_id] = []
+            return []
         gltf_path = self.root / spec["gltf"]
         if not gltf_path.is_file():
-            return None, None
+            self._imported[asset_id] = []
+            return []
         before = set(bpy.data.objects)
         before_imgs = set(bpy.data.images)
         # Import into an empty scene of its own: the importer selects, deselects and updates
@@ -807,6 +809,14 @@ class PhotorealAssetLib:
         try:
             with bpy.context.temp_override(scene=staging, view_layer=staging.view_layers[0]):
                 bpy.ops.import_scene.gltf(filepath=str(gltf_path))
+                bpy.context.view_layer.update()
+            added = [o for o in bpy.data.objects if o not in before]
+            meshes = []
+            for o in added:
+                if o.type == "MESH":
+                    mat_w = o.matrix_world.copy()
+                    pts = [mat_w @ Vector(c) for c in o.bound_box]
+                    meshes.append((o, mat_w, pts))
         finally:
             for o in list(staging.collection.all_objects):
                 for coll in list(o.users_collection):
@@ -814,29 +824,42 @@ class PhotorealAssetLib:
             for coll in list(staging.collection.children):
                 staging.collection.children.unlink(coll)
             bpy.data.scenes.remove(staging)
-        added = [o for o in bpy.data.objects if o not in before]
         for img in set(bpy.data.images) - before_imgs:
             try:
                 img.pack()
             except RuntimeError:
                 pass
-        kept = []
-        keep_set = set(keep_meshes) if keep_meshes else None
+        mesh_objs = {o for o, _, _ in meshes}
         for o in added:
-            if o.type == "MESH" and (
-                keep_set is None or any(o.name == k or o.name.startswith(k + ".") for k in keep_set)
-            ):
-                kept.append(o)
-        if not kept:
-            for o in added:
+            if o not in mesh_objs:
                 bpy.data.objects.remove(o, do_unlink=True)
+        for o, mat_w, _ in meshes:
+            o.parent = None
+            o.matrix_world = mat_w
+            for coll in list(o.users_collection):
+                coll.objects.unlink(o)
+        self._imported[asset_id] = meshes
+        return meshes
+
+    def load_collection(self, asset_id, keep_meshes=None, leaf_translucency=0.28):
+        key = (asset_id, tuple(sorted(keep_meshes)) if keep_meshes else None)
+        if key in self._templates:
+            return self._templates[key]
+        imported = self._import_asset(asset_id)
+        if not imported:
             self._templates[key] = (None, None)
             return None, None
-        # Bake world transforms into standalone mesh objects & drop unused empties/sub-meshes.
-        bpy.context.view_layer.update()
+        keep_set = set(keep_meshes) if keep_meshes else None
+        kept = [
+            (o, mat_w, pts)
+            for o, mat_w, pts in imported
+            if keep_set is None or any(o.name == k or o.name.startswith(k + ".") for k in keep_set)
+        ]
+        if not kept:
+            self._templates[key] = (None, None)
+            return None, None
         tmpl = bpy.data.collections.new(f"PhotorealLib::{asset_id}")
-        # Compute combined world bbox of kept meshes.
-        all_pts = [o.matrix_world @ Vector(c) for o in kept for c in o.bound_box]
+        all_pts = [p for _, _, pts in kept for p in pts]
         lo = Vector(
             (min(p.x for p in all_pts), min(p.y for p in all_pts), min(p.z for p in all_pts))
         )
@@ -845,14 +868,11 @@ class PhotorealAssetLib:
         )
         offset = Vector(((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z))
         size = (hi.x - lo.x, hi.y - lo.y, hi.z - lo.z)
-        kept_set = set(kept)
-        for o in kept:
-            mat_w = o.matrix_world.copy()
+        for src, mat_w, _ in kept:
+            o = src.copy()
             o.parent = None
-            o.matrix_world = mat_w
+            o.matrix_world = mat_w.copy()
             o.location -= offset
-            for coll in list(o.users_collection):
-                coll.objects.unlink(o)
             tmpl.objects.link(o)
             for slot in o.material_slots:
                 m = slot.material
@@ -870,9 +890,6 @@ class PhotorealAssetLib:
                         self._enhance_leaf_translucency(
                             m, leaf_translucency, grass_harmonize=is_grass
                         )
-        for o in added:
-            if o not in kept_set:
-                bpy.data.objects.remove(o, do_unlink=True)
         self._templates[key] = (tmpl, size)
         return tmpl, size
 
@@ -1112,13 +1129,16 @@ def build_window_interiors(
     room_brightness=1.0,
     sun_elevation_deg=None,
     plain_ids=(),
+    open_ids=(),
 ):
     """Automatically build real 3D recessed Scandinavian room interiors & matte-white window
     reveals behind every glass pane in the CAD model, and disable opaque glass shadows so real
     Cycles sunlight pours through the dark mullions onto bright white reveals, proud windowsills,
     wooden floors, framed artwork, and subtle windowsill plants/lamps (no curtains or blinds).
     The windows of `plain_ids` (RenderOptions.plain_interior_ids: a stair's or a hall's) get the
-    room box only, unfurnished; every other window is furnished as before."""
+    room box only, unfurnished; every other window is furnished as before. The windows of
+    `open_ids` (RenderOptions.open_window_ids: an interior view's) get no room box: the view
+    looks out through them from the room itself."""
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     rng = random.Random(seed * 41 + 7)
@@ -1240,6 +1260,8 @@ def build_window_interiors(
     for obj in list(cad.objects):
         if obj.active_material is None or obj.active_material.get("TetragonRole") != "glass":
             continue
+        if obj.get("TetragonElementId") in open_ids:
+            continue  # an interior view's window: the room it lights is the real one
         # Keep shadow rays active so architectural glass uses Light-Path attenuated shadow
         # transmission (preventing blazing white sun-blown room boxes behind sunlit panes!).
         obj.visible_shadow = True
@@ -2760,6 +2782,8 @@ def tag_panes(obj, seed):
     for pane in panes:
         members = numpy.nonzero(label == pane)[0]
         faces = numpy.nonzero(pane_of_polygon == pane)[0]
+        if len(faces) == 0:
+            continue
         n = normals[faces[numpy.argmax(areas[faces])]]
         n = n / (numpy.linalg.norm(n) or 1)
         right = (
@@ -2948,7 +2972,10 @@ def hdri_sun(image):
     ) * numpy.cos(longitude - azimuth)
     distance = numpy.degrees(numpy.arccos(numpy.clip(cosine, -1, 1)))
     ring = luminance[(distance >= 3) & (distance < 6)]
-    threshold = max(numpy.percentile(ring, 99), numpy.percentile(luminance[distance >= 8], 99.99))
+    outer = luminance[distance >= 8]
+    p_ring = float(numpy.percentile(ring, 99)) if ring.size else 0.0
+    p_outer = float(numpy.percentile(outer, 99.99)) if outer.size else float(luminance.max())
+    threshold = max(p_ring, p_outer)
     keep = numpy.minimum(1, threshold / numpy.maximum(luminance, 1e-12))
     solid_angle = (2 * math.pi / width) * (math.pi / height) * numpy.cos(latitude)
     irradiance = (rgb * ((1 - keep) * solid_angle)[..., None]).sum(axis=(0, 1))
@@ -3399,7 +3426,6 @@ def meter_exposure(scene, directory, cad, context, meter, base_ev, iterations=10
                 low, high = (middle, high) if reads(middle) < target else (low, middle)
             return (low + high) / 2, None
 
-        ev, clamped = solve()
         contrast = None
         wanted = meter.get("contrast")
         if wanted:
@@ -3408,16 +3434,21 @@ def meter_exposure(scene, directory, cad, context, meter, base_ev, iterations=10
             for name in wanted["looks"]:
                 scene.view_settings.look = agx_look_name(name)
                 look_ev, look_clamped = solve()
-                reads(look_ev)
+                look_metered = reads(look_ev)
                 frame = image_metrics(oiio.ImageBuf(str(trial)).get_pixels(oiio.FLOAT))["frame"]
                 trials.append({"look": name, "ev": round(look_ev, 3), "range": frame["range"],
-                               "clip_high": frame["clip_high"], "clamped": look_clamped})  # fmt: skip
+                               "clip_high": frame["clip_high"], "clamped": look_clamped,
+                               "_metered": look_metered})  # fmt: skip
             chosen = chosen_contrast(trials, wanted["range"], wanted["clip_high"])
             scene.view_settings.look = agx_look_name(chosen["look"])
-            ev, clamped = chosen["ev"], chosen["clamped"]
+            ev, clamped, metered = chosen["ev"], chosen["clamped"], chosen["_metered"]
+            scene.view_settings.exposure = ev
+            clean_trials = [{k: v for k, v in t.items() if k != "_metered"} for t in trials]
             contrast = {"look": chosen["look"], "target_range": wanted["range"],
-                        "clip_high": wanted["clip_high"], "trials": trials}  # fmt: skip
-        metered = reads(ev)
+                        "clip_high": wanted["clip_high"], "trials": clean_trials}  # fmt: skip
+        else:
+            ev, clamped = solve()
+            metered = reads(ev)
     finally:
         take_down()
         render.resolution_x, render.resolution_y, render.resolution_percentage = kept[:3]
@@ -6374,6 +6405,45 @@ def in_frame(scene, camera, points):
     return kept
 
 
+def interior_portals(cad, open_ids, eye):
+    """Cycles light portals over an interior view's windows (`open_ids`), as an archviz artist
+    places them: an area light the size of each pane, 0.15 m outside it (the side away from the
+    camera at `eye`), facing in, so the sky's light through the openings is sampled instead of
+    found by chance. Returns how many were placed."""
+    placed = 0
+    for obj in list(cad.objects):
+        if obj.get("TetragonElementId") not in open_ids or obj.active_material is None:
+            continue
+        if obj.active_material.get("TetragonRole") != "glass" or not obj.data.polygons:
+            continue
+        mw = obj.matrix_world
+        best = max(obj.data.polygons, key=lambda p: p.area)
+        n = (mw.to_3x3() @ best.normal).normalized()
+        if abs(n.z) > 0.45:
+            continue
+        pts = [mw @ v.co for v in obj.data.vertices]
+        c = sum(pts, Vector((0, 0, 0))) / len(pts)
+        up = Vector((0, 0, 1))
+        right = n.cross(up).normalized()
+        width = max((p - c).dot(right) for p in pts) - min((p - c).dot(right) for p in pts)
+        height = max((p - c).dot(up) for p in pts) - min((p - c).dot(up) for p in pts)
+        out = n if (Vector(eye) - c).dot(n) < 0 else -n  # away from the camera's side
+        light = bpy.data.lights.new(f"Portal {obj.name}", "AREA")
+        light.shape = "RECTANGLE"
+        light.size, light.size_y = max(width, 0.05), max(height, 0.05)
+        if hasattr(light, "cycles") and hasattr(light.cycles, "is_portal"):
+            light.cycles.is_portal = True
+        else:  # Blender versions that moved it onto the light
+            light.is_portal = True
+        portal = bpy.data.objects.new(f"Portal {obj.name}", light)
+        portal.location = c + out * 0.15
+        # An area light emits along its local -Z: local +Z points out, so it faces in.
+        portal.rotation_euler = out.to_track_quat("Z", "Y").to_euler()
+        bpy.context.scene.collection.objects.link(portal)
+        placed += 1
+    return placed
+
+
 def cut_away(scene, camera, massing, samples):
     """Leave out of the render the massing that holds the camera or hides more than half of a
     framed balcony or target (`samples`: points per group, those in frame counted): a neighbour
@@ -6593,31 +6663,43 @@ def grass_blades(name, count, sample, ground, rng, collection, photoreal=False):
             bsdf = mat.node_tree.nodes.get("Principled BSDF")
             bsdf.inputs["Subsurface Weight"].default_value = 0.20
             bsdf.inputs["Subsurface Scale"].default_value = 0.01
-    vertices, faces, material_ids = [], [], []
+    import numpy
+
     lean_k = 0.62 if photoreal else 0.4
-    for _ in range(count):
-        point = sample()
-        if point is None:
-            continue
-        x, y = point
-        for _ in range(3):
-            a = rng.uniform(0, 2 * math.pi)
-            h, w = rng.uniform(0.022, 0.068 if photoreal else 0.08), rng.uniform(0.002, 0.004)
-            dx, dy = math.cos(a), math.sin(a)
-            offset = len(vertices)
-            vertices.extend(
-                [
-                    (x - dy * w, y + dx * w, ground),
-                    (x + dy * w, y - dx * w, ground),
-                    (x + dx * h * lean_k, y + dy * h * lean_k, ground + h),
-                ]
-            )
-            faces.append((offset, offset + 1, offset + 2))
-            material_ids.append(rng.randrange(len(grass_mats)))
-    blades = mesh_object(name, vertices, faces, grass_mats[0], collection)
+    pts = [point for _ in range(count) if (point := sample()) is not None]
+    if not pts:
+        blades = mesh_object(name, [], [], grass_mats[0], collection)
+        for mat in grass_mats[1:]:
+            blades.data.materials.append(mat)
+        return blades
+    xy = numpy.repeat(numpy.asarray(pts, dtype=numpy.float32), 3, axis=0)
+    n = len(xy)
+    gen = numpy.random.default_rng(rng.randrange(2**32))
+    a = gen.uniform(0.0, 2.0 * math.pi, n).astype(numpy.float32)
+    h = gen.uniform(0.022, 0.068 if photoreal else 0.08, n).astype(numpy.float32)
+    w = gen.uniform(0.002, 0.004, n).astype(numpy.float32)
+    dx, dy = numpy.cos(a), numpy.sin(a)
+    verts = numpy.empty((n, 3, 3), dtype=numpy.float32)
+    g0 = numpy.float32(ground)
+    verts[:, 0, 0] = xy[:, 0] - dy * w
+    verts[:, 0, 1] = xy[:, 1] + dx * w
+    verts[:, 0, 2] = g0
+    verts[:, 1, 0] = xy[:, 0] + dy * w
+    verts[:, 1, 1] = xy[:, 1] - dx * w
+    verts[:, 1, 2] = g0
+    verts[:, 2, 0] = xy[:, 0] + dx * h * lean_k
+    verts[:, 2, 1] = xy[:, 1] + dy * h * lean_k
+    verts[:, 2, 2] = g0 + h
+    faces = numpy.arange(n * 3, dtype=numpy.int32).reshape(n, 3)
+    mesh = _numpy_mesh(name, verts.reshape(-1, 3), faces)
+    mesh.materials.append(grass_mats[0])
     for mat in grass_mats[1:]:
-        blades.data.materials.append(mat)
-    blades.data.polygons.foreach_set("material_index", material_ids)
+        mesh.materials.append(mat)
+    mesh.polygons.foreach_set(
+        "material_index", gen.integers(0, len(grass_mats), n, dtype=numpy.int32)
+    )
+    blades = bpy.data.objects.new(name, mesh)
+    collection.objects.link(blades)
     return blades
 
 
@@ -7031,7 +7113,11 @@ def hedge(item, k, ground, collection, rng, core):
         leaf, twig, petals = kinds["flowers"][0].data.materials
         slots["flowers"] = [petals, leaf, twig]
     perimeter, at, inside = hedge_profile(w, h)
-    inner_perimeter, inner_at, _ = hedge_profile(w - 0.2, h - 0.1)
+    inset_w = min(0.1, w * 0.25)
+    inset_h = min(0.1, h * 0.25)
+    inner_perimeter, inner_at, _ = hedge_profile(w - 2 * inset_w, h - inset_h)
+    r_prof = min(w / 2, 0.35 * h, 0.5)
+    side_prof, arc_prof, flat_prof = h - r_prof, math.pi / 2 * r_prof, w - 2 * r_prof
     end_area = sum(
         inside((i + 0.5) * w / 40, (j + 0.5) * h / 40) for i in range(40) for j in range(40)
     )
@@ -7044,59 +7130,125 @@ def hedge(item, k, ground, collection, rng, core):
             lx, ly = lx - length / 2, ly - w / 2
             return Vector((cx + lx * ca - ly * sa, cy + lx * sa + ly * ca, ground + lz))
 
-        # The core: the inner profile swept along the leg, 0.1 m short of each end, capped.
-        ring = [inner_at(inner_perimeter * i / 24) for i in range(25)]
-        ring = [(y + 0.1, z) for (y, z), _ in ring]
-        verts = [tuple(world(x, y, z)) for x in (0.1, length - 0.1) for y, z in ring]
-        n = len(ring)
-        quads = [(i, i + 1, n + i + 1, n + i) for i in range(n - 1)] + [(n - 1, 0, n, 2 * n - 1)]
-        caps = [tuple(range(n))[::-1], tuple(range(n, 2 * n))]
-        mesh_object(f"Illustrative hedge core {k}.{j}", verts, quads + caps, core, collection)
+        # The core: the inner profile swept along the leg, inset short of each end, capped.
+        if length > 0.02:
+            inset_l = min(0.1, length * 0.25)
+            ring = [inner_at(inner_perimeter * i / 24) for i in range(25)]
+            ring = [(y + inset_w, z) for (y, z), _ in ring]
+            verts = [tuple(world(x, y, z)) for x in (inset_l, length - inset_l) for y, z in ring]
+            n = len(ring)
+            quads = [(i, i + 1, n + i + 1, n + i) for i in range(n - 1)] + [
+                (n - 1, 0, n, 2 * n - 1)
+            ]
+            caps = [tuple(range(n))[::-1], tuple(range(n, 2 * n))]
+            mesh_object(f"Illustrative hedge core {k}.{j}", verts, quads + caps, core, collection)
         waves = [
             (rng.uniform(0.7, 1.6), rng.uniform(0.5, 1.1), rng.uniform(0, 6.3), rng.uniform(0, 6.3))
             for _ in range(3)
         ]
 
-        def bulge(t, s, waves=waves):
-            return (
-                billow
-                * sum(
-                    math.sin(2 * math.pi * t / a + p) * math.sin(2 * math.pi * s / b + q)
-                    for a, b, p, q in waves
+        def bulge_vec(t_arr, s_arr, waves=waves):
+            if not billow:
+                return numpy.zeros_like(t_arr)
+            acc = numpy.zeros_like(t_arr)
+            for a_w, b_w, p_w, q_w in waves:
+                acc += numpy.sin(2 * math.pi * t_arr / a_w + p_w) * numpy.sin(
+                    2 * math.pi * s_arr / b_w + q_w
                 )
-                / len(waves)
-                * 1.6
-            )
+            return billow * (acc / len(waves)) * 1.6
 
         mantle, ends = perimeter * length, 2 * end_area
-        found = {"leaves": [], "flowers": []}
-        for _ in range(int((mantle + ends) * HEDGE_SPRAYS_PER_M2)):
-            flower = rng.random() < share
-            depth = rng.uniform(-0.09, -0.04) if flower else rng.uniform(-0.17, -0.07)
-            if rng.random() * (mantle + ends) < mantle:
-                t, s = rng.random() * length, rng.random() * perimeter
-                (ly, lz), (ny, nz) = at(s)
-                out = bulge(t, s) + depth
-                lx, ly, lz = t, ly + ny * out, lz + nz * out
-                normal = (-ny * sa, ny * ca, nz)
-            else:
-                while True:
-                    ly, lz = rng.random() * w, rng.random() * h
-                    if inside(ly, lz):
-                        break
-                out = bulge(0, ly + lz) + depth  # outward from the end
-                start = rng.random() < 0.5
-                lx = -out if start else length + out
-                normal = (-ca, -sa, 0.0) if start else (ca, sa, 0.0)
-            if lz < 0.3 and rng.random() > 0.35 + 2.2 * max(lz, 0.0):
+        total = int((mantle + ends) * HEDGE_SPRAYS_PER_M2)
+        if total <= 0:
+            continue
+        gen_place = numpy.random.default_rng(rng.randrange(2**32))
+        is_flower = gen_place.random(total) < share
+        depth = numpy.where(
+            is_flower,
+            gen_place.uniform(-0.09, -0.04, total),
+            gen_place.uniform(-0.17, -0.07, total),
+        )
+        is_mantle = gen_place.random(total) * (mantle + ends) < mantle
+        lx = numpy.empty(total, dtype=numpy.float64)
+        ly = numpy.empty(total, dtype=numpy.float64)
+        lz = numpy.empty(total, dtype=numpy.float64)
+        normals = numpy.empty((total, 3), dtype=numpy.float64)
+
+        n_mantle = int(is_mantle.sum())
+        if n_mantle:
+            t_m = gen_place.random(n_mantle) * length
+            s_m = gen_place.random(n_mantle) * perimeter
+            py = numpy.empty(n_mantle, dtype=numpy.float64)
+            pz = numpy.empty(n_mantle, dtype=numpy.float64)
+            ny_m = numpy.empty(n_mantle, dtype=numpy.float64)
+            nz_m = numpy.empty(n_mantle, dtype=numpy.float64)
+            c0 = s_m < side_prof
+            c1 = (~c0) & (s_m < side_prof + arc_prof)
+            c2 = (~c0) & (~c1) & (s_m < side_prof + arc_prof + flat_prof)
+            c3 = (~c0) & (~c1) & (~c2) & (s_m < side_prof + 2 * arc_prof + flat_prof)
+            c4 = ~(c0 | c1 | c2 | c3)
+            py[c0], pz[c0], ny_m[c0], nz_m[c0] = 0.0, s_m[c0], -1.0, 0.0
+            if c1.any() and r_prof > 1e-9:
+                ang = math.pi - (s_m[c1] - side_prof) / r_prof
+                ca_m, sa_m = numpy.cos(ang), numpy.sin(ang)
+                py[c1], pz[c1] = r_prof + r_prof * ca_m, side_prof + r_prof * sa_m
+                ny_m[c1], nz_m[c1] = ca_m, sa_m
+            py[c2] = r_prof + (s_m[c2] - side_prof - arc_prof)
+            pz[c2], ny_m[c2], nz_m[c2] = h, 0.0, 1.0
+            if c3.any() and r_prof > 1e-9:
+                ang = math.pi / 2 - (s_m[c3] - side_prof - arc_prof - flat_prof) / r_prof
+                ca_m, sa_m = numpy.cos(ang), numpy.sin(ang)
+                py[c3], pz[c3] = w - r_prof + r_prof * ca_m, side_prof + r_prof * sa_m
+                ny_m[c3], nz_m[c3] = ca_m, sa_m
+            py[c4] = w
+            pz[c4] = h - r_prof - (s_m[c4] - side_prof - 2 * arc_prof - flat_prof)
+            ny_m[c4], nz_m[c4] = 1.0, 0.0
+            out_m = bulge_vec(t_m, s_m) + depth[is_mantle]
+            lx[is_mantle] = t_m
+            ly[is_mantle] = py + ny_m * out_m
+            lz[is_mantle] = pz + nz_m * out_m
+            normals[is_mantle, 0] = -ny_m * sa
+            normals[is_mantle, 1] = ny_m * ca
+            normals[is_mantle, 2] = nz_m
+
+        end_mask = ~is_mantle
+        n_ends = int(end_mask.sum())
+        if n_ends:
+            ey_parts, ez_parts = [], []
+            collected = 0
+            while collected < n_ends:
+                batch = max(n_ends * 2, 64)
+                ty = gen_place.random(batch) * w
+                tz = gen_place.random(batch) * h
+                cy_c = numpy.clip(ty, r_prof, w - r_prof)
+                ok = (tz <= side_prof) | (numpy.hypot(ty - cy_c, tz - side_prof) <= r_prof)
+                ey_parts.append(ty[ok])
+                ez_parts.append(tz[ok])
+                collected += int(ok.sum())
+            ey = numpy.concatenate(ey_parts)[:n_ends]
+            ez = numpy.concatenate(ez_parts)[:n_ends]
+            out_e = bulge_vec(numpy.zeros(n_ends), ey + ez) + depth[end_mask]
+            start_end = gen_place.random(n_ends) < 0.5
+            lx[end_mask] = numpy.where(start_end, -out_e, length + out_e)
+            ly[end_mask] = ey
+            lz[end_mask] = ez
+            normals[end_mask, 0] = numpy.where(start_end, -ca, ca)
+            normals[end_mask, 1] = numpy.where(start_end, -sa, sa)
+            normals[end_mask, 2] = 0.0
+
+        keep = (lz >= 0.3) | (gen_place.random(total) <= 0.35 + 2.2 * numpy.maximum(lz, 0.0))
+        dx_w = lx[keep] - length / 2
+        dy_w = ly[keep] - w / 2
+        world_pts = numpy.column_stack(
+            [cx + dx_w * ca - dy_w * sa, cy + dx_w * sa + dy_w * ca, ground + lz[keep]]
+        )
+        world_normals = normals[keep]
+        kept_flower = is_flower[keep]
+        for name, mask in (("leaves", ~kept_flower), ("flowers", kept_flower)):
+            if not mask.any():
                 continue
-            found["flowers" if flower else "leaves"].append((*world(lx, ly, lz), *normal))
-        for name, rows in found.items():
-            if not rows:
-                continue
-            rows = numpy.asarray(rows)
-            points, normal = rows[:, :3], rows[:, 3:]
-            count = len(rows)
+            points, normal = world_pts[mask], world_normals[mask]
+            count = len(points)
             gen = numpy.random.default_rng(rng.randrange(2**32))
             heading = normal * 0.6 + gen.normal(0, 0.55, (count, 3)) + [0, 0, 0.2]
             up = _unit(normal * 0.6 + [0, 0, 1.0])
@@ -7457,15 +7609,21 @@ def leaf_tile(shape, rng, size=LEAF_TILE):
     return tile.astype(numpy.float32), outline
 
 
+_LEAF_OUTLINES = {}
+
+
 def leaf_atlas(kind):
     """A species' four leaves (leaf_tile) drawn into one image, packed into the .blend, and
-    their outlines; the image once per Blender session."""
+    their outlines; computed and packed once per Blender session."""
     import numpy
 
     name = f"Tetragon leaf mask {kind}"
+    image = bpy.data.images.get(name)
+    if image is not None and kind in _LEAF_OUTLINES:
+        return image, _LEAF_OUTLINES[kind]
     rng = numpy.random.default_rng(zlib.crc32(name.encode()))
     tiles = [leaf_tile(LEAF_SHAPES[kind], rng) for _ in range(4)]
-    image = bpy.data.images.get(name)
+    outlines = [outline for _, outline in tiles]
     if image is None:
         size = LEAF_TILE
         pixels = numpy.zeros((2 * size, 2 * size, 4), dtype=numpy.float32)
@@ -7477,7 +7635,8 @@ def leaf_atlas(kind):
         image.pack()
         image.colorspace_settings.name = "Non-Color"
         image.alpha_mode = "CHANNEL_PACKED"
-    return image, [outline for _, outline in tiles]
+    _LEAF_OUTLINES[kind] = outlines
+    return image, outlines
 
 
 def card_polygon(shape, outline, corners):
@@ -7730,13 +7889,44 @@ def quaternions(x_axis, z_hint):
     z[flat] = numpy.cross(x[flat], [0.0, 1.0, 0.3])
     z = _unit(z)
     m = numpy.stack([x, numpy.cross(z, x), z], axis=2)  # columns: the local axes
-    w = numpy.sqrt(numpy.maximum(0, 1 + m[:, 0, 0] + m[:, 1, 1] + m[:, 2, 2])) / 2
-    qx = numpy.sqrt(numpy.maximum(0, 1 + m[:, 0, 0] - m[:, 1, 1] - m[:, 2, 2])) / 2
-    qy = numpy.sqrt(numpy.maximum(0, 1 - m[:, 0, 0] + m[:, 1, 1] - m[:, 2, 2])) / 2
-    qz = numpy.sqrt(numpy.maximum(0, 1 - m[:, 0, 0] - m[:, 1, 1] + m[:, 2, 2])) / 2
-    qx = numpy.copysign(qx, m[:, 2, 1] - m[:, 1, 2])
-    qy = numpy.copysign(qy, m[:, 0, 2] - m[:, 2, 0])
-    qz = numpy.copysign(qz, m[:, 1, 0] - m[:, 0, 1])
+    # Vectorized Shepperd's method: exact for all rotations including 180-degree axes.
+    m00, m01, m02 = m[:, 0, 0], m[:, 0, 1], m[:, 0, 2]
+    m10, m11, m12 = m[:, 1, 0], m[:, 1, 1], m[:, 1, 2]
+    m20, m21, m22 = m[:, 2, 0], m[:, 2, 1], m[:, 2, 2]
+    trace = m00 + m11 + m22
+    n = len(m)
+    w = numpy.empty(n, dtype=numpy.float64)
+    qx = numpy.empty(n, dtype=numpy.float64)
+    qy = numpy.empty(n, dtype=numpy.float64)
+    qz = numpy.empty(n, dtype=numpy.float64)
+    b0 = trace > 0.0
+    b1 = (~b0) & (m00 >= m11) & (m00 >= m22)
+    b2 = (~b0) & (~b1) & (m11 >= m22)
+    b3 = ~(b0 | b1 | b2)
+    if b0.any():
+        s = 2.0 * numpy.sqrt(numpy.maximum(1e-12, 1.0 + trace[b0]))
+        w[b0] = 0.25 * s
+        qx[b0] = (m21[b0] - m12[b0]) / s
+        qy[b0] = (m02[b0] - m20[b0]) / s
+        qz[b0] = (m10[b0] - m01[b0]) / s
+    if b1.any():
+        s = 2.0 * numpy.sqrt(numpy.maximum(1e-12, 1.0 + m00[b1] - m11[b1] - m22[b1]))
+        w[b1] = (m21[b1] - m12[b1]) / s
+        qx[b1] = 0.25 * s
+        qy[b1] = (m01[b1] + m10[b1]) / s
+        qz[b1] = (m02[b1] + m20[b1]) / s
+    if b2.any():
+        s = 2.0 * numpy.sqrt(numpy.maximum(1e-12, 1.0 + m11[b2] - m00[b2] - m22[b2]))
+        w[b2] = (m02[b2] - m20[b2]) / s
+        qx[b2] = (m01[b2] + m10[b2]) / s
+        qy[b2] = 0.25 * s
+        qz[b2] = (m12[b2] + m21[b2]) / s
+    if b3.any():
+        s = 2.0 * numpy.sqrt(numpy.maximum(1e-12, 1.0 + m22[b3] - m00[b3] - m11[b3]))
+        w[b3] = (m10[b3] - m01[b3]) / s
+        qx[b3] = (m02[b3] + m20[b3]) / s
+        qy[b3] = (m12[b3] + m21[b3]) / s
+        qz[b3] = 0.25 * s
     return numpy.stack([w, qx, qy, qz], axis=1)
 
 
@@ -11063,7 +11253,8 @@ def _open_floor(scene, depsgraph, x, y, ground, blockers):
 
 def build_crowds(layout, ground, collection, seed, blockers=(), camera=None):
     """Illustrative passers-by (rendering.Crowd): for each crowd, about per_100_m2 figures per
-    100 m2 of its polygon (at most 400), at least 0.8 m apart, each on open, level ground (see
+    100 m2 of its polygon (at most 400; the fractions carried from crowd to crowd), at least
+    0.8 m apart, each on open, level ground (see
     _open_floor), walking or standing, one mesh per crowd: each a human_figure, a companion now
     and then a child. `blockers` names the building's objects. None stands within the crowd's
     `clear_of_camera_m` (20 m unless given) of `camera` (x, y, z): nearer, a procedural figure
@@ -11074,12 +11265,17 @@ def build_crowds(layout, ground, collection, seed, blockers=(), camera=None):
     blockers = set(blockers)
     mats = _crowd_materials()
     taken, total = [], 0
+    owed, given = 0.0, 0  # the figures asked for so far, and the whole ones handed out
     for index, crowd in enumerate(layout):
         rng = random.Random(seed * 97 + crowd.get("seed", 0) * 131 + index * 7 + 11)
         poly = crowd["points_m"]
         edges = list(zip(poly, poly[1:] + poly[:1], strict=True))
         area = abs(sum(ax * by - bx * ay for (ax, ay), (bx, by) in edges)) / 2
-        want = min(400, round(area * crowd.get("per_100_m2", 1.0) / 100))
+        # Rounded over the crowds so far, not crowd by crowd: many small crowds (street_life's
+        # pavement stretches, under one figure each) then add up to the density asked for.
+        owed += area * crowd.get("per_100_m2", 1.0) / 100
+        want = min(400, round(owed) - given)
+        given += want
         xs, ys = [p[0] for p in poly], [p[1] for p in poly]
         spots, tries = [], 0
 
@@ -14421,11 +14617,11 @@ def frame_camera(
         near, lowered = target + out * (depth / 2), lift * aspect
         if converging:
             return location, Vector((near.x, near.y, (fz0 + fz1) / 2)), -lowered
-        rise = ((fz0 + fz1) / 2 - target.z) / (2 * (distance - depth / 2) * tan_x)
+        rise = ((fz0 + fz1) / 2 - target.z) / (2 * max(distance - depth / 2, 1e-3) * tan_x)
         return location, target, rise - lowered
     if converging:
         return location, Vector((target.x, target.y, (fz0 + fz1) / 2)), 0.0
-    return location, target, ((fz0 + fz1) / 2 - target.z) / (2 * distance * tan_x)
+    return location, target, ((fz0 + fz1) / 2 - target.z) / (2 * max(distance, 1e-3) * tan_x)
 
 
 def framing_summary(groups, view):
@@ -14452,26 +14648,34 @@ def framing_summary(groups, view):
     return summary
 
 
-def aim_camera(camera, location, target, lens, converging, aperture=None, focus=None, blades=0):
+def aim_camera(
+    camera, location, target, lens, converging, aperture=None, focus=None, blades=0, sensor_mm=None
+):
     """An explicit perspective camera, as RenderOptions camera_location_m and camera_target_m
     set one: level with the frame shifted onto the target (parallel verticals) or tilted onto
     it (converging), with depth of field at `aperture` focused on the target or at `focus`."""
     data = camera.data
     data.type = "PERSP"
     data.lens = lens
+    if sensor_mm is not None:
+        data.sensor_fit = "HORIZONTAL"
+        data.sensor_width = sensor_mm
     camera.location = location
     target = Vector(target)
     data.shift_y = 0.0
     if not converging:
         reach = (target - Vector(camera.location)).xy.length
-        tan_x = data.sensor_width / (2 * data.lens)
-        data.shift_y = (target.z - camera.location.z) / (2 * reach * tan_x)
-        target = Vector((target.x, target.y, camera.location.z))
+        if reach > 1e-6:
+            tan_x = data.sensor_width / (2 * data.lens)
+            data.shift_y = (target.z - camera.location.z) / (2 * reach * tan_x)
+            target = Vector((target.x, target.y, camera.location.z))
     camera.rotation_euler = (target - Vector(camera.location)).to_track_quat("-Z", "Y").to_euler()
+    data.clip_end = max(data.clip_end, 2 * (target - Vector(camera.location)).length + 500)
     data.dof.use_dof = bool(aperture)
     if aperture:
         data.sensor_fit = "HORIZONTAL"
-        data.sensor_width = 36.0
+        if sensor_mm is None and not data.sensor_width:
+            data.sensor_width = 36.0
         data.dof.aperture_fstop = aperture
         if blades:
             data.dof.aperture_blades = blades
@@ -14614,9 +14818,17 @@ def series_shots(shots, state):
                 shot.get("aperture_fstop"),
                 shot.get("focus_distance_m"),
                 shot.get("aperture_blades") or (9 if state["photoreal"] else 0),
+                sensor_mm=shot.get("camera_sensor_mm"),
             )
         view = scene.view_settings
-        view.look = agx_look_name(shot["agx_look"]) if shot.get("agx_look") else "None"
+        if (
+            state["lock"] == "series"
+            and shot.get("agx_look") == "auto"
+            and state.get("series_look")
+        ):
+            view.look = state["series_look"]
+        else:
+            view.look = agx_look_name(shot["agx_look"]) if shot.get("agx_look") else "None"
         view.use_white_balance = shot.get("white_balance_kelvin") is not None
         if view.use_white_balance:
             view.white_balance_temperature = shot["white_balance_kelvin"]
@@ -14649,6 +14861,7 @@ def series_shots(shots, state):
                 scene, camera, {k: v for k, v in samples.items() if k != "targets"}, cut
             )
         exposure, metered = shot.get("exposure"), None
+        shot_base_ev = 0 if shot_eff_sky == "auto" else -2.3
         probe_started = time.monotonic()
         if state["lock"] == "series":
             view.exposure = state["series_ev"]
@@ -14656,14 +14869,14 @@ def series_shots(shots, state):
             try:
                 metered = meter_exposure(
                     scene, folder, state["cad"], state["context"], shot["exposure_meter"],
-                    state["base_ev"],
+                    shot_base_ev,
                 )  # fmt: skip
             except Exception as error:
-                view.exposure = state["base_ev"]
-                metered = {"mode": "auto", "ev": state["base_ev"], "error": str(error)}
+                view.exposure = shot_base_ev
+                metered = {"mode": "auto", "ev": shot_base_ev, "error": str(error)}
             metered["probe_s"] = round(time.monotonic() - probe_started, 2)
         else:
-            view.exposure = state["base_ev"] if exposure is None else exposure
+            view.exposure = shot_base_ev if exposure is None else exposure
         supersample = state["supersample"]
         scene.render.filepath = str(
             folder / ("render.png" if supersample == 1 else "render-full.png")
@@ -14938,13 +15151,19 @@ def main(directory):
             pl.new(p_rmap.outputs["Result"], pbsdf.inputs["Roughness"])
             pbsdf.inputs["Specular IOR Level"].default_value = 0.46
             mats["paving"] = scanned_paving
+    coated = None
     if options.get("metal_finish") == "galvanised":
+        # Painted steel (render_mesh.coated_metal: powder-coated, lacquered or painted) keeps its
+        # paint; bare steel goes galvanised.
+        coated = mats["metal"]
         mats["metal"] = galvanised("Hot-dip galvanised steel - illustrative")
     if options.get("zinc_finish") == "patinated":
         # The carbonate patina is a matte film over the metal: mostly diffuse, a little sheen.
         mats["zinc"] = material("Patinated zinc", (0.38, 0.41, 0.43), 0.7, 0.2)
     for role, mat in mats.items():
         mat["TetragonRole"] = role
+    if coated is not None:
+        coated["TetragonRole"] = "metal"
     detail = bool(options.get("surface_detail"))
     weathering = options.get("weathering") or 0
     if detail:
@@ -14977,6 +15196,8 @@ def main(directory):
     if assets:
         for role in ("joinery", "metal", "zinc", "stone"):
             edge_highlights(mats[role], samples=bevel_samples)
+        if coated is not None:
+            edge_highlights(coated, samples=bevel_samples)
     if options.get("edge_bevel_mm"):
         radius = options["edge_bevel_mm"] / 1000
         for role, mat in mats.items():
@@ -14984,6 +15205,8 @@ def main(directory):
                 # Bars, frames, sheet and handrails keep their section: at most 2 mm.
                 thin = role in ("joinery", "metal", "zinc", "deck")
                 round_edges(mat, min(radius, 0.002) if thin else radius, samples=bevel_samples)
+        if coated is not None:
+            round_edges(coated, min(radius, 0.002), samples=bevel_samples)
     if photoreal:
         for role in ("joinery", "soffit", "stone", "concrete", "zinc"):
             if role in mats:
@@ -14991,6 +15214,8 @@ def main(directory):
         if "metal" in mats:
             # Enhance base powder-coated metal; coloured gilded metals are enhanced per swatch below.
             enhance_photoreal_material(mats["metal"], "metal")
+        if coated is not None:
+            enhance_photoreal_material(coated, "metal")
     glass = mats["glass"].node_tree.nodes.get("Principled BSDF")
     glass.inputs["Transmission Weight"].default_value = 1
     glass.inputs["IOR"].default_value = 1.52
@@ -15002,11 +15227,12 @@ def main(directory):
     coloured_materials, stik_materials = {}, {}
     terracotta_mats = set()
     for entry in data["meshes"]:
-        mat = mats[entry["role"]]
+        painted = coated is not None and entry.get("finish") == "coated"
+        mat = coated if painted else mats[entry["role"]]
         colour = entry.get("display_color")
         if colour:
             colour = options.get("display_color_map", {}).get(colour.lower(), colour)
-            key = (entry["role"], colour)
+            key = (entry["role"], colour) + (("coated",) if painted else ())
             if key not in coloured_materials:
                 rgb = linear(key[1])
                 is_terracotta = entry["role"] == "tile" and rgb[0] > rgb[1] * 1.35 and rgb[0] > 0.12
@@ -15122,9 +15348,12 @@ def main(directory):
             )
         glass_summary = {"preset": options["glass_preset"], "panes": panes}
     points = [Vector(v) for entry in data["meshes"] for v in entry["vertices"]]
-    bounds = [min(p[i] for p in points) for i in range(3)] + [
-        max(p[i] for p in points) for i in range(3)
-    ]
+    bounds = (
+        [min(p[i] for p in points) for i in range(3)]
+        + [max(p[i] for p in points) for i in range(3)]
+        if points
+        else [-1.0, -1.0, 0.0, 1.0, 1.0, 3.0]
+    )
     x0, y0, z0, x1, y1, z1 = bounds
     element_bounds = {}
     for entry in data["meshes"]:
@@ -15135,12 +15364,13 @@ def main(directory):
     targets = options.get("frame_element_ids") or []
     target_bounds = None
     if targets:
-        boxes = [element_bounds[t] for t in targets]
-        target_bounds = [min(b[i] for b in boxes) for i in range(3)] + [
-            max(b[i] for b in boxes) for i in range(3, 6)
-        ]
+        boxes = [element_bounds[t] for t in targets if t in element_bounds]
+        if boxes:
+            target_bounds = [min(b[i] for b in boxes) for i in range(3)] + [
+                max(b[i] for b in boxes) for i in range(3, 6)
+            ]
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    span, height = max(x1 - x0, y1 - y0), z1 - z0
+    span, height = max(x1 - x0, y1 - y0, 1.0), max(z1 - z0, 1.0)
     sun = options.get("sun_position")
     sun_el = sun["elevation_deg"] if sun else None
     if photoreal:
@@ -15162,6 +15392,7 @@ def main(directory):
             room_brightness=options.get("room_brightness", 1),
             sun_elevation_deg=sun_el,
             plain_ids=set(options.get("plain_interior_ids") or ()),
+            open_ids=set(options.get("open_window_ids") or ()),
         )
         add_roof_3d_details(cad, context, terracotta_mats, mats)
     balcony_summary = []
@@ -15406,18 +15637,26 @@ def main(directory):
         if options.get("vertical_lines") != "converging":
             # Level, with the frame shifted onto the target (shift is in frame widths).
             reach = (target - Vector(camera.location)).xy.length
-            tan_x = camera_data.sensor_width / (2 * camera_data.lens)
-            camera_data.shift_y = (target.z - camera.location.z) / (2 * reach * tan_x)
-            target = Vector((target.x, target.y, camera.location.z))
+            if reach > 1e-6:
+                tan_x = camera_data.sensor_width / (2 * camera_data.lens)
+                camera_data.shift_y = (target.z - camera.location.z) / (2 * reach * tan_x)
+                target = Vector((target.x, target.y, camera.location.z))
     camera.rotation_euler = (target - Vector(camera.location)).to_track_quat("-Z", "Y").to_euler()
+    if options.get("open_window_ids"):  # an interior view: portals over its windows
+        interior_portal_count = interior_portals(
+            cad, set(options["open_window_ids"]), tuple(camera.location)
+        )
+    else:
+        interior_portal_count = 0
     # A far camera (a photo-matched oblique, a kilometre or two out) sees past the default clip.
     camera_data.clip_end = max(
         camera_data.clip_end, 2 * (target - Vector(camera.location)).length + 500
     )
     if options.get("aperture_fstop") and camera_data.type == "PERSP":
-        # Full-frame 36 mm architectural tilt-shift camera with physical aperture iris blades.
+        # Full-frame 36 mm default tilt-shift camera unless caller explicitly set sensor width.
         camera_data.sensor_fit = "HORIZONTAL"
-        camera_data.sensor_width = 36.0
+        if not options.get("camera_sensor_mm"):
+            camera_data.sensor_width = 36.0
         camera_data.dof.use_dof = True
         camera_data.dof.aperture_fstop = options["aperture_fstop"]
         blades = options.get("aperture_blades") or (9 if photoreal else 0)
@@ -15603,7 +15842,7 @@ def main(directory):
         metered["probe_s"] = round(time.monotonic() - built, 2)
         built = time.monotonic()
     if options.get("keep_scene", True):
-        bpy.ops.wm.save_as_mainfile(filepath=str(directory / "scene.blend"), compress=False)
+        bpy.ops.wm.save_as_mainfile(filepath=str(directory / "scene.blend"), compress=True)
     saved = time.monotonic()
     gates = options.get("gates", "report") != "off"
     if options.get("series"):
@@ -15650,6 +15889,7 @@ def main(directory):
                 base_ev=base_ev,
                 lock=options.get("exposure_lock", "none"),
                 series_ev=scene.view_settings.exposure,
+                series_look=scene.view_settings.look,
                 groups=view_groups,
                 samples=view_samples,
                 lamp=lamp,
@@ -15703,6 +15943,7 @@ def main(directory):
                 ),
                 "framing": framing,
                 **({"glass": glass_summary} if glass_summary else {}),
+                **({"interior_portals": interior_portal_count} if interior_portal_count else {}),
                 **({"look_metrics": metrics} if metrics else {}),
                 **({"exposure": metered} if metered else {}),
                 **({"series": series} if series else {}),

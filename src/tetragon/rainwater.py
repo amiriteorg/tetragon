@@ -145,7 +145,9 @@ def rainwater_fittings(
         outlet_zones.append((t_o - rad_o, t_o + rad_o))
 
     # 1. Galvanised cradle gutter hanger brackets (`rendejern`) spaced along the gutter underside.
-    n_br = max(2, int(round(length / bracket_spacing_mm)) + 1)
+    if bracket_spacing_mm <= 0 or clip_spacing_mm <= 0:
+        raise ValueError("Bracket and clip spacing must be positive")
+    n_br = 1 if length <= 420 else max(2, int(round(length / bracket_spacing_mm)) + 1)
     strap_w = 22.0
     strap_t = 6.0
     # Half-circle cradle strap hugging the gutter belly with 1.5 mm radial clearance (zero clash).
@@ -224,13 +226,15 @@ def rainwater_fittings(
         if v_len < 600:
             continue
         collar_prof = circle_prof(r_p + 10.0, 32)
-        n_clips = max(2, int(v_len // clip_spacing_mm))
+        boot_top = min(v_top[2] - 200.0, v_bot[2] + 1200.0)
+        n_clips = 1 if v_len <= 1950 else max(2, int(v_len // clip_spacing_mm))
         for ci in range(n_clips):
-            cz = (
-                v_bot[2] + 1350.0 + (v_len - 1750.0) * (ci / max(1, n_clips - 1))
-                if v_len > 1950
-                else (v_top[2] + v_bot[2]) / 2
-            )
+            if v_len > 1950:
+                cz = v_bot[2] + 1350.0 + (v_len - 1750.0) * (ci / max(1, n_clips - 1))
+            else:
+                cz = max(boot_top + 60.0, (v_top[2] + v_bot[2]) / 2)
+                if cz + 30.0 > v_top[2] - 40.0:
+                    continue
             c_rec = dict(
                 id=f"dclp_{token}_{pi}_{ci}",
                 kind="sweep",

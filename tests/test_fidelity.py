@@ -406,6 +406,89 @@ print("RESULT" + json.dumps(out))
     assert out["scanned"]["level"] == pytest.approx(0.214, rel=0.01)
 
 
+def test_painted_steel_stays_painted_under_a_galvanised_finish_in_blender(tmp_path):
+    """Runs the worker's main() on four steel bars with metal_finish galvanised: bare steel,
+    with and without a colour, goes galvanised; steel the mesh marks coated (render_mesh
+    .coated_metal) keeps the powder coat, with and without a colour, and never shares a
+    material with the galvanised bars. Skipped without Blender."""
+    import json
+    import subprocess
+
+    from tetragon.rendering import find_blender
+
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+
+    def bar(x):
+        vertices = [(vx, y, z) for z in (0, 1) for y in (0, 0.05) for vx in (x, x + 0.05)]
+        faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4)]
+        faces += [(2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+        return dict(vertices=vertices, triangles=faces)
+
+    mesh = dict(
+        project_id="probe",
+        project_revision=1,
+        balconies=[],
+        meshes=[
+            dict(element_id="bare", role="metal", **bar(0)),
+            dict(element_id="bare_grey", role="metal", display_color="#9ea3a6", **bar(0.2)),
+            dict(element_id="painted", role="metal", finish="coated", **bar(0.4)),
+            dict(
+                element_id="painted_black",
+                role="metal",
+                finish="coated",
+                display_color="#1d1f21",
+                **bar(0.6),
+            ),
+        ],
+    )
+    options = RenderOptions(
+        width=320, height=240, samples=8, device="cpu", keep_scene=False, gates="off",
+        metal_finish="galvanised",
+    )  # fmt: skip
+    case = tmp_path / "case"
+    (case / "assets").mkdir(parents=True)
+    (case / "mesh.json").write_text(json.dumps(mesh))
+    request = {**options.model_dump(mode="json"), "assets": None, "balcony_layout": []}
+    (case / "request.json").write_text(json.dumps(request))
+    worker = Path("src/tetragon/blender_worker.py").resolve()
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json
+from pathlib import Path
+import bpy
+spec = importlib.util.spec_from_file_location("w", {str(worker)!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+w.main(Path({str(case)!r}))
+out = {{}}
+for obj in bpy.data.objects:
+    element = obj.get("TetragonElementId")
+    if element:
+        mat = obj.active_material
+        out[element] = dict(name=mat.name, role=mat.get("TetragonRole"))
+print("RESULT" + json.dumps(out))
+"""
+    )
+    run = subprocess.run(
+        [str(blender), "--background", "--factory-startup", "--python-exit-code", "1",
+         "--python", str(probe)],
+        capture_output=True, text=True, timeout=300, check=False,
+    )  # fmt: skip
+    assert run.returncode == 0, run.stderr[-2000:]
+    out = json.loads(
+        next(line for line in run.stdout.splitlines() if line.startswith("RESULT"))[6:]
+    )
+    assert "galvanised" in out["bare"]["name"].lower()
+    assert out["painted"]["name"] == "Powder coated balcony steel"
+    # Coloured: each a copy of its own base, so the two never share a material.
+    assert out["bare_grey"]["name"] != out["painted_black"]["name"]
+    assert out["painted_black"]["name"].endswith("coated")
+    assert {o["role"] for o in out.values()} == {"metal"}
+
+
 def test_stik_texture_runs_its_joints_across_the_arch_in_blender(tmp_path):
     """Bakes the worker's head arch (stik) texture in real Blender; skipped without it."""
     import json

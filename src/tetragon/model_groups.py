@@ -50,6 +50,30 @@ def groups(elements):
     return found
 
 
+def instance_ids(elements, element_id):
+    """The ids of the group instance an element is a member of (itself first), or [] when it
+    is in none."""
+    by_id = {e["id"]: e for e in elements}
+    g = (by_id.get(element_id) or {}).get("group")
+    if not g:
+        return []
+    return [element_id] + [e["id"] for e in elements if e["id"] != element_id and e.get("group")
+                           and e["group"]["id"] == g["id"]
+                           and e["group"]["instance"] == g["instance"]]  # fmt: skip
+
+
+def with_groups(elements, ids, members=()):
+    """Revit's selection of a model group: each selected member brings its whole instance with
+    it, as a click on a group selects the group, except the `members` picked on their own (Tab
+    to a member). In order, once each."""
+    out = []
+    for id in ids:
+        for i in [id] if id in members else (instance_ids(elements, id) or [id]):
+            if i not in out:
+                out.append(i)
+    return out
+
+
 def instance_of(elements, instance_id):
     """(group id, instance) of an instance id, or ValueError."""
     for group_id, group in groups(elements).items():
@@ -147,10 +171,59 @@ def placed(elements, group_id, at, rotation_deg=0.0, source=None):
     )
 
 
+def _kept_ids(copies, old):
+    """`copies` (new ids) given the ids of the `old` members they replace, as Revit keeps a
+    group's members through Finish Edit Group: each copy takes the old member of its kind
+    nearest it in plan (an unchanged member lies where its old one did), one each. Their
+    hosts, trims and caps follow. Returns (the copies, the old ids no copy took)."""
+
+    def centre(record):
+        points = plan_points(record)
+        if not points:
+            return None
+        return (sum(p[0] for p in points) / len(points), sum(p[1] for p in points) / len(points))
+
+    pairs = []
+    for c in copies:
+        for o in old:
+            a, b = centre(c), centre(o)
+            if c["kind"] == o["kind"] and a is not None and b is not None:
+                pairs.append((math.dist(a, b), c["id"], o["id"]))
+    renamed, taken = {}, set()
+    for _, new, was in sorted(pairs):
+        if new not in renamed and was not in taken:
+            renamed[new] = was
+            taken.add(was)
+    # Hosted members (doors, windows, dormers) by their host's match, nearest along it.
+    hosted = []
+    for c in copies:
+        if c["id"] in renamed or c.get("host") not in renamed:
+            continue
+        for o in old:
+            if o["kind"] == c["kind"] and o.get("host") == renamed[c["host"]]:
+                gap = abs(float(c.get("offset_mm") or 0) - float(o.get("offset_mm") or 0))
+                hosted.append((gap, c["id"], o["id"]))
+    for _, new, was in sorted(hosted):
+        if new not in renamed and was not in taken:
+            renamed[new] = was
+            taken.add(was)
+    out = []
+    for c in copies:
+        record = {**c, "id": renamed.get(c["id"], c["id"])}
+        if record.get("host") in renamed:
+            record["host"] = renamed[record["host"]]
+        for key in ("trim_by", "cap_by", "base_by"):
+            if key in record:
+                record[key] = [renamed.get(i, i) for i in record[key]]
+        out.append(record)
+    return out, [o["id"] for o in old if o["id"] not in taken]
+
+
 def synced(elements, instance_id):
     """Revit's Finish Edit Group: every other instance of the group rebuilt from `instance_id`'s
-    members as they are now, at its own placement. Returns (new records, ids to remove): the
-    other instances' members go, their copies come (new ids)."""
+    members as they are now, at its own placement. Returns (records, ids to remove): each
+    other instance's members rebuilt keep their ids, matched to the copies by kind and place
+    (_kept_ids); a member added to the source comes with a new id, one taken away goes."""
     group_id, source = instance_of(elements, instance_id)
     group = groups(elements)[group_id]
     remove, made = [], []
@@ -160,9 +233,14 @@ def synced(elements, instance_id):
         remove += other["ids"]
         membership = {"id": group_id, "name": group["name"], "instance": other_id,
                       "origin": list(other["origin"]), "rotation_deg": other["rotation_deg"]}  # fmt: skip
-        # New ids past every id the project has now, the old members' too: none is reused.
+        # New ids past every id the project has now, the old members' too: none is reused
+        # until _kept_ids gives each copy the old member's it replaces.
         kept = [*elements, *made]
-        made += _copies(kept, source, (other["origin"], other["rotation_deg"]), membership)
+        copies = _copies(kept, source, (other["origin"], other["rotation_deg"]), membership)
+        by_id = {e["id"]: e for e in elements}
+        copies, _ = _kept_ids(copies, [by_id[i] for i in other["ids"]])
+        made += copies
+        remove = [i for i in remove if i not in {c["id"] for c in copies}]
     return made, remove
 
 

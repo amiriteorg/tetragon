@@ -471,6 +471,8 @@ def element_relations(project: dict, element_id: str) -> dict:
     hosted = [e["id"] for e in rows if e.get("host") == element_id]
     cap_by = list(element.get("cap_by") or [])
     capped_elements = [e["id"] for e in rows if element_id in (e.get("cap_by") or ())]
+    base_by = list(element.get("base_by") or [])
+    based_elements = [e["id"] for e in rows if element_id in (e.get("base_by") or ())]
     trim_by = list(element.get("trim_by") or [])
     trimmed_elements = [e["id"] for e in rows if element_id in (e.get("trim_by") or ())]
 
@@ -543,6 +545,8 @@ def element_relations(project: dict, element_id: str) -> dict:
         "wall_joins": joins,
         "cap_by": cap_by,
         "capped_elements": capped_elements,
+        "base_by": base_by,
+        "based_elements": based_elements,
         "trim_by": trim_by,
         "trimmed_elements": trimmed_elements,
         "phase_created": element.get("phase_created", "existing"),

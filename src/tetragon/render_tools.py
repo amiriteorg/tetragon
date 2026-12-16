@@ -341,6 +341,8 @@ def render_with_preset(
         "samples": samples,
         "gates": gates,
     }
+    if quality == "preview":
+        options["keep_scene"] = False
     if look is not None:
         options["look"] = look
     if shot is not None:

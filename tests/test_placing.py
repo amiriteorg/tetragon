@@ -840,6 +840,39 @@ def test_attach_top_caps_walls_by_the_roof_or_floor_over_them_and_detach_lets_go
         placing.attached_tops([knee], project["elements"][0], storeys)
 
 
+def test_attach_base_stands_walls_on_the_roof_or_floor_under_them_and_detach_lets_go():
+    """Revit's Attach Top/Base with Base: the wall stands on the element (Wall.base_by), its
+    base lowered to reach the element's lowest point with its top kept; detached from all it
+    goes back onto its level."""
+    project = box()
+    storeys = project["storeys"]
+    annex = {"kind": "roof", "id": "r", "storey": "ground", "origin": [-150, -150],
+             "length_mm": 6300, "width_mm": 4300, "eaves_mm": 2700, "pitch_deg": 30,
+             "thickness_mm": 200, "overhang_mm": 300, "roof_type": "gable"}  # fmt: skip
+    wall = {"kind": "wall", "id": "lw", "storey": "loft", "start": [3000, 500],
+            "end": [3000, 3500], "height_mm": 1500, "thickness_mm": 100}  # fmt: skip
+    assert placing.element_bottom(annex, storeys) == 2700
+    (stood,) = placing.attached_bases([wall], annex, storeys)
+    # The loft at 3000: the base drops to just under the eaves, the top stays at 4500.
+    assert stood["base_by"] == ["r"] and stood["base_mm"] == -301
+    assert stood["base_mm"] + stood["height_mm"] == 1500
+    assert placing.attached_bases([stood], annex, storeys)[0]["base_by"] == ["r"]  # once
+    Project.model_validate(dict(project, elements=[*project["elements"], annex, stood]))
+    (free,) = placing.detached_bases([stood], annex, storeys)
+    assert (free["base_by"], free["base_mm"], free["height_mm"]) == ([], 0, 1500)
+    assert placing.detached_bases([wall], annex, storeys) == []  # not attached to it
+    # A floor whose underside lies above the wall's base: the base stays, the cut does the rest.
+    floor = {"kind": "slab", "id": "f", "storey": "loft", "outline": [[0, 0], [6000, 0],
+             [6000, 4000], [0, 4000]], "thickness_mm": 150, "base_mm": 100}  # fmt: skip
+    (on,) = placing.attached_bases([wall], floor, storeys)
+    assert (on["base_by"], on["base_mm"], on["height_mm"]) == (["f"], 0, 1500)
+    with pytest.raises(ValueError, match="roof, floor or sweep"):
+        placing.attached_bases([wall], project["elements"][0], storeys)
+    capped = {**wall, "cap_by": ["r"]}
+    with pytest.raises(ValueError, match="top is attached to r already"):
+        placing.attached_bases([capped], annex, storeys)
+
+
 def test_a_door_opens_to_the_side_of_the_wall_the_cursor_is_on():
     wall = {"kind": "wall", "id": "w", "storey": "ground", "start": [0, 0], "end": [4000, 0],
             "height_mm": 3000, "thickness_mm": 300}  # fmt: skip

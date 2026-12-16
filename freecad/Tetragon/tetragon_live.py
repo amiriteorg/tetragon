@@ -625,6 +625,40 @@ class LiveSession(QtCore.QObject):
         `tetragon apply`, which validates them, then follow the new revision. `done(ok, text)`
         reports the outcome."""
         done = done or (lambda ok, text: None)
+        if self.editing and self.state == "live":
+            self.queue.append(
+                dict(
+                    elements=elements,
+                    remove=remove,
+                    label=label,
+                    done=done,
+                    drawings=drawings,
+                    storeys=storeys,
+                    sheets=sheets,
+                    rooms=rooms,
+                    grids=grids,
+                    remove_grids=remove_grids,
+                    room_separators=room_separators,
+                    remove_room_separators=remove_room_separators,
+                    remove_rooms=remove_rooms,
+                    remove_drawings=remove_drawings,
+                    remove_sheets=remove_sheets,
+                    trees=trees,
+                    plantings=plantings,
+                    remove_trees=remove_trees,
+                    remove_plantings=remove_plantings,
+                    view_filters=view_filters,
+                    scope_boxes=scope_boxes,
+                    remove_scope_boxes=remove_scope_boxes,
+                    model_lines=model_lines,
+                    remove_model_lines=remove_model_lines,
+                    detail_families=detail_families,
+                )
+            )
+            return
+        if not self.can_edit():
+            done(False, "The model can't take edits now: " + self.message)
+            return
         if elements and self.project:
             # In a phased project what is placed is new construction, as in a Revit view of
             # the proposal (tetragon.phasing.placed); a project without phases places as before.
@@ -705,18 +739,6 @@ class LiveSession(QtCore.QObject):
         if not batch:
             done(True, "Nothing changed.")
             return
-        if self.editing and self.state == "live":
-            self.queue.append(
-                dict(elements=elements, remove=remove, label=label, done=done,
-                     drawings=drawings, storeys=storeys, sheets=sheets, rooms=rooms,
-                     grids=grids, remove_grids=remove_grids, room_separators=room_separators,
-                     remove_room_separators=remove_room_separators, remove_rooms=remove_rooms,
-                     remove_drawings=remove_drawings, remove_sheets=remove_sheets, **site)
-            )  # fmt: skip
-            return
-        if not self.can_edit():
-            done(False, "The model can't take edits now: " + self.message)
-            return
         before = self.project["revision"]
         path = self.scratch("batch.json")
         path.write_text(json.dumps(batch))
@@ -783,6 +805,9 @@ class LiveSession(QtCore.QObject):
     def undo(self, done=None):
         """Undo this session's last edit: the project's revision before it is saved again."""
         done = done or (lambda ok, text: None)
+        if not self.can_edit() or self.editing or not self.project:
+            done(False, "Wait for the current edit to finish before undoing.")
+            return
         if not self.undo_stack:
             done(False, "Nothing to undo.")
             return
@@ -805,6 +830,9 @@ class LiveSession(QtCore.QObject):
 
     def redo(self, done=None):
         done = done or (lambda ok, text: None)
+        if not self.can_edit() or self.editing or not self.project:
+            done(False, "Wait for the current edit to finish before redoing.")
+            return
         if not self.redo_stack:
             done(False, "Nothing to redo.")
             return
@@ -830,6 +858,10 @@ class LiveSession(QtCore.QObject):
         other elements' trims and caps, as Revit deletes a wall with its windows."""
         from tetragon.properties import deletion
 
+        if not self.project or not self.can_edit():
+            if done:
+                done(False, "The model can't take edits now: " + self.message)
+            return
         remove, changed = deletion(self.project["elements"], ids)
         count = len(remove)
         self.edit(changed, remove, f"Delete {count} element{'s' if count != 1 else ''}", done)
@@ -849,6 +881,11 @@ class LiveSession(QtCore.QObject):
         paths = self.watcher.files() + self.watcher.directories()
         if paths:
             self.watcher.removePaths(paths)
+        queued, self.queue = self.queue, []
+        for item in queued:
+            cb = item.get("done")
+            if cb:
+                cb(False, message)
         _state["sessions"].pop(self.doc_name, None)
         self._set("stopped", message)
 
@@ -876,6 +913,7 @@ def shutdown():
     which must not be called while FreeCAD tears itself down."""
     for session in list(_state["sessions"].values()):
         session.stop()
+        session.discard_copy()
     current = _state["dock"]
     try:
         if current is not None:
@@ -897,6 +935,14 @@ def install_observer():
 
     class Observer:
         def slotDeletedDocument(self, doc):
+            try:
+                import tetragon_place
+
+                tool = tetragon_place._state.get("tool")
+                if tool is not None and getattr(tool, "doc_name", None) == doc.Name:
+                    tetragon_place.finish()
+            except Exception:
+                pass
             session = _state["sessions"].pop(doc.Name, None)
             if session is not None:
                 session.doc_name = None

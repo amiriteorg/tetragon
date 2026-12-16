@@ -110,9 +110,10 @@ class RoomAudit:
 
     def __init__(self, parts, request_path):
         self.outcome = None
+        target = parts.path / "rooms.json"
 
         def run():
-            self.outcome = parts.run("rooms", request_path, parts.path / "rooms.json")
+            self.outcome = parts.run("rooms", request_path, target)
 
         self.thread = threading.Thread(target=run, daemon=True)
         self.thread.start()
@@ -136,22 +137,24 @@ class Sheets:
         from it."""
         import Part
 
+        from tetragon import phasing
         from tetragon.native_sheets import inputs_digest
 
         self.parts, self.drawn = parts, {}
-        self.snapshot = parts.path / "model.brep"
+        self.base = parts.path
+        self.snapshot = self.base / "model.brep"
         Part.makeCompound([o.Shape for o in objects.values()]).exportBinary(str(self.snapshot))
         self.ids = list(objects)
         self.existing = self.existing_ids = None
         if existing:
-            self.existing = parts.path / "existing.brep"
+            self.existing = self.base / "existing.brep"
             shapes = [o.Shape for o in existing.values()]
             Part.makeCompound(shapes).exportBinary(str(self.existing))
             self.existing_ids = list(existing)
         current = {id: o.Proxy.current_spec(o) for id, o in objects.items()}
         model = json.loads(json.dumps(project))
         model["elements"] = [current.get(e["id"], e) for e in model["elements"]]
-        model_path = parts.path / "project.json"
+        model_path = self.base / "project.json"
         model_path.write_text(json.dumps(model))
         self.jobs = {}
         for index, page in enumerate(project["drawings"]):
@@ -159,20 +162,21 @@ class Sheets:
             drawing = json.loads(json.dumps(page))
             drawing["position_mm"] = float(drawing["position_mm"])
             drawing["scale"] = int(drawing["scale"])
+            needs_ex = self.existing and phasing.needs_existing(model, drawing)
             self.jobs[page["id"]] = dict(
                 index=index,
                 snapshot=str(self.snapshot),
                 ids=self.ids,
-                existing=str(self.existing) if self.existing else None,
-                existing_ids=self.existing_ids,
+                existing=str(self.existing) if needs_ex else None,
+                existing_ids=self.existing_ids if needs_ex else None,
                 project=str(model_path),
                 drawing=drawing,
                 page=page,
-                svg=str(parts.path / f"sheet-{index}.svg"),
-                pdf=str(parts.path / f"sheet-{index}.pdf") if pdf else None,
+                svg=str(self.base / f"sheet-{index}.svg"),
+                pdf=str(self.base / f"sheet-{index}.pdf") if pdf else None,
                 key=inputs_digest(self.ids, drawing, model),
             )
-        self.set_pdf = parts.path / "drawing-set.pdf" if pdf and self.jobs else None
+        self.set_pdf = self.base / "drawing-set.pdf" if pdf and self.jobs else None
         self.title = project["name"]
         self.svgs = {}
         self.seconds = {}  # each view's drawing time, by drawing id (the report's timings_s)
@@ -186,8 +190,15 @@ class Sheets:
     def draw_elsewhere(self, job):
         import time
 
-        path = self.parts.path / f"sheet-{job['index']}.json"
-        path.write_text(json.dumps(job))
+        with self.parts.lock:
+            base = self.parts.path
+        if base is None:
+            return
+        path = base / f"sheet-{job['index']}.json"
+        try:
+            path.write_text(json.dumps(job))
+        except OSError:
+            return
         started = time.monotonic()
         ran = self.parts.run("sheet", path, path.with_suffix(".done"))
         self.seconds[job["page"]["id"]] = round(time.monotonic() - started, 2)
@@ -202,14 +213,28 @@ class Sheets:
     def draw_set(self, sheets):
         for future in sheets:
             future.result()
+        with self.parts.lock:
+            base = self.parts.path
+        if base is None:
+            self.set_pdf = None
+            return
         jobs = sorted(self.jobs.values(), key=lambda job: job["index"])
-        path = self.parts.path / "drawing-set.json"
+        path = base / "drawing-set.json"
         if len(self.svgs) == len(jobs):
             pages = [dict(page=job["page"], svg=job["svg"]) for job in jobs]
-            path.write_text(json.dumps(dict(pages=pages, title=self.title, pdf=str(self.set_pdf))))
+            try:
+                path.write_text(
+                    json.dumps(dict(pages=pages, title=self.title, pdf=str(self.set_pdf)))
+                )
+            except OSError:
+                self.set_pdf = None
+                return
             if self.parts.run("set", path, path.with_suffix(".done")) is not None:
                 return
         self.set_pdf = None
+
+    def close(self):
+        self.pool.shutdown(wait=True, cancel_futures=True)
 
     def wait(self):
         for future in self.futures:
@@ -252,7 +277,7 @@ class Sheets:
 
 
 def weight(drawing):
-    """Sections cut and fuse the most solids; painted views come next (a 1,200-element building: 7–10 s, 2–3 s)."""
+    """Sections cut and fuse the most solids; painted views come next (typical: 7–10 s, 2–3 s)."""
     painted = drawing.get("presentation") and (
         drawing["kind"] in ("elevation", "site", "axonometric")
         or drawing.get("plan_mode") == "roof"
@@ -294,10 +319,11 @@ def main():
     part, job, result = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     watch_parent()
     os.nice(10)  # The worker's own exports are on the build's critical path.
-    from tetragon.freecad_native import bootstrap, serial_parts
+    if part != "set":
+        from tetragon.freecad_native import bootstrap, serial_parts
 
-    bootstrap()
-    serial_parts()  # the parts run side by side already
+        bootstrap()
+        serial_parts()  # the parts run side by side already
     outcome = {"ok": True}
     try:
         if part == "rooms":

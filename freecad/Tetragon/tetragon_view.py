@@ -145,9 +145,6 @@ def run(command, view=None):
     if command == "Tetragon_ZoomAllToFit":
         view.fit_all_views()
         return
-    if command == "Tetragon_Properties":
-        view.toggle_properties()
-        return
     if command == "Tetragon_EditFamily":
         import tetragon_family_editor
 
@@ -245,6 +242,7 @@ def run(command, view=None):
         "Tetragon_RoofByFace": "roof_by_face",
         "Tetragon_DoorPanel": "door_panel",
         "Tetragon_CurtainPanel": "curtain_panel",
+        "Tetragon_CurtainGrid": "curtain_grid",
         "Tetragon_EditBoundary": "boundary",
         "Tetragon_AttachTopBase": "attach",
         "Tetragon_DetachTopBase": "detach",
@@ -360,7 +358,8 @@ def run(command, view=None):
     if command == "Tetragon_CreateSimilar":
         create_similar(view)
         return
-    if command in ("Tetragon_CreateGroup", "Tetragon_Ungroup", "Tetragon_UpdateGroup"):
+    if command in ("Tetragon_CreateGroup", "Tetragon_Ungroup", "Tetragon_UpdateGroup",
+                   "Tetragon_EditGroup"):  # fmt: skip
         model_group(command, view)
         return
     from tetragon.ribbon import DRAW_COMMANDS
@@ -765,10 +764,17 @@ def model_group(command, view, name=None):
     session, doc = live_session(view, "group its elements")
     if session is None:
         return
+    import tetragon_select
+
     from tetragon import model_groups
 
     elements = session.project["elements"]
     ids = view.selected_ids(doc.Name)
+    editing = tetragon_select.editing_group(doc.Name)
+    if command == "Tetragon_UpdateGroup" and editing and editing in {
+            (e.get("group") or {}).get("instance") for e in elements}:  # fmt: skip
+        # Revit's Finish Edit Group: the instance being edited, whatever is selected now.
+        ids = [e["id"] for e in elements if (e.get("group") or {}).get("instance") == editing]
     if not ids and command != "Tetragon_CreateGroup" and detail_group(command, view, session):
         return
     if not ids:
@@ -795,6 +801,16 @@ def model_group(command, view, name=None):
         if not instances:
             view.message("Select an element of a model group.")
             return
+        if command == "Tetragon_EditGroup":
+            if len(instances) > 1:
+                view.message("Select one group instance to edit.")
+                return
+            tetragon_select.edit_group(doc.Name, instances[0])
+            name = next(e["group"]["name"] for e in elements
+                        if (e.get("group") or {}).get("instance") == instances[0])  # fmt: skip
+            view.message(f"Edit Group: {name} ({instances[0]}). Click a member to change it; "
+                         "Update Group finishes and updates the other instances.")  # fmt: skip
+            return
         if command == "Tetragon_Ungroup":
             records = [r for i in instances for r in model_groups.ungrouped(elements, i)]
             session.edit(records, (), "Ungroup",
@@ -804,20 +820,19 @@ def model_group(command, view, name=None):
         if len(instances) > 1:
             view.message("Select the members of one group instance to update its group from.")
             return
-        from tetragon.edits import deleted
+        from tetragon.edits import group_updated
 
-        made, remove = model_groups.synced(elements, instances[0])
-        if not remove:
+        # One edit, shared with sync_model_group: the members keep their ids (#413).
+        update = group_updated(session.project, instances[0])
+        count = update["others"]
+        if not count:
             view.message("This group has no other instances to update.")
             return
-        found = deleted(session.project, remove)
-        gone = set(found["remove"])
-        changed = [r for r in found["elements"] if r["id"] not in gone]
-        count = len(model_groups.groups(elements)[made[0]["group"]["id"]]["instances"]) - 1
-        session.edit([*changed, *made], found["remove"], "Update Group",
+        tetragon_select.edit_group(doc.Name, None)  # Finish Edit Group ends the mode
+        session.edit(update["elements"], update["remove"], "Update Group",
                      lambda ok, text: view.message(f"Updated {count} other instance"
                                                    f"{'s' if count != 1 else ''}." if ok else text),
-                     drawings=found["drawings"])  # fmt: skip
+                     drawings=update["drawings"])  # fmt: skip
     except ValueError as exc:
         view.message(f"{exc}.")
 
@@ -942,42 +957,48 @@ class EditingKeys(QtCore.QObject):
     COMMANDS = {QtCore.Qt.Key_C: "Tetragon_CopyToClipboard", QtCore.Qt.Key_V: "Tetragon_Paste"}
 
     def eventFilter(self, obj, event):
-        kind = event.type()
-        if kind not in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
-            return False
-        cycling = tab_tool(event)
-        if cycling is not None:  # Revit's Tab: the next snap in reach, not Qt's next field
-            if kind == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
-                cycling.cycle_snap()
-            event.accept()
-            return True
-        turning = spacing_tool(event)
-        if turning is not None:  # Revit's Space while placing: not FreeCAD's Toggle Visibility
-            if kind == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
-                turning.space()
-            event.accept()
-            return True
-        tool = typing_tool(event)
-        if tool is not None:  # a length typed while drawing: not FreeCAD's 1, 2, 3 views
-            if kind == QtCore.QEvent.ShortcutOverride:
+        try:
+            kind = event.type()
+            if kind not in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
+                return False
+            cycling = tab_tool(event)
+            if cycling is not None:  # Revit's Tab: the next snap in reach, not Qt's next field
+                if kind == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
+                    cycling.cycle_snap()
                 event.accept()
                 return True
-            if event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
-                tool.apply_typed()
+            turning = spacing_tool(event)
+            if turning is not None:  # Revit's Space while placing: not FreeCAD's Toggle Visibility
+                if kind == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
+                    turning.space()
+                event.accept()
                 return True
-            text = "\b" if event.key() == QtCore.Qt.Key_Backspace else event.text()
-            return tool.type_key(text)
-        command = self.COMMANDS.get(event.key())
-        if command is None or event.modifiers() != QtCore.Qt.ControlModifier:
-            return False
-        if not live_view_focused():
-            return False
-        if kind == QtCore.QEvent.ShortcutOverride:
-            event.accept()  # no shortcut: the key press comes here instead
+            tool = typing_tool(event)
+            if tool is not None:  # a length typed while drawing: not FreeCAD's 1, 2, 3 views
+                if kind == QtCore.QEvent.ShortcutOverride:
+                    event.accept()
+                    return True
+                if event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+                    tool.apply_typed()
+                    return True
+                text = "\b" if event.key() == QtCore.Qt.Key_Backspace else event.text()
+                return tool.type_key(text)
+            command = self.COMMANDS.get(event.key())
+            if command is None or event.modifiers() != QtCore.Qt.ControlModifier:
+                return False
+            if not live_view_focused():
+                return False
+            if kind == QtCore.QEvent.ShortcutOverride:
+                event.accept()  # no shortcut: the key press comes here instead
+                return True
+            if not event.isAutoRepeat():
+                run(command)
             return True
-        if not event.isAutoRepeat():
-            run(command)
-        return True
+        except Exception as exc:
+            import FreeCAD as App
+
+            App.Console.PrintError(f"Tetragon key filter error: {exc}\n")
+            return False
 
 
 TYPED_KEYS = {
@@ -1041,12 +1062,15 @@ def live_view_focused():
     focus = QtGui.QApplication.focusWidget()
     if focus is None or isinstance(focus, (QtGui.QLineEdit, QtGui.QAbstractSpinBox)):
         return False
-    area = Gui.getMainWindow().findChild(QtGui.QMdiArea)
+    main_window = Gui.getMainWindow()
+    if main_window is None:
+        return False
+    area = main_window.findChild(QtGui.QMdiArea)
     window = area.activeSubWindow() if area is not None else None
     if window is None or not window.isAncestorOf(focus):
         return False
     gui = Gui.activeDocument()
-    if gui is None or not hasattr(gui.activeView(), "getSceneGraph"):
+    if gui is None or gui.Document is None or not hasattr(gui.activeView(), "getSceneGraph"):
         return False
     session = tetragon_live._state["sessions"].get(gui.Document.Name)
     return session is not None and session.can_edit()

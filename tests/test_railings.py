@@ -160,19 +160,25 @@ STAIR = {
 }  # fmt: skip
 
 
-def test_place_on_stair_runs_a_railing_up_each_side_of_each_run_on_its_stringers():
-    """Revit's Railing › Place on Stair: each run's sides get a railing along its stringer's
-    centre line and top (40 mm over the nosings), up the slope from the first riser to the
-    last and level to the run's end; their balusters clear the stringer's slope."""
+def test_place_on_stair_runs_a_railing_up_each_side_on_its_stringers_and_round_landings():
+    """Revit's Railing › Place on Stair: each side gets a railing along the runs' stringer
+    centre lines and tops (40 mm over the nosings), up each run's slope from the first riser
+    to the last and level to its end; across a landing it goes on round it, so each side is
+    one railing. Their balusters clear the stringer's slope."""
     from tetragon.stair_details import stair_parts
 
     data = project(STAIR)
     stair = data["elements"][0]
-    left, back_left, back_right = railings.stair_paths(stair)
-    assert left == [(-20, 0, 215), (-20, 1960, 1440), (-20, 2240, 1440)]
-    # The second run turns back beside the first, up from the landing; the first run's inner
-    # side, under it, gets none: the second's guards the well between them.
-    assert back_left[0] == (2020, 2240, 1400 + 215) and back_right[0] == (980, 2240, 1615)
+    left, back_right = railings.stair_paths(stair)
+    assert left[:3] == [(-20, 0, 215), (-20, 1960, 1440), (-20, 2240, 1440)]
+    # Round the U's half landing on its outside, 20 mm out from its edge (the stringers'
+    # line), its balusters on the landing's top; up onto the second run over the going
+    # before its first riser, then up that run's outer side.
+    assert left[3:7] == [(-20, 3260, 1401), (2020, 3260, 1401), (2020, 2520, 1401),
+                         (2020, 2240, 1615)]  # fmt: skip
+    assert left[-1] == (2020, 0, 2840)
+    # The first run's inner side, under the second, gets none: the second's guards the well.
+    assert back_right[0] == (980, 2240, 1615) and len(back_right) == 3
     # A straight stair gets both sides.
     straight = dict(stair, runs=stair["runs"][:1], landings=[])
     assert [p[0][0] for p in railings.stair_paths(straight)] == [-20, 1020]
@@ -180,7 +186,7 @@ def test_place_on_stair_runs_a_railing_up_each_side_of_each_run_on_its_stringers
     stringer = next(p for p in stair_parts(stair) if p["id"] == "st_run_1_stringer_left")
     assert [175 + 40, 8 * 175 + 40] == [stringer["profile"][6][1], stringer["profile"][5][1]]
     records = placing.stair_railings(data["elements"], stair)
-    assert [r["id"] for r in records] == ["railing_1", "railing_2", "railing_3"]
+    assert [r["id"] for r in records] == ["railing_1", "railing_2"]
     clear = 20 / 2 * 175 / 280 + 1
     assert records[0]["path"][0] == [-20, 0, pytest.approx(215 + clear)]
     project(STAIR, *records)  # valid
@@ -189,3 +195,33 @@ def test_place_on_stair_runs_a_railing_up_each_side_of_each_run_on_its_stringers
     with pytest.raises(ValueError, match="takes a stair"):
         placing.stair_railings([], {"kind": "wall"})
     assert ribbon.MENUS["Tetragon_Railing"] == ("Tetragon_Railing", "Tetragon_RailingOnStair")
+
+
+def test_an_l_stairs_railings_turn_round_its_landing_and_a_straight_one_runs_on():
+    """An L-stair turning right: the outer (left) railing goes round the landing's outer
+    corner; on the inner side each run keeps its own railing, the two meeting at the inner
+    corner as at a newel (the first run's isn't under the second, only meets it there). A
+    straight stair with a landing gets each side straight on along the landing's edge. A
+    winder turn keeps a railing per run's side."""
+    landing = {"outline": [[0, 2240], [1000, 2240], [1000, 3240], [0, 3240]], "top_mm": 1400}
+    stair = {"kind": "stair", "id": "s", "storey": "g", "width_mm": 1000, "going_mm": 280,
+             "riser_mm": 175, "landings": [landing],
+             "runs": [{"origin": [0, 0], "risers": 8},
+                      {"origin": [1000, 3240], "rotation_deg": -90, "risers": 8,
+                       "base_mm": 1400}]}  # fmt: skip
+    outer, inner_low, inner_high = railings.stair_paths(stair)
+    assert outer[3:6] == [(-20, 3260, 1401), (720, 3260, 1401), (1000, 3260, 1615)]
+    # The first run's inner railing ends at its last riser, short of the second run's
+    # stringer, which starts there.
+    assert inner_low[-1] == (1020, 1960, 1440) and inner_high[0] == (1000, 2220, 1615)
+    assert outer[-1] == (3240, 3260, 2840) and inner_high[-1] == (3240, 2220, 2840)
+    straight = dict(stair, runs=[{"origin": [0, 0], "risers": 8},
+                                 {"origin": [0, 3240], "risers": 8, "base_mm": 1400}])  # fmt: skip
+    left, right = railings.stair_paths(straight)
+    assert [p[0] for p in left] == [-20] * 7 and [p[0] for p in right] == [1020] * 7
+    assert left[3:5] == [(-20, 2960, 1401), (-20, 3240, 1615)]
+    for path in (outer, inner_low, inner_high, left, right):  # 10 mm apart in plan
+        assert all(math.dist(a[:2], b[:2]) >= 10 for a, b in zip(path, path[1:], strict=False))
+    project(dict(stair), *placing.stair_railings([], stair))  # valid
+    winders = dict(stair, landings=[dict(landing, winders=3)])
+    assert len(railings.stair_paths(winders)) >= 3

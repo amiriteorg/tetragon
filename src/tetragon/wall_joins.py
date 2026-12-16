@@ -85,11 +85,30 @@ def yields(spec, other):
     return priority(other) < priority(spec)
 
 
-def problems(walls):
+def _coexist(a, b, option_sets=None):
+    """Whether two wall dicts stand together in some phase and design option."""
+    opt_a, opt_b = a.get("design_option"), b.get("design_option")
+    if (
+        option_sets
+        and opt_a
+        and opt_b
+        and opt_a != opt_b
+        and option_sets.get(opt_a) == option_sets.get(opt_b)
+    ):
+        return False
+    return (
+        a.get("phase_created", "new") == "existing" and b.get("phase_created", "new") == "existing"
+    ) or (
+        a.get("phase_demolished", "none") == "none" and b.get("phase_demolished", "none") == "none"
+    )
+
+
+def problems(walls, option_sets=None):
     """What the project model refuses in the walls' explicit joins, as messages.
 
-    `walls` holds (spec, bottom_mm) pairs: walls meet only where their heights overlap. An
-    explicit join at a free end is kept for when a wall meets it."""
+    `walls` holds (spec, bottom_mm) pairs: walls meet only where their heights overlap and the
+    walls coexist in phasing and design options. An explicit join at a free end is kept for
+    when a wall meets it."""
     found = []
     for spec, bottom in walls:
         top = bottom + spec["height_mm"]
@@ -102,6 +121,7 @@ def problems(walls):
                 other
                 for other, z in walls
                 if other["id"] != spec["id"]
+                and _coexist(spec, other, option_sets)
                 and min(top, z + other["height_mm"]) - max(bottom, z) > TOLERANCE_MM
                 and on_line(point, other)
             ]

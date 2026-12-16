@@ -119,6 +119,30 @@ def test_fixtures_street_life_is_auto_without_vehicles_or_people():
     assert street_life.plan(court, model)["props"]  # bikes in racks, bins, planters
 
 
+def test_street_density_scales_the_moving_life_only_and_only_for_auto():
+    """street_density: a quiet street (0.3) and a busy one (2) lay the same lanes and crowd
+    areas with their moving cars, cyclists and passers-by at that many times the density;
+    parked cars and fixtures stay; refused where street_life lays no moving life."""
+    model = block()
+    usual = street_life.plan(options(), model)
+    for factor in (0.3, 2.0):
+        scaled = street_life.plan(options(street_density=factor), model)
+        assert [t["points_m"] for t in scaled["traffic"]] == [
+            t["points_m"] for t in usual["traffic"]
+        ]
+        for a, b in zip(scaled["traffic"], usual["traffic"], strict=True):
+            assert a["per_100_m"] == pytest.approx(b["per_100_m"] * factor)
+        for a, b in zip(scaled["crowds"], usual["crowds"], strict=True):
+            assert a["points_m"] == b["points_m"]
+            assert a["per_100_m2"] == pytest.approx(b["per_100_m2"] * factor, abs=1e-3)
+        for kind in ("parked", "trees", "props"):
+            assert scaled[kind] == usual[kind], kind
+    with pytest.raises(ValidationError, match="street_density sets how busy"):
+        RenderOptions(street_density=2.0)  # "fixtures", the default
+    with pytest.raises(ValidationError):
+        options(street_density=5)
+
+
 def test_only_photoreal_streets_and_courtyards_come_alive():
     model = block()
     assert street_life.plan(options(photoreal=False), model) == {}
@@ -359,11 +383,11 @@ def test_a_photoreal_street_render_hands_blender_its_street_life(tmp_path, proje
     assert plain["street_life_layout"] == {}
 
 
-def _worker_case(directory, life_extra=None, camera=CAMERA):
+def _worker_case(directory, life_extra=None, camera=CAMERA, **extra):
     model = block()
     opts = options(width=320, height=240, samples=8, device="cpu", keep_scene=False,
                    gates="off", frame_element_ids=[b["id"] for b in model["balconies"]],
-                   camera_lens_mm=20.0, **camera)  # fmt: skip
+                   camera_lens_mm=20.0, **camera, **extra)  # fmt: skip
     life = street_life.plan(opts, model)
     for key, items in (life_extra or {}).items():
         life[key] = life[key] + items
@@ -500,3 +524,55 @@ def test_each_side_of_a_street_is_planted_with_one_species():
         near = coords(front, tree["position_m"])[1] < sum(section(front)) / 2
         sides.setdefault((id(front), near), set()).add(tree["species"])
     assert len(sides) >= 3 and all(len(kinds) == 1 for kinds in sides.values()), sides
+
+
+def test_street_density_lays_as_many_passers_by_as_it_asks_for_in_blender(tmp_path):
+    """The worker builds the passers-by street_density asks for: the pavements' 16 stretches
+    (about 58 m2 each, under one figure apiece) add up to their area times the density, so 2
+    lays about twice 1's. Rounded stretch by stretch, every one took a figure: 1 laid 15 of
+    its 8.8 and 2 no more than 1."""
+    blender = find_blender()
+    if not blender:
+        pytest.skip("Blender not installed")
+    asked = {}
+    for name, factor in (("one", 1.0), ("two", 2.0)):
+        life = _worker_case(tmp_path / name, street_density=factor)
+        area = 0.0
+        for crowd in life["crowds"]:
+            p = crowd["points_m"]
+            area += abs(sum(ax * by - bx * ay for (ax, ay), (bx, by)
+                            in zip(p, p[1:] + p[:1], strict=True))) / 2  # fmt: skip
+        asked[name] = area * crowd["per_100_m2"] / 100
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"""
+import importlib.util, json
+from pathlib import Path
+import bpy
+spec = importlib.util.spec_from_file_location("w", {str(Path("src/tetragon/blender_worker.py").resolve())!r})
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+out = {{}}
+for case in ("one", "two"):
+    w.main(Path({str(tmp_path)!r}) / case)
+    out[case] = json.loads((Path({str(tmp_path)!r}) / case / "result.json").read_text())["street_life"]["people"]
+    for collection in (bpy.data.objects, bpy.data.materials, bpy.data.cameras, bpy.data.worlds,
+                       bpy.data.lights):
+        for item in list(collection):
+            collection.remove(item)
+print("RESULT" + json.dumps(out))
+"""
+    )
+    run = subprocess.run(
+        [str(blender), "--background", "--factory-startup", "--python-exit-code", "1"]
+        + ["--python", str(probe)],
+        capture_output=True,
+        text=True,
+        timeout=900,
+        check=False,
+    )
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
+    people = json.loads(next(x for x in run.stdout.splitlines() if x.startswith("RESULT"))[6:])
+    for name in ("one", "two"):
+        assert abs(people[name] - asked[name]) <= 1, (people, asked)
+    assert people["two"] >= 1.8 * people["one"], people

@@ -229,7 +229,7 @@ def available(project):
     return [(kind, title) for kind, (title, _) in SCHEDULES.items() if kind in kinds]
 
 
-def _value(project, record, key, levels, marks=None):
+def _value(project, record, key, levels, marks=None, by_id=None, openings_by_host=None):
     """A row's value of one field: a number in mm or m², or text. An unnamed window's or
     door's Mark is the one the sheets tag it with (`marks`, live.opening_marks), as Revit
     numbers them when they're placed."""
@@ -247,9 +247,15 @@ def _value(project, record, key, levels, marks=None):
 
         return length(record)
     if key == "length":
+        if kind == "wall" and record.get("arc_mm"):
+            from tetragon.wall_arcs import length as wall_length
+
+            return wall_length(record)
         return math.dist(record["start"], record["end"])
     if key == "risers":
-        return sum(run["risers"] for run in record["runs"])
+        return sum(run["risers"] for run in record["runs"]) + sum(
+            landing.get("winders", 0) for landing in record.get("landings", [])
+        )
     if key == "window" and kind == "dormer":
         window = record.get("window")
         return f"{window['width_mm']:g} x {window['height_mm']:g}" if window else "None"
@@ -259,18 +265,31 @@ def _value(project, record, key, levels, marks=None):
         return column_section(record) * record["height_mm"] / 1e9
     if key == "area":
         if kind == "wall":
-            holes = sum(
-                e["width_mm"] * e["height_mm"]
-                for e in project["elements"]
-                if e.get("host") == record["id"] and e["kind"] in ("window", "door")
+            from tetragon.wall_arcs import length as wall_length
+
+            hosted = (
+                openings_by_host.get(record["id"], ())
+                if openings_by_host is not None
+                else (
+                    e
+                    for e in project["elements"]
+                    if e.get("host") == record["id"] and e["kind"] in ("window", "door")
+                )
             )
-            return (math.dist(record["start"], record["end"]) * record["height_mm"] - holes) / 1e6
+            holes = sum(e["width_mm"] * e["height_mm"] for e in hosted)
+            holes += sum(c["width_mm"] * c["height_mm"] for c in record.get("cuts", []))
+            return (wall_length(record) * record["height_mm"] - holes) / 1e6
         holes = sum(polygon_area(hole) for hole in record.get("openings", []))
         return (polygon_area(record["outline"]) - holes) / 1e6
     if key == "host":
         # As Revit names a host: the wall's own name where it has one, else its id.
-        host = next((e for e in project["elements"] if e["id"] == record.get("host")), None)
-        return (host or {}).get("name") or record.get("host")
+        host_id = record.get("host")
+        host = (
+            by_id.get(host_id)
+            if by_id is not None
+            else next((e for e in project["elements"] if e["id"] == host_id), None)
+        )
+        return (host or {}).get("name") or host_id
     return record.get(key)
 
 
@@ -314,13 +333,18 @@ def table(project, kind, itemize=True):
     title, fields = SCHEDULES[kind]
     columns = [{"key": k, "label": label, "unit": u, "edit": e} for k, label, u, e in fields]
     levels = {s["id"]: s for s in project["storeys"]}
+    by_id = {e["id"]: e for e in project["elements"]}
+    openings_by_host: dict[str, list[dict]] = {}
+    for e in project["elements"]:
+        if e["kind"] in ("window", "door") and e.get("host"):
+            openings_by_host.setdefault(e["host"], []).append(e)
     members = _members(project, kind)
-    marks = opening_marks(project)
+    marks = opening_marks(project) if kind in ("door", "window") else {}
 
     def order(record):
         level = levels.get(record["storey"], {}).get("elevation_mm", 0)
         kind_type = type_name(record) if kind != "room" else ""
-        mark = _value(project, record, "name", levels, marks)
+        mark = _value(project, record, "name", levels, marks, by_id, openings_by_host)
         # Natural order, so W100 follows W99 as a schedule lists marks.
         natural = [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", mark)]
         return (level, kind_type, natural, record["id"])
@@ -338,10 +362,14 @@ def table(project, kind, itemize=True):
             seen |= ids
             groups.append([m for m in members if m["id"] in ids])
     rows = []
+    totals: dict[str, float] = {}
     for group in groups:
         values = []
         for column in columns:
-            each = [_value(project, r, column["key"], levels, marks) for r in group]
+            ck = column["key"]
+            each = [_value(project, r, ck, levels, marks, by_id, openings_by_host) for r in group]
+            if ck in TOTALS:
+                totals[ck] = totals.get(ck, 0.0) + sum(each)
             same = all(_close(v, each[0]) for v in each)
             values.append(each[0] if same else None)
         rows.append(
@@ -355,7 +383,7 @@ def table(project, kind, itemize=True):
     total = f"Grand total: {len(members)}"
     for column in columns:
         if column["key"] in TOTALS:
-            summed = sum(_value(project, r, column["key"], levels, marks) for r in members)
+            summed = totals.get(column["key"], 0.0)
             total += f"   {column['label']}: {text(summed, column['unit'])}"
     itemize = itemize or kind == "room"
     return {
@@ -456,6 +484,20 @@ def material_table(project, itemize=False):
                  "volume": column_section(record) * record["height_mm"] / 1e9,
                  "order": (level, record.get("name") or "", record["id"])}
             )  # fmt: skip
+            continue
+        if record["kind"] == "wall" and record.get("stack"):
+            # A stacked wall's parts, each its own materials over its own net area.
+            from tetragon.stacked_walls import part_areas, part_record
+
+            hosted = [e for e in project["elements"]
+                      if e.get("host") == record["id"] and e["kind"] in ("window", "door")]  # fmt: skip
+            for part, area in part_areas(record, hosted):
+                for material, thickness in layers_of(part_record(record, part)):
+                    items.append(
+                        {"material": material, "category": TAKEOFF["wall"], "record": record,
+                         "area": area / 1e6, "volume": area / 1e6 * thickness / 1000,
+                         "order": (level, record.get("name") or "", record["id"])}
+                    )  # fmt: skip
             continue
         if record["kind"] == "roof":
             area = roof_area(record)
@@ -759,7 +801,10 @@ def page(project, kind, itemize=True, phase="new", design=None, cursor=None, lim
     data = scheduled(project, phase, design)
     schedule = table(data, kind, itemize)
     revision = project.get("revision", 0)
-    key = f"{kind}-{'items' if itemize else 'types'}-{phase}"
+    design_tag = ",".join(f"{k}={v}" for k, v in sorted(design.items())) if design else ""
+    key = f"{kind}-{'items' if itemize else 'types'}-{phase}" + (
+        f"-{design_tag}" if design_tag else ""
+    )
     start = 0
     if cursor:
         try:

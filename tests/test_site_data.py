@@ -1449,3 +1449,112 @@ def test_without_a_bbr_storey_count_the_dhm_eave_counts_the_storeys(settings, mo
         DAR_ID, "uncounted", "--name", "Uncounted",
     )  # fmt: skip
     assert code == 1 and "pass --storeys" in error["error"]
+
+
+def test_view_skraafoto_passes_its_schema(settings):
+    """view_skraafoto over MCP, the catalogue and image tiles answered by the test router,
+    through the SDK's own output validation."""
+    import asyncio
+
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from tetragon.server import create_server
+
+    item = camera_item(
+        "2025_84_40_1_0001_00000001_100mm", "skraafotos2025", "nadir", (700000, 6170000, 1000), "t"
+    )
+    server = create_server(service_with(settings, Router(items={item["id"]: item})))
+
+    async def call():
+        async with create_connected_server_and_client_session(server._mcp_server) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            return tools, await client.call_tool("view_skraafoto", {
+                "collection": "skraafotos2025", "item_id": item["id"], "easting": 700020,
+                "northing": 6170010, "height_m": 3})  # fmt: skip
+
+    tools, view = asyncio.run(call())
+    assert not view.isError, view.content
+    assert view.structuredContent == json.loads(view.content[0].text)
+    assert tools["view_skraafoto"].outputSchema["type"] == "object"
+    assert view.structuredContent["direction"] == "nadir" and view.structuredContent["image"]
+
+
+def _mcp_calls(service, *calls):
+    """Each (tool, arguments) over MCP, through the SDK's own output validation."""
+    import asyncio
+
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from tetragon.server import create_server
+
+    server = create_server(service)
+
+    async def run():
+        async with create_connected_server_and_client_session(server._mcp_server) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            return tools, [await client.call_tool(name, args) for name, args in calls]
+
+    tools, results = asyncio.run(run())
+    for (name, _), result in zip(calls, results, strict=True):
+        assert not result.isError, (name, result.content)
+        assert tools[name].outputSchema["type"] == "object"
+        assert result.structuredContent == json.loads(result.content[0].text)
+    return [r.structuredContent for r in results]
+
+
+def test_the_site_reads_pass_their_schemas(settings):
+    """site_overview, site_planning and building_heights over MCP, the registers and the DHM
+    answered by the test router: a gable between two neighbours, then bare ground, where the
+    roof heights come back null."""
+    from test_heights import NORTH, SOUTH, gable
+
+    service = service_with(settings, Router(neighbours=[SOUTH, NORTH], surface=gable))
+    site, plans, heights = _mcp_calls(
+        service,
+        ("site_overview", {"dar_id": DAR_ID, "radius_m": 40}),
+        ("site_planning", {"dar_id": DAR_ID}),
+        ("building_heights", {"dar_id": DAR_ID}),
+    )
+    assert site["address"]["dar_id"] == DAR_ID and site["bbr"] and site["outlines"]
+    assert [p["number"] for p in plans["local_plans"]] == ["123"]
+    assert heights["ground_z"] == 5.0 and heights["ridge_z"] and heights["party_edges"]
+    (bare,) = _mcp_calls(service_with(settings, Router()), ("building_heights", {"dar_id": DAR_ID}))
+    assert bare["ridge_z"] is None and bare["roof_suggestion"] is None and bare["warnings"]
+
+
+def test_the_dhm_part_reads_pass_their_schemas(settings):
+    """tower_from_dhm, courtyard_from_dhm and wing_roofs_from_dhm over MCP, the outline and
+    the DHM answered by the test router: test_dhm_parts' block (a tower over its west end, an
+    open courtyard), moved onto the map; the tower also in a georeferenced project's
+    millimetres."""
+    from test_dhm_parts import block
+    from test_heights import GROUND
+
+    from tetragon.models import Project
+
+    e0, n0 = 700000, 6170000
+    ring = [[e0 + x, n0 + y, 15.0] for x, y in ((10, 10), (10, 30), (50, 30), (50, 10), (10, 10))]
+    router = Router(ring=ring, surface=lambda x, y: block(x - e0, y - n0))
+    service = service_with(settings, router)
+    site = {"origin_easting_m": e0, "origin_northing_m": n0, "origin_elevation_m": 3.0}
+    service.workspace.save(Project.model_validate(
+        {"id": "p", "name": "Tower", "site": site, "storeys": [], "elements": []}))  # fmt: skip
+    west = [[e0 + 10, n0 + 10], [e0 + 10, n0 + 30], [e0 + 25, n0 + 30], [e0 + 25, n0 + 10]]
+    tower, courts, wings = _mcp_calls(
+        service,
+        ("tower_from_dhm", {"dar_id": DAR_ID, "band_m": 2.0, "project_id": "p"}),
+        ("courtyard_from_dhm", {"dar_id": DAR_ID}),
+        ("wing_roofs_from_dhm", {"wings": [{"name": "west", "ring": west}]}),
+    )
+    # The router's terrain stands at test_heights' GROUND (5 m).
+    assert (tower["top_z"], tower["ground_z"], tower["height_m"]) == (45.0, GROUND, 40.0)
+    # The spire's band in millimetres from the project's origin; on the map it lies within a
+    # 0.4 m cell of the block's (15, 20), the router's cells meeting the block off its edges.
+    band, model = tower["bands"][0], tower["model"][0]
+    assert band["centre"] == pytest.approx([e0 + 15, n0 + 20], abs=0.4)
+    assert model["centre_mm"] == [round((band["centre"][0] - e0) * 1000),
+                                  round((band["centre"][1] - n0) * 1000)]  # fmt: skip
+    (court,) = courts["courtyards"]
+    assert court["area_m2"] == pytest.approx(100, abs=0.5)
+    (wing,) = wings["wings"]
+    assert wing["name"] == "west" and wing["ground_z"] == GROUND

@@ -290,20 +290,70 @@ class FamilyLibrary:
 
     # ------------------------------------------------------------ saving
 
-    def save(self, family: Family, expected_revision=None):
+    def _lock(self):
+        import fcntl
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _acquire():
+            root = self.root()
+            root.mkdir(parents=True, exist_ok=True)
+            lockfile = contained(self.workspace.root, root / ".lock")
+            with lockfile.open("a") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(stream, fcntl.LOCK_UN)
+
+        return _acquire()
+
+    def save(self, family: Family, expected_revision=None, dry_run=False):
+        """Save a family as its next revision and pin the families built on it to that revision.
+        With `dry_run`, the same checks and nothing written: {"dry_run", "valid", "family" (the
+        record as it would be saved), "revision", "creates", "rebased" (the families that would
+        be pinned to it)}."""
         if builtin(family.id):
             raise ValueError("Use a new ID for a variant of a built-in family")
-        with self.workspace.lock("family_catalog"):
+        if dry_run:
+            return self._preview(family.model_copy(deep=True), expected_revision)
+        with self._lock():
             self._pin_parent(family)
             self._write(family, expected_revision)
             self._rebase_children(family.id)
         return family
 
-    def restore(self, family_id, revision, expected_revision) -> Family:
-        """Save an earlier revision's record as the newest revision; history stays whole."""
+    def _preview(self, family, expected_revision):
+        """save()'s checks without its writes (see save)."""
+        self._pin_parent(family)
+        path = self.path(family.id)
+        creates = not path.exists()
+        if not creates:
+            current = Family.model_validate_json(path.read_text())
+            if expected_revision != current.revision:
+                raise ConflictError("Family revision conflict; reload the catalog")
+            family.revision = current.revision + 1
+        elif expected_revision is not None:
+            raise ConflictError("Cannot update a missing family")
+        else:
+            family.revision = 0
+        customs = list(self.customs().values())
+        rebased, queue = [], [family.id]
+        while queue:
+            parent = queue.pop(0)
+            for child in customs:
+                if child.extends == parent and child.id not in rebased:
+                    rebased.append(child.id)
+                    queue.append(child.id)
+        return {"dry_run": True, "valid": True, "family": family.model_dump(mode="json"),
+                "revision": family.revision, "creates": creates, "rebased": rebased}  # fmt: skip
+
+    def restore(self, family_id, revision, expected_revision, dry_run=False):
+        """Save an earlier revision's record as the newest revision; history stays whole. With
+        `dry_run`, save()'s preview of it."""
         old = self.load(family_id, revision)
         return self.save(
-            old.model_copy(update={"revision": 0, "saved_at": None}), expected_revision
+            old.model_copy(update={"revision": 0, "saved_at": None}), expected_revision, dry_run
         )
 
     def _pin_parent(self, family):
@@ -344,14 +394,16 @@ class FamilyLibrary:
 
     def _rebase_children(self, family_id):
         """Pin the families built on `family_id` to its new revision, each as a new revision."""
+        customs = self.customs()
         queue = [family_id]
         while queue:
             parent = queue.pop(0)
             revision = self.load(parent).revision
-            for child in self.customs().values():
+            for child in list(customs.values()):
                 if child.extends == parent and child.extends_revision != revision:
                     rebased = child.model_copy(update={"extends_revision": revision})
                     self._write(rebased, child.revision)
+                    customs[child.id] = rebased
                     queue.append(child.id)
 
     def capture(
@@ -363,9 +415,11 @@ class FamilyLibrary:
         description="",
         tags=(),
         expected_revision=None,
-    ) -> Family:
+        dry_run=False,
+    ):
         """Save an element's type as a family: placement, joins and identity stay behind. With
-        `extends`, only the values that differ from the parent are stored."""  # fmt: skip
+        `extends`, only the values that differ from the parent are stored. With `dry_run`,
+        save()'s preview."""  # fmt: skip
         kind = element.get("kind")
         if kind not in KINDS:
             raise ValueError(f"Unknown element kind: {kind}")
@@ -390,7 +444,7 @@ class FamilyLibrary:
             id=family_id, name=name, kind=kind, description=description, tags=list(tags),
             extends=extends, parameters=parameters,
         )  # fmt: skip
-        return self.save(family, expected_revision)
+        return self.save(family, expected_revision, dry_run)
 
     # ------------------------------------------------------------ instances
 
@@ -420,6 +474,10 @@ class FamilyLibrary:
             turn = spec.pop("rotation_deg", None) if self._kind(family_id) == "form" else None
             own_outline = "outline" in spec
             element = self.instantiate(family_id, **spec)
+            if element["kind"] == "form" and "dimensions" in spec and not builtin(family_id):
+                # An instance's dimensions override its type's, one by one.
+                own = self.resolve(family_id)["parameters"].get("dimensions") or {}
+                element["dimensions"] = {**own, **spec["dimensions"]}
             eid = element.get("id")
             if not eid:
                 raise ValueError("Every instance needs an id")
@@ -438,7 +496,14 @@ class FamilyLibrary:
                 if centre is not None or (at is not None) == own_outline:
                     raise ValueError(f"{eid}: place a form at a point ([x, y], rotation_deg) or "
                                      "give its own outline, not both")  # fmt: skip
-                if at is not None:
+                if element.get("sketch"):
+                    if own_outline:
+                        raise ValueError(f"{eid}: a parametric form's outline follows its sketch; "
+                                         "place it at a point")  # fmt: skip
+                    # Its outline is its sketch there (models.Form.parametric).
+                    element["placement"] = {"at": [float(at[0]), float(at[1])],
+                                            "rotation_deg": float(turn or 0.0)}  # fmt: skip
+                elif at is not None:
                     element = placed_form(element, at, turn or 0.0)
             elif centre is not None or at is not None:
                 raise ValueError(
@@ -707,7 +772,7 @@ PLACEMENT = {
     "model_text": ("position", "rotation_deg", "base_mm", "text"),
     # A form family carries its shape about its insertion point (form_about); an instance is
     # placed `at` a point, turned by rotation_deg (placed_form), or given its own outline.
-    "form": ("outline", "base_mm"),
+    "form": ("outline", "base_mm", "placement"),
     "curtain_system": ("host", "faces"),
     "toposurface": ("points",),
     "paint": ("host", "face", "region_mm", "outline_mm"),
@@ -731,6 +796,73 @@ def form_about(values):
     if out.get("axis"):
         out["axis"] = [round(out["axis"][0] - cx, 1) + 0.0, round(out["axis"][1] - cy, 1) + 0.0]
     return out
+
+
+def parametrized_form(parameters, dimensions, planes, tolerance_mm=0.5, height_from=None):
+    """A form family's parameters made parametric, as Revit's Family Editor locks sketch lines
+    to labelled reference planes: `dimensions` ({name: mm}) and `planes` ({name: {axis, of,
+    factor, offset_mm}}, see models.FormPlane), each sketch corner's x and y locked to the
+    plane across that axis it lies on (within tolerance_mm, at the given dimensions) or kept
+    in mm. Every plane must hold a corner; the outline is unchanged at these dimensions.
+    `height_from` names the dimension that sets its height (Revit's Height parameter). A
+    revolution's sketch is its profile, each point's radius and height locked to "r" and "z"
+    planes; its height is its profile's top. Returns (parameters, locks: {plane: corners it holds})."""
+    from tetragon.models import FormPlane
+
+    shape = parameters.get("shape", "extrusion")
+    if parameters.get("sketch"):
+        raise ValueError("Only a form family that isn't parametric yet can be made so")
+    revolution = shape == "revolution"
+    if revolution and height_from is not None:
+        raise ValueError("A revolution's height is its profile's top: lock that to a z plane "
+                         "instead of height_from")  # fmt: skip
+    outline = parameters.get("profile") if revolution else parameters.get("outline")
+    if not outline:
+        raise ValueError("The family has no outline to sketch")
+    for name, size in dimensions.items():
+        if not 0 < float(size) <= 100000:
+            raise ValueError(f"Dimension {name} is over 0 and at most 100000 mm")
+    checked = {name: FormPlane.model_validate(plane) for name, plane in planes.items()}
+    across = ("r", "z") if revolution else ("x", "y")
+    for name, plane in checked.items():
+        if plane.axis not in across:
+            raise ValueError(f"Plane {name} runs across {plane.axis}: a "
+                             f"{'revolution' if revolution else shape}'s planes run across "
+                             f"{' or '.join(across)}")  # fmt: skip
+    values = {}
+    for name, plane in checked.items():
+        if plane.of is not None and plane.of not in dimensions:
+            raise ValueError(f"Plane {name} is set by dimension {plane.of}, which isn't given")
+        size = float(dimensions[plane.of]) if plane.of is not None else 0.0
+        values[name] = (plane.axis, plane.factor * size + plane.offset_mm)
+    locks = {name: 0 for name in checked}
+
+    def lock(value, axis):
+        near = [(abs(value - v), name) for name, (a, v) in values.items()
+                if a == axis and abs(value - v) <= tolerance_mm]  # fmt: skip
+        if not near:
+            return round(float(value), 1) + 0.0
+        name = min(near)[1]
+        locks[name] += 1
+        return name
+
+    sketch = [[lock(x, across[0]), lock(y, across[1])] for x, y in outline]
+    top = [[lock(x, "x"), lock(y, "y")] for x, y in parameters.get("top_outline") or ()]
+    idle = [name for name, held in locks.items() if not held]
+    if idle:
+        raise ValueError(f"Plane {', '.join(idle)} lies on no corner of the sketch (within "
+                         f"{tolerance_mm} mm at the given dimensions): move it or the sketch")  # fmt: skip
+    out = dict(parameters)
+    out.update(dimensions={k: float(v) for k, v in dimensions.items()},
+               planes={k: p.model_dump(mode="json") for k, p in checked.items()}, sketch=sketch)  # fmt: skip
+    if shape == "blend":
+        out["sketch_top"] = top
+    if height_from is not None:
+        if height_from not in dimensions:
+            raise ValueError(f"Its height is dimension {height_from}, which isn't given")
+        out["height_from"] = height_from
+        out["height_mm"] = float(dimensions[height_from])
+    return out, locks
 
 
 def placed_form(element, at, rotation_deg=0.0):

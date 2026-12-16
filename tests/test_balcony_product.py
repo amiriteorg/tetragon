@@ -9,6 +9,7 @@ from tetragon.library import family_schema
 from tetragon.models import Balcony, Project
 from tetragon.render_mesh import (
     balcony_fixings,
+    coated_metal,
     material_role,
     own_colour,
     railing_members,
@@ -130,6 +131,18 @@ def test_a_balcony_display_colour_paints_its_railing_not_its_concrete_slab():
     assert own_colour(spec, "concrete") and not own_colour(spec, "metal")
     assert not own_colour({"kind": "slab"}, "concrete")  # a floor slab keeps its colour rule
     assert all(own_colour(spec, r) for r in ("glass", "frosted", "deck", "soffit"))
+
+
+def test_painted_steel_is_coated_and_galvanised_steel_is_not():
+    """A railing whose material names a paint coat (powder-coated, lacquered, painted, also in
+    Danish) stays painted when a render galvanises bare steel; galvanised steel, the slab and
+    the deck do not count."""
+    painted = concrete().model_dump()  # "Black powder-coated steel"
+    assert coated_metal(painted, "metal") and not coated_metal(painted, "concrete")
+    assert not coated_metal(preset("vesterbro").model_dump(), "metal")  # hot-dip galvanised
+    for material in ("Lacquered steel RAL 9005", "Lakeret stål", "Painted steel", "Malet stål"):
+        assert coated_metal({"kind": "balcony", "material": material}, "metal"), material
+    assert not coated_metal({"kind": "balcony", "material": "Lacquered steel"}, "deck")
 
 
 @pytest.mark.parametrize(
@@ -412,3 +425,51 @@ def test_open_steel_balcony_stair_has_only_timber_treads_on_its_side_stringers()
     for i in range(5):
         assert {f"s_left_tread_bearing_{i}", f"s_right_tread_bearing_{i}"} <= ids
     assert {"s_left_stringer", "s_right_stringer"} <= ids
+
+
+def test_a_concrete_balcony_takes_a_slab_colour_and_a_steel_one_does_not():
+    assert concrete(slab_color="#6b6e6f").slab_color == "#6b6e6f"
+    assert "slab_color" not in concrete().model_dump()
+    with pytest.raises(ValueError, match="concrete balcony's slab"):
+        preset("vesterbro", slab_color="#6b6e6f")
+
+
+def test_the_frederiksberg_street_detail_is_opt_in_and_checked():
+    """upper_flat_mm and corner_posts_only: left out at their defaults; the second flat only on
+    a Frederiksberg railing (at most 400 mm under the top rail), corner posts only where there
+    are posts."""
+    import pytest
+
+    from tetragon.models import Balcony
+
+    base = dict(id="b", storey="g", width_mm=2610, projection_mm=900, railing_style="frederiksberg")
+    dumped = Balcony(**base).model_dump(mode="json")
+    assert "upper_flat_mm" not in dumped and "corner_posts_only" not in dumped
+    detail = Balcony(**base, upper_flat_mm=100, corner_posts_only=True)
+    assert detail.model_dump(mode="json")["upper_flat_mm"] == 100
+    for extra, message in [
+        (dict(railing_style="vesterbro", upper_flat_mm=100), "Frederiksberg railing"),
+        (dict(railing_style="norrebro", continuous_railing=True, corner_posts_only=True),
+         "no posts"),
+    ]:  # fmt: skip
+        with pytest.raises(ValueError, match=message):
+            Balcony(**{**base, **extra})
+
+
+def test_the_concrete_frederiksberg_family_is_the_street_railing():
+    from tetragon.families import instantiate
+    from tetragon.models import Balcony
+
+    spec = Balcony.model_validate(
+        instantiate(
+            "danish-concrete-balcony-frederiksberg",
+            id="b",
+            storey="g",
+            width_mm=2610,
+            projection_mm=900,
+        )  # fmt: skip
+    )
+    assert (spec.construction, spec.railing_style, spec.continuous_railing) == (
+        "concrete", "frederiksberg", False)  # fmt: skip
+    assert (spec.upper_flat_mm, spec.corner_posts_only) == (100, True)
+    assert spec.product.series == "Frederiksberg"

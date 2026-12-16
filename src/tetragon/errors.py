@@ -106,7 +106,9 @@ def describe(exc: BaseException, roots=()) -> dict:
     ):
         code = "timeout"
     elif isinstance(exc, FreeCADError) or text.startswith("No FreeCAD Python runtime"):
-        missing = text.startswith(("No FreeCAD", "Cannot launch configured FreeCAD"))
+        missing = text.startswith(
+            ("No FreeCAD", "FreeCAD runtime missing", "Cannot launch configured FreeCAD")
+        )
         code = "freecad_missing" if missing else "freecad_error"
     elif isinstance(exc, RuntimeError) and text.startswith("Blender missing"):
         code = "blender_missing"

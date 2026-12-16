@@ -92,11 +92,21 @@ async def test_failed_calls_carry_a_code_a_hint_and_details(tmp_path):
 
         family = {"id": "white", "name": "White", "kind": "window", "extends": "danish-casement",
                   "parameters": {"display_color": "#ffffff"}}  # fmt: skip
+        # A dry run says what would be saved and saves nothing: the first real save is new.
+        dry = payload(await mcp.call_tool("save_family", {"family": family, "dry_run": True}))
+        assert dry["dry_run"] and dry["creates"] and dry["revision"] == 0
+        assert dry["family"]["extends"] == "danish-casement" and dry["rebased"] == []
         payload(await mcp.call_tool("save_family", {"family": family}))
         payload(await mcp.call_tool("save_family", {"family": family, "expected_revision": 0}))
         again = await mcp.call_tool("save_family", {"family": family, "expected_revision": 0})
         error, _ = failed(again, "save_family", "revision_conflict")
         assert error["details"] == {"expected_revision": 0, "current_revision": 1}
+        stale = await mcp.call_tool("save_family", {"family": family, "expected_revision": 0,
+                                                     "dry_run": True})  # fmt: skip
+        failed(stale, "save_family", "revision_conflict")  # a dry run checks the revision too
+        back = payload(await mcp.call_tool("restore_family_revision", {
+            "family_id": "white", "revision": 0, "expected_revision": 1, "dry_run": True}))  # fmt: skip
+        assert back["dry_run"] and back["revision"] == 2
 
         nothing = await mcp.call_tool("no_such_tool", {})
         error, text = failed(nothing, "no_such_tool", "unknown_tool")

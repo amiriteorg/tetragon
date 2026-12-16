@@ -187,12 +187,26 @@ def main():
         )
         return 1
     finally:
+        if sheets:
+            try:
+                sheets.close()
+            except Exception:
+                pass
         if parts:
-            parts.close()
+            try:
+                parts.close()
+            except Exception:
+                pass
         if stood:
-            App.closeDocument(stood.Name)
+            try:
+                App.closeDocument(stood.Name)
+            except Exception:
+                pass
         if doc:
-            App.closeDocument(doc.Name)
+            try:
+                App.closeDocument(doc.Name)
+            except Exception:
+                pass
     return 0
 
 

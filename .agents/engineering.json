@@ -1,0 +1,74 @@
+{
+  "schema": "eng-config/v1",
+  "project": "tetragon-freecad",
+  "commands": {
+    "fast": [
+      {
+        "name": "ruff",
+        "run": "uv run ruff check src tests scripts freecad",
+        "timeout": 300
+      },
+      {
+        "name": "ruff-format",
+        "run": "uv run ruff format --check src tests scripts",
+        "timeout": 300
+      },
+      {
+        "name": "pytest",
+        "run": "uv run pytest -q",
+        "timeout": 1800
+      }
+    ],
+    "full": [
+      {
+        "name": "ruff",
+        "run": "uv run ruff check src tests scripts freecad",
+        "timeout": 300
+      },
+      {
+        "name": "ruff-format",
+        "run": "uv run ruff format --check src tests scripts",
+        "timeout": 300
+      },
+      {
+        "name": "pytest",
+        "run": "uv run pytest -q",
+        "timeout": 1800
+      },
+      {
+        "name": "pytest-scripts",
+        "run": "uv run --with reportlab==5.1.0 --with pymupdf==2.1 pytest -q scripts/tests",
+        "timeout": 600
+      },
+      {
+        "name": "pip-audit",
+        "run": "uv run pip-audit",
+        "timeout": 600
+      }
+    ]
+  },
+  "security": {
+    "required": [
+      "gitleaks",
+      "semgrep"
+    ],
+    "optional": [
+      "osv-scanner",
+      "actionlint"
+    ],
+    "gitleaks_config": ".agents/config/gitleaks.toml",
+    "semgrep_config": ".agents/config/semgrep.yml",
+    "gitleaks_history": false,
+    "timeout": 600
+  },
+  "budgets": {
+    "fast_seconds": 1200,
+    "full_seconds": 2400
+  },
+  "parallel": {
+    "max_worktrees": 4
+  },
+  "impact": {
+    "base": "origin/main"
+  }
+}

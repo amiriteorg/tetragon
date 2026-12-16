@@ -448,7 +448,10 @@ def test_splayed_balcony_and_railing_detail_fields_are_opt_in_and_checked():
         Balcony(id="b", storey="ground", right_railing_reach_mm=80)
 
 
-def test_presentation_frame_carries_the_tetragon_mark_in_brand_blue():
+def test_presentation_frame_carries_the_tetragon_mark_in_graphite():
+    """The mark is the stepped pyramid drawn flat on a rounded graphite square, the wordmark
+    graphite (the owner, 2026-12-12: the brand went graphite and glass; it had been white L
+    shapes on blue). The default sheet accent is unchanged."""
     from xml.etree import ElementTree
 
     from tetragon.models import Drawing, SheetPresentation
@@ -468,11 +471,13 @@ def test_presentation_frame_carries_the_tetragon_mark_in_brand_blue():
     )
     mark = frame.find(".//g[@class='tetragon-mark']")
     assert mark is not None
-    assert mark.find("rect").attrib["fill"].lower() == "#0070ff"
-    assert mark.find("path").attrib["fill"].lower() == "#ffffff"
+    assert mark.find("rect").attrib["fill"].lower() == "#23272c"
+    assert mark.find("rect").attrib["rx"] == "230"
+    fills = [p.attrib["fill"] for p in mark.findall("path")]
+    assert len(fills) == 12 and set(fills) == {"#f1f5f7", "#b9c4cb", "#7f8c96"}  # 4 tiers x 3
     wordmark = next(t for t in frame.iter("text") if t.text == "TETRAGON")
     # Inline style: sheet stylesheets set a text fill that would override the attribute.
-    assert wordmark.attrib["style"].lower() == "fill:#0070ff"
+    assert wordmark.attrib["style"].lower() == "fill:#23272c"
     # The project's own accent still themes the sheet's bottom bar.
     assert any(r.attrib.get("fill") == "#183e34" for r in frame.iter("rect"))
 
@@ -539,6 +544,30 @@ def test_wall_cap_by_is_opt_in_and_checked(project_data):
         "elements": [{**wall, "cap_by": ["roof", "slab"]}, project_data["elements"][1], roof, slab],
     }
     assert Project.model_validate(both).elements[0].cap_by == ["roof", "slab"]
+
+
+def test_wall_base_by_is_opt_in_checked_and_left_out_when_empty(project_data):
+    from pydantic import ValidationError
+
+    from tetragon.models import Wall
+
+    plain = Wall(id="w", storey="ground", start=[0, 0], end=[1000, 0], height_mm=2000)
+    assert plain.base_by == [] and "base_by" not in plain.model_dump(mode="json")
+    roof = dict(
+        kind="roof", id="roof", storey="ground", length_mm=6000, width_mm=4000, eaves_mm=1000
+    )
+    wall, window = project_data["elements"]
+    for base, extra, message in [
+        (["nope"], {}, "unknown base"),
+        (["window"], {}, "roof, sweep or slab"),
+        (["roof", "roof"], {}, "duplicate base"),
+        (["roof"], {"cap_by": ["roof"]}, "both its top and its base"),
+    ]:
+        data = {**project_data, "elements": [{**wall, "base_by": base, **extra}, window, roof]}
+        with pytest.raises(ValidationError, match=message):
+            Project.model_validate(data)
+    ok = {**project_data, "elements": [{**wall, "base_by": ["roof"]}, window, roof]}
+    assert Project.model_validate(ok).elements[0].base_by == ["roof"]
 
 
 def test_sales_plans_drop_room_labels_and_centre_bigger_street_and_number_labels():

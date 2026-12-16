@@ -74,3 +74,43 @@ def test_binding_georeferences_a_project_without_an_origin(tmp_path):
     service.workspace.save(Project(id="fresh", name="Fresh"))
     site = Project.model_validate(service.bind_address("fresh", DAR, 0)["project"]).site
     assert (site.origin_easting_m, site.origin_northing_m) == (681989.7, 6153303.3)
+
+
+def test_a_dry_run_fetches_the_address_and_writes_nothing(tmp_path):
+    """bind_address(dry_run=True): the register's answer and the site's change previewed, the
+    project's revision and site unchanged and no address.json kept."""
+    service = service_for(tmp_path)
+    service.workspace.save(Project(id="fresh", name="Fresh"))
+    preview = service.bind_address("fresh", DAR, 0, dry_run=True)
+    assert preview["dry_run"] and preview["valid"] and preview["revision"] == 0
+    assert preview["fields_changed"] == ["site"] and preview["address_data"] == DETAIL
+    project = service.workspace.load("fresh")
+    assert project.revision == 0 and project.site.dar_id is None
+    assert not (service.workspace.project_dir("fresh") / "site-data" / "address.json").exists()
+
+
+def test_a_site_context_dry_run_lists_what_it_would_attach(tmp_path):
+    """collect_site_context(dry_run=True): the catalogue, building record and map fetched and
+    listed with their sizes and hashes; nothing attached, no revision."""
+    service = service_for(tmp_path)
+    service.data = SimpleNamespace(
+        address_detail=lambda dar_id: DETAIL,
+        skraafoto=lambda bbox: {"items": [{"id": "photo"}], "has_more": False},
+        map_image=lambda bbox: b"\x89PNG fixture",
+        building=lambda bbr_id: {"results": [{"id_lokalId": bbr_id}]},
+    )  # fmt: skip
+    service.workspace.save(Project(id="fresh", name="Fresh"))
+    service.bind_address("fresh", DAR, 0)
+    preview = service.collect_site_context("fresh", 1, 50, dry_run=True)
+    assert preview["dry_run"] and preview["revision"] == 1
+    names = [f["name"] for f in preview["would_attach"]]
+    assert names == ["skraafoto.json", "bbr.json", "site-map.png"]
+    assert all(
+        f["sha256"] and f["bytes"] > 0 and not f["duplicate"] for f in preview["would_attach"]
+    )
+    project = service.workspace.load("fresh")
+    assert project.revision == 1 and project.references == []
+    assert not (service.workspace.project_dir("fresh") / "references").exists()
+    saved = service.collect_site_context("fresh", 1, 50)
+    again = service.collect_site_context("fresh", 2, 50, dry_run=True)
+    assert saved.revision == 2 and all(f["duplicate"] for f in again["would_attach"])

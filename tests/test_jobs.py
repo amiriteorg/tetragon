@@ -206,3 +206,18 @@ async def test_a_build_job_over_mcp(tmp_path):
     assert record["stages"][0] == "Checking the model"
     assert listed["total"] == 1 and listed["jobs"][0]["status"] == "done"
     assert refused.isError and "build_id" in refused.content[0].text
+
+
+def test_a_job_finishing_as_it_is_read_reads_done_not_interrupted(service, monkeypatch):
+    """get() read a running record, then found the job gone from `live`: it had finished in
+    between, and the poll said "interrupted". About one run in ten of
+    test_pipeline's job test failed so. Now the record is read again before a job is called
+    interrupted; a job left running by a server that stopped still is."""
+    jobs = Jobs(service)
+    running = {"job_id": "j1", "kind": "build", "status": "running", "stages": []}
+    done = {**running, "status": "done"}
+    reads = iter([running, done])  # the first read races the job's last write
+    monkeypatch.setattr(jobs, "read", lambda job_id: dict(next(reads)))
+    assert jobs.get("j1")["status"] == "done"
+    monkeypatch.setattr(jobs, "read", lambda job_id: dict(running))  # nobody will finish it
+    assert jobs.get("j1")["status"] == "interrupted"

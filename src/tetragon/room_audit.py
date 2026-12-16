@@ -163,15 +163,23 @@ def audit_rooms(project, slice_above_floor_mm=1000, tolerance_mm2=1):
         import Part  # FreeCAD is bootstrapped by enclosed_regions
 
         walls = envelope.childShapes()
+        wall_boxes = [(w, w.BoundBox) for w in walls]
+        region_boxes = [(i, s, s.BoundBox) for i, s in enumerate(regions)]
         assignments = {}
         for room in rooms:
             polygon = prism([(x, y, z) for x, y in room["outline"]], (0, 0, 1))
+            poly_box = polygon.BoundBox
             # Only the walls whose boxes meet the room's can cross it: the rest add nothing,
             # and the boolean with the level's whole envelope was the audit's slowest part.
-            near = [w for w in walls if w.BoundBox.intersect(polygon.BoundBox)]
+            near = [w for w, wb in wall_boxes if wb.intersect(poly_box)]
             overlap = polygon.common(Part.makeCompound(near)).Volume if near else 0.0
             ranked = sorted(
-                [(s.common(polygon).Volume, i) for i, s in enumerate(regions)], reverse=True
+                [
+                    (s.common(polygon).Volume, i)
+                    for i, s, sb in region_boxes
+                    if sb.intersect(poly_box)
+                ],
+                reverse=True,
             )
             row = dict(
                 id=room["id"],
@@ -187,14 +195,14 @@ def audit_rooms(project, slice_above_floor_mm=1000, tolerance_mm2=1):
             elif len(ranked) > 1 and ranked[1][0] > tolerance_mm2:
                 row["issues"].append("multiple_enclosures")
             else:
-                index = ranked[0][1]
+                common_vol, index = ranked[0]
                 shape = regions[index]
                 outline, issue = region_outline(shape, b, z)
                 if issue:
                     row["issues"].append(issue)
                 else:
-                    missing = shape.cut(polygon).Volume
-                    extra = polygon.cut(shape).Volume
+                    missing = max(0.0, shape.Volume - common_vol)
+                    extra = max(0.0, polygon.Volume - common_vol)
                     row.update(
                         enclosed_area_m2=shape.Volume / 1e6,
                         missing_area_m2=missing / 1e6,

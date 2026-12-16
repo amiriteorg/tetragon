@@ -8,9 +8,13 @@ already verified files.
 import hashlib
 import json
 import sys
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+MAX_DOWNLOAD_BYTES = 250 * 1024 * 1024
+ALLOWED_HOSTS = {"api.polyhaven.com", "dl.polyhaven.org"}
 
 MODELS = [
     "tree_small_02",
@@ -45,10 +49,24 @@ TEXTURES = {
 HEADERS = {"User-Agent": "tetragon-freecad/1.0"}
 
 
+def _checked_url(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.netloc not in ALLOWED_HOSTS:
+        raise ValueError(f"Disallowed asset URL: {url}")
+    return url
+
+
+def _contained(root: Path, path: Path) -> Path:
+    root, path = root.resolve(), path.resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"Asset path escapes target directory: {path}")
+    return path
+
+
 def fetch_json(url):
-    req = urllib.request.Request(url, headers=HEADERS)
+    req = urllib.request.Request(_checked_url(url), headers=HEADERS)
     with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read())
+        return json.loads(resp.read(10 * 1024 * 1024))
 
 
 def md5_file(path: Path) -> str:
@@ -60,21 +78,29 @@ def md5_file(path: Path) -> str:
 
 
 def download(url: str, dest: Path, expected_md5: str | None = None):
+    _checked_url(url)
     if dest.exists() and (not expected_md5 or md5_file(dest) == expected_md5):
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     req = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
-        while True:
-            chunk = resp.read(1 << 18)
-            if not chunk:
-                break
-            out.write(chunk)
-    if expected_md5 and md5_file(tmp) != expected_md5:
+    total = 0
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
+            while True:
+                chunk = resp.read(1 << 18)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_DOWNLOAD_BYTES:
+                    raise RuntimeError(f"Download exceeds size limit for {url}")
+                out.write(chunk)
+        if expected_md5 and md5_file(tmp) != expected_md5:
+            raise RuntimeError(f"MD5 mismatch for {url}")
+        tmp.replace(dest)
+    except Exception:
         tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"MD5 mismatch for {url}")
-    tmp.replace(dest)
+        raise
     return True
 
 
@@ -92,9 +118,9 @@ def main():
         entry = g[res]["gltf"]
         mdir = root / "models" / aid
         main_name = Path(entry["url"]).name
-        tasks.append((entry["url"], mdir / main_name, entry.get("md5")))
+        tasks.append((entry["url"], _contained(mdir, mdir / main_name), entry.get("md5")))
         for rel, inc in entry.get("include", {}).items():
-            tasks.append((inc["url"], mdir / rel, inc.get("md5")))
+            tasks.append((inc["url"], _contained(mdir, mdir / rel), inc.get("md5")))
         manifest["models"][aid] = {
             "gltf": str((mdir / main_name).relative_to(root)),
             "resolution": res,

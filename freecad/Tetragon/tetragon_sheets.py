@@ -659,7 +659,11 @@ class SheetCanvas(QtGui.QWidget):
         if self.moving is None:
             return
         view, _, (dx, dy) = self.moving
-        left, top, w, h = self.rects[view]
+        rect = self.rects.get(view)
+        if rect is None:
+            self.moving = None
+            return
+        left, top, w, h = rect
         pen = QtGui.QPen(QtGui.QColor("#0070ff"))
         pen.setWidthF(1.5)
         pen.setStyle(Qt.DashLine)
@@ -731,8 +735,10 @@ class SheetCanvas(QtGui.QWidget):
             self.moving = None
             self.update()
             if abs(dx) > 0.5 or abs(dy) > 0.5:
-                left, top, w, h = self.rects[view]
-                self.dragged.emit(view, left + w / 2 + dx, top + h / 2 + dy)
+                rect = self.rects.get(view)
+                if rect is not None:
+                    left, top, w, h = rect
+                    self.dragged.emit(view, left + w / 2 + dx, top + h / 2 + dy)
 
     def mouseDoubleClickEvent(self, event):
         self.fit()

@@ -96,6 +96,32 @@ def test_a_cornice_along_walls_seats_a_two_cut_roof_and_partitions_attach(tmp_pa
     assert by_id(project)["loft"]["cap_by"] == [] and by_id(project)["loft"]["height_mm"] == 3000
 
 
+def test_attach_walls_stands_a_wall_on_a_floor_with_end_base(tmp_path):
+    """attach_walls end "base" (Revit's Attach Wall: Base): the partition stands on a raised
+    floor (Wall.base_by), previewed first; detached, it lets go. The MCP tool offers the
+    choice."""
+    import asyncio
+
+    from tetragon.server import create_server
+
+    service = house(tmp_path)
+    deck = {"kind": "slab", "id": "deck", "storey": "g", "thickness_mm": 150, "base_mm": 200,
+            "outline": [[3000, 1000], [5000, 1000], [5000, 5000], [3000, 5000]]}  # fmt: skip
+    service.apply("house", 0, elements=[deck])
+    preview = service.attach_walls("house", 1, ["loft"], "deck", end="base", dry_run=True)
+    assert preview["dry_run"] and service.workspace.load("house").revision == 1
+    project = service.attach_walls("house", 1, ["loft"], "deck", end="base")
+    loft = by_id(project)["loft"]
+    assert loft["base_by"] == ["deck"] and loft.get("cap_by", []) == []
+    assert (loft["base_mm"], loft["height_mm"]) == (0, 2500)  # the deck's underside is higher
+    project = service.attach_walls("house", 2, ["loft"], "deck", end="base", detach=True)
+    assert "base_by" not in by_id(project)["loft"]
+    with pytest.raises(ValueError, match='"top" or "base"'):
+        service.attach_walls("house", 3, ["loft"], "deck", end="side")
+    tools = {t.name: t for t in asyncio.run(create_server(service).list_tools())}
+    assert tools["attach_walls"].inputSchema["properties"]["end"]["enum"] == ["top", "base"]
+
+
 def test_set_wall_join_sets_both_ends_of_a_corner(tmp_path):
     service = house(tmp_path)
     project = service.set_wall_join("house", 0, "w0", "w1", "butt", "w1")

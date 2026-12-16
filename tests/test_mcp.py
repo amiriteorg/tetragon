@@ -393,6 +393,16 @@ async def test_architectural_detail_and_qa_tools_over_stdio(tmp_path):
             )
         )
         assert moulded["revision"] == 2
+        # Each previews with dry_run first, saving nothing.
+        hood_dry = payload(
+            await client.call_tool(
+                "add_window_hoods",
+                {"project_id": "arch", "expected_revision": 2, "opening_ids": ["win1"],
+                 "side": "right", "dry_run": True},
+            )
+        )  # fmt: skip
+        assert hood_dry["dry_run"] and hood_dry["valid"] and hood_dry["revision"] == 2
+        assert hood_dry["changes"]["elements"]["added"]
         hooded = payload(
             await client.call_tool(
                 "add_window_hoods",
@@ -405,6 +415,15 @@ async def test_architectural_detail_and_qa_tools_over_stdio(tmp_path):
             )
         )
         assert hooded["revision"] == 3
+        portal_dry = payload(
+            await client.call_tool(
+                "add_entrance_portals",
+                {"project_id": "arch", "expected_revision": 3, "door_ids": ["door1"],
+                 "side": "right", "dry_run": True},
+            )
+        )  # fmt: skip
+        assert portal_dry["dry_run"] and portal_dry["revision"] == 3
+        assert portal_dry["added"] and "w_s" in portal_dry["clear_zones"]
         portaled = payload(
             await client.call_tool(
                 "add_entrance_portals",

@@ -68,3 +68,35 @@ async def test_a_revision_changed_in_part_keeps_its_other_fields(server):
     assert refused.isError and "colour" in refused.content[0].text
     assert options["option_sets"][0]["options"][1] == {"id": "b", "name": "Pairs"}
     assert nameless.isError and "name" in nameless.content[0].text
+
+
+async def test_revisions_options_and_heights_preview_with_dry_run(server):
+    """set_revisions, the design option tools and set_opening_sill_heights say what they would
+    change with dry_run, saving nothing: the revision stays and the change is not there."""
+
+    def payload(result):
+        assert not result.isError, result.content
+        return json.loads(result.content[0].text)
+
+    async with create_connected_server_and_client_session(server._mcp_server) as client:
+
+        async def call(tool, revision, **arguments):
+            return payload(await client.call_tool(tool, {
+                "project_id": "p", "expected_revision": revision, **arguments}))  # fmt: skip
+
+        dry = await call("set_revisions", 0, dry_run=True,
+                         revisions=[{"id": "r1", "number": "A", "description": "Proposal"}])  # fmt: skip
+        assert dry["dry_run"] and dry["valid"] and dry["revision"] == 0
+        options = [{"id": "a", "name": "Full width"}, {"id": "b", "name": "Pairs"}]
+        dry = await call("set_option_set", 0, dry_run=True, set_id="s", name="Balconies",
+                         options=options)  # fmt: skip
+        assert dry["dry_run"] and dry["valid"]
+        saved = await call("set_option_set", 0, set_id="s", name="Balconies", options=options)
+        assert saved["revision"] == 1 and saved["option_sets"][0]["primary"] == "a"
+        for tool, arguments in (("make_primary_option", {"option_id": "b"}),
+                                ("delete_design_option", {"option_id": "b"}),
+                                ("accept_primary_option", {"set_id": "s"})):  # fmt: skip
+            dry = await call(tool, 1, dry_run=True, **arguments)
+            assert dry["dry_run"] and dry["revision"] == 1, (tool, dry)
+        after = await call("set_revisions", 1, revisions=[{"id": "r1", "number": "A"}])
+        assert after["revision"] == 2 and after["option_sets"][0]["primary"] == "a"

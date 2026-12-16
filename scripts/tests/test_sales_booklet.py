@@ -640,7 +640,9 @@ def test_light_plan_keeps_the_light_window_symbol_weights():
     assert [e.get("stroke-width") for e in after] == [".13", ".09", ".25"]
 
 
-def test_default_wordmark_draws_the_tetragon_mark_and_blue_name():
+def test_default_wordmark_draws_the_tetragon_mark_and_graphite_name():
+    """The mark is the stepped pyramid drawn flat on a rounded graphite square, the name
+    graphite (the owner, 2026-12-12); it had been white L shapes on blue, the name blue."""
     import importlib.util
     from pathlib import Path
 
@@ -669,7 +671,7 @@ def test_default_wordmark_draws_the_tetragon_mark_and_blue_name():
             self.rects.append(self.fills[-1])
 
         def roundRect(self, *args, **kwargs):  # noqa: N802
-            pass
+            self.rects.append(self.fills[-1])
 
         def beginPath(self):  # noqa: N802
             canvas = self
@@ -691,9 +693,9 @@ def test_default_wordmark_draws_the_tetragon_mark_and_blue_name():
 
     canvas = Canvas()
     sales.wordmark(canvas, ("Helvetica", "Helvetica-Bold", "Helvetica"))
-    assert canvas.rects == ["0x0070ff"]  # the mark's blue square
-    assert canvas.paths == 4  # three nested L shapes and the small square, in white
-    assert canvas.strings == [("TETRAGON", "0x0070ff")]
+    assert canvas.rects == ["0x23272c"]  # the mark's rounded graphite square
+    assert canvas.paths == 12  # four tiers, each a top and two sides
+    assert canvas.strings == [("TETRAGON", "0x23272c")]
     dark = Canvas()
     sales.wordmark(dark, ("Helvetica", "Helvetica-Bold", "Helvetica"), dark=True)
     assert dark.strings == [("TETRAGON", "0xffffff")]

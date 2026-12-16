@@ -1,0 +1,12 @@
+#!/bin/sh
+# Pre-push gate: the repository's fast verification profile. Bypass only with
+# `git push --no-verify`, and say so in the report; CI runs the full gate.
+set -eu
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+# Git exports the repository to its hooks (GIT_DIR, GIT_INDEX_FILE, ...). Left set, a test that
+# runs git on a repository of its own reaches this one instead: one re-initialised it as bare
+# and filled its index. The gate runs as it would in a plain checkout.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    GIT_COMMON_DIR GIT_PREFIX GIT_QUARANTINE_PATH
+exec "$root/.agents/bin/eng" verify --profile fast

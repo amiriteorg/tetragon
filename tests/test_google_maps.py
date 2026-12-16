@@ -268,3 +268,33 @@ def test_a_users_photo_sphere_is_named_and_flagged(settings):
     view = service.street_view(*TARGET)
     assert view["source"] == "user photo sphere"
     assert "from_easting/from_northing on the street" in view["note"]
+
+
+def test_the_google_tools_pass_their_schemas(settings):
+    """geocode_address and view_street_view over MCP, Google answered by the mock transport,
+    through the SDK's own output validation."""
+    import asyncio
+
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from tetragon.server import create_server
+
+    server = create_server(service_with(settings, Google()))
+
+    async def calls():
+        async with create_connected_server_and_client_session(server._mcp_server) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            found = await client.call_tool("geocode_address", {"address": "Rådhuspladsen 1"})
+            view = await client.call_tool(
+                "view_street_view", {"easting": TARGET[0], "northing": TARGET[1]}
+            )
+            return tools, found, view
+
+    tools, found, view = asyncio.run(calls())
+    for result in (found, view):
+        assert not result.isError, result.content
+        assert result.structuredContent == json.loads(result.content[0].text)
+    assert tools["geocode_address"].outputSchema and tools["view_street_view"].outputSchema
+    assert found.structuredContent["results"][0]["easting"] == 724351.93
+    assert view.structuredContent["source"] == "Google Street View"
+    assert KEY not in json.dumps(view.structuredContent)

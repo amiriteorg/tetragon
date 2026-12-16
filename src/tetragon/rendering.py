@@ -16,7 +16,7 @@ from uuid import uuid4
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from tetragon.models import ID, Model
-from tetragon.storage import atomic_json, contained, safe_id
+from tetragon.storage import atomic_json, contained, safe_build_id
 
 
 class SunAt(Model):
@@ -348,7 +348,16 @@ class RenderOptions(Model):
     look: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}(@[1-9][0-9]{0,3})?$")] | None = (
         None
     )
-    view: Literal["garden", "street", "detail", "axonometric"] = "garden"
+    view: Literal["garden", "street", "detail", "axonometric", "interior"] = "garden"
+    # An interior view (tetragon.interiors): the room it is of. The camera stands at eye height
+    # at the room's back, looking level at its widest windows, which open to the sky (no
+    # illustrative room behind them, a light portal over each: open_window_ids).
+    room: ID | None = Field(default=None, exclude_if=lambda v: v is None)
+    # The windows an interior view sees out of (set from `room`): no illustrative room box
+    # behind them, and a light portal over each.
+    open_window_ids: Annotated[list[str], Field(max_length=200)] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
     # A camera solved from the model's facades (tetragon.shots) instead of placed by hand:
     # "street_eye" (a pedestrian's corner view on the sun's side), "elevation" (straight on,
     # 100 mm) or "aerial_oblique" (from above, side-lit, the horizon out of frame), of the
@@ -363,7 +372,8 @@ class RenderOptions(Model):
     courtyard_ground: Literal["paving", "asphalt"] = "paving"
     width: Annotated[int, Field(ge=320, le=3840)] = 1600
     height: Annotated[int, Field(ge=240, le=2160)] = 1000
-    samples: Annotated[int, Field(ge=8, le=256)] = 64
+    # Up to 256; an interior view, lit through its windows, up to 1024.
+    samples: Annotated[int, Field(ge=8, le=1024)] = 64
     device: Literal["auto", "cpu"] = "auto"
     seed: Annotated[int, Field(ge=0, le=65535)] = 79
     # "paving" tints the courtyard or street ground (opt-in, for scanned paving).
@@ -589,6 +599,10 @@ class RenderOptions(Model):
     # no cars, cyclists or passers-by (user, 2026-12-11: the generated people and cars let a
     # sales render down). "auto" adds them; "off" leaves the street as before.
     street_life: Literal["auto", "fixtures", "off"] = "fixtures"
+    # How busy "auto"'s street is: its moving cars, cyclists and passers-by at this many times
+    # their usual density (parked cars and the fixtures stay as they are). 0.3 a quiet evening
+    # street, 2 a busy shopping street. Only with street_life "auto".
+    street_density: Annotated[float, Field(ge=0.1, le=3)] = 1.0
     # Physics-based camera & atmospheric finishing (opt-in): subtle full-frame sensor micro-grain,
     # Cycles atmospheric mist haze over distance, and physical aperture iris blade count.
     film_grain: Annotated[float, Field(ge=0, le=0.1)] = 0
@@ -677,14 +691,36 @@ class RenderOptions(Model):
     def _camera_pair(self):
         if (self.camera_location_m is None) != (self.camera_target_m is None):
             raise ValueError("camera_location_m and camera_target_m go together")
-        if self.camera_location_m and math.dist(self.camera_location_m, self.camera_target_m) < 0.1:
-            raise ValueError("The camera target must be away from the camera")
+        if self.camera_location_m:
+            if math.dist(self.camera_location_m, self.camera_target_m) < 0.1:
+                raise ValueError("The camera target must be away from the camera")
+            if (
+                self.vertical_lines == "parallel"
+                and math.hypot(
+                    self.camera_target_m[0] - self.camera_location_m[0],
+                    self.camera_target_m[1] - self.camera_location_m[1],
+                )
+                < 1e-4
+            ):
+                raise ValueError(
+                    "vertical_lines 'parallel' cannot look straight up or down; use 'converging'"
+                )
         return self
 
     @field_validator("display_color_map")
     @classmethod
     def _lower_keys(cls, value):
         return {k.lower(): v.lower() for k, v in value.items()}
+
+    @model_validator(mode="after")
+    def _interior(self):
+        if (self.view == "interior") != (self.room is not None):
+            raise ValueError("An interior view is of a room: give room with view 'interior'")
+        if self.view == "interior" and self.shot is not None:
+            raise ValueError("An interior view places its own camera in its room: leave shot out")
+        if self.samples > 256 and self.view != "interior":
+            raise ValueError("samples go up to 256; an interior view's up to 1024")
+        return self
 
     @model_validator(mode="after")
     def _shot(self):
@@ -706,6 +742,15 @@ class RenderOptions(Model):
             ]
             if placed:
                 raise ValueError(f"A shot places the camera; leave out {', '.join(placed)}")
+        return self
+
+    @model_validator(mode="after")
+    def _street_density(self):
+        if self.street_density != 1.0 and self.street_life != "auto":
+            raise ValueError(
+                "street_density sets how busy street_life 'auto' is; it lays no cars, cyclists "
+                f"or passers-by at '{self.street_life}'"
+            )
         return self
 
     @model_validator(mode="after")
@@ -1197,9 +1242,9 @@ def with_site_reference(options: RenderOptions, workspace, project_id) -> Render
 def _load_build(workspace, project_id, build_id):
     """A build's render mesh, report and site, checked: what every render of it reads."""
     directory = workspace.project_dir(project_id)
-    # Build IDs start with a timestamp, unlike project IDs.
-    safe_id("b" + build_id)
-    source = contained(directory, directory / "builds" / build_id)
+    safe_build_id(build_id)
+    builds_dir = contained(directory, directory / "builds")
+    source = contained(builds_dir, builds_dir / build_id)
     mesh = contained(source, source / "render-mesh.json")
     if not mesh.is_file():
         raise ValueError("Build has no render mesh; build with the mesh export first")
@@ -1228,9 +1273,21 @@ def _load_build(workspace, project_id, build_id):
     )
 
 
+def _checked_ortho_ground(workspace, raw_path: str) -> Path:
+    """Validate that an orthophoto ground image stays inside the workspace."""
+    path = contained(workspace.root, Path(raw_path).expanduser())
+    if path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".tif", ".tiff"}:
+        raise ValueError("ortho_ground_image must be a JPEG, PNG or TIFF image")
+    if not path.is_file() or path.stat().st_size > 200_000_000:
+        raise ValueError("ortho_ground_image must be an existing regular file under 200 MB")
+    return path
+
+
 def _resolve(workspace, project_id, options, build):
     """Options with their shot and look resolved and their sun placed: the options the worker
     renders, the report's look and shot records, and the sun's position."""
+    if options.ortho_ground_image is not None:
+        _checked_ortho_ground(workspace, options.ortho_ground_image)
     model, site, north_angle, snapshot = (
         build["model"],
         build["site"],
@@ -1240,6 +1297,24 @@ def _resolve(workspace, project_id, options, build):
     if options.frame_element_ids:
         frame_target_ids(model, options.frame_element_ids)
     hero, shot = None, None
+    if options.view == "interior" and not options.camera_location_m:
+        from tetragon.interiors import interior_shot
+
+        project = (
+            json.loads(snapshot.read_text())
+            if snapshot.is_file()
+            else workspace.load(project_id).model_dump(mode="json")
+        )
+        placed = interior_shot(project, options.room)
+        update = {"camera_location_m": placed["camera_location_m"],
+                  "camera_target_m": placed["camera_target_m"],
+                  "open_window_ids": placed["window_ids"]}  # fmt: skip
+        if options.camera_lens_mm is None:
+            update["camera_lens_mm"] = placed["lens_mm"]
+        explicit = options.model_dump(mode="json", include=options.model_fields_set)
+        options = RenderOptions.model_validate({**explicit, **update})
+        shot = {"interior": options.room, "edge": placed["edge"],
+                "window_ids": placed["window_ids"]}  # fmt: skip
     if options.shot:
         from tetragon.shots import facades, hero_facade
 
@@ -1330,12 +1405,17 @@ def _shot_request(options, north_angle, sun_position):
     }
 
 
+def _file_sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def _stage(workspace, options, build, stage, request):
     """The worker, the mesh, the assets and request.json in the stage: the mesh's and
     worker's digests and the staged assets."""
     # Copy the input to bind the digest to exactly what the worker reads.
     shutil.copyfile(build["mesh"], stage / "mesh.json")
-    digest = hashlib.sha256((stage / "mesh.json").read_bytes()).hexdigest()
+    digest = _file_sha256(stage / "mesh.json")
     worker = stage / "blender_worker.py"
     worker.write_bytes(Path(__file__).with_name("blender_worker.py").read_bytes())
     worker_sha256 = hashlib.sha256(worker.read_bytes()).hexdigest()
@@ -1357,6 +1437,12 @@ def _stage(workspace, options, build, stage, request):
     # A series' other shots look elsewhere: build all of it for them.
     life = street_life_plan(options, build["model"], cull=not request.get("series"))
     streets = street_layout(options.street_fronts) if options.street_fronts else []
+    request = dict(request)
+    if options.ortho_ground_image is not None:
+        ortho_src = _checked_ortho_ground(workspace, options.ortho_ground_image)
+        staged_ortho = contained(stage, stage / f"ortho_ground{ortho_src.suffix.lower()}")
+        shutil.copyfile(ortho_src, staged_ortho)
+        request["ortho_ground_image"] = str(staged_ortho)
     atomic_json(
         stage / "request.json",
         {
@@ -1418,15 +1504,20 @@ def _checked_png(path, options, scene=None):
         if not item.is_file() or not item.stat().st_size:
             raise RuntimeError("Blender returned an incomplete render")
     png = path.read_bytes()
-    blend_header = b"BLENDER"
+    valid_blend = True
     if scene:
         with scene.open("rb") as stream:
             blend_header = stream.read(7)
+        valid_blend = (
+            blend_header == b"BLENDER"
+            or blend_header.startswith(b"\x28\xb5\x2f\xfd")  # zstd-compressed .blend
+            or blend_header.startswith(b"\x1f\x8b")  # gzip-compressed .blend
+        )
     if (
         len(png) < 24
         or png[:8] != b"\x89PNG\r\n\x1a\n"
         or struct.unpack(">II", png[16:24]) != (options.width, options.height)
-        or blend_header != b"BLENDER"
+        or not valid_blend
     ):
         raise RuntimeError("Blender returned invalid image or scene data")
     return png
@@ -1523,7 +1614,7 @@ def render(workspace, project_id, build_id, options=None, progress=None):
                 worker_sha256=worker_sha256,
                 assets=assets,
                 png=png,
-                scene_sha256=hashlib.sha256(scene.read_bytes()).hexdigest() if scene else None,
+                scene_sha256=_file_sha256(scene) if scene else None,
                 sun_position=sun_position,
                 look=look,
                 shot=shot,
@@ -1640,9 +1731,11 @@ def render_series(
                 "camera, the light and the tone"
             )
     build = _load_build(workspace, project_id, build_id)
+    project_data = workspace.load(project_id).model_dump(mode="json")
     resolved = []
     for index, overrides in enumerate(shots):
         options_i = RenderOptions.model_validate({**raw, **overrides})
+        options_i = with_site_planting(options_i, project_data)
         options_i, look, shot, sun_position = _resolve(workspace, project_id, options_i, build)
         if index and options_i.camera_location_m is None:
             before = resolved[-1][0]
@@ -1712,9 +1805,7 @@ def render_series(
                     worker_sha256=worker_sha256,
                     assets=assets,
                     png=png,
-                    scene_sha256=hashlib.sha256(scene.read_bytes()).hexdigest()
-                    if scene and index == 0
-                    else None,
+                    scene_sha256=_file_sha256(scene) if scene and index == 0 else None,
                     sun_position=sun_position,
                     look=look,
                     shot=shot,
@@ -1725,7 +1816,11 @@ def render_series(
         series_dir = renders / series_id
         series_dir.mkdir()
         if video:
-            (stage / video["file"]).rename(series_dir / video["file"])
+            video_name = Path(video["file"]).name
+            src_video = contained(stage, stage / video["file"])
+            dst_video = contained(series_dir, series_dir / video_name)
+            src_video.rename(dst_video)
+            video["file"] = video_name
         for render_id, folder, metadata in outputs:
             final = renders / render_id
             final.mkdir()
@@ -1791,6 +1886,10 @@ def render_timelapse(
                 "A timelapse needs the options' sun or the site's origin for its place"
             )
         latitude, longitude = from_utm32(site["origin_easting_m"], site["origin_northing_m"])
+    # Resolve a shot preset on frame 0 only so later frames keep the exact same camera
+    # even when the sun crosses the facade normal during the timelapse.
+    shot_kind = raw.pop("shot", None)
+    shot_facade = raw.pop("facade", None)
     shots = [
         {
             "sun": {
@@ -1801,6 +1900,10 @@ def render_timelapse(
         }
         for i in range(count)
     ]
+    if shot_kind is not None:
+        shots[0]["shot"] = shot_kind
+        if shot_facade is not None:
+            shots[0]["facade"] = shot_facade
     return render_series(
         workspace, project_id, build_id, raw, shots, exposure_lock="none", video_fps=fps
     )

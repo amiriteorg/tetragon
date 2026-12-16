@@ -132,6 +132,30 @@ async def test_create_views_of_each_kind(tmp_path):
         assert unknown.structuredContent["code"] == "unknown_id"
 
 
+async def test_views_sheets_and_levels_preview_with_dry_run(tmp_path):
+    """create_view, create_sheet and add_level say what they would add with dry_run, their
+    ids beside it, saving nothing; the same call without it saves."""
+    async with client(tmp_path) as mcp:
+        await start(mcp)
+
+        async def dry(tool, revision, **arguments):
+            return payload(await mcp.call_tool(tool, {
+                "project_id": "v", "expected_revision": revision, "dry_run": True,
+                **arguments}))  # fmt: skip
+
+        plan = await dry("create_view", 1, kind="floor_plan", level_id="f1")
+        assert plan["dry_run"] and plan["valid"] and plan["revision"] == 1
+        assert plan["view_id"] in plan["changes"]["drawings"]["added"]
+        level = await dry("add_level", 1, name="Tag", elevation_mm=6000)
+        assert level["dry_run"] and level["changes"]["storeys"]["added"]
+        found, _ = await views(mcp)
+        assert plan["view_id"] not in found
+        made = await writer(mcp)("create_view", kind="floor_plan", level_id="f1")
+        assert made["revision"] == 2 and made["view_id"] == plan["view_id"]
+        sheet = await dry("create_sheet", 2, view_ids=[made["view_id"]], name="Plans")
+        assert sheet["dry_run"] and sheet["revision"] == 2 and sheet["changes"]["sheets"]["added"]
+
+
 async def test_edit_views_sheets_and_levels(tmp_path):
     async with client(tmp_path) as mcp:
         await start(mcp)

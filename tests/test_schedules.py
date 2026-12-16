@@ -192,6 +192,31 @@ def test_a_material_takeoff_sums_each_materials_area_and_volume_in_walls_and_flo
         schedules.edited(project, "material", ["s"], "volume", "3")
 
 
+def test_a_material_takeoff_counts_a_stacked_walls_parts_each_over_its_own_area():
+    """A stacked wall (tetragon.stacked_walls): its brick plinth's area is the plinth's height
+    along the wall less the door below 1000, the rendered part's its height less the door's
+    rest and the window; each part's layers take their own thickness over it."""
+    wall = {"kind": "wall", "id": "w", "storey": "g", "start": [0, 0], "end": [6000, 0],
+            "height_mm": 3000, "thickness_mm": 360, "base_mm": 0,
+            "stack": [{"height_mm": 1000, "thickness_mm": 480, "offset_mm": -60,
+                       "material": "Red brick"},
+                      {"thickness_mm": 360, "layers": [{"material": "Render", "thickness_mm": 20},
+                                                       {"material": "Brick", "thickness_mm": 340}]}]}  # fmt: skip
+    door = {"kind": "door", "id": "d", "storey": "g", "host": "w", "offset_mm": 3500,
+            "width_mm": 900, "height_mm": 2100, "sill_mm": 0}  # fmt: skip
+    window = {"kind": "window", "id": "win", "storey": "g", "host": "w", "offset_mm": 1500,
+              "width_mm": 1000, "height_mm": 1200, "sill_mm": 1500}  # fmt: skip
+    project = Project.model_validate({"id": "p", "name": "P", "elements": [wall, door, window],
+        "storeys": [{"id": "g", "name": "G", "elevation_mm": 0, "height_mm": 3000}]}
+    ).model_dump(mode="json")  # fmt: skip
+    takeoff = schedules.table(project, "material", itemize=False)
+    assert [r["cells"] for r in takeoff["rows"]] == [
+        ["Brick", "Walls", "", "9.81 m²", "3.34 m³"],  # 12 - 0.99 (door) - 1.2 (window)
+        ["Red brick", "Walls", "", "5.10 m²", "2.45 m³"],  # 6 - 0.9 (door)
+        ["Render", "Walls", "", "9.81 m²", "0.20 m³"],
+    ]
+
+
 def test_a_material_takeoff_counts_roofs_by_their_sloped_area():
     """Roofs in the takeoff, as Revit's: a gable's slopes out to its overhang over the cosine
     of their pitch; a flat roof its plan; a mansard (an outline roof's profile) each band of

@@ -135,6 +135,254 @@ async def test_set_element_parameters_patches_named_fields(tmp_path):
         assert stale.structuredContent["details"]["current_revision"] == 4
 
 
+async def test_set_element_parameters_sets_one_field_of_a_curtain_grid(tmp_path):
+    """A dotted field ("curtain.corner_mullion") sets one field of each curtain wall's grid and
+    keeps the rest; a wall without a grid, or a field the grid doesn't have, is refused."""
+    grid = {"u_spacing_mm": 1500, "v_spacing_mm": 1500, "mullion_width_mm": 60, "panel_mm": 24}
+    glass = [wall("a", "f0", [0, 0], [4000, 0], thickness_mm=150, curtain=grid),
+             wall("b", "f0", [4000, 0], [4000, 3000], thickness_mm=150, curtain=grid),
+             wall("w", "f0", [0, 0], [0, 3000])]  # fmt: skip
+    async with client(tmp_path) as mcp:
+        await start(mcp, elements=glass)
+
+        async def set_(revision, **arguments):
+            return await mcp.call_tool("set_element_parameters", {
+                "project_id": "e", "expected_revision": revision, **arguments})  # fmt: skip
+
+        done = payload(await set_(1, ids=["a", "b"], response="summary",
+                                  values={"curtain.corner_mullion": "quad",
+                                          "curtain.u_spacing_mm": 1200}))  # fmt: skip
+        assert done["changes"]["elements"]["changed"] == ["a", "b"]
+        got = await records(mcp, "a", "b")
+        for id in "ab":
+            assert got[id]["curtain"] == {**grid, "corner_mullion": "quad", "u_spacing_mm": 1200}
+        plain = await set_(2, ids=["w"], values={"curtain.corner_mullion": "quad"})
+        assert plain.isError and "has no curtain" in plain.content[0].text
+        bad = await set_(2, ids=["a"], values={"curtain.nope": 1})
+        assert bad.isError and bad.structuredContent["code"] == "validation_error"
+        fixed = await set_(2, ids=["a"], values={"id.x": 1})
+        assert fixed.isError and "can't be set" in fixed.content[0].text
+
+
+async def test_add_curtain_wall_draws_a_chain_meeting_on_corner_mullions(tmp_path):
+    """add_curtain_wall: a closed chain of four legs, each a curtain wall the storey high with
+    the grid given, their corners shared, so each corner stands one quad mullion (built by the
+    wall sorting first); a dry run adds nothing; a short leg or unknown level is refused."""
+    from tetragon import curtain
+
+    async with client(tmp_path) as mcp:
+        await start(mcp, elements=[wall("w", "f0", [0, 0], [0, 3000])])
+
+        async def add(revision, **arguments):
+            return await mcp.call_tool("add_curtain_wall", {
+                "project_id": "e", "expected_revision": revision, "storey_id": "f1",
+                "points": [[0, 0], [6000, 0], [6000, 4000], [0, 4000]], **arguments})  # fmt: skip
+
+        dry = payload(await add(1, closed=True, dry_run=True))
+        assert dry["dry_run"] and dry["valid"] and dry["revision"] == 1
+        done = payload(await add(1, closed=True, corner_mullion="quad", u_spacing_mm=1200,
+                                 response="summary"))  # fmt: skip
+        ids = done["added"]
+        assert done["revision"] == 2 and len(ids) == 4 and "w" not in ids
+        walls = list((await records(mcp, *ids)).values())
+        assert all(w["storey"] == "f1" and w["height_mm"] == 3000 and w["thickness_mm"] == 150
+                   for w in walls)  # fmt: skip
+        assert {w["curtain"]["corner_mullion"] for w in walls} == {"quad"}
+        assert {w["curtain"]["u_spacing_mm"] for w in walls} == {1200}
+        assert [w["end"] for w in walls] == [w["start"] for w in walls[1:] + walls[:1]]
+        posts = sum(len(curtain.curtain_corners(w, walls)["build"]) for w in walls)
+        assert posts == 4
+
+        short = await add(2, points=[[0, 0], [200, 0]])
+        assert short.isError and "shorter than 300" in short.content[0].text
+        nowhere = await add(2, storey_id="f9")
+        assert nowhere.isError and "no level f9" in nowhere.content[0].text
+
+
+async def test_add_floor_by_pick_walls_or_an_outline(tmp_path):
+    """add_floor: by Pick Walls the boundary runs through the walls' centre-line corners, the
+    top at the level (base -200 for the default 200 floor); a sketched outline with another
+    thickness keeps its top there; like_id takes a floor's type; what it refuses."""
+    async with client(tmp_path) as mcp:
+        await start(mcp)
+
+        async def add(revision, **arguments):
+            return await mcp.call_tool("add_floor", {
+                "project_id": "e", "expected_revision": revision, "storey_id": "f1",
+                **arguments})  # fmt: skip
+
+        box = ["south", "east", "north", "west"]
+        dry = payload(await add(1, wall_ids=box, dry_run=True))
+        assert dry["dry_run"] and dry["valid"] and dry["revision"] == 1
+        done = payload(await add(1, wall_ids=box, response="summary"))
+        (first,) = done["added"]
+        got = (await records(mcp, first))[first]
+        assert got["kind"] == "slab" and got["storey"] == "f1"
+        assert got["outline"] == [[10000, 0], [10000, 8000], [0, 8000], [0, 0]]
+        assert (got["thickness_mm"], got["base_mm"]) == (200, -200)
+        drawn = payload(await add(2, outline=[[0, 0], [4000, 0], [4000, 3000]],
+                                  thickness_mm=300, response="summary"))  # fmt: skip
+        (second,) = drawn["added"]
+        got = (await records(mcp, second))[second]
+        assert (got["thickness_mm"], got["base_mm"]) == (300, -300)
+        like = payload(await add(3, outline=[[0, 0], [2000, 0], [2000, 2000]],
+                                 like_id=second, response="summary"))  # fmt: skip
+        (third,) = like["added"]
+        assert (await records(mcp, third))[third]["thickness_mm"] == 300
+
+        both = await add(4, wall_ids=["south"], outline=[[0, 0], [1, 0], [1, 1]])
+        assert both.isError and "not both" in both.content[0].text
+        parallel = await add(4, wall_ids=["south", "north", "east"])
+        assert parallel.isError and "parallel" in parallel.content[0].text
+        window = await add(4, wall_ids=["south", "s_w1", "west"])
+        assert window.isError and "not walls: s_w1" in window.content[0].text
+        not_floor = await add(4, outline=[[0, 0], [1000, 0], [0, 1000]], like_id="south")
+        assert not_floor.isError and "south is not a floor" in not_floor.content[0].text
+
+
+async def test_add_ceiling_in_a_room_by_pick_walls_or_an_outline(tmp_path):
+    """add_ceiling: in a room it takes the room's outline; by Pick Walls the walls' centre-line
+    corners; like_id gives the type but not the other's height (an instance value, as Revit's
+    Height Offset From Level); what it refuses."""
+    room = {"id": "r1", "name": "Stue", "storey": "f0",
+            "outline": [[180, 180], [9820, 180], [9820, 7820], [180, 7820]]}  # fmt: skip
+    async with client(tmp_path) as mcp:
+        await start(mcp, rooms=[room])
+
+        async def add(revision, **arguments):
+            return await mcp.call_tool("add_ceiling", {
+                "project_id": "e", "expected_revision": revision, "storey_id": "f0",
+                **arguments})  # fmt: skip
+
+        dry = payload(await add(1, room_id="r1", dry_run=True))
+        assert dry["dry_run"] and dry["valid"] and dry["revision"] == 1
+        done = payload(await add(1, room_id="r1", height_mm=2700, response="summary"))
+        (first,) = done["added"]
+        got = (await records(mcp, first))[first]
+        assert got["kind"] == "ceiling" and got["outline"] == room["outline"]
+        assert (got["height_mm"], got["thickness_mm"]) == (2700, 25)
+        walls = payload(await add(2, wall_ids=["south", "east", "north", "west"],
+                                  like_id=first, response="summary"))  # fmt: skip
+        (second,) = walls["added"]
+        got = (await records(mcp, second))[second]
+        assert got["outline"] == [[10000, 0], [10000, 8000], [0, 8000], [0, 0]]
+        assert got["height_mm"] == 2600  # Height Offset From Level is the instance's: the default
+
+        none = await add(3)
+        assert none.isError and "one of them" in none.content[0].text
+        upstairs = await add(3, storey_id="f1", room_id="r1")
+        assert upstairs.isError and "is on level f0" in upstairs.content[0].text
+        nowhere = await add(3, room_id="r9")
+        assert nowhere.isError and "no room r9" in nowhere.content[0].text
+
+
+async def test_add_room_inside_its_walls_faces(tmp_path):
+    """add_room: from the 360 thick box walls picked in order, the outline runs 180 in from
+    their centre lines, either way round; from an outline as given; a ceiling goes in it."""
+    async with client(tmp_path) as mcp:
+        await start(mcp)
+
+        async def add(revision, **arguments):
+            return await mcp.call_tool("add_room", {
+                "project_id": "e", "expected_revision": revision, "storey_id": "f0",
+                "name": "Stue", **arguments})  # fmt: skip
+
+        inside = [[9820, 180], [9820, 7820], [180, 7820], [180, 180]]
+        dry = payload(await add(1, wall_ids=["south", "east", "north", "west"], dry_run=True))
+        assert dry["dry_run"] and dry["valid"] and dry["revision"] == 1
+        assert dry["room"]["outline"] == inside
+        done = payload(await add(1, wall_ids=["south", "east", "north", "west"], number="01"))
+        assert done["project"]["revision"] == 2 and done["room_id"] == "room_1"
+        (room,) = done["project"]["rooms"]
+        assert (room["name"], room["number"], room["outline"]) == ("Stue", "01", inside)
+        back = payload(await add(2, wall_ids=["west", "north", "east", "south"], dry_run=True))
+        assert sorted(back["room"]["outline"]) == sorted(inside)  # clockwise picks too
+        drawn = payload(await add(2, outline=[[0, 0], [3000, 0], [3000, 2000]], name="Bad",
+                                  response="summary"))  # fmt: skip
+        assert drawn["room_id"] == "room_2"
+        ceiling = payload(await mcp.call_tool("add_ceiling", {
+            "project_id": "e", "expected_revision": 3, "storey_id": "f0", "room_id": "room_1",
+            "response": "summary"}))  # fmt: skip
+        assert ceiling["revision"] == 4
+
+        both = await add(4, wall_ids=["south"], outline=[[0, 0], [1, 0], [1, 1]])
+        assert both.isError and "not both" in both.content[0].text
+
+
+async def test_modelling_tools_preview_with_dry_run(tmp_path):
+    """The roof, dormer, sweep, attach, join and phase tools say what they would change with
+    dry_run, saving nothing; the same call without it saves."""
+    async with client(tmp_path) as mcp:
+        await start(mcp)
+
+        async def call(tool, revision, **arguments):
+            return payload(await mcp.call_tool(tool, {
+                "project_id": "e", "expected_revision": revision, **arguments}))  # fmt: skip
+
+        box = ["south", "east", "north", "west"]
+        previews = {
+            "add_roof_over_walls": dict(wall_ids=box, pitch_deg=40, roof_id="r"),
+            "add_sweep_along_walls": dict(wall_ids=box, height_mm=2800, family="masonry-cornice"),
+            "set_wall_join": dict(wall_id="south", other_wall_id="east", join="butt",
+                                  butting_wall_id="east"),
+            "set_phase": dict(element_ids=["s_w1"], created="new"),
+        }  # fmt: skip
+        for tool, arguments in previews.items():
+            dry = await call(tool, 1, dry_run=True, **arguments)
+            assert dry["dry_run"] and dry["valid"] and dry["revision"] == 1, (tool, dry)
+            changed = dry["changes"].get("elements", {})
+            assert changed.get("added") or changed.get("changed"), (tool, dry["changes"])
+        saved = await call("add_roof_over_walls", 1, response="summary", **previews[
+            "add_roof_over_walls"])  # fmt: skip
+        assert saved["revision"] == 2 and "r" in saved["changes"]["elements"]["added"]
+        for tool, arguments in {
+            "add_dormers": dict(roof_id="r", points=[[5000, 1500]]),
+            "attach_walls": dict(wall_ids=["east"], target_id="r", detach=True),
+            "demolish": dict(element_ids=["e_w1"]),
+            "add_roof_rainwater": dict(roof_id="r"),
+            "create_view_sheets": dict(scale=100),
+        }.items():
+            dry = await call(tool, 2, dry_run=True, **arguments)
+            assert dry["dry_run"] and dry["revision"] == 2, (tool, dry)
+        assert (await call("set_phase", 2, element_ids=["s_w1"], created="new",
+                           response="summary"))["revision"] == 3  # fmt: skip
+
+
+async def test_model_lines_and_keynotes_preview_with_dry_run(tmp_path):
+    """add_model_line, remove_model_lines, set_keynote_table, set_scope_box and
+    restore_revision say what they would change with dry_run, saving nothing."""
+    async with client(tmp_path) as mcp:
+        await start(mcp)
+
+        async def call(tool, revision, **arguments):
+            return payload(await mcp.call_tool(tool, {
+                "project_id": "e", "expected_revision": revision, **arguments}))  # fmt: skip
+
+        line = dict(storey_id="f0", points=[[0, -1000], [10000, -1000]])
+        dry = await call("add_model_line", 1, dry_run=True, **line)
+        assert dry["dry_run"] and dry["valid"] and dry["revision"] == 1 and dry["line_id"]
+        assert dry["changes"]["model_lines"]["added"] == [dry["line_id"]]
+        saved = await call("add_model_line", 1, response="summary", **line)
+        assert saved["revision"] == 2 and saved["line_id"] == dry["line_id"]
+        gone = await call("remove_model_lines", 2, ids=[saved["line_id"]], dry_run=True)
+        assert gone["dry_run"] and gone["revision"] == 2
+        keys = await call("set_keynote_table", 2, dry_run=True,
+                          entries=[{"key": "1A", "text": "Brick, red"}])  # fmt: skip
+        assert keys["dry_run"] and keys["valid"] and keys["revision"] == 2
+        assert keys["changes"]["keynotes"]["added"] == ["1A"]
+        still = await call("remove_model_lines", 2, ids=[saved["line_id"]], response="summary")
+        assert still["revision"] == 3  # the line was there to remove: the dry run kept it
+        box = dict(name="Block", min_mm=[0, 0], max_mm=[10000, 8000])
+        dry = await call("set_scope_box", 3, dry_run=True, **box)
+        assert dry["dry_run"] and dry["valid"] and dry["revision"] == 3 and dry["box_id"]
+        made = await call("set_scope_box", 3, response="summary", **box)
+        assert made["revision"] == 4 and made["box_id"] == dry["box_id"]
+        back = payload(await mcp.call_tool("restore_revision", {
+            "project_id": "e", "revision": 1, "expected_revision": 4, "dry_run": True}))  # fmt: skip
+        assert back["dry_run"] and back["valid"] and back["revision"] == 4
+        assert back["changes"]["scope_boxes"]["removed"] == [made["box_id"]]
+
+
 async def test_change_element_type_switches_to_an_element_or_a_family(tmp_path):
     async with client(tmp_path) as mcp:
         await start(mcp)

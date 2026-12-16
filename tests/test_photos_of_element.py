@@ -71,3 +71,27 @@ def test_a_walls_photos_look_at_its_exterior_on_the_map(service):
     assert found["wall_id"] == "w" and found["photos"][0]["size"] == 8
     with pytest.raises(ValueError, match="no element"):
         service.photos_of_element("p", "nope")
+
+
+def test_photos_of_element_passes_its_schema(service):
+    """Over MCP, through the SDK's own output validation."""
+    import asyncio
+    import json
+
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from tetragon.server import create_server
+
+    async def call():
+        async with create_connected_server_and_client_session(
+            create_server(service)._mcp_server
+        ) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            args = {"project_id": "p", "element_id": "win"}
+            return tools, await client.call_tool("photos_of_element", args)
+
+    tools, found = asyncio.run(call())
+    assert not found.isError, found.content
+    assert tools["photos_of_element"].outputSchema["type"] == "object"
+    assert found.structuredContent == json.loads(found.content[0].text)
+    assert found.structuredContent["wall_id"] == "w" and found.structuredContent["photos"]

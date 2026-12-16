@@ -111,7 +111,8 @@ def test_properties_edit_an_annotation_in_its_view():
         ("mask", "fill_pattern", "solid", "no fill_pattern"),
         ("note", "text", "  ", "cannot be empty"),
         ("note", "font_mm", 12, "1.5 to 8"),
-        ("dim", "text", "x", "no text"),
+        ("dim", "text", "3 m", "isn't a parameter's name"),
+        ("dim", "line_style", "wide", "no line_style"),
         ("gone", "text", "x", "no annotation gone"),
     ):
         with pytest.raises(ValueError, match=message):
@@ -145,3 +146,54 @@ def test_spot_elevation_marks_a_picked_height_as_its_sheet_prints_it():
     ]  # fmt: skip
     keys = {command: keys for command, _, keys, _ in view_tools.SHORTCUTS}
     assert keys["Tetragon_SpotElevation"] == "E, L"
+
+
+def test_a_dimension_takes_a_label_as_revits_family_editor_labels_one():
+    """Revit's Label: a dimension of two references names the parameter it sets in a family's
+    sketch, and its sheet draws "width_mm = 4000"; a string has none, and a label is a name."""
+    from tetragon.sheet_annotations import render_annotations
+
+    plan = drawing()
+    dim = plan["annotations"][2]
+    shown = rows(properties.annotation_palette(dim, plan))
+    assert shown["text"]["label"] == "Label" and shown["text"]["editable"]
+    edited = properties.annotation_edited(plan, "dim", "text", " width_mm ")
+    assert edited["annotations"][2]["text"] == "width_mm"
+    Drawing.model_validate(edited)
+    assert properties.annotation_edited(edited, "dim", "text", "")["annotations"][2]["text"] == ""
+    string = dict(dim, points=[[0, -1000, 0], [1000, -1000, 0], [4000, -1000, 0]])
+    strung = {**plan, "annotations": [*plan["annotations"][:2], string, plan["annotations"][3]]}
+    assert "text" not in rows(properties.annotation_palette(string, strung))
+    with pytest.raises(ValueError, match="has no label"):
+        properties.annotation_edited(strung, "dim", "text", "width_mm")
+    drawn = []
+    full = Drawing.model_validate(edited).model_dump(mode="json")
+    labelled = Drawing.model_validate({**edited, "annotations": [
+        *edited["annotations"][:2], {**string, "text": "width_mm"},
+        *edited["annotations"][3:]]}).model_dump(mode="json")  # fmt: skip
+    for annotation in (full["annotations"][2], labelled["annotations"][2]):
+        render_annotations(
+            [annotation], lambda p: (100 + p[0] / 50, 200 - p[1] / 50),
+            lambda *_, **__: "",
+            lambda a, b, offset, *_, **kw: drawn.append(kw.get("name")), None, 420, 297,
+        )  # fmt: skip
+    assert drawn == ["width_mm", None, None]  # a string's segments draw no label
+
+
+def test_mcp_add_annotation_labels_a_dimension_as_properties_does():
+    """add_annotation (view_edits.added_annotation): a dimension of two points takes a
+    parameter's name as its Label; other text, or a label on a string, is refused."""
+    from tetragon.view_edits import added_annotation
+
+    project = {"id": "p", "name": "P", "elements": [], "drawings": [drawing()],
+               "storeys": [{"id": "g", "name": "G", "elevation_mm": 0, "height_mm": 3000}]}  # fmt: skip
+    built = added_annotation(project, "plan", "dimension", [[0, 0], [3000, 0]], text="width_mm")
+    assert built["annotation"]["text"] == "width_mm"
+    for points, text, message in (
+        ([[0, 0], [3000, 0]], "about 3 m", "isn't a parameter's name"),
+        ([[0, 0], [1000, 0], [3000, 0]], "width_mm", "has no label"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            added_annotation(project, "plan", "dimension", points, text=text)
+    plain = added_annotation(project, "plan", "dimension", [[0, 0], [1000, 0], [3000, 0]])
+    assert not plain["annotation"].get("text")

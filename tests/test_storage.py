@@ -71,6 +71,39 @@ def test_source_import_and_dedup(tmp_path, project):
         ws.import_reference(project.id, outside, "plan", expected_revision=1)
 
 
+def test_a_source_import_and_calibration_preview_without_copying_or_saving(tmp_path, project):
+    """import_reference(dry_run=True) checks the file and hashes it: the reference it would add,
+    or the one already there, with nothing copied or saved; refused files are refused the same
+    way. calibrate(dry_run=True) previews the calibration without a revision."""
+    from tetragon.models import Calibration
+
+    source_root = tmp_path / "sources"
+    source_root.mkdir()
+    source = source_root / "plan.pdf"
+    source.write_bytes(b"%PDF fixture")
+    service = Tetragon(Settings(workspace=tmp_path / "work", source_roots=(source_root,)))
+    ws = service.workspace
+    ws.save(project)
+    references = ws.project_dir(project.id) / "references"
+    preview = ws.import_reference(project.id, source, "plan", expected_revision=0, dry_run=True)
+    assert preview["dry_run"] and preview["valid"] and not preview["duplicate"]
+    assert preview["reference"]["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert preview["revision"] == 0 and ws.load(project.id).revision == 0
+    assert not references.exists() and ws.load(project.id).references == []
+    with pytest.raises(ValueError, match="source roots"):
+        outside = tmp_path / "private.pdf"
+        outside.write_bytes(b"private")
+        ws.import_reference(project.id, outside, "plan", expected_revision=0, dry_run=True)
+    saved = ws.import_reference(project.id, source, "plan", expected_revision=0)
+    again = ws.import_reference(project.id, source, "plan", expected_revision=1, dry_run=True)
+    assert again["duplicate"] and again["reference"]["id"] == saved.references[0].id
+    reference = saved.references[0].id
+    calibration = Calibration(start=[0, 0], end=[100, 0], distance_mm=10000, page=1, unit="pixel")
+    dry = service.calibrate(project.id, reference, 1, calibration, dry_run=True)
+    assert dry["dry_run"] and dry["valid"] and dry["revision"] == 1
+    assert ws.load(project.id).references[0].calibration is None
+
+
 def test_invalid_batch_is_atomic(tmp_path, project):
     service = Tetragon(Settings(workspace=tmp_path))
     service.workspace.save(project)

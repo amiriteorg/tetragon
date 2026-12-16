@@ -7,6 +7,7 @@ of the project (the Type Selector's choice), so a new wall or window has that ty
 
 from __future__ import annotations
 
+import copy
 import math
 import re
 
@@ -116,7 +117,7 @@ def built_in_record(kind, source):
     if kind not in BUILT_INS or not str(source or "").startswith(BUILT_IN):
         return None
     values = dict(BUILT_INS[kind]).get(source[len(BUILT_IN) :])
-    return None if values is None else {"kind": kind, **values}
+    return None if values is None else {"kind": kind, **copy.deepcopy(values)}
 
 
 def new_id(elements, kind):
@@ -132,9 +133,9 @@ def new_id(elements, kind):
 def type_values(template, kind):
     """A template element's type values (none for the default type)."""
     if not template:
-        return dict(DEFAULT_TYPES.get(kind, {}))
+        return copy.deepcopy(DEFAULT_TYPES.get(kind, {}))
     skip = IDENTITY | INSTANCE_FIELDS.get(kind, set()) | {"name"}
-    values = {k: v for k, v in template.items() if k not in skip}
+    values = {k: copy.deepcopy(v) for k, v in template.items() if k not in skip}
     for key in ("family", "family_revision"):
         if template.get(key) is not None:
             values[key] = template[key]
@@ -1112,6 +1113,10 @@ def curtain_system_by_face(project, form_id, faces, u_spacing_mm=1500.0, v_spaci
     if form.get("void"):
         raise ValueError(f"{form_id} is a void: it has no faces to see")
     faces = list(dict.fromkeys(str(f) for f in faces))
+    if faces == ["round"]:  # a revolution's whole upright curved side: every facet of it
+        from tetragon.curtain_system import face_keys
+
+        faces = [k for k in face_keys(form) if k.startswith("round:")]
     for key in faces:
         face(form, key, 0.0)
     record = {"kind": "curtain_system", "id": new_id(project["elements"], "curtain_system"),
@@ -1148,6 +1153,8 @@ def walls_by_face(project, form_id, faces, template=None, location="finish-exter
     from tetragon.curtain_system import face
 
     form = _mass(project, form_id)
+    if form.get("shape") == "revolution":
+        return _round_walls(project, form, faces, template, location)
     keys = list(dict.fromkeys(str(f) for f in faces))
     if not keys or any(not k.startswith("side:") for k in keys):
         raise ValueError("Walls go on a form's sides (side:N), not on its top")
@@ -1177,6 +1184,56 @@ def walls_by_face(project, form_id, faces, template=None, location="finish-exter
             m = (n + 1) % count if _area(form["outline"]) > 0 else (n - 1) % count
             if m in index and m != n:
                 out[i], out[index[m]] = chain_corner(out[i], out[index[m]])
+    return out
+
+
+def _round_band(form):
+    """A revolution's upright curved side (curtain_system.round_band), or a ValueError."""
+    from tetragon.curtain_system import round_band
+
+    band = round_band(form)
+    if band is None:
+        raise ValueError(f"{form['id']} has no upright curved side at its widest: its profile "
+                         "doesn't stand straight up there")  # fmt: skip
+    return band
+
+
+def _round_walls(project, form, faces, template, location):
+    """Walls by face on a revolution's upright curved side (_round_band), Revit's Wall by Face
+    on a cylinder: two curved walls, each a half circle ("round:0" north of the axis, "round:1"
+    south; "round" both), running anticlockwise so their exteriors face out, their Location
+    Line on the face. They join where they meet, as curved walls sharing ends do."""
+    keys = list(dict.fromkeys(str(f) for f in faces))
+    if keys == ["round"]:
+        keys = ["round:0", "round:1"]
+    if not keys or any(k not in ("round:0", "round:1") for k in keys):
+        raise ValueError(f"{form['id']} is a revolution: walls go on its curved side "
+                         "(round, or its halves round:0 and round:1)")  # fmt: skip
+    radius, low, high = _round_band(form)
+    templates = template if isinstance(template, list) else [template] * len(keys)
+    if len(templates) != len(keys):
+        raise ValueError("One wall type for each face")
+    cx, cy = (float(v) for v in form["axis"])
+    out = []
+    for key, template in zip(keys, templates, strict=True):
+        record = wall([*project["elements"], *out], (cx, cy), (cx + 1000, cy), form["storey"],
+                      template, high - low)  # fmt: skip
+        record.setdefault("thickness_mm", 300.0)
+        half = record["thickness_mm"] / 2
+        centre = {"finish-exterior": radius - half, "finish-interior": radius + half,
+                  "centerline": radius}.get(location)  # fmt: skip
+        if centre is None:
+            raise ValueError(f"No Location Line {location} for a wall on a curved side")
+        if centre <= half:
+            raise ValueError(f"{form['id']}'s curved side is too tight for a "
+                             f"{record['thickness_mm']:g} mm wall")  # fmt: skip
+        east, west = [round(cx + centre, 1), round(cy, 1)], [round(cx - centre, 1), round(cy, 1)]
+        start, end = (east, west) if key == "round:0" else (west, east)
+        # A half circle: its sagitta half its chord, as the rounded ends make it.
+        record.update(start=start, end=end, arc_mm=-(east[0] - west[0]) / 2,
+                      base_mm=float(form.get("base_mm", 0)) + low,
+                      by_face={"form": form["id"], "face": key, "location": location})  # fmt: skip
+        out.append(record)
     return out
 
 
@@ -1504,8 +1561,8 @@ def updated_to_face(project, ids):
         except ValueError as exc:
             raise ValueError(f"{', '.join(w['id'] for w in group)}: {exc}") from None
         for wall, remade in zip(group, made, strict=True):
-            out.append({**wall, **{k: remade[k] for k in ("start", "end", "base_mm",
-                                                         "height_mm", "storey")}})  # fmt: skip
+            out.append({**wall, **{k: remade[k] for k in ("start", "end", "base_mm", "height_mm",
+                                                         "storey", "arc_mm") if k in remade}})  # fmt: skip
     return [r for r in out if r != by_id[r["id"]]]
 
 
@@ -1513,11 +1570,13 @@ def floors_by_face(project, form_id, template=None):
     """Revit's Mass Floors and Floor by Face (Massing & Site › Model by Face › Floor): a floor
     of the template's type at each level the form or mass spans, from its base up to (not at)
     its top, its boundary the form's section there (a blend's corners part way to its top
-    outline). Each records its form (by_face): Update to Face (updated_to_face) remakes it."""
+    outline; a revolution's, its profile's widest radius at that height, faceted round its axis
+    within REVOLUTION_CHORD_MM of the circle). Each records its form (by_face): Update to Face
+    (updated_to_face) remakes it."""
     form = _mass(project, form_id)
-    if form.get("shape") == "revolution":
-        raise ValueError(f"{form_id} is a revolution: floors by face go in extrusions and blends")
     elevation = next(s["elevation_mm"] for s in project["storeys"] if s["id"] == form["storey"])
+    if form.get("shape") == "revolution":
+        return _revolution_floors(project, form, elevation, template)
     z0 = elevation + form.get("base_mm", 0)
     z1 = z0 + form["height_mm"]
     top = form.get("top_outline") or form["outline"]
@@ -1534,6 +1593,49 @@ def floors_by_face(project, form_id, template=None):
         out.append(record)
     if not out:
         raise ValueError(f"No level lies within {form_id}'s height: add a level it spans")
+    return out
+
+
+def _revolution_section(profile, height):
+    """A revolution's widest radius at `height` above its base: where its profile's edges cross
+    that height, the outermost; None where they don't."""
+    found = []
+    for (r0, z0), (r1, z1) in zip(profile, profile[1:] + profile[:1], strict=True):
+        if min(z0, z1) - 1e-6 <= height <= max(z0, z1) + 1e-6:
+            if abs(z1 - z0) < 1e-9:
+                found += [r0, r1]
+            else:
+                found.append(r0 + (r1 - r0) * (height - z0) / (z1 - z0))
+    return max(found) if found else None
+
+
+def _revolution_floors(project, form, elevation, template):
+    """floors_by_face in a revolution: at each level it spans, from its base up to (not at) its
+    top, a floor whose boundary is the circle of its profile's widest radius there, faceted
+    round the axis with its corners on the circle and its edges within REVOLUTION_CHORD_MM of
+    it."""
+    profile = [tuple(map(float, p)) for p in form["profile"]]
+    cx, cy = (float(v) for v in form["axis"])
+    z0 = elevation + form.get("base_mm", 0)
+    top = max(z for _, z in profile)
+    out = []
+    for storey in sorted(project["storeys"], key=lambda s: s["elevation_mm"]):
+        height = storey["elevation_mm"] - z0
+        if not -1e-6 <= height < top - 1e-6:
+            continue
+        radius = _revolution_section(profile, height)
+        if not radius or radius < 100:
+            continue
+        step = 2 * math.acos(max(-1.0, 1 - REVOLUTION_CHORD_MM / radius))
+        count = min(480, max(12, math.ceil(2 * math.pi / step)))
+        outline = [[round(cx + radius * math.cos(2 * math.pi * k / count), 1),
+                    round(cy + radius * math.sin(2 * math.pi * k / count), 1)]
+                   for k in range(count)]  # fmt: skip
+        record = floor([*project["elements"], *out], outline, storey["id"], template)
+        record["by_face"] = {"form": form["id"]}
+        out.append(record)
+    if not out:
+        raise ValueError(f"No level lies within {form['id']}'s height: add a level it spans")
     return out
 
 
@@ -1619,6 +1721,122 @@ def roof_opened(roof, outline, cut="vertical"):
     return {**roof, "openings": [*roof.get("openings", []), {"outline": ring, "cut": cut}]}
 
 
+EXTRUDED_ROOF = "Roof by Extrusion"  # the name extruded_roof gives its sweep
+ROOF_OPENING = "Roof opening"  # the name of the void a Roof by Extrusion's opening is
+
+
+def is_extruded_roof(element):
+    return element.get("kind") == "sweep" and element.get("name") == EXTRUDED_ROOF
+
+
+def extruded_roof_footprint(roof):
+    """A Roof by Extrusion's plan footprint: its run from start to end, as wide as its line
+    spans across it (to the left of start→end)."""
+    (sx, sy, _), (ex, ey, _) = roof["path"][0], roof["path"][-1]
+    length = math.hypot(ex - sx, ey - sy)
+    nx, ny = -(ey - sy) / length, (ex - sx) / length
+    lo = min(a for a, _ in roof["profile"])
+    hi = max(a for a, _ in roof["profile"])
+    return [(sx + nx * lo, sy + ny * lo), (ex + nx * lo, ey + ny * lo),
+            (ex + nx * hi, ey + ny * hi), (sx + nx * hi, sy + ny * hi)]  # fmt: skip
+
+
+def extruded_roof_openings(elements, roof):
+    """A Roof by Extrusion's openings: the voids it is cut by that are its roof openings, in
+    the order cut."""
+    by_id = {e["id"]: e for e in elements}
+    return [by_id[i] for i in roof.get("trim_by", [])
+            if by_id.get(i, {}).get("void") and by_id[i].get("name") == ROOF_OPENING]  # fmt: skip
+
+
+def extruded_roof_opened(project, roof, outline, cut="vertical"):
+    """Revit's Vertical and By Face Openings in a Roof by Extrusion (a sweep,
+    placing.extruded_roof): a void form that the roof names in its trim_by (Cut Geometry). Cut
+    "vertical", over the plan outline straight down through the roof's whole height; cut "face"
+    (a skylight's well), square to the slope under the outline's middle: a blend whose top is
+    its base moved along the slope's normal, so its section on the roof's top is the plan
+    outline (_face_void). Returns (the void, the roof record). Refused, with the reason, where
+    the outline runs off the roof."""
+    from tetragon.geometry2d import inside, validate_polygon
+
+    if not is_extruded_roof(roof):
+        raise ValueError(f"{roof.get('id')} is not a Roof by Extrusion")
+    if cut not in ("vertical", "face"):
+        raise ValueError("A roof opening is cut vertical or by face")
+    ring = [[round(float(p[0]), 1), round(float(p[1]), 1)] for p in outline]
+    if len(ring) > 3 and ring[0] == ring[-1]:
+        ring = ring[:-1]
+    if len(ring) < 3:
+        raise ValueError("A roof opening's outline needs three points or more")
+    validate_polygon([tuple(q) for q in ring])
+    footprint = extruded_roof_footprint(roof)
+    outside = [p for p in ring if not inside(tuple(p), footprint)]
+    if outside:
+        raise ValueError(f"The opening runs off roof {roof['id']} at {outside[0]}: draw it inside "
+                         "its footprint")  # fmt: skip
+    eaves = roof["path"][0][2]
+    if cut == "face":
+        void = _face_void(project, roof, ring)
+    else:
+        low = eaves + min(u for _, u in roof["profile"]) - 10
+        high = eaves + max(u for _, u in roof["profile"]) + 10
+        void = in_place_form(project, roof["storey"], ring, high - low, low, void=True)
+    void["name"] = ROOF_OPENING
+    return void, {**roof, "trim_by": [*roof.get("trim_by", []), void["id"]]}
+
+
+def _face_void(project, roof, ring):
+    """A By Face opening's void in a Roof by Extrusion, as Revit's Opening by Face cuts: the
+    piece of the roof's top over the plan outline (the slope under its middle, the roof's top
+    line the first half of its profile), cut square to that slope through the roof's thickness:
+    an oblique prism whose every corner's edge runs along the slope's normal from where that
+    corner meets the slope."""
+    from pydantic import ValidationError
+
+    from tetragon.models import Form
+
+    (sx, sy, eaves), (ex, ey, _) = roof["path"][0], roof["path"][-1]
+    length = math.hypot(ex - sx, ey - sy)
+    nx, ny = -(ey - sy) / length, (ex - sx) / length  # across: to the left of start to end
+    profile = [tuple(map(float, p)) for p in roof["profile"]]
+    half = len(profile) // 2
+    top, under = profile[:half], profile[half:][::-1]
+
+    def on(line, a):
+        """(height, slope) of a line [(across, up)] at `a` across."""
+        for (a0, u0), (a1, u1) in zip(line, line[1:], strict=False):
+            if min(a0, a1) - 1e-6 <= a <= max(a0, a1) + 1e-6 and abs(a1 - a0) > 1e-9:
+                s = (u1 - u0) / (a1 - a0)
+                return u0 + s * (a - a0), s
+        raise ValueError("The opening's middle isn't over the roof's slope")
+
+    across = [(x - sx) * nx + (y - sy) * ny for x, y in ring]
+    middle = sum(across) / len(across)
+    up, slope = on(top, middle)
+    down, _ = on(under, middle)
+    rise = abs(slope) * (max(across) - min(across))  # the top's rise across the outline
+    surface = eaves + up
+    low, high = surface - (up - down) - rise - 100, surface + rise + 100
+
+    def shifted(z):
+        out = []
+        for (x, y), a in zip(ring, across, strict=True):
+            on_top = surface + slope * (a - middle)  # where this corner meets the slope
+            d = -slope * (z - on_top)  # along the normal: across by -slope per mm up
+            out.append([round(x + nx * d, 1), round(y + ny * d, 1)])
+        return out
+
+    record = {"kind": "form", "id": new_id(project["elements"], "form"), "storey": roof["storey"],
+              "name": ROOF_OPENING, "material": "Concrete", "void": True, "shape": "blend",
+              "outline": shifted(low), "top_outline": shifted(high),
+              "base_mm": round(low, 1), "height_mm": round(high - low, 1)}  # fmt: skip
+    try:
+        Form.model_validate(record)
+    except ValidationError as exc:
+        raise ValueError(refusal(exc)) from None
+    return record
+
+
 def wall_cut(wall, a=None, b=None, sill_mm=0.0, height_mm=2100.0, offset_mm=None,
              width_mm=None):  # fmt: skip
     """Revit's Wall Opening: the wall record with a rectangular hole (models.WallCut) between
@@ -1698,11 +1916,15 @@ def roof_line(shape, span_mm, rise_mm, segments=16):
     """A Roof by Extrusion's top line across its span (Revit sketches it in elevation), as
     [(across, up)] from one eave (-span/2) to the other (+span/2), up from the eaves: a barrel
     vault's arc, a gable's two slopes, or a shed's one."""
+    if span_mm <= 0:
+        raise ValueError("A roof by extrusion needs a positive span")
     half = span_mm / 2
     if shape == "barrel":
+        if rise_mm <= 0 or rise_mm > half + 1e-6:
+            raise ValueError("A barrel roof's rise must be positive and at most half its span")
         # The circle through both eaves and the crown `rise_mm` up.
         radius = (half * half + rise_mm * rise_mm) / (2 * rise_mm)
-        start = math.asin(half / radius)
+        start = 2.0 * math.atan2(rise_mm, half)
         return [(radius * math.sin(-start + 2 * start * k / segments),
                  radius * math.cos(-start + 2 * start * k / segments) - (radius - rise_mm))
                 for k in range(segments + 1)]  # fmt: skip
@@ -1759,6 +1981,85 @@ def ceiling(elements, storey, outline, template=None, height_mm=None):
     }
     if height_mm is not None:
         record["height_mm"] = float(height_mm)
+    return record
+
+
+def ceiling_placed(
+    project, storey_id, room_id=None, wall_ids=None, outline=None, like_id=None, height_mm=None
+):
+    """Revit's Ceiling on storey_id, its boundary one of: a room's outline (`room_id`, at its
+    walls' faces, as Revit's Automatic Ceiling finds it), Pick Walls (`wall_ids` around it in
+    order, outline_from_walls) or a sketch (`outline`). `like_id` names a ceiling whose type it
+    takes, else the default; `height_mm` sets its underside above the level. Returns the new
+    ceiling record."""
+    if not any(s["id"] == storey_id for s in project["storeys"]):
+        raise ValueError(f"There is no level {storey_id}")
+    if sum(v is not None for v in (room_id, wall_ids, outline)) != 1:
+        raise ValueError("Give the ceiling's room, its walls in order or its outline: one of them")
+    elements = project["elements"]
+    by_id = {e["id"]: e for e in elements}
+    if room_id is not None:
+        room = next((r for r in project.get("rooms", []) if r["id"] == room_id), None)
+        if room is None:
+            raise ValueError(f"There is no room {room_id}")
+        if room["storey"] != storey_id:
+            raise ValueError(f"Room {room_id} is on level {room['storey']}, not {storey_id}")
+        outline = room["outline"]
+    elif wall_ids is not None:
+        missing = [i for i in wall_ids if by_id.get(i, {}).get("kind") != "wall"]
+        if missing:
+            raise ValueError(f"These are not walls: {', '.join(missing)}")
+        outline = outline_from_walls([by_id[i] for i in wall_ids])
+    template = None
+    if like_id is not None:
+        template = by_id.get(like_id)
+        if template is None or template["kind"] != "ceiling":
+            raise ValueError(f"{like_id} is not a ceiling")
+    return ceiling(elements, storey_id, outline, template, height_mm)
+
+
+def room_placed(project, storey_id, name, wall_ids=None, outline=None, number=""):
+    """Revit's Room on storey_id named `name` (Number `number`), its outline one of: the inside
+    faces of the walls around it (`wall_ids` in order: each wall's centre line moved half its
+    thickness into the room, corners where neighbours' faces meet, as Revit's Room finds the
+    boundary its walls enclose) or `outline` ([[x, y], ...] local mm). Returns the new room
+    record."""
+    if not any(s["id"] == storey_id for s in project["storeys"]):
+        raise ValueError(f"There is no level {storey_id}")
+    if (wall_ids is None) == (outline is None):
+        raise ValueError("Give the room's walls in order (wall_ids) or its outline, not both")
+    if wall_ids is not None:
+        by_id = {e["id"]: e for e in project["elements"]}
+        missing = [i for i in wall_ids if by_id.get(i, {}).get("kind") != "wall"]
+        if missing:
+            raise ValueError(f"These are not walls: {', '.join(missing)}")
+        walls = [by_id[i] for i in wall_ids]
+        centre = outline_from_walls(walls)  # corner i: where wall i meets wall i + 1
+        n = len(centre)
+        area = sum(centre[i - 1][0] * centre[i][1] - centre[i][0] * centre[i - 1][1]
+                   for i in range(n))  # fmt: skip
+        faces = []
+        for i, wall in enumerate(walls):
+            (ax, ay), (bx, by) = centre[i - 1], centre[i]
+            length = math.hypot(bx - ax, by - ay)
+            if length < 1:
+                raise ValueError(f"Wall {wall['id']} has no length between its neighbours")
+            nx, ny = -(by - ay) / length, (bx - ax) / length  # left of the way round
+            if area < 0:
+                nx, ny = -nx, -ny  # clockwise: the room is on the right
+            half = wall["thickness_mm"] / 2
+            faces.append(((ax + nx * half, ay + ny * half), (bx - ax, by - ay)))
+        outline = []
+        for i in range(n):
+            (p, d), (q, e) = faces[i], faces[(i + 1) % n]
+            den = d[0] * e[1] - d[1] * e[0]
+            t = ((q[0] - p[0]) * e[1] - (q[1] - p[1]) * e[0]) / den
+            outline.append([round(p[0] + d[0] * t, 3), round(p[1] + d[1] * t, 3)])
+    rooms = project.get("rooms", [])
+    record = {"id": new_id(rooms, "room"), "name": name, "storey": storey_id,
+              "outline": [[float(x), float(y)] for x, y in outline]}  # fmt: skip
+    if number:
+        record["number"] = number
     return record
 
 
@@ -2353,6 +2654,35 @@ def floor(elements, outline, storey, template=None):
     return record
 
 
+def floor_placed(project, storey_id, wall_ids=None, outline=None, like_id=None, thickness_mm=None):
+    """Revit's Floor on storey_id, its boundary by Pick Walls (wall_ids around it in order,
+    each corner where one wall's centre line meets the next's, outline_from_walls) or sketched
+    (`outline`, [[x, y], ...] local mm), one of the two. `like_id` names a floor whose type it
+    takes, else the default; `thickness_mm` changes its thickness, keeping its top where the
+    type puts it (at the level by default). Returns the new floor record."""
+    if not any(s["id"] == storey_id for s in project["storeys"]):
+        raise ValueError(f"There is no level {storey_id}")
+    if (wall_ids is None) == (outline is None):
+        raise ValueError("Give the floor's walls in order (wall_ids) or its outline, not both")
+    elements = project["elements"]
+    by_id = {e["id"]: e for e in elements}
+    if wall_ids is not None:
+        missing = [i for i in wall_ids if by_id.get(i, {}).get("kind") != "wall"]
+        if missing:
+            raise ValueError(f"These are not walls: {', '.join(missing)}")
+        outline = outline_from_walls([by_id[i] for i in wall_ids])
+    template = None
+    if like_id is not None:
+        template = by_id.get(like_id)
+        if template is None or template["kind"] != "slab":
+            raise ValueError(f"{like_id} is not a floor")
+    record = floor(elements, outline, storey_id, template)
+    if thickness_mm is not None:
+        record["base_mm"] += record["thickness_mm"] - float(thickness_mm)
+        record["thickness_mm"] = float(thickness_mm)
+    return record
+
+
 def roof(
     elements, first, second, third, storey, template=None, eaves_mm=3000.0, rafter_cut="plumb"
 ):
@@ -2605,7 +2935,7 @@ def copied(elements, ids, dx, dy):
         copy_unpinned(record)
         if record.get("host") in renamed:
             record["host"] = renamed[record["host"]]
-        for key in ("trim_by", "cap_by"):
+        for key in ("trim_by", "cap_by", "base_by"):
             if key in record:
                 record[key] = [renamed.get(i, i) for i in record[key]]
         out.append(record)
@@ -2638,7 +2968,7 @@ def fresh_ids(elements, records):
 # ---------------------------------------------------------------- paste to levels
 
 # Fields that say where an element is rather than what it is: a pasted copy differs in these.
-PLACE_FREE = {"id", "name", "storey", "host", "trim_by", "cap_by"}
+PLACE_FREE = {"id", "name", "storey", "host", "trim_by", "cap_by", "base_by"}
 
 
 def _same_wall(a, b):
@@ -2763,7 +3093,7 @@ def pasted_to_levels(project, ids, level_ids):
                     skipped.append((original["id"], level, "no wall in its wall's place"))
                     continue
                 record["host"], record["offset_mm"] = found[0]["id"], found[1]
-            for key in ("trim_by", "cap_by"):
+            for key in ("trim_by", "cap_by", "base_by"):
                 if key not in record:
                     continue
                 refs = []
@@ -2788,7 +3118,7 @@ def pasted_to_levels(project, ids, level_ids):
         for original_id, record in list(placed.items()):
             if record.get("host") in alias:
                 record["host"] = alias[record["host"]]
-            for key in ("trim_by", "cap_by"):
+            for key in ("trim_by", "cap_by", "base_by"):
                 if key in record:
                     record[key] = [alias.get(ref, ref) for ref in record[key]]
             there = _standing(present, record) if record["kind"] in ("window", "door") else None
@@ -2836,7 +3166,7 @@ def pasted_at(project, ids, level, dx, dy):
                 skipped.append((original["id"], level, "no wall where its wall would go"))
                 continue
             record["host"], record["offset_mm"] = found[0]["id"], found[1]
-        for key in ("trim_by", "cap_by"):
+        for key in ("trim_by", "cap_by", "base_by"):
             if key in record:
                 record[key] = [
                     ref
@@ -3065,6 +3395,10 @@ def dimension_added(drawing, annotation_id, point):
     index = sum(a < t for a in along)
     points.insert(index, squared)
     changed = {**annotation, "points": points}
+    if annotation.get("references") is not None:
+        refs = list(annotation["references"])
+        refs.insert(index, None)
+        changed["references"] = refs
     return {
         **drawing,
         "annotations": [
@@ -3650,7 +3984,7 @@ def mirrored_all(elements, ids, a, b, copy=True):
         copy_unpinned(record)
         if record.get("host") in renamed:
             record["host"] = renamed[record["host"]]
-        for key in ("trim_by", "cap_by"):
+        for key in ("trim_by", "cap_by", "base_by"):
             if key in record:
                 record[key] = [renamed.get(i, i) for i in record[key]]
     return out
@@ -3934,6 +4268,59 @@ def element_top(element, storeys):
         run = {"flat": 0, "mono": width, "hip": min(length, width) / 2}.get(roof_type, width / 2)
         rise = run * pitch
     return elevation + element["eaves_mm"] + rise
+
+
+def element_bottom(element, storeys):
+    """The lowest an element reaches above the project's datum: a floor's underside, a roof's
+    eaves, a sweep's lowest profile point. The bound a wall's base attached to it reaches."""
+    elevation = {s["id"]: s["elevation_mm"] for s in storeys}[element["storey"]]
+    kind = element["kind"]
+    if kind == "slab":
+        return elevation + element.get("base_mm", 0)
+    if kind in ("sweep", "cornice", "gutter"):
+        drop = min(p[1] for p in element["profile"])
+        return elevation + min(p[2] for p in element["path"]) + drop
+    if kind != "roof":
+        raise ValueError(f"A wall's base attaches to a roof, floor or sweep, not {element['id']}")
+    return elevation + element["eaves_mm"]
+
+
+def attached_bases(walls, target, storeys):
+    """The walls with their bases attached to `target`, as Revit's Attach Top/Base with Base:
+    each standing on it (Wall.base_by), everything below its top surface cut away, and its
+    base lowered to reach it with its top kept, so a wall on a sloped floor, a ramp or a lower
+    roof follows it."""
+    reach = element_bottom(target, storeys)
+    elevation = {s["id"]: s["elevation_mm"] for s in storeys}
+    out = []
+    for wall in walls:
+        if wall["kind"] != "wall":
+            continue
+        if target["id"] in wall.get("cap_by", []):
+            raise ValueError(f"{wall['id']}'s top is attached to {target['id']} already")
+        level = elevation[wall["storey"]]
+        base = wall.get("base_mm", 0)
+        lowered = min(base, round(reach - level - 1, 1))
+        bases = list(dict.fromkeys([*wall.get("base_by", []), target["id"]]))
+        out.append({**wall, "base_by": bases, "base_mm": lowered,
+                    "height_mm": round(wall["height_mm"] + base - lowered, 1)})  # fmt: skip
+    return out
+
+
+def detached_bases(walls, target, storeys):
+    """The walls with their bases detached from `target`, as Revit's Detach Top/Base with
+    Base. A wall left standing on nothing goes back to its level, its top kept."""
+    out = []
+    for wall in walls:
+        if target["id"] not in wall.get("base_by", []):
+            continue
+        bases = [b for b in wall["base_by"] if b != target["id"]]
+        record = {**wall, "base_by": bases}
+        if not bases and wall.get("base_mm", 0) < 0:
+            record["base_mm"] = 0
+            record["height_mm"] = max(1.0, round(wall["height_mm"] + wall["base_mm"], 1))
+        out.append(record)
+    return out
 
 
 def attached_tops(walls, target, storeys):
@@ -4575,19 +4962,28 @@ def wall_chain(elements, wall):
 
 
 def openings_kept(elements, before, after):
-    """The doors and windows of a wall whose ends moved, re-measured so they stay where they
-    were; a ValueError if one no longer fits."""
+    """The doors, windows and wall paint regions of a wall whose ends moved, re-measured so
+    they stay where they were; a ValueError if one no longer fits."""
     shift = _along(before, after["start"])[1]  # how far the start moved along the wall
     length = math.dist(after["start"], after["end"])
     out = []
     for opening in elements:
         if opening.get("host") != before["id"]:
             continue
-        offset = round(opening["offset_mm"] - shift, 1)
-        if offset < 0 or offset + opening["width_mm"] > length:
-            raise ValueError(f"{opening['id']} would no longer fit in {before['id']}")
-        if offset != opening["offset_mm"]:
-            out.append({**opening, "offset_mm": offset})
+        kind = opening.get("kind")
+        if kind in ("window", "door"):
+            offset = round(opening["offset_mm"] - shift, 1)
+            if offset < 0 or offset + opening["width_mm"] > length:
+                raise ValueError(f"{opening['id']} would no longer fit in {before['id']}")
+            if offset != opening["offset_mm"]:
+                out.append({**opening, "offset_mm": offset})
+        elif kind == "paint" and opening.get("region_mm") is not None:
+            a0, z0, a1, z1 = opening["region_mm"]
+            na0, na1 = round(a0 - shift, 1), round(a1 - shift, 1)
+            if na0 < -1e-6 or na1 > length + 1e-6:
+                raise ValueError(f"{opening['id']} would no longer fit in {before['id']}")
+            if na0 != a0 or na1 != a1:
+                out.append({**opening, "region_mm": [na0, z0, na1, z1]})
     return out
 
 
@@ -5071,7 +5467,7 @@ def split(elements, element_id, pick, until=None, drawings=()):
                 raise ValueError(f"{other['id']} stands across the split: split beside it")
             continue
         joined = {}
-        for key in ("trim_by", "cap_by"):
+        for key in ("trim_by", "cap_by", "base_by"):
             if two and element_id in other.get(key, []):
                 ids = other[key]
                 at = ids.index(element_id) + 1
@@ -5541,8 +5937,9 @@ def floor_corner_raised(slab, index, height_mm):
 
 def curtain_bay_at(elements, point, tolerance, storey=None):
     """The curtain wall (of `storey`, if given) within `tolerance` of a plan point and the bay
-    the point lies in: (wall, bay index) or None."""
-    from tetragon.curtain import bays
+    the point lies in, between the wall's own grid lines (curtain.u_lines): (wall, bay index)
+    or None."""
+    from tetragon.curtain import u_lines
 
     best = None
     for wall in elements:
@@ -5557,20 +5954,113 @@ def curtain_bay_at(elements, point, tolerance, storey=None):
             continue
         d = abs((bx - ax) * (point[1] - ay) - (by - ay) * (point[0] - ax)) / length
         if d <= tolerance + wall["thickness_mm"] / 2 and (best is None or d < best[0]):
-            count = bays(wall)
-            best = (d, wall, min(count - 1, int(t / (length / count))))
+            lines = u_lines(wall)
+            bay = next((k for k in range(len(lines) - 1) if t < lines[k + 1]), len(lines) - 2)
+            best = (d, wall, bay)
     return (best[1], best[2]) if best else None
+
+
+def curtain_bay_span(wall, bay):
+    """Where a curtain wall's bay runs along it: (from, to) mm from its start, between its
+    grid lines (curtain.u_lines)."""
+    from tetragon.curtain import u_lines
+
+    lines = u_lines(wall)
+    return lines[bay], lines[bay + 1]
+
+
+def curtain_walls(
+    project,
+    storey_id,
+    points,
+    grid,
+    height_mm=None,
+    thickness_mm=150.0,
+    closed=False,
+    role="exterior",
+):
+    """Revit's Curtain Wall drawn as a chain: a straight curtain wall on each leg of `points`
+    ([[x, y], ...] local mm, 2 to 50, legs 300 mm or longer) on storey_id, its base at the
+    level, height_mm high (the storey's height when left out), each taking the curtain grid
+    `grid` (models.CurtainGrid's fields). Consecutive legs share their ends, so they meet at
+    their corners on an L join or the grid's corner mullion (tetragon.curtain.curtain_corners);
+    `closed` adds the leg back to the first point. Returns the new wall records."""
+    storey = next((s for s in project["storeys"] if s["id"] == storey_id), None)
+    if storey is None:
+        raise ValueError(f"There is no level {storey_id}")
+    corners = [tuple(float(v) for v in p[:2]) for p in points]
+    if not 2 <= len(corners) <= 50:
+        raise ValueError("A curtain wall chain takes 2 to 50 points")
+    legs = list(zip(corners, corners[1:] + corners[:1] if closed else corners[1:], strict=False))
+    if closed and len(corners) < 3:
+        raise ValueError("A closed curtain wall chain takes 3 points or more")
+    if short := [i for i, (a, b) in enumerate(legs) if math.dist(a, b) < 300]:
+        raise ValueError(f"Legs {short} are shorter than 300 mm")
+    elements = list(project["elements"])
+    records = []
+    for a, b in legs:
+        record = {"id": new_id(elements, "wall"), "kind": "wall", "storey": storey_id,
+                  "start": list(a), "end": list(b),
+                  "height_mm": height_mm or storey["height_mm"],
+                  "thickness_mm": thickness_mm, "role": role, "curtain": dict(grid)}  # fmt: skip
+        elements.append(record)
+        records.append(record)
+    return records
+
+
+def curtain_grid_line(wall, at_mm, axis="u", remove=False, tolerance_mm=100.0):
+    """Revit's Curtain Grid: the curtain wall record with a grid line added `at_mm` along it
+    ("u": from its start) or up it ("v": from its base), or, with `remove`, its grid line
+    nearest there (within `tolerance_mm`) taken away. Its grid's lines become ones placed by
+    hand (its layout's, then this change), as Revit's do once a line is placed. Refused, with
+    the reason, where the line doesn't fit."""
+    from pydantic import ValidationError
+
+    from tetragon.curtain import u_lines, v_lines
+    from tetragon.models import Wall
+
+    if wall.get("kind") != "wall" or not wall.get("curtain"):
+        raise ValueError(f"{wall.get('id')} is not a curtain wall")
+    if axis not in ("u", "v"):
+        raise ValueError("A curtain grid line runs up (u) or along (v) the wall")
+    lines = (u_lines if axis == "u" else v_lines)(wall)
+    inner = [round(x, 1) for x in lines[1:-1]]
+    at = round(float(at_mm), 1)
+    if remove:
+        if not inner:
+            raise ValueError(f"{wall['id']} has no {'vertical' if axis == 'u' else 'horizontal'} "
+                             "grid lines to remove")  # fmt: skip
+        nearest = min(inner, key=lambda x: abs(x - at))
+        if abs(nearest - at) > tolerance_mm:
+            raise ValueError(f"No grid line within {tolerance_mm:g} mm of {at:g}")
+        inner.remove(nearest)
+    else:
+        if not 0 < at < lines[-1]:
+            raise ValueError(f"A grid line lies inside the wall (0 to {lines[-1]:g})")
+        if any(abs(x - at) < 1 for x in inner):
+            raise ValueError(f"There is a grid line at {at:g} already")
+        inner = sorted([*inner, at])
+    grid = {k: v for k, v in wall["curtain"].items()
+            if k not in (f"{axis}_layout", f"{axis}_number")}  # fmt: skip
+    record = {**wall, "curtain": {**grid, f"{axis}_lines_mm": inner}}
+    try:
+        Wall.model_validate(record)
+    except ValidationError as exc:
+        raise ValueError(refusal(exc)) from None
+    return record
 
 
 def form_face_at(elements, point, tolerance, storey=None, curved=False):
     """The face of an in-place form (of `storey`, if given) a plan click picks, as Revit's
     Curtain System by Face picks a mass's faces: (form, "side:N") for the side over the outline
     edge N within `tolerance` of the point, else (form, "top") inside its outline; None off
-    every form. Voids have no faces to pick, nor have revolutions, unless `curved` (Roof by
-    Face): then a click within a revolution's widest circle picks its curved top."""
-    from tetragon.curtain_system import face_keys
+    every form. A click within `tolerance` of a revolution's upright curved side picks its
+    facet there (form, "round:K"). Voids have no faces to pick. With `curved` (Roof by Face),
+    a click within a revolution's widest circle picks its curved top."""
+    from tetragon.curtain_system import face_keys, round_band, round_facets
 
     forms = [f for f in elements if f["kind"] == "form" and not f.get("void") and face_keys(f)
+             and f.get("shape") != "revolution"  # its outline is no face of it
              and (storey is None or f.get("storey") == storey)]  # fmt: skip
     if curved:
         for f in elements:
@@ -5583,16 +6073,28 @@ def form_face_at(elements, point, tolerance, storey=None, curved=False):
             ):
                 return f, "top"
     best = None
+    for form in elements:  # a drum's facet: near its upright curved side, at the click's angle
+        if (form["kind"] != "form" or form.get("void") or form.get("shape") != "revolution"
+                or (storey is not None and form.get("storey") != storey)):  # fmt: skip
+            continue
+        band = round_band(form)
+        if band is None:
+            continue
+        (cx, cy), n = form["axis"], round_facets(form)
+        d = abs(math.dist((cx, cy), point[:2]) - band[0])
+        if d <= tolerance and (best is None or d < best[0]):
+            angle = math.atan2(point[1] - cy, point[0] - cx) % (2 * math.pi)
+            best = (d, form, f"round:{int(angle / (2 * math.pi / n)) % n}")
     for form in forms:
         ring = [tuple(p[:2]) for p in form["outline"]]
         for i, (a, b) in enumerate(zip(ring, ring[1:] + ring[:1], strict=True)):
-            d = segment_distance((a, b), point)
+            d = segment_distance((a, b), point[:2])
             if d <= tolerance and (best is None or d < best[0]):
                 best = (d, form, f"side:{i}")
     if best:
         return best[1], best[2]
     return next(((f, "top") for f in forms
-                 if inside([tuple(p[:2]) for p in f["outline"]], point)), None)  # fmt: skip
+                 if inside([tuple(p[:2]) for p in f["outline"]], point[:2])), None)  # fmt: skip
 
 
 def system_cell_at(elements, point, tolerance, storey=None):
@@ -5635,7 +6137,7 @@ def system_door_set(system, form, face, bay, leaves=1):
         raise ValueError(f"{system['id']} is no curtain system")
     if face not in system["faces"]:
         raise ValueError(f"{system['id']} lies on {', '.join(system['faces'])}, not {face}")
-    if not face.startswith("side:"):
+    if not face.startswith(("side:", "round:")):
         raise ValueError("A door panel stands in a side face, not the top")
     doors = [d for d in system.get("doors", []) if (d["face"], d["bay"]) != (face, bay)]
     panels = system.get("panels", [])
@@ -6300,12 +6802,59 @@ def stair_definition(parts):
 SPIRAL_GOING_MM = 230.0  # a spiral's going on its walk line
 
 
-def sketched_stair(project, storey_id, lines, stair_id=None):
+def landing_between(last, first):
+    """A sketched stair's landing between a run's last riser line and the next run's first
+    (each [left, right], plan mm): the rectangle, square to the last line, from it to as far
+    as the first reaches and as wide as both span. Straight on, it is the space between them;
+    turned a quarter or a half (an L or a U), it is the turn's square or half landing."""
+    (ax, ay), (bx, by) = last
+    length = math.hypot(bx - ax, by - ay)
+    ux, uy = (bx - ax) / length, (by - ay) / length
+    nx, ny = -uy, ux  # climbing: to the left of the line as it runs left to right
+    frame = [((x - ax) * ux + (y - ay) * uy, (x - ax) * nx + (y - ay) * ny)
+             for x, y in (*last, *first)]  # fmt: skip
+    u0, u1 = min(u for u, _ in frame), max(u for u, _ in frame)
+    depth = max(n for _, n in frame)
+    if depth < 1:
+        raise ValueError("A sketched stair's next run starts behind its last riser line")
+    return [[round(ax + ux * u + nx * n, 1) + 0.0, round(ay + uy * u + ny * n, 1) + 0.0]
+            for u, n in ((u0, 0), (u1, 0), (u1, depth), (u0, depth))]  # fmt: skip
+
+
+def riser_runs(lines, factor=1.75, turn_deg=30):
+    """Riser lines sketched in climbing order split into runs, as Revit reads a sketch's
+    landings: a line further from the last than `factor` times the run's going so far, or
+    turned more than `turn_deg` from it, starts the next run."""
+    runs = [[lines[0]]] if lines else []
+    for line in lines[1:]:
+        run = runs[-1]
+        (a0, b0), (a1, b1) = run[-1], line
+        m0 = ((a0[0] + b0[0]) / 2, (a0[1] + b0[1]) / 2)
+        m1 = ((a1[0] + b1[0]) / 2, (a1[1] + b1[1]) / 2)
+        step = math.dist(m0, m1)
+        goings = [math.dist(((p[0][0] + p[1][0]) / 2, (p[0][1] + p[1][1]) / 2),
+                            ((q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2))
+                  for p, q in zip(run, run[1:], strict=False)]  # fmt: skip
+        going = sum(goings) / len(goings) if goings else None
+        turn = abs(math.degrees(math.atan2(b1[1] - a1[1], b1[0] - a1[0])
+                                - math.atan2(b0[1] - a0[1], b0[0] - a0[0])))  # fmt: skip
+        turn = min(turn % 360, 360 - turn % 360)
+        if len(run) >= 2 and ((going and step > factor * going) or turn > turn_deg):
+            runs.append([line])
+        else:
+            run.append(line)
+    return runs
+
+
+def sketched_stair(project, storey_id, lines, stair_id=None, runs=None, landings=None):
     """Revit's stair by sketch (Stair › Create Sketch): a stair of one run whose riser lines
-    are `lines` ([[left end, right end], ...] in climbing order, plan mm), rising from
-    `storey_id` to the level above in as many equal risers as it has lines. Its width and
-    going are its lines' mean length and spacing (for schedules); refused, with the reason,
-    where its risers come out of range or its lines cross."""
+    are `lines` ([[left end, right end], ...] in climbing order, plan mm), or of `runs` (each
+    its own riser lines; `lines` then left empty) with a landing between each two, rising from
+    `storey_id` to the level above in as many equal risers as it has lines. A landing's
+    outline is `landings[k]` or, left out, the quadrilateral between run k's last riser line
+    and run k + 1's first (a straight landing; a turn's is given). Its width and going are
+    its lines' mean length and spacing (for schedules); refused, with the reason, where its
+    risers come out of range, its lines cross or a landing has no outline."""
     from pydantic import ValidationError
 
     from tetragon.models import Stair
@@ -6316,19 +6865,42 @@ def sketched_stair(project, storey_id, lines, stair_id=None):
         raise ValueError(f"There is no level {storey_id}")
     height = (levels[index + 1]["elevation_mm"] - levels[index]["elevation_mm"]
               if index + 1 < len(levels) else levels[index]["height_mm"])  # fmt: skip
-    lines = [[[float(a[0]), float(a[1])], [float(b[0]), float(b[1])]] for a, b in lines]
-    n = len(lines)
-    if n < 2:
-        raise ValueError("A sketched stair has two riser lines or more")
-    width = sum(math.dist(a, b) for a, b in lines) / n
-    middles = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in lines]
-    going = sum(math.dist(p, q) for p, q in zip(middles, middles[1:], strict=False)) / (n - 1)
+    from tetragon.geometry2d import validate_polygon
+
+    groups = [[[[float(a[0]), float(a[1])], [float(b[0]), float(b[1])]] for a, b in run]
+              for run in (runs if runs else [lines])]  # fmt: skip
+    if any(len(run) < 2 for run in groups):
+        raise ValueError("A sketched stair's runs have two riser lines or more each")
+    n = sum(len(run) for run in groups)
+    riser = round(height / n, 3)
+    every = [line for run in groups for line in run]
+    width = sum(math.dist(a, b) for a, b in every) / n
+    goings = [math.dist(((a0[0] + b0[0]) / 2, (a0[1] + b0[1]) / 2),
+                        ((a1[0] + b1[0]) / 2, (a1[1] + b1[1]) / 2))
+              for run in groups for (a0, b0), (a1, b1) in zip(run, run[1:], strict=False)]  # fmt: skip
+    going = sum(goings) / len(goings)
+    stair_runs, stair_landings, base = [], [], 0.0
+    for k, run in enumerate(groups):
+        stair_runs.append({"origin": run[0][0], "risers": len(run), "base_mm": round(base, 3),
+                           "sketch": {"risers": run}})  # fmt: skip
+        base += len(run) * riser
+        if k + 1 < len(groups):
+            given = landings[k] if landings and k < len(landings) else None
+            if given:
+                outline = [[float(x), float(y)] for x, y in given]
+            else:
+                outline = landing_between(run[-1], groups[k + 1][0])
+            try:
+                validate_polygon([tuple(q) for q in outline])
+            except ValueError:
+                raise ValueError(f"Landing {k + 1} between runs {k + 1} and {k + 2} has no "
+                                 "outline from their riser lines: give its outline") from None  # fmt: skip
+            stair_landings.append({"outline": outline, "top_mm": round(base, 3)})
     record = {"id": stair_id or new_id(project["elements"], "stair"), "kind": "stair",
-              "storey": storey_id, "riser_mm": round(height / n, 3),
+              "storey": storey_id, "riser_mm": riser,
               "width_mm": round(min(max(width, 600), 1800), 1),
               "going_mm": round(min(max(going, 220), 360), 1),
-              "runs": [{"origin": lines[0][0], "risers": n, "sketch": {"risers": lines}}],
-              "landings": []}  # fmt: skip
+              "runs": stair_runs, "landings": stair_landings}  # fmt: skip
     try:
         Stair.model_validate(record)
     except ValidationError as exc:

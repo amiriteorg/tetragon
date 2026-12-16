@@ -64,14 +64,22 @@ for (const tabs of document.querySelectorAll("[data-tabs]")) {
     button.tabIndex = index === 0 ? 0 : -1;
     button.addEventListener("click", () => select(button, false));
     button.addEventListener("keydown", (event) => {
-      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-      if (step) select(buttons[(index + step + buttons.length) % buttons.length], true);
+      let target = null;
+      if (event.key === "ArrowRight") target = buttons[(index + 1) % buttons.length];
+      else if (event.key === "ArrowLeft") target = buttons[(index - 1 + buttons.length) % buttons.length];
+      else if (event.key === "Home") target = buttons[0];
+      else if (event.key === "End") target = buttons[buttons.length - 1];
+      if (target) {
+        event.preventDefault();
+        select(target, true);
+      }
     });
   });
 }
 
 for (const button of document.querySelectorAll("[data-copy]")) {
   const code = button.parentElement.querySelector("[data-code]");
+  let resetTimer = null;
   button.addEventListener("click", async () => {
     // The commands without their prompts.
     const text = [...code.childNodes]
@@ -84,7 +92,8 @@ for (const button of document.querySelectorAll("[data-copy]")) {
     } catch {
       button.textContent = "Select and copy";
     }
-    setTimeout(() => (button.textContent = "Copy"), 2000);
+    clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => (button.textContent = "Copy"), 2000);
   });
 }
 

@@ -192,7 +192,13 @@ def test_skraafoto_preview_fixed_host_and_provenance(source_project, monkeypatch
         )
 
     service.data = DanishData(service.settings, httpx.MockTransport(handler))
+    # A dry run reads the preview and says what it would attach; nothing is saved.
+    dry = service.import_skraafoto_preview("test", 1, catalog.id, "photo", dry_run=True)
+    assert dry["dry_run"] and dry["project_revision"] == 1
+    assert dry["would_attach"][0]["name"] == "skraafoto-preview.jpg"
+    assert service.workspace.load("test").revision == 1
     result = service.import_skraafoto_preview("test", 1, catalog.id, "photo")
+    assert result["image_reference_id"] == dry["would_attach"][0]["id"]
     assert result["project_revision"] == 2 and "fixture-token" not in json.dumps(result)
     updated = service.workspace.load("test")
     image = next(r for r in updated.references if r.id == result["image_reference_id"])

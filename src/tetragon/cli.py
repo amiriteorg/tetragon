@@ -119,6 +119,7 @@ def parser():
     c.add_argument("wall_ids", nargs="+")
     c.add_argument("--revision", type=int, required=True)
     c.add_argument("--detach", action="store_true", help="Detach Top/Base instead")
+    c.add_argument("--base", action="store_true", help="Attach (or detach) the walls' bases")
     c = sub.add_parser("add-dormers", help="Dormers on a roof, their fronts at plan points")
     c.add_argument("id")
     c.add_argument("roof_id")
@@ -206,7 +207,7 @@ def parser():
         "--check",
         dest="checks",
         action="append",
-        help="Run only named checks (layout, evidence, openings, families, sheets, build, audit)",
+        help="Run only named checks (layout, evidence, openings, rainwater, families, sheets, build, audit)",
     )
     c = sub.add_parser(
         "elements", help="Element records matching filters, a page at a time (MCP get_elements)"
@@ -946,8 +947,9 @@ def main():
             ).model_dump(mode="json")  # fmt: skip
         elif command == "attach-walls":
             result = service.attach_walls(
-                args.id, args.revision, args.wall_ids, args.target_id, detach=args.detach
-            ).model_dump(mode="json")
+                args.id, args.revision, args.wall_ids, args.target_id, detach=args.detach,
+                end="base" if args.base else "top",
+            ).model_dump(mode="json")  # fmt: skip
         elif command == "add-dormers":
             result = service.add_dormers(
                 args.id, args.revision, args.roof_id, args.points, width_mm=args.width,
@@ -1302,11 +1304,16 @@ def main():
             if not value or "\n" in value or "\r" in value:
                 raise ValueError("Key must be a nonempty single line")
             directory = settings.credentials_dir
+            if directory.is_symlink():
+                raise ValueError("Credentials directory must not be a symlink")
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(directory, 0o700)
             fd, path = tempfile.mkstemp(dir=directory)
             try:
                 with os.fdopen(fd, "w") as f:
                     f.write(value)
+                    f.flush()
+                    os.fsync(f.fileno())
                 os.replace(path, directory / (args.provider + ".key"))
             finally:
                 Path(path).unlink(missing_ok=True)

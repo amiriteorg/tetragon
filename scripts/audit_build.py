@@ -76,7 +76,11 @@ def previous_results(path, build_directory, provenance, runtime):
         raise ValueError("Reuse needs an all-storey intersection scan with the same threshold")
     if previous["build_id"] == provenance["build_id"]:
         raise ValueError("Reuse needs an audit of an earlier build")
-    directory = Path(build_directory).resolve().parent / previous["build_id"]
+    from tetragon.storage import contained, safe_build_id
+
+    prev_id = safe_build_id(previous["build_id"])
+    builds_root = Path(build_directory).resolve().parent
+    directory = contained(builds_root, builds_root / prev_id)
     project_path = directory / "project.json"
     if hashlib.sha256(project_path.read_bytes()).hexdigest() != previous["source_project_sha256"]:
         raise ValueError("Previous build's project differs from its audited digest")
@@ -120,9 +124,12 @@ _SHAPES = {}
 
 def _load_shapes(directory, fcstd_sha256, ids):
     """Worker initializer: the named BReps, with the queries read_build_shapes makes on each."""
-    from tetragon.freecad_native import bootstrap
+    from tetragon.freecad_native import bootstrap, serial_parts
+    from tetragon.subtasks import watch_parent
 
+    watch_parent()
     bootstrap()
+    serial_parts()
     import Part
 
     with native_archive(directory, fcstd_sha256) as archive:

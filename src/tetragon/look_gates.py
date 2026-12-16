@@ -190,9 +190,11 @@ GROUND_GATES = ("mean_luma", "p5", "range", "colourfulness", "pale")
 
 
 def infer_profile(options, sun_position=None):
-    """The gate profile a render's options imply: blue hour with the sun 2 degrees or more
-    below the horizon, aerial for an explicit camera 25 m or more over the terrain looking
-    down, daylight street otherwise."""
+    """The gate profile a render's options imply: interior for interior views, blue hour with
+    the sun 2 degrees or more below the horizon, aerial for an explicit camera 25 m or more
+    over the terrain looking down, overcast for an overcast sky, daylight street otherwise."""
+    if options.get("view") == "interior":
+        return "interior"
     if sun_position and sun_position["elevation_deg"] <= -2:
         return "blue_hour"
     location, target = options.get("camera_location_m"), options.get("camera_target_m")
@@ -200,6 +202,8 @@ def infer_profile(options, sun_position=None):
         ground = options.get("terrain_elevation_m") or 0
         if location[2] - ground >= 25 and target[2] < location[2]:
             return "aerial_oblique"
+    if options.get("sky") == "overcast":
+        return "overcast"
     return "daylight_street"
 
 

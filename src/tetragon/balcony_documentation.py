@@ -293,7 +293,7 @@ def dimension_annotations(spec, elevation, drawing, detailed=False, *, depth_sid
     except ValueError:
         if drawing["kind"] != "plan":
             return []  # Oblique projections must not be labelled as true orthographic lengths.
-        # A plan shows horizontal edges in true length at any angle (a street can run 1.6 deg
+        # A plan shows horizontal edges in true length at any angle (e.g. a street running 1.6 deg
         # off square): the nearest cardinal balcony's dimensions, turned back about its origin.
         square = round(spec["rotation_deg"] / 90) * 90
         turn = math.radians(spec["rotation_deg"] - square)

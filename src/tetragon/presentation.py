@@ -156,6 +156,23 @@ def _solid_material(spec, index, count, style):
     }.get(kind, ("#77796d", None))
 
 
+def part_spec(obj, spec, solid, levels=None):
+    """The record a solid of `obj` takes its colour from: a stacked wall's solid, the part it
+    lies in (tetragon.stacked_walls), its material and colour; any other, the element's."""
+    if spec["kind"] != "wall" or not spec.get("stack"):
+        return spec
+    from tetragon.stacked_walls import part_at, part_record
+
+    base = getattr(obj, "StoreyElevation", None)
+    if base is not None:
+        elevation = base.Value
+    else:
+        elevation = (levels or {}).get(spec.get("storey"), 0.0)
+    return part_record(
+        spec, part_at(spec, solid.BoundBox.Center.z - (elevation + spec.get("base_mm", 0)))
+    )
+
+
 def solid_material(spec, index, count, style, host=None):
     """A solid's colour and pattern in a presentation drawing. `host`: a curtain system's form."""
     from tetragon.render_mesh import material_role, opening_parts
@@ -404,10 +421,10 @@ def depth_order(faces, clear, curved, toward, paper, density=4.0):
     width, height = np.ceil((points.max(axis=0) - origin + 1) * density).astype(int)
     # mm along the view under which two depths count as equal, so that touching and coplanar
     # faces add no constraint: a tessellated or fitted curved face is good to about a
-    # millimetre. Two planes are exact, but models carry millimetre trims (one building's neck walls
-    # stand a millimetre or two through its valley roofs), while modelled relief starts at
+    # millimetre. Two planes are exact, but models carry millimetre trims (neck walls can
+    # stand a millimetre or two through valley roofs), while modelled relief starts at
     # 2 mm: 2 mm everywhere let rustication joints, exactly 2 mm proud, go under the
-    # wall wherever they covered a pixel centre; 0.5 mm drew one building's trims over the roof.
+    # wall wherever they covered a pixel centre; 0.5 mm drew trims over the roof.
     tolerance, exact_tolerance = 2.0, 1.5
 
     def plane_cover(index):
@@ -698,7 +715,7 @@ def seam_free_edges(faces):
     return result
 
 
-def coloured_faces(objects, specs, drawing, paper, path, styles=None):
+def coloured_faces(objects, specs, drawing, paper, path, styles=None, levels=None):
     """`styles`: elements a phase filter shows halftone ({id: "halftone"},
     tetragon.phasing.styles), their faces recoloured where they fall in the depth order."""
     import Part
@@ -709,7 +726,7 @@ def coloured_faces(objects, specs, drawing, paper, path, styles=None):
     style = drawing["presentation"]
     axon = drawing["kind"] == "axonometric"
     if axon:
-        return raster_model(objects, specs, drawing, paper)
+        return raster_model(objects, specs, drawing, paper, levels=levels)
     axis, sign = drawing["axis"], drawing["direction"]
     toward = (
         vector((1, -1, 1))
@@ -727,8 +744,9 @@ def coloured_faces(objects, specs, drawing, paper, path, styles=None):
         parts, count = solid_parts(obj)  # a solid's index keeps its material, cropped or not
         for index, solid in parts:
             color, material = solid_material(
-                specs[id], index, count, style, specs.get(specs[id].get("host"))
-            )
+                part_spec(obj, specs[id], solid, levels=levels), index, count, style,
+                specs.get(specs[id].get("host")),
+            )  # fmt: skip
             for face in solid.Faces:
                 normal = facing_normal(face, toward)
                 if normal is None:
@@ -877,7 +895,7 @@ def triangle_pixels(points, width, height):
     return (slice(lo[1], hi[1] + 1), slice(lo[0], hi[0] + 1)), (wa, wb, wc), covered
 
 
-def raster_model(objects, specs, drawing, paper):
+def raster_model(objects, specs, drawing, paper, levels=None):
     """Depth-buffered orthographic model rendering using FreeCAD's bundled NumPy.
 
     Tessellation uses native model solids including window voids. Only this model-view
@@ -898,8 +916,9 @@ def raster_model(objects, specs, drawing, paper):
         parts, count = solid_parts(obj)  # a solid's index keeps its material, cropped or not
         for index, solid in parts:
             color, material = solid_material(
-                specs[id], index, count, style, specs.get(specs[id].get("host"))
-            )
+                part_spec(obj, specs[id], solid, levels=levels), index, count, style,
+                specs.get(specs[id].get("host")),
+            )  # fmt: skip
             rgb = np.array([int(color[i : i + 2], 16) for i in (1, 3, 5)], dtype=float)
             for face in solid.Faces:
                 vertices, indices = face.tessellate(3)
@@ -911,13 +930,15 @@ def raster_model(objects, specs, drawing, paper):
                 normal = np.array([n.x, n.y, n.z])
                 factor = 0.72 + 0.18 * max(0, n.z) + 0.14 * max(0, -n.y) + 0.06 * max(0, n.x)
                 stik = material == "stik" and stik_joints(
-                    specs[id], specs[specs[id]["host"]], vertices, normal
+                    specs[id], host_for(specs, specs[id]), vertices, normal
                 )
                 for indices3 in indices:
                     world = vertices[list(indices3)]
                     xy = np.array([paper(p) for p in world])
                     corners.extend(xy)
                     triangles.append((world, xy, rgb * factor, material, normal, stik))
+    if not corners:
+        return ""
     all_points = np.array(corners)
     low, high = all_points.min(axis=0) - 0.5, all_points.max(axis=0) + 0.5
     # About 200 dpi, bounded to avoid unbounded memory on large-format sheets.
@@ -992,15 +1013,14 @@ def raster_model(objects, specs, drawing, paper):
     return f'<image xmlns:xlink="http://www.w3.org/1999/xlink" class="model-render" x="{low[0]}" y="{low[1]}" width="{width / density}" height="{height / density}" xlink:href="data:image/png;base64,{encoded}"/>'
 
 
-BRAND_BLUE = "#0070ff"
-# The Tetragon mark on a 1024 grid: three nested L shapes and a square, white on brand blue.
-MARK_PATH = "M91 91H933V933H768V256H91Z M91 347H677V933H512V512H91Z M91 603H421V933H256V768H91Z M91 859H165V933H91Z"
-
-
 def tetragon_mark(x, y, size):
+    """The Tetragon mark (tetragon.brand), size mm square, its top-left corner at x, y."""
+    from tetragon import brand
+
     return (
         f'<g class="tetragon-mark" transform="translate({x} {y}) scale({size / 1024})">'
-        f'<rect width="1024" height="1024" fill="{BRAND_BLUE}"/><path fill="#ffffff" d="{MARK_PATH}"/></g>'
+        f'<rect width="1024" height="1024" rx="{brand.CORNER}" fill="{brand.GRAPHITE}"/>'
+        f"{brand.svg_paths()}</g>"
     )
 
 
@@ -1032,7 +1052,7 @@ def presentation_frame(drawing, project, width, height, text):
 <text x="16" y="22" font-size="{title_size}" font-weight="700">{title}</text>
 <text x="16" y="30" font-size="2.8" fill="#60645c">{name}</text>
 {tetragon_mark(width - 20.2, 17.4, 4.2)}
-<text x="{width - 21.6}" y="21" text-anchor="end" font-size="4.2" font-weight="700" fill="{BRAND_BLUE}" style="fill:{BRAND_BLUE}">TETRAGON</text>
+<text x="{width - 21.6}" y="21" text-anchor="end" font-size="4.2" font-weight="700" fill="#23272c" style="fill:#23272c">TETRAGON</text>
 {scale_bar}
 <path d="M16 {height - 24}H{width - 16}" stroke="#d8dbd3" stroke-width=".25"/>
 {text(16, height - 18, drawing.get("status", "Study / verify dimensions"), 2.4, "start")}

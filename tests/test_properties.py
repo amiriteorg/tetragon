@@ -117,6 +117,18 @@ def test_types_are_listed_and_switched_keeping_each_instances_own_values(records
     ]
 
 
+def test_a_walls_structure_is_edited_from_type_properties():
+    """Revit's Structure › Edit…: a wall's layers and a stacked wall's parts are type
+    parameters Type Properties opens an editor for; its other records stay read-only."""
+    wall = {"kind": "wall", "id": "w", "storey": "g", "start": [0, 0], "end": [6000, 0],
+            "height_mm": 3000, "thickness_mm": 360,
+            "stack": [{"height_mm": 1000, "thickness_mm": 480}, {"thickness_mm": 360}]}  # fmt: skip
+    found = rows(properties.type_rows(wall, schemas()["wall"]))
+    assert found["layers"][1]["editable"] and found["stack"][1]["editable"]
+    assert found["stack"][1]["value"] == wall["stack"]
+    assert not found["curtain"][1]["editable"] and not found["product"][1]["editable"]
+
+
 def test_deleting_a_wall_takes_its_openings_and_its_trims(records):
     remove, changed = properties.deletion(records["elements"], ["wall"])
     assert remove == ["wall", "window", "window2", "wide"]

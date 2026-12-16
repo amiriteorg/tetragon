@@ -1,27 +1,32 @@
 """Fast pure-Python pre-build health check for Tetragon projects (no FreeCAD required).
 
 Combines drafting layout checks, evidence/quality notes, per-element opening checks across
-every wall, custom family drift, empty sheets / unannotated views, latest build freshness,
-and the latest geometry audit JSON on disk when present.
+every wall, rainwater that doesn't connect, custom family drift, empty sheets / unannotated
+views, latest build freshness and labels printing over each other on its sheets, and the
+latest geometry audit JSON on disk when present.
 """
 
 from __future__ import annotations
 
 import json
-import math
+import xml.etree.ElementTree as ET
 from collections import Counter
 from typing import Any
 
 from pydantic import ValidationError
 
+from tetragon.balcony_doors import deck_level_misses
 from tetragon.design_options import state
 from tetragon.errors import validation_errors
+from tetragon.facade_lines import door_lines_off_transoms
+from tetragon.label_collisions import collisions as label_collisions
 from tetragon.layout import check_layout
 from tetragon.library import FamilyLibrary
 from tetragon.models import Project
+from tetragon.rainwater_checks import rainwater_issues
 from tetragon.storage import UnknownProject, Workspace, contained
 
-CHECKS = ("layout", "evidence", "openings", "families", "sheets", "build", "audit")
+CHECKS = ("layout", "evidence", "openings", "rainwater", "families", "sheets", "build", "audit")
 
 
 def _finding(
@@ -56,7 +61,9 @@ def _coexist(a: dict, b: dict, option_sets: dict[str, str]) -> bool:
 
 def check_openings(data: dict) -> list[dict[str, Any]]:
     """Inspect every window/door across every wall for unhosted, out-of-bounds or overlapping
-    conditions without stopping at the first error."""
+    conditions without stopping at the first error, and warn where a glazed door's transom or
+    horizontal glazing bar just misses the window transoms on its facade, or a balcony's deck
+    stands above the threshold of the door onto it or more than a step below."""
     findings: list[dict[str, Any]] = []
     elements = data.get("elements") or []
     walls = {e["id"]: e for e in elements if isinstance(e, dict) and e.get("kind") == "wall"}
@@ -99,7 +106,12 @@ def check_openings(data: dict) -> list[dict[str, Any]]:
             continue
 
         start, end = host.get("start"), host.get("end")
-        wall_len = math.dist(start, end) if start and end else 0.0
+        if start and end:
+            from tetragon.wall_arcs import length as wall_length
+
+            wall_len = wall_length(host)
+        else:
+            wall_len = 0.0
         offset = float(elem.get("offset_mm", 0.0))
         width = float(elem.get("width_mm", 0.0))
         sill = float(elem.get("sill_mm", 0.0))
@@ -170,7 +182,43 @@ def check_openings(data: dict) -> list[dict[str, Any]]:
                 )
         per_host[host_id].append(elem)
 
+    for miss in door_lines_off_transoms(data):
+        line = "transom" if miss["line"] == "transom" else "horizontal glazing bar"
+        findings.append(
+            _finding(
+                "door_line_off_transom",
+                "warning",
+                f"Door '{miss['door']}''s {line} is {abs(miss['off_mm']):g} mm "
+                f"{'above' if miss['off_mm'] > 0 else 'below'} window '{miss['window']}''s "
+                "transom on the same facade",
+                [miss["door"], miss["window"]],
+                {k: miss[k] for k in ("line", "z_mm", "transom_z_mm", "off_mm", "fix")},
+            )
+        )
+    for miss in deck_level_misses(data):
+        where = (
+            f"{-miss['step_mm']:g} mm above"
+            if miss["step_mm"] < 0
+            else f"{miss['step_mm']:g} mm below"
+        )
+        findings.append(
+            _finding(
+                "balcony_deck_level",
+                "warning",
+                f"Balcony '{miss['balcony']}''s deck is {where} door '{miss['door']}''s threshold",
+                [miss["door"], miss["balcony"]],
+                {k: miss[k] for k in ("threshold_mm", "deck_mm", "step_mm", "fix")},
+            )
+        )
     return findings
+
+
+def _check_rainwater_findings(data: dict) -> list[dict[str, Any]]:
+    """Rainwater that doesn't connect (tetragon.rainwater_checks), as warnings."""
+    return [
+        _finding(i["code"], "warning", i["message"], i["element_ids"], i["details"] or None)
+        for i in rainwater_issues(data)
+    ]
 
 
 def _check_layout_findings(project: Project) -> list[dict[str, Any]]:
@@ -369,6 +417,41 @@ def _check_build_findings(
     return [], latest
 
 
+def _check_label_findings(
+    workspace: Workspace, project_id: str, latest_build: dict | None
+) -> list[dict[str, Any]]:
+    """One warning per sheet of the latest build whose labels print over each other."""
+    if not latest_build or not latest_build.get("build_id"):
+        return []
+    build_dir = contained(
+        workspace.root, workspace.project_dir(project_id) / "builds" / str(latest_build["build_id"])
+    )
+    if not build_dir.is_dir():
+        return []
+    findings = []
+    for path in sorted(build_dir.glob("*.svg")):
+        try:
+            hits = label_collisions(path.read_text())
+        except (OSError, ValueError, ET.ParseError):
+            continue
+        if hits:
+            findings.append(
+                _finding(
+                    "label_collisions",
+                    "warning",
+                    f"{path.name}: {len(hits)} pair(s) of labels print over each other",
+                    [],
+                    {
+                        "sheet": path.name,
+                        "build_id": latest_build["build_id"],
+                        "count": len(hits),
+                        "collisions": hits[:10],
+                    },
+                )
+            )
+    return findings
+
+
 def _check_audit_findings(
     workspace: Workspace, project_id: str, latest_build: dict | None
 ) -> list[dict[str, Any]]:
@@ -456,22 +539,27 @@ def lint_project(
     revision = int(data.get("revision", 0))
     all_findings: list[dict[str, Any]] = []
 
+    opening_errors = False
     if "openings" in active:
         opening_findings = check_openings(data)
         all_findings.extend(opening_findings)
-        # If raw project failed validation for non-opening reasons, report them too.
-        if model_errors and not opening_findings:
-            for err in model_errors:
-                loc = ".".join(str(part) for part in err["loc"]) or "project"
-                all_findings.append(
-                    _finding(
-                        "validation_error",
-                        "error",
-                        f"{loc}: {err['msg']}",
-                        [],
-                        {"loc": err["loc"]},
-                    )
+        opening_errors = any(f["severity"] == "error" for f in opening_findings)
+    # If raw project failed validation for non-opening reasons, always report them
+    # (never let opening warnings suppress schema errors).
+    if model_errors and not opening_errors:
+        for err in model_errors:
+            loc = ".".join(str(part) for part in err["loc"]) or "project"
+            all_findings.append(
+                _finding(
+                    "validation_error",
+                    "error",
+                    f"{loc}: {err['msg']}",
+                    [],
+                    {"loc": err["loc"]},
                 )
+            )
+    if "rainwater" in active and project is not None:
+        all_findings.extend(_check_rainwater_findings(data))
     if "layout" in active and project is not None:
         all_findings.extend(_check_layout_findings(project))
     if "evidence" in active:
@@ -484,6 +572,7 @@ def lint_project(
     if "build" in active:
         build_findings, latest_build = _check_build_findings(workspace, project_id, revision)
         all_findings.extend(build_findings)
+        all_findings.extend(_check_label_findings(workspace, project_id, latest_build))
     if "audit" in active:
         all_findings.extend(_check_audit_findings(workspace, project_id, latest_build))
 

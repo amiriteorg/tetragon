@@ -1,0 +1,4 @@
+# actionlint: the owner's self-hosted build host runs the native job (tests.yml).
+self-hosted-runner:
+  labels:
+    - macos-native

@@ -656,9 +656,15 @@ def value_text(value):
 
 
 def encoded(text):
-    """Text for an ANSI_1252 DXF: what that code page lacks as AutoCAD's \\U+XXXX."""
+    """Text for an ANSI_1252 DXF: what that code page lacks as AutoCAD's \\U+XXXX.
+    Strips line breaks and ASCII control characters that would break DXF group-code framing."""
     out = []
     for ch in text:
+        if ch in ("\r", "\n"):
+            out.append(" ")
+            continue
+        if ord(ch) < 0x20:
+            continue
         try:
             ch.encode("cp1252")
             out.append(ch)

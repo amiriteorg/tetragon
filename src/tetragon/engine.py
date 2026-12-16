@@ -79,7 +79,9 @@ def build(
     builds = contained(workspace.root, directory / "builds")
     builds.mkdir(parents=True, exist_ok=True)
     build_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8]
-    with tempfile.TemporaryDirectory(prefix=".building-", dir=builds) as stage:
+    with tempfile.TemporaryDirectory(
+        prefix=".building-", dir=builds, ignore_cleanup_errors=True
+    ) as stage:
         stage = Path(stage)
         request, result = stage / "request.json", stage / "result.json"
         from tetragon.source_overlays import stage_sources

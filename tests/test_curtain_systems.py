@@ -640,3 +640,114 @@ def test_a_roof_by_face_on_a_blends_sloped_sides_rises_along_them_and_follows():
     ):  # fmt: skip
         with pytest.raises(ValueError, match=message):
             roof_by_face(project(form), "m", None, faces)
+
+
+# A drum: a 4 m radius mass standing straight up 6 m about (10000, 10000), domed above.
+DRUM = {"id": "d", "kind": "form", "storey": "g", "shape": "revolution", "mass": True,
+        "outline": [[6000, 6000], [14000, 6000], [14000, 14000], [6000, 14000]],
+        "axis": [10000, 10000], "profile": [[0, 0], [4000, 0], [4000, 6000], [0, 8000]],
+        "height_mm": 8000}  # fmt: skip
+
+
+def test_walls_by_face_on_a_drums_curved_side_are_two_half_circles_facing_out():
+    """Revit's Wall by Face on a cylinder: the drum's upright side takes two curved walls, each
+    a half circle, their exteriors on the face (centre line 4000 - 150 from the axis), 6 m high
+    from its base, meeting at their ends; Update to Face remakes them from a wider drum."""
+    from tetragon.models import Project
+    from tetragon.placing import updated_to_face, walls_by_face
+    from tetragon.wall_arcs import circle
+
+    data = project(DRUM)
+    north, south = walls_by_face(data, "d", ["round"])
+    assert north["start"] == [13850, 10000] and north["end"] == [6150, 10000]
+    assert south["start"] == north["end"] and south["end"] == north["start"]
+    for w, key in ((north, "round:0"), (south, "round:1")):
+        (cx, cy), radius, _, sweep = circle(w)
+        assert (round(cx), round(cy), round(radius)) == (10000, 10000, 3850)
+        assert sweep == pytest.approx(math.pi)  # anticlockwise: the exterior faces out
+        assert w["height_mm"] == 6000 and w["base_mm"] == 0 and w["by_face"]["face"] == key
+    Project.model_validate({**data, "elements": [DRUM, north, south]})
+    centred = walls_by_face(data, "d", ["round:1"], location="centerline")[0]
+    assert centred["start"] == [6000, 10000]
+    wider = {**DRUM, "profile": [[0, 0], [5000, 0], [5000, 6000], [0, 8000]]}
+    remade = updated_to_face(
+        {**data, "elements": [wider, {**north, "id": "n"}, {**south, "id": "s"}]}, ["n", "s"]
+    )
+    assert {r["id"]: r["start"][0] for r in remade} == {"n": 14850, "s": 5150}
+    for faces, form, message in ((["side:0"], DRUM, "curved side"),
+                                 (["round"], {**DRUM, "profile": [[0, 0], [4000, 0], [0, 8000]]},
+                                  "doesn't stand straight up")):  # fmt: skip
+        with pytest.raises(ValueError, match=message):
+            walls_by_face(project(form), "d", faces)
+
+
+def test_floors_by_face_in_a_drum_are_its_circles_at_each_level():
+    """Mass Floors in a revolution: at levels 0 and 3000 the drum's 4 m circle, at 7000 (up its
+    dome) the 2 m one, each faceted with its corners on the circle and its edges within 25 mm
+    of it; Update to Face remakes them from a wider drum."""
+    from tetragon.models import Project
+    from tetragon.placing import floors_by_face, updated_to_face
+
+    levels = [*STOREYS, {"id": "r", "name": "R", "elevation_mm": 7000, "height_mm": 1000}]
+    data = {**project(DRUM), "storeys": levels}
+    floors = floors_by_face(data, "d")
+    assert [f["storey"] for f in floors] == ["g", "u", "r"]
+    for f, radius in zip(floors, (4000, 4000, 2000), strict=True):
+        assert all(math.dist(p, (10000, 10000)) == pytest.approx(radius, abs=0.2)
+                   for p in f["outline"])  # fmt: skip
+        n = len(f["outline"])
+        assert radius * (1 - math.cos(math.pi / n)) <= 25.0  # each edge within 25 mm
+        assert f["by_face"] == {"form": "d"}
+    Project.model_validate({**data, "elements": [DRUM, *floors]})
+    wider = {**DRUM, "profile": [[0, 0], [5000, 0], [5000, 6000], [0, 8000]]}
+    named = [{**f, "id": f"fl{k}"} for k, f in enumerate(floors)]
+    remade = {r["id"]: r for r in updated_to_face({**data, "elements": [wider, *named]},
+                                                   ["fl0", "fl2"])}  # fmt: skip
+    assert math.dist(remade["fl0"]["outline"][0], (10000, 10000)) == pytest.approx(5000, abs=0.2)
+    assert math.dist(remade["fl2"]["outline"][0], (10000, 10000)) == pytest.approx(2500, abs=0.2)
+
+
+def test_a_curtain_system_lies_on_a_drums_curved_side_in_flat_facets():
+    """Revit's Curtain System by Face on a cylinder: the 4 m drum's upright side as flat
+    facets, each within 25 mm of the curve (29 of them), facing out, from its foot to 6 m; the
+    grid gives each facet one bay (narrower than 1500) and four rows; a facet's bay takes a
+    door. "round" asks for every facet."""
+    from tetragon import curtain_system
+    from tetragon.models import Project
+    from tetragon.placing import curtain_system_by_face
+
+    keys = curtain_system.face_keys(DRUM)
+    assert len(keys) == 29 and keys[0] == "round:0"
+    f = curtain_system.face(DRUM, "round:0", 0.0)
+    mid = [sum(p[i] for p in f["points"]) / 4 for i in range(3)]
+    out = (mid[0] - 10000, mid[1] - 10000)
+    assert f["normal"][0] * out[0] + f["normal"][1] * out[1] > 0  # it faces out
+    assert all(math.dist(p[:2], (10000, 10000)) == pytest.approx(4000) for p in f["points"])
+    assert 4000 * (1 - math.cos(math.pi / 29)) <= 25.0
+    assert sorted({p[2] for p in f["points"]}) == [0, 6000]
+    system = curtain_system_by_face(project(DRUM), "d", ["round"])
+    assert system["faces"] == keys
+    system["doors"] = [{"face": "round:3", "bay": 0}]
+    Project.model_validate({**project(DRUM, system)})
+    parts = curtain_system.layout(system, DRUM, 0.0)
+    assert len(parts) == 29 and all(len(p["grid"]) == 4 for p in parts if p["key"] != "round:3")
+    with pytest.raises(ValueError, match="round:0 to round:28"):
+        curtain_system_by_face(project(DRUM), "d", ["side:0"])
+
+
+def test_a_plan_click_by_a_drums_side_picks_its_facet_there():
+    """Curtain System, Curtain Panel and Door Panel pick a drum's facet by a click near its
+    curved side: just east of the axis is round:0, due north (a quarter of 29) round:7; inside
+    the drum, away from its side, nothing; the drum's square outline is no face."""
+    from tetragon.placing import form_face_at, system_cell_at
+
+    east = form_face_at([DRUM], (14030, 10010), 100)
+    assert east[0]["id"] == "d" and east[1] == "round:0"
+    assert form_face_at([DRUM], (10000, 13980), 100)[1] == "round:7"
+    assert form_face_at([DRUM], (10000, 10000), 100) is None
+    assert form_face_at([DRUM], (14000, 14000), 100) is None  # the outline's corner
+    from tetragon.placing import curtain_system_by_face
+
+    system = curtain_system_by_face(project(DRUM), "d", ["round"])
+    found = system_cell_at([DRUM, system], (10000, 13980), 100)
+    assert found is not None and found[2] == "round:7" and found[3] == 0

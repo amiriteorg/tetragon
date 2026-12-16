@@ -79,19 +79,25 @@ class Clicks(QtCore.QObject):
         self.record = record
 
     def eventFilter(self, widget, event):
-        if event.type() not in self.BUTTONS or event.button() != Qt.LeftButton:
+        try:
+            if event.type() not in self.BUTTONS or event.button() != Qt.LeftButton:
+                return False
+            if not self.record.get("grid_marks"):
+                return False
+            ratio = widget.devicePixelRatioF()
+            point = event.position()
+            position = (point.x() * ratio, (widget.height() - point.y()) * ratio)
+            name = bubble_at(self.record, position)
+            if name is None or editable(self.record) is None:
+                return False
+            if event.type() == QtCore.QEvent.MouseButtonRelease:
+                QtCore.QTimer.singleShot(0, lambda: edit(self.record, name))
+            return True
+        except Exception as exc:
+            import FreeCAD as App
+
+            App.Console.PrintError(f"Tetragon grid bubble filter error: {exc}\n")
             return False
-        if not self.record.get("grid_marks"):
-            return False
-        ratio = widget.devicePixelRatioF()
-        point = event.position()
-        position = (point.x() * ratio, (widget.height() - point.y()) * ratio)
-        name = bubble_at(self.record, position)
-        if name is None or editable(self.record) is None:
-            return False
-        if event.type() == QtCore.QEvent.MouseButtonRelease:
-            QtCore.QTimer.singleShot(0, lambda: edit(self.record, name))
-        return True
 
 
 def edit(record, name):

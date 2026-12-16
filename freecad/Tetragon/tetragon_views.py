@@ -189,6 +189,11 @@ def style(record):
             import math
 
             turn = turn * coin.SbRotation(coin.SbVec3f(0, 0, 1), math.radians(spec["angle_deg"]))
+        if spec.get("rotation_deg"):  # a rotated plan: turned as its sheet turns the model
+            import math
+
+            turn = turn * coin.SbRotation(coin.SbVec3f(0, 0, 1),
+                                          math.radians(spec["rotation_deg"]))  # fmt: skip
         view.getCameraNode().orientation.setValue(turn)
     else:
         view.setViewDirection(direction)
@@ -758,8 +763,9 @@ def annotation_node(record):
         if annotation["kind"] == "dimension" and len(points) >= 2:
             # A string: a segment between each pair of its references, each labelled, as
             # Revit's continuous dimension.
+            name = annotation.get("text", "").strip() if len(points) == 2 else ""
             for start, end in zip(points, points[1:], strict=False):
-                group.addChild(dimension_segment(start, end, record["spec"]["direction"]))
+                group.addChild(dimension_segment(start, end, record["spec"]["direction"], name))
         elif annotation["kind"] == "level" and plan:  # a spot elevation
             group.addChild(tetragon_detailing.spot_node(annotation, drawing, points[0][2]))
         elif annotation["kind"] == "detail_line":
@@ -900,10 +906,11 @@ def area_plan_node(shown, at):
     return node
 
 
-def dimension_segment(start, end, direction):
+def dimension_segment(start, end, direction, name=""):
     """One segment of a dimension string between two model points, in a view looking along
     `direction`: its line, Revit's ticks (short 45° strokes across each end) and its length
-    over the line, as Revit sets dimension text. In plans, sections and elevations alike."""
+    over the line, as Revit sets dimension text (a labelled one's parameter `name` before it:
+    "width_mm = 3000"). In plans, sections and elevations alike."""
     from pivy import coin
 
     d = [b - a for a, b in zip(start, end, strict=True)]
@@ -942,8 +949,16 @@ def dimension_segment(start, end, direction):
     font.name = "Sans"  # Coin's default font is a monospace one
     font.size = 22  # screen points; Retina halves the drawn size
     words = coin.SoText2()
-    words.string = f"{length:.0f}"
+    words.string = f"{name} = {length:.0f}" if name else f"{length:.0f}"
     words.justification = coin.SoText2.CENTER
+    if name:  # a label too long to centre over an upright line stands beside it, outside
+        up = (0, 0, 1) if abs(look[2]) < 0.5 else (0, 1, 0)
+        right = [look[1] * up[2] - look[2] * up[1], look[2] * up[0] - look[0] * up[2],
+                 look[0] * up[1] - look[1] * up[0]]  # fmt: skip
+        if abs(sum(a * b for a, b in zip(d, up, strict=True))) > abs(
+                sum(a * b for a, b in zip(d, right, strict=True))):  # fmt: skip
+            outward = sum(a * b for a, b in zip(across, right, strict=True))
+            words.justification = coin.SoText2.LEFT if outward >= 0 else coin.SoText2.RIGHT
     for child in (move, font, words):
         text.addChild(child)
     node.addChild(text)
@@ -1443,14 +1458,14 @@ def follow_drawing(record):
 
 def model_changed(doc_name):
     """A live model followed a revision: cut its open views again."""
-    for record in list(_views.values()):
+    for key, record in list(_views.items()):
         if record["doc"] == doc_name:
             try:
                 follow_drawing(record)
                 cut(record)
                 background(record)
             except RuntimeError:  # the view closed
-                _views.pop(id(record["window"].widget()), None)
+                _views.pop(key, None)
     try:
         import tetragon_graphics
 

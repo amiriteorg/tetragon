@@ -26,7 +26,7 @@ class Row(BaseModel):
     listed. `like`: an element whose type (frames, divisions, family) the openings copy, as
     Revit's Create Similar; `fields`: other opening fields (columns, rows, head_arch, ...)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     kind: Literal["window", "door", "none"] = "window"
     width_mm: Annotated[float, Field(gt=0, le=10000)] = 1200
     height_mm: Annotated[float, Field(gt=0, le=10000)] = 1500
@@ -41,9 +41,12 @@ class FacadeSpec(BaseModel):
     {storey id: [rows]}: the first row naming a bay sets it (a door in bay 2, windows in the
     rest: the door's row first)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     walls: list[str] = Field(min_length=1, max_length=30)
-    bays: Annotated[int, Field(ge=1, le=60)] | list[Annotated[float, Field(gt=0)]]
+    bays: (
+        Annotated[int, Field(ge=1, le=60)]
+        | Annotated[list[Annotated[float, Field(gt=0)]], Field(min_length=1, max_length=60)]
+    )
     margin_mm: Annotated[float, Field(ge=0, le=20000)] = 0
     storeys: dict[str, list[Row]] = Field(min_length=1)
     replace: bool = False
@@ -52,6 +55,8 @@ class FacadeSpec(BaseModel):
 def _straight(wall):
     if wall.get("arc_mm"):
         raise ValueError(f"{wall['id']} is curved: a facade spec lays bays on straight walls")
+    if wall.get("curtain") is not None:
+        raise ValueError(f"{wall['id']} is a curtain wall: use curtain grid panels and doors")
     (ax, ay), (bx, by) = wall["start"][:2], wall["end"][:2]
     length = math.hypot(bx - ax, by - ay)
     if length < 1:
@@ -128,8 +133,8 @@ def compiled(project, spec):
                                  f"({widths[bay]:.0f} mm) with {PIER_MM:.0f} mm either side")  # fmt: skip
             mx, my = middles[bay]
             centre = (mx - start[0]) * ux + (my - start[1]) * uy  # along this wall
-            offset = centre - row.width_mm / 2
-            if offset < 0 or offset + row.width_mm > length:
+            offset = round(centre - row.width_mm / 2, 1)
+            if offset < 0 or offset + row.width_mm > length + 1e-6:
                 raise ValueError(f"Bay {bay} falls off {wall['id']}")
             template = by_id.get(row.like) if row.like else None
             if row.like and (template is None or template["kind"] != row.kind):

@@ -185,3 +185,23 @@ def test_parcels_flag_the_address_parcel_and_convert_to_project_mm(settings, mon
     plain.workspace.save(Project(id="bare", name="Bare"))
     with pytest.raises(ValueError, match="no origin"):
         plain.parcels(project_id="bare")
+
+
+async def test_site_parcels_passes_its_output_schema(settings):
+    """site_parcels over MCP through Matriklen's real query (answered by the router): typed
+    structured content equal to its text, through the SDK's output validation."""
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from tetragon.server import create_server
+
+    service = Tetragon(settings)
+    service.data = DanishData(settings, httpx.MockTransport(Router()))
+    server = create_server(service)
+    async with create_connected_server_and_client_session(server._mcp_server) as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        assert tools["site_parcels"].outputSchema["type"] == "object"
+        result = await client.call_tool("site_parcels", {"dar_id": DAR_ID})
+    assert not result.isError, result.content
+    assert result.structuredContent == json.loads(result.content[0].text)
+    assert result.structuredContent["parcels"][0]["is_address_parcel"]
+    assert KEY not in result.content[0].text

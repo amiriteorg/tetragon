@@ -49,7 +49,8 @@
         "garden_street": "Balconies facing the street",
         "detail": "Balconies, materials and outdoor space",
         "street": "Street facade",
-        "axonometric": "The building as a whole"
+        "axonometric": "The building as a whole",
+        "interior": "Interior view"
       },
       "status": "Illustrative study",
       "note": "Illustrative study. Not surveyed; not for construction.",

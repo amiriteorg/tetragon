@@ -24,7 +24,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
-from tetragon.storage import UnknownProject, Workspace, contained
+from tetragon.storage import UnknownProject, Workspace, contained, safe_build_id
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
 PDF_SUFFIX = ".pdf"
@@ -84,7 +84,12 @@ def _rasterise_pdf(pdf_path: Path) -> Image.Image:
             ]
         else:
             cmd = [sips, "-s", "format", "png", str(pdf_path), "--out", str(png_path)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k in {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT"}
+        }
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False, timeout=60)
         if proc.returncode != 0 or not png_path.is_file():
             detail = (proc.stderr or proc.stdout or "").strip()[-400:]
             raise ValueError(f"Failed to rasterise PDF {pdf_path.name}: {detail}")
@@ -135,7 +140,13 @@ def _resolve_preview_target(workspace: Workspace, project_id: str, target: str) 
             except (OSError, ValueError):
                 build_id = None
             if build_id:
-                build_dir = contained(workspace.root, project_dir / "builds" / build_id)
+                try:
+                    safe_build_id(build_id)
+                except ValueError:
+                    build_id = None
+            if build_id:
+                builds_dir = contained(workspace.root, project_dir / "builds")
+                build_dir = contained(builds_dir, builds_dir / build_id)
                 for name in (
                     f"{target}.png",
                     f"{target}.jpg",

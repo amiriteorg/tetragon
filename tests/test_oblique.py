@@ -168,3 +168,16 @@ def test_the_plans_properties_turn_it_on_its_sheet():
     assert rows["rotation"]["editable"] and rows["rotation"]["spec"]["unit"] == "°"
     section = {"id": "s", "title": "S", "kind": "section", "axis": "y"}
     assert "rotation" not in {r["key"] for _, g in view_palette(section, project) for r in g}
+
+
+def test_a_rotated_plans_live_view_turns_as_its_sheet_does(project):
+    """The workbench's view of a rotated plan (view_spec): its camera turned about z by its
+    rotation, as its sheet turns the model by minus it, still looking down; its crop region,
+    measured in the turned frame, isn't applied live."""
+    plan = {"id": "p", "title": "P", "kind": "plan", "axis": "z", "position_mm": 1200,
+            "rotation_deg": 90, "crop_region_mm": [0, 0, 5000, 5000], "crop_view": True}  # fmt: skip
+    spec = view_spec(plan, project)
+    assert spec["rotation_deg"] == 90 and spec["direction"] == (0, 0, -1)
+    assert "crop" not in spec and "crop_region" not in spec
+    straight = view_spec({**plan, "rotation_deg": 0}, project)
+    assert "rotation_deg" not in straight and straight["crop"] == (0, 0, 5000, 5000)

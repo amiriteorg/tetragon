@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import os
 import random
 import subprocess
 import sys
@@ -273,13 +274,21 @@ def measure(root, blender):
     out = root / "metrics.json"
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as script:
         script.write(MEASURE)
-    subprocess.run(
-        [blender, "--background", "--factory-startup", "--python-exit-code", "1",
-         "--python", script.name, "--",
-         str(ROOT / "src"), str(root), str(out)],
-        check=True, capture_output=True, text=True,
-    )  # fmt: skip
-    Path(script.name).unlink()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k in {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SYSTEMROOT"}
+    }
+    env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+    try:
+        subprocess.run(
+            [blender, "--background", "--factory-startup", "--python-exit-code", "1",
+             "--python", script.name, "--",
+             str(ROOT / "src"), str(root), str(out)],
+            env=env, check=True, capture_output=True, text=True,
+        )  # fmt: skip
+    finally:
+        Path(script.name).unlink(missing_ok=True)
     return json.loads(out.read_text())
 
 

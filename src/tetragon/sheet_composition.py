@@ -23,7 +23,8 @@ TITLE_BLOCK_MM = 33  # a composed sheet's title block, above its border
 ORIENTATION = (
     r'<g class="grid-north" transform="rotate\([^)]*\)">'
     r'<path d="M[\d.]+,38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/></g>'
-    r'|<path d="M[\d.]+,38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/>'
+    r'|<path d="M[\d.]+,38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"'
+    r'(?:\s+transform="rotate\([^)]*\)")?/>'
     r"|<text [^>]*>(?:local Y|Project north|N \(grid\))</text>"
 )
 VIEW_TITLE_MM = 9  # Revit's view title under each view
@@ -132,7 +133,8 @@ def content(svg, drawing):
         end = '<g font-family="sans-serif" fill="#24343b">'
     start, stop = svg.find(frame), svg.find(end)
     if start < 0 or stop < start:
-        raise ValueError(f"{drawing['title']}: its sheet can't be placed on another sheet")
+        label = drawing.get("title") or drawing.get("id") or "view"
+        raise ValueError(f"{label}: its sheet can't be placed on another sheet")
     body = svg[start + len(frame) : stop]
     # A plan's local Y mark stands in its sheet's corner: the composed sheet draws one of its own.
     body = re.sub(ORIENTATION, "", body)
@@ -294,7 +296,7 @@ def _graphical_block(project, data, placement, bottom):
     columns = ((0, "Elevation"), (24, "Marks"), (84, "Type"), (124, "W × H"), (148, "Count"))
     total = 160.0
     room = int((bottom - y0 - SCHEDULE_ROW_MM - 9) // GRAPHIC_ROW_MM)
-    shown = rows[:room]
+    shown = rows[: max(room, 0)]
     out = [_cell(x0, y0 + 3.2, title, bold=True, size=3)]
     head = y0 + 5 + SCHEDULE_ROW_MM
     out += [_cell(x0 + dx + 1.2, head - 1.3, label, bold=True) for dx, label in columns]

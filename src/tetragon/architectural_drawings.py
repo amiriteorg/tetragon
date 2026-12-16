@@ -96,6 +96,11 @@ def depth_label_on_walls(dims, centre, walls, scale, size=2.5):
     return on / count if count else 0.0
 
 
+# How far a short chain segment's value is raised out of the chain's row: a label's height and a
+# little air, so a raised value clears the row's.
+CHAIN_ROW_MM = 3.0
+
+
 def dimension_label_point(a, b, value, size=2.5):
     """Where a dimension's label goes on paper: centred on its line (a to b), or, when the line
     is under three quarters of the label's length, past b along it, clear by 1.5 mm. A balcony
@@ -833,6 +838,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         if presentation:
             from tetragon.presentation import coloured_faces
 
+            storey_levels = {s["id"]: s["elevation_mm"] for s in project.get("storeys", [])}
+            standing = selected
             if styles:
                 # Painted in one depth order, existing faces halftone in it; demolished
                 # elements over it.
@@ -840,13 +847,32 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 standing = {**groups["halftone"], **groups["by_category"]}
                 if standing:
                     parts.append(
-                        coloured_faces(standing, specs, drawing, paper, path, styles=styles)
+                        coloured_faces(
+                            standing,
+                            specs,
+                            drawing,
+                            paper,
+                            path,
+                            styles=styles,
+                            levels=storey_levels,
+                        )
                     )
                 if groups["demolished"]:
                     shapes = [o.Shape for o in groups["demolished"].values()]
                     parts += phase_wrap({"demolished": demolished_lines(shapes)}, scale)
             else:
-                parts.append(coloured_faces(selected, specs, drawing, paper, path))
+                parts.append(
+                    coloured_faces(selected, specs, drawing, paper, path, levels=storey_levels)
+                )
+            if drawing["kind"] == "elevation" and presentation.get("profile_lines") and standing:
+                # The building's outline and a ground line over the faces (tetragon.elevation_ink).
+                from tetragon.elevation_ink import elevation_ink
+
+                parts += elevation_ink(
+                    standing, specs, project, oriented, projection_group, scale,
+                    lambda p: (left + (p[0] - xmin) / scale, top + (-p[1] - ymin) / scale),
+                    (15, width - 15), profile=(0.35, 0.5, "#202b30"),
+                )  # fmt: skip
         elif styles:
             parts += phase_wrap(project_layers(shapes_of(phase_groups(selected, styles))), scale)
         elif drawing["kind"] == "elevation":
@@ -1151,13 +1177,16 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                         or (kind == "sweep" and "masonry" in specs[id].get("material", "").lower()),
                     )
                 )
+            walls = [s for s in walls if cut_by_plane(s)]
+            partitions = [s for s in partitions if cut_by_plane(s)]
+            joined_walls = fused(walls) if walls else None
             if partitions:
                 inner = fused(partitions)
-                if walls:
-                    inner = inner.cut(fused(walls))
+                if joined_walls is not None:
+                    inner = inner.cut(joined_walls)
                 cuts.insert(0, ("interior-walls", inner, "interior"))
-            if walls:
-                cuts.insert(0, ("joined-walls", fused(walls), True))
+            if joined_walls is not None:
+                cuts.insert(0, ("joined-walls", joined_walls, True))
             for id, shape, material_cut in cuts:
                 curtain = bool(specs.get(id, {}).get("curtain"))
                 if plan and (specs.get(id, {}).get("kind") == "window" or curtain):
@@ -1377,11 +1406,13 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
     dimension_lines = []  # each dimension string's line on paper, which markers stand outside
 
     room_labels = []  # (x, y, size, bottom) of each room tag drawn, paper mm
+    room_boxes = []  # (x0, y0, x1, y1) round each room tag's lines, paper mm
+    tag_boxes = []  # (x0, y0, x1, y1) round each plan door and window mark, paper mm
 
     def text(x, y, value, size=2.5, anchor="middle", extra=""):
         return f'<text x="{x:.3f}" y="{y:.3f}" text-anchor="{anchor}" font-size="{size}" {extra}>{html.escape(str(value))}</text>'
 
-    def dimension(a, b, offset, label=None, *, prefix="", position="auto"):
+    def dimension(a, b, offset, label=None, *, prefix="", position="auto", name=None, lift=0.0):
         dx, dy = b[0] - a[0], b[1] - a[1]
         length = math.hypot(dx, dy)
         if length < 3:
@@ -1410,6 +1441,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             angle += 180
         mm = approximate_mm(length * scale) if prefix else length * scale
         value = prefix + (label if label is not None else f"{mm:.0f}")
+        if name:  # Revit's labelled dimension: its parameter and its value
+            value = f"{name} = {value}"
         if prefix and drawing["kind"] == "elevation" and abs(dy) < 1e-6:
             if drawing.get("balcony_dimension_layout", "each") == "column":
                 # One label per column of balconies of one width, under the facade (see
@@ -1426,6 +1459,11 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             out = (nx, ny) if offset >= 0 else (-nx, -ny)
             x, y, across = dimension_label_beside(aa, bb, value, out)
             annotations.append(label_text(x, y + 0.8, y, value, across))
+            return
+        if lift:
+            # Centred on its line, `lift` mm further from it than the chain's other values, on
+            # the side every value reads from (turned with the label, about the line's middle).
+            annotations.append(label_text(x, y - 1 - lift, y, value, angle))
             return
         if position != "centre":
             x, y = dimension_label_point(aa, bb, value)
@@ -1505,9 +1543,21 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
     def place_balcony_columns():
         """One Ca. width per column of balconies of one width (the same span on the facade),
         in a row 6 mm under the facade, its label hanging under the line (user, 2026-11-24:
-        a label under each balcony stood on the window below it, "ligner et rod")."""
-        y = gt + gh + 6
+        a label under each balcony stood on the window below it, "ligner et rod"); columns
+        that overlap take further rows, 6 mm apart (the label above and the ticks below clear)."""
+        # Columns that overlap on paper (a balcony standing in front of another) take the
+        # next row down, as Revit stacks dimension strings, so their values don't print over
+        # each other; each row holds its lines and its labels clear of one another.
+        rows = []
         for x0, x1, value in sorted(set((round(a, 2), round(b, 2), v) for a, b, v in ca_columns)):
+            half = len(value) * 2.3 * 0.65 / 2 + 0.5
+            span = (min(x0, (x0 + x1) / 2 - half), max(x1, (x0 + x1) / 2 + half))
+            row = next((i for i, taken in enumerate(rows)
+                        if all(span[1] <= lo or hi <= span[0] for lo, hi in taken)), len(rows))  # fmt: skip
+            if row == len(rows):
+                rows.append([])
+            rows[row].append(span)
+            y = gt + gh + 6 + 6 * row
             annotations.append(
                 f'<path class="dimension" d="M{x0},{y - 1.5} L{x0},{y + 1.5} M{x1},{y - 1.5} L{x1},{y + 1.5} M{x0},{y} L{x1},{y}"/>'
             )
@@ -1553,10 +1603,21 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 )
                 positions = [0, length]
                 for opening in specs.values():
-                    if opening.get("host") == id:
-                        positions.extend(
-                            [opening["offset_mm"], opening["offset_mm"] + opening["width_mm"]]
-                        )
+                    if opening.get("host") != id:
+                        continue
+                    head = (
+                        levels[spec["storey"]] + spec["base_mm"]
+                        + opening.get("sill_mm", 0) + opening["height_mm"]
+                    )  # fmt: skip
+                    if head <= pos:
+                        # Below the cut (a cellar window under the ground floor's), the plan
+                        # shows wall there: dimensioned, its edges split the chain into
+                        # segments too short for their values, which landed on their
+                        # neighbours'.
+                        continue
+                    positions.extend(
+                        [opening["offset_mm"], opening["offset_mm"] + opening["width_mm"]]
+                    )
                 start, end = paper((*spec["start"], pos)), paper((*spec["end"], pos))
                 nx, ny = -(end[1] - start[1]) * scale / length, (end[0] - start[0]) * scale / length
                 # From face to face: at an L corner the chain runs on to the corner wall's
@@ -1598,8 +1659,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 # (a balcony may stand off it), and stair parts and screens hanging off those,
                 # up to 6 m out. A neighbouring wing's balcony further out does not count.
                 # Measured to the plan's far edge instead, a court wall's or an oblique wall's
-                # extension lines crossed the court or the sheet (a middle wing, 9° wing
-                # and neck). A separate outer chain gives the overall dimensions. Only walls at
+                # extension lines crossed the court or the sheet (e.g. an angled wing and neck).
+                # A separate outer chain gives the overall dimensions. Only walls at
                 # the cut.
                 run = math.dist(start, end)
                 reach, ahead = 0, []
@@ -1638,15 +1699,25 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         for line, _, spec, positions, ux, uy in chains:
             # Measured on the wall's outer face, its extension lines starting off it.
             half = spec["thickness_mm"] / 2 / scale
+            lifted = 0.0
             for a, b in zip(positions, positions[1:], strict=False):
                 ends = [(spec["start"][0] + ux * t, spec["start"][1] + uy * t) for t in (a, b)]
                 if not all(in_crop(end) for end in ends):
+                    lifted = 0.0
                     continue  # a cropped plan dimensions what it shows
                 pa, pb = (paper((*end, pos)) for end in ends)
+                # A segment too short for its value (a pier between windows) has it raised a
+                # row out from the chain, a second row where the one before was raised too, so
+                # the values read staggered instead of one pushed onto its neighbour's.
+                short = math.dist(pa, pb) < 0.75 * label_width(f"{(b - a):.0f}", 2.5)
+                lifted = (
+                    (CHAIN_ROW_MM if lifted != CHAIN_ROW_MM else 2 * CHAIN_ROW_MM) if short else 0.0
+                )
                 dimension(
                     (pa[0] + line[0] * half, pa[1] + line[1] * half),
                     (pb[0] + line[0] * half, pb[1] + line[1] * half),
                     10 + furthest[line] - half,
+                    lift=lifted,
                 )
         shown_rooms = []
         for room in (
@@ -1722,6 +1793,11 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 cursor, last_size = area_y, area_size
             bottom = cursor + (last_size if cursor > y else 0)
             room_labels.append((x, y, size, bottom))
+            lines = [(room["name"], size)]
+            if drawing.get("show_room_areas", True):
+                lines.append((area_text, area_size))
+            reach = max(label_width(value, height) for value, height in lines) / 2
+            room_boxes.append((x - reach, y - size, x + reach, max(bottom, y) + 0.5))
         if scheme and shown_rooms:
             # Revit's Color Fill: each room in its value's colour under the walls (a
             # presentation plan's room washes take it already), and the legend in the corner.
@@ -2030,6 +2106,12 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             continue
         if show_tags:
             annotations.append(text(x, y - 1, marks[id], 2.4, extra=label_extra))
+            if plan:
+                from tetragon.label_collisions import box as label_box
+
+                corners = label_box(x, y - 1, marks[id], 2.4, "middle", (angle, x, y))
+                tag_boxes.append((min(c[0] for c in corners), min(c[1] for c in corners),
+                                  max(c[0] for c in corners), max(c[1] for c in corners)))  # fmt: skip
         if drawing.get("show_sill_heights") and spec["kind"] == "window":
             annotations.append(text(x, y + 2, sill_label(spec, host), 2.1, extra=label_extra))
         if plan and spec["kind"] == "door":
@@ -2178,7 +2260,9 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         from tetragon.roof_slope import marks as slope_marks
 
         for id, obj in selected.items():
-            if specs[id]["kind"] != "roof":
+            # A Roof by Extrusion is built as a sweep (placing.extruded_roof): its planes too.
+            extruded = specs[id]["kind"] == "sweep" and specs[id].get("name") == "Roof by Extrusion"
+            if specs[id]["kind"] != "roof" and not extruded:
                 continue
             solids = [solid for _, solid in solid_parts(obj)[0]]
             for (cx, cy), (dx, dy), pitch in slope_marks(faces_of(solids)):
@@ -2314,7 +2398,16 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             size = 2.2
             half_w, half_h = len(label) * size * 0.65 / 2, size * 0.36
             x, y = sx - ux * 2.5, sy - uy * 2.5
-            for along in (2.5, 3.5, 4.5):
+            # Before the start; else just past a room tag standing there (a stairwell's name
+            # and area), back along the walk line from its far edge.
+            past = sorted(
+                max(-ux * (px - sx) - uy * (py - sy) for px, py in ((r[0], r[1]), (r[2], r[1]),
+                                                                    (r[2], r[3]), (r[0], r[3])))
+                + half_h + 0.6
+                for r in room_boxes
+                if r[0] - 15 < sx < r[2] + 15 and r[1] - 15 < sy < r[3] + 15
+            )  # fmt: skip
+            for along in (2.5, 3.5, 4.5, *(a for a in past if 4.5 < a < 25)):
                 found = None
                 for side in (0, 1, -1):
                     cx = sx - ux * along - uy * side * (half_w + 1)
@@ -2325,7 +2418,11 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                         cx + half_w + 0.3,
                         cy + half_h + 0.3,
                     )
-                    if not any(crosses(box, a, b) for a, b in obstacles):
+                    # Nor on a room's tag (a stairwell's name and area stood under its UP).
+                    if not any(crosses(box, a, b) for a, b in obstacles) and not any(
+                        box[0] < r[2] and r[0] < box[2] and box[1] < r[3] and r[1] < box[3]
+                        for r in room_boxes
+                    ):
                         found = (cx, cy)
                         break
                 if found:
@@ -2539,24 +2636,50 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 corners.append(paper(point))
             x0, x1 = sorted(c[0] for c in corners)
             y0, y1 = sorted(c[1] for c in corners)
-            head = (x1 + 5, y0 - 5)
             label = view.get("sheet_number") or str(number)  # text() escapes it
+            # Off the region's top right corner, as Revit puts it; else off the next corner
+            # where the head and its name stay clear of the door and window marks and room
+            # tags already drawn (a door's mark stood under a callout's name).
+            name_w = len(view["title"]) * 2.5 * 0.65
+            options = []
+            for reach, (cx, cy, dx, dy) in [
+                (r, c) for r in (5, 9)
+                for c in ((x1, y0, 1, -1), (x0, y0, -1, -1), (x1, y1, 1, 1), (x0, y1, -1, 1))
+            ]:  # fmt: skip
+                head = (cx + reach * dx, cy + reach * dy)
+                ends = (head[0] - 4, head[0] + 5.5 + name_w) if dx > 0 else (
+                    head[0] - 5.5 - name_w, head[0] + 4)  # fmt: skip
+                options.append(
+                    ((cx, cy), head, dx, dy, (ends[0], head[1] - 4, ends[1], head[1] + 4))
+                )
+
+            def covered(area):
+                return sum(
+                    max(0, min(area[2], t[2]) - max(area[0], t[0]))
+                    * max(0, min(area[3], t[3]) - max(area[1], t[1]))
+                    for t in tag_boxes + room_boxes
+                )
+
+            # The first corner clear of them, else the one least over them.
+            (cx, cy), head, dx, dy, _ = min(
+                options, key=lambda o: (covered(o[4]) > 0, covered(o[4]), options.index(o))
+            )
             annotations.append(
                 f'<g class="callout" data-views="{html.escape(view["id"])}">'
                 f'<rect class="callout-region" x="{x0:.3f}" y="{y0:.3f}" width="{x1 - x0:.3f}" '
                 f'height="{y1 - y0:.3f}" rx="1.5" fill="none" stroke="#24343b" '
                 'stroke-width=".18" stroke-dasharray="4 1.5 1 1.5"/>'
-                f'<path class="callout-leader" d="M{x1:.3f},{y0:.3f} L{head[0] - 2.83:.3f},'
-                f'{head[1] + 2.83:.3f}" stroke="#24343b" stroke-width=".18" fill="none"/>'
+                f'<path class="callout-leader" d="M{cx:.3f},{cy:.3f} L{head[0] - 2.83 * dx:.3f},'
+                f'{head[1] - 2.83 * dy:.3f}" stroke="#24343b" stroke-width=".18" fill="none"/>'
                 f'<circle class="callout-head" cx="{head[0]:.3f}" cy="{head[1]:.3f}" r="4" '
                 'stroke="#24343b" stroke-width=".25" fill="white"/>'
                 + text(head[0], head[1] + 0.9, label, 2.5, "middle", 'class="callout-number"')
                 + text(
-                    head[0] + 5.5,
+                    head[0] + 5.5 * dx,
                     head[1] + 0.9,
                     view["title"],
                     2.5,
-                    "start",
+                    "start" if dx > 0 else "end",
                     'class="callout-name"',
                 )
                 + "</g>"
@@ -2566,7 +2689,9 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         # not an unverified true-north claim.
         from tetragon.sheet_annotations import grid_north_mark
 
-        north = grid_north_mark(project.get("site"), width)
+        north = grid_north_mark(
+            project.get("site"), width, view_turn_deg=drawing.get("view_turn_deg", 0.0)
+        )
         if north:
             annotations.append(north)
         else:
@@ -2646,11 +2771,29 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                 ],
             )
 
+    # Party lines after the rest, their labels kept off the dimension values drawn by then
+    # (a balcony's "Ca. 1300" beside the wall head where a party line starts) as off the room
+    # tags; their lines go in where the rest began, under it as before.
+    from tetragon.label_collisions import label_boxes
+
+    items = drawing.get("annotations", [])
+    begin = len(annotations)
     annotations.extend(
         render_annotations(
-            drawing.get("annotations", []), paper, text, dimension, path, width, height, gaps
-        )
+            [a for a in items if a["kind"] != "party_line"],
+            paper,
+            text,
+            dimension,
+            path,
+            width,
+            height,
+            gaps,
+        )  # fmt: skip
     )
+    annotations[begin:begin] = render_annotations(
+        [a for a in items if a["kind"] == "party_line"], paper, text, dimension, path, width,
+        height, gaps, avoid=room_boxes + label_boxes(annotations, "dimension-label"),
+    )  # fmt: skip
     # Revision clouds over the rest, each tagged with its revision's number.
     from tetragon.revisions import cloud_svg, current, on_sheet, schedule_svg
 

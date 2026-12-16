@@ -1,6 +1,15 @@
+import os
+
 import pytest
 
 from tetragon.models import Project
+
+# Git exports its repository to hooks (GIT_DIR, GIT_INDEX_FILE, ...). Under a pre-push gate, a
+# test that runs git on a repository of its own would reach this one instead: one test
+# re-initialised it as bare and filled its index. Tests start without them.
+for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX"):  # fmt: skip
+    os.environ.pop(_name, None)
 
 
 @pytest.fixture

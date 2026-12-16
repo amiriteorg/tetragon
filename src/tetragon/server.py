@@ -17,15 +17,60 @@ from tetragon.library import Family, FamilyLibrary
 from tetragon.mcp_results import (
     AuditFindingsPage,
     AuditResult,
+    BuildingHeights,
+    BuildingScheduleResult,
     BuildResult,
+    CoordinatesResult,
+    DetailFamiliesResult,
+    DhmCourtyards,
+    DhmTower,
+    DhmWingRoofs,
+    DiffResult,
+    ElementPhotos,
+    ElementsAtResult,
     ElementsPage,
+    FamiliesResult,
+    FamilyResult,
+    FamilySchemaResult,
+    FamilyUsageResult,
+    GeocodeResult,
+    GraphicalScheduleResult,
+    GroupsResult,
     InspectResult,
+    InstanceCheckResult,
+    JobRecord,
+    JobsPage,
+    KeynoteTableResult,
+    LayoutCheckResult,
+    LintResult,
+    LookCheckResult,
+    LooksResult,
+    OpeningScheduleResult,
     PackageResult,
+    ParcelsResult,
+    PhotoComparison,
+    PreviewResult,
+    ReferenceMeasurement,
+    RegistryPage,
+    RelationsResult,
     RenderResult,
+    RepeatedElementsResult,
     RevisionsPage,
+    RoomBoundariesResult,
     SchedulePage,
     SchedulesResult,
+    ShotPlan,
+    SiteOverview,
+    SitePlanning,
+    SkraafotoPage,
+    SkraafotoView,
+    SourceEvidenceResult,
+    StairFlightProposal,
     StatusResult,
+    StreetViewResult,
+    SweepProfileResult,
+    TracedPoints,
+    ViewsResult,
 )
 from tetragon.models import (
     Calibration,
@@ -33,6 +78,7 @@ from tetragon.models import (
     DrawingAnnotation,
     Element,
     Evidence,
+    FormPlane,
     Grid,
     Project,
     Room,
@@ -79,6 +125,7 @@ TOOLS = {
     "save_family_from_element": ("Save family from element", "W", False),
     "profile_family_from_view": ("Profile family from view", "W", False),
     "form_family_from_view": ("Form family from view", "W", False),
+    "parametrize_form_family": ("Parametric form family", "W", False),
     "instantiate_family": ("Instantiate family", "R", False),
     "place_family_instances": ("Place family instances", "D", False),
     "link_family_instances": ("Link family instances", "W", False),
@@ -98,6 +145,7 @@ TOOLS = {
     # Openings, joins and modelling
     "set_opening_sill_heights": ("Set sill heights", "W", False),
     "set_opening_head_heights": ("Set head heights", "W", False),
+    "align_door_lines": ("Align door lines", "W", False),
     "add_roof_over_walls": ("Roof over walls", "W", False),
     "add_sweep_along_walls": ("Sweep along walls", "W", False),
     "attach_walls": ("Attach walls", "W", False),
@@ -148,6 +196,7 @@ TOOLS = {
     "add_wall_reveal": ("Add wall reveal", "D", False),
     "cut_wall_opening": ("Cut wall opening", "D", False),
     "add_ramp": ("Add ramp", "W", False),
+    "add_stair": ("Add stair", "W", False),
     "stack_stair": ("Stack stair over levels", "W", False),
     "flip_elements": ("Flip elements", "W", False),
     "add_model_text": ("Add model text", "W", False),
@@ -168,6 +217,10 @@ TOOLS = {
     "place_matchlines": ("Place matchlines", "W", False),
     "add_model_line": ("Add model line", "W", False),
     "add_in_place_form": ("Add in-place form", "W", False),
+    "add_floor": ("Add floor", "W", False),
+    "add_ceiling": ("Add ceiling", "W", False),
+    "add_room": ("Add room", "W", False),
+    "add_curtain_wall": ("Add curtain wall", "W", False),
     "add_curtain_system": ("Add curtain system by face", "W", False),
     "add_by_face": ("Add walls, floors or a roof by face", "W", False),
     "add_wall_dimensions": ("Dimension entire walls", "W", False),
@@ -263,7 +316,7 @@ TOOLSETS = {
     "families": (
         "list_families", "get_family", "get_family_schema", "instantiate_family",
         "save_family", "save_family_from_element", "profile_family_from_view",
-        "form_family_from_view",
+        "form_family_from_view", "parametrize_form_family",
         "check_family_instance", "family_history",
         "restore_family_revision", "place_family_instances", "link_family_instances",
         "update_family_instances", "get_family_usage", "find_repeated_elements",
@@ -273,10 +326,14 @@ TOOLSETS = {
     "modelling": (
         "add_roof_over_walls", "add_sweep_along_walls", "add_dormers", "attach_walls",
         "set_wall_join", "add_roof_rainwater", "add_extruded_roof", "cut_roof_opening",
+        "align_door_lines",
         "apply_facade_spec",
-        "cut_shaft", "cut_wall_opening", "add_wall_reveal", "add_ramp", "stack_stair",
+        "cut_shaft", "cut_wall_opening", "add_wall_reveal", "add_ramp", "add_stair",
+        "stack_stair",
         "flip_elements", "add_model_text", "add_paint", "join_geometry", "add_in_place_form",
-        "add_curtain_system", "set_curtain_panel", "add_by_face", "update_to_face",
+        "add_floor", "add_ceiling", "add_room", "add_curtain_wall", "add_curtain_system", "set_curtain_panel",
+        "add_by_face",
+        "update_to_face",
         "set_phase", "demolish",
     ),
     "detail": (
@@ -635,7 +692,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         storey: str | None = None,
         radius_mm: float = 50.0,
         kinds: list[str] | None = None,
-    ) -> dict:
+    ) -> ElementsAtResult:
         """Find every element (and room) whose plan outline, segment or footprint contains or lies within radius_mm of point_mm [x, y] in local millimetres, sorted by distance_mm ascending. Supports walls (with thickness), openings on walls, slabs, ceilings, roofs, balconies, dormers, columns, fixtures, railings, sweeps/cornices/gutters, stairs and rooms."""
         from tetragon.query import find_elements_at as find_at
 
@@ -648,7 +705,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         )
 
     @tool()
-    def get_element_relations(project_id: str, element_id: str) -> dict:
+    def get_element_relations(project_id: str, element_id: str) -> RelationsResult:
         """Inspect one element's relationships: host, hosted elements (openings/dormers), wall_joins at each end (and T-junctions), cap_by and capped_elements, trim_by and trimmed_elements, phase_created, phase_demolished, design_option and family."""
         from tetragon.query import element_relations
 
@@ -662,7 +719,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         points: list[list[float]],
         from_frame: Literal["local", "map"],
         to_frame: Literal["local", "map"],
-    ) -> dict:
+    ) -> CoordinatesResult:
         """Convert [x, y] or [x, y, z] points between local model millimetres ('local') and EPSG:25832 map metres with optional DVR90 elevation ('map') using project.site origin and north_angle_deg. Refuses projects whose site origin has not been georeferenced."""
         from tetragon.query import convert_coordinates as convert_coords
 
@@ -762,6 +819,10 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         """An edit's result: a dry run's as it is, else written_with()'s."""
         return result if dry_run else written_with(result, response, since)
 
+    def previewed(result, dry_run, response, since):
+        """A saved project's result as written() gives it, or a dry run's preview as it is."""
+        return result if dry_run else written(result, response, since)
+
     @tool()
     def set_element_parameters(
         project_id: str,
@@ -772,7 +833,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Change named fields of elements without resending their records, as Revit's Properties palette sets a value on every selected element: values {field: value}, e.g. {"width_mm": 1200, "sill_mm": 900}, applied in order; fields the records don't name keep their values. "head_height" (Revit's Head Height, from the wall's base) moves a window's or door's sill and keeps its height; "phase_created" and "phase_demolished" phase what each element hosts too; "storey" takes a wall's doors and windows (a roof's dormers) to the new level with it; a roof's gutters follow a changed roof. id and kind can't be set. evidence records each value's source as its parameter evidence. Pinned elements refuse moves. The whole result is validated or nothing is saved; dry_run=true says what would change and every validation error, saving nothing. A change to nothing saves nothing (unchanged: true)."""
+        """Change named fields of elements without resending their records, as Revit's Properties palette sets a value on every selected element: values {field: value}, e.g. {"width_mm": 1200, "sill_mm": 900}, applied in order; fields the records don't name keep their values. A dotted field sets one field of a nested record and keeps the rest, e.g. {"curtain.corner_mullion": "quad", "curtain.u_spacing_mm": 1200} on curtain walls (refused for an element without it). "head_height" (Revit's Head Height, from the wall's base) moves a window's or door's sill and keeps its height; "phase_created" and "phase_demolished" phase what each element hosts too; "storey" takes a wall's doors and windows (a roof's dormers) to the new level with it; a roof's gutters follow a changed roof. id and kind can't be set. evidence records each value's source as its parameter evidence. Pinned elements refuse moves. The whole result is validated or nothing is saved; dry_run=true says what would change and every validation error, saving nothing. A change to nothing saves nothing (unchanged: true)."""
         result = service.set_parameters(
             project_id, expected_revision, ids, values,
             evidence.model_dump(mode="json") if evidence is not None else None, dry_run,
@@ -792,6 +853,30 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         """Revit's Shaft Opening: cut a plan outline ([[x, y], ...] local mm, closed, 3 points or more) through the floors of the levels above base_level up to and including top_level, and the ceilings from base_level up to below top_level, as an opening in each (a stairwell, lift or service shaft). The base level's own floor stays. Floors and ceilings it misses are left; one it lies only partly over is refused, naming it. Returns cut (the ids of the floors and ceilings opened) beside the result; dry_run=true says what would change."""
         result = service.cut_shaft(project_id, expected_revision, outline, base_level, top_level,
                                    dry_run)  # fmt: skip
+        return edited(result, dry_run, response, expected_revision)
+
+    @tool()
+    def add_stair(
+        project_id: str,
+        expected_revision: int,
+        storey_id: str,
+        start: tuple[float, float] | None = None,
+        picks: list[tuple[float, float]] | None = None,
+        width_mm: float | None = None,
+        winders: bool = False,
+        riser_lines: list[tuple[tuple[float, float], tuple[float, float]]] | None = None,
+        runs: list[list[tuple[tuple[float, float], tuple[float, float]]]] | None = None,
+        landings: list[list[tuple[float, float]]] | None = None,
+        centre: tuple[float, float] | None = None,
+        clockwise: bool = False,
+        railings: bool = True,
+        dry_run: bool = False,
+        response: Response = "full",
+    ) -> dict:
+        """Revit's Stair from storey_id to the level above, drawn one of three ways (local mm). By its runs: start (the middle of its first riser) and picks (where each run ends; a landing as deep as the stair is wide follows each, and the next run leaves it straight on, left or right toward the next pick; the last run takes the risers that remain), width_mm (980 by default), winders=true winding its quarter turns. By sketch: riser_lines [[left end, right end], ...] in climbing order (a gap much deeper than the going, or a turn over 30°, starts the next run with a flat landing between), or runs (each its own riser lines) with optional landings (outlines; by default the rectangle from one run's last line to the next run's first: a turn's square, a U's half landing). Spiral: centre and start (its first riser's outer end), width_mm (the radius less a 100 mm post by default), clockwise. Risers are equal, at most 180 high (a sketched stair: one per riser line); goings 280. Railings follow both sides of each run unless railings=false. Returns added (the stair's and railings' ids) beside the result; dry_run=true says what would change. stack_stair repeats it up further levels."""
+        result = service.add_stair(project_id, expected_revision, storey_id, start, picks,
+                                   width_mm, winders, riser_lines, runs, landings, centre,
+                                   clockwise, railings, dry_run)  # fmt: skip
         return edited(result, dry_run, response, expected_revision)
 
     @tool()
@@ -845,7 +930,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's roof opening (Architecture › Opening › Vertical, By Face): cut a plan outline ([[x, y], ...] local mm, 3 points or more, inside the roof's footprint) through roof_id, straight down (cut='vertical': a chimney's or shaft's hole) or square to the slope it lies on (cut='face': a skylight's well). remove=n takes the roof's opening number n (from 1) away. Plans, sections and elevations show it in the roof's own cut. Returns openings (how many the roof has) beside the result; dry_run=true says what would change."""
+        """Revit's roof opening (Architecture › Opening › Vertical, By Face): cut a plan outline ([[x, y], ...] local mm, 3 points or more, inside the roof's footprint) through roof_id, straight down (cut='vertical': a chimney's or shaft's hole) or square to the slope it lies on (cut='face': a skylight's well). remove=n takes the roof's opening number n (from 1) away. A Roof by Extrusion (add_extruded_roof) takes both: each a void it is cut by, straight down through its whole height, or (face) square to the slope under the opening. Plans, sections and elevations show it in the roof's own cut. Returns openings (how many the roof has) beside the result; dry_run=true says what would change."""
         result = service.cut_roof_opening(project_id, expected_revision, roof_id, outline, cut,
                                           remove, dry_run)  # fmt: skip
         return edited(result, dry_run, response, expected_revision)
@@ -914,12 +999,12 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         return edited(result, dry_run, response, expected_revision)
 
     @tool()
-    def list_model_groups(project_id: str) -> dict:
+    def list_model_groups(project_id: str) -> GroupsResult:
         """Revit's Model Groups in a project: each group's id and name, and its instances (id, plan origin, rotation and member count). A group's definition is any of its instances: edit one's members, then sync_model_group from it."""
         return {"project_id": project_id, **service.list_model_groups(project_id)}
 
     @tool()
-    def list_detail_groups(project_id: str) -> dict:
+    def list_detail_groups(project_id: str) -> GroupsResult:
         """Revit's Detail Groups in a project: each group's id and name, and its instances (id, view, origin in the view's frame, rotation and member count). Edit one instance's detailing, then detail_group action sync from it."""
         return {"project_id": project_id, **service.list_detail_groups(project_id)}
 
@@ -989,7 +1074,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Finish Edit Group: after editing one instance's members (instance_id), rebuild every other instance of its group from it, each at its own origin and rotation. The other instances' members are replaced by copies with new ids; what they hosted outside the group and annotations on them go with them (removed lists them). dry_run=true says what would change."""
+        """Revit's Finish Edit Group: after editing one instance's members (instance_id), rebuild every other instance of its group from it, each at its own origin and rotation. The other instances' members are rebuilt in place, keeping their ids (each matched by kind and place, a hosted one by its host and offset), so tags, dimensions and other references to them stay; a member added to the source arrives with a new id, and one taken out of it goes from the others with what it hosted outside the group and the annotations on it (removed lists them). dry_run=true says what would change."""
         result = service.sync_model_group(project_id, expected_revision, instance_id, dry_run)
         return edited(result, dry_run, response, expected_revision)
 
@@ -1157,9 +1242,70 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Model by Face on an in-place form or mass (add_in_place_form, best mass=true). element "wall": a wall on each upright side face in faces ("side:N", the face over the form's outline edge N), from the form's base up its height, its Location Line (location) on the face and its exterior facing out; walls on neighbouring faces run to where they meet. element "floor" (Mass Floors and Floor by Face): a floor at every level the form spans from its base up to (not at) its top, its boundary the form's section there; faces is left out. element "roof" (Roof by Face): a flat roof on the form's top, its outline the top's, its underside on it, no overhang (faces left out or ["top"]); or, with faces every "side:N" of a blend whose sides are planes (each top edge parallel to its base edge, set in 100 mm or more), a roof over its base rising along those sides and flat over the top, its underside on the faces; sides set in differently slope differently, each edge at its own pitch (edge_pitches_deg); or on a revolution's curved top (a dome or a cone; faces left out), facets round its axis whose middles lie on it (their corners within 25 mm of the foot's circle), the profile's knees following its curve; its top must rise in to the axis, steadily or in upright or steep steps: a stretch at 80° or more (a lantern's drum, a dome's steep foot, a spire) takes no roof, the roof below it ending there with an opening it stands through and the next starting on top of it; 11 slopes a tier at most. like_id: an existing wall, floor or roof whose type (thickness, layers, material) they take, else the default type. Each records its form and face; after the form changes, update_to_face makes them again from it. Returns added beside the result; dry_run=true says what would change."""
+        """Revit's Model by Face on an in-place form or mass (add_in_place_form, best mass=true). element "wall": a wall on each upright side face in faces ("side:N", the face over the form's outline edge N), from the form's base up its height, its Location Line (location) on the face and its exterior facing out; walls on neighbouring faces run to where they meet. On a revolution with an upright curved side (a drum), faces ["round"] (or its halves "round:0", "round:1") makes two curved walls, each a half circle, on that side. element "floor" (Mass Floors and Floor by Face): a floor at every level the form spans from its base up to (not at) its top, its boundary the form's section there (in a revolution, the circle of its profile's widest radius at that height, faceted within 25 mm); faces is left out. element "roof" (Roof by Face): a flat roof on the form's top, its outline the top's, its underside on it, no overhang (faces left out or ["top"]); or, with faces every "side:N" of a blend whose sides are planes (each top edge parallel to its base edge, set in 100 mm or more), a roof over its base rising along those sides and flat over the top, its underside on the faces; sides set in differently slope differently, each edge at its own pitch (edge_pitches_deg); or on a revolution's curved top (a dome or a cone; faces left out), facets round its axis whose middles lie on it (their corners within 25 mm of the foot's circle), the profile's knees following its curve; its top must rise in to the axis, steadily or in upright or steep steps: a stretch at 80° or more (a lantern's drum, a dome's steep foot, a spire) takes no roof, the roof below it ending there with an opening it stands through and the next starting on top of it; 11 slopes a tier at most. like_id: an existing wall, floor or roof whose type (thickness, layers, material) they take, else the default type. Each records its form and face; after the form changes, update_to_face makes them again from it. Returns added beside the result; dry_run=true says what would change."""
         result = service.add_by_face(project_id, expected_revision, form_id, element, faces,
                                      like_id, location, dry_run)  # fmt: skip
+        return edited(result, dry_run, response, expected_revision)
+
+    @tool()
+    def add_floor(
+        project_id: str,
+        expected_revision: int,
+        storey_id: str,
+        wall_ids: list[str] | None = None,
+        outline: list[list[float]] | None = None,
+        like_id: str | None = None,
+        thickness_mm: float | None = None,
+        dry_run: bool = False,
+        response: Response = "full",
+    ) -> dict:
+        """Revit's Floor on storey_id, its top at the level. Its boundary by Pick Walls: wall_ids, the walls around it in order, each corner where one wall's centre line meets the next's (parallel neighbours are refused: pick them in order); or sketched: outline [[x, y], ...] (local mm, 3 or more corners). Give one of the two. like_id takes another floor's type (thickness, layers, material), else the default 200 mm floor; thickness_mm changes the thickness, the top staying put. Edit its boundary afterwards with set_element_parameters ({"outline": [...]}). Returns added (the floor's id) beside the result; dry_run=true says what would change."""
+        result = service.add_floor(project_id, expected_revision, storey_id, wall_ids, outline,
+                                   like_id, thickness_mm, dry_run)  # fmt: skip
+        return edited(result, dry_run, response, expected_revision)
+
+    @tool()
+    def add_ceiling(
+        project_id: str,
+        expected_revision: int,
+        storey_id: str,
+        room_id: str | None = None,
+        wall_ids: list[str] | None = None,
+        outline: list[list[float]] | None = None,
+        like_id: str | None = None,
+        height_mm: float | None = None,
+        dry_run: bool = False,
+        response: Response = "full",
+    ) -> dict:
+        """Revit's Ceiling on storey_id, its boundary one of: room_id, a room's outline (at its walls' faces, as Revit's Automatic Ceiling finds it); wall_ids, the walls around it in order (Pick Walls, corners where their centre lines meet); or outline [[x, y], ...] (local mm, 3 or more corners). like_id takes another ceiling's type (thickness, material), else the default 25 mm plasterboard; height_mm sets its underside above the level (default 2600). Reflected ceiling plans draw it. Returns added (the ceiling's id) beside the result; dry_run=true says what would change."""
+        result = service.add_ceiling(project_id, expected_revision, storey_id, room_id, wall_ids,
+                                     outline, like_id, height_mm, dry_run)  # fmt: skip
+        return edited(result, dry_run, response, expected_revision)
+
+    @tool()
+    def add_curtain_wall(
+        project_id: str,
+        expected_revision: int,
+        storey_id: str,
+        points: list[list[float]],
+        height_mm: float | None = None,
+        thickness_mm: float = 150.0,
+        closed: bool = False,
+        u_spacing_mm: float = 1500.0,
+        v_spacing_mm: float = 1500.0,
+        mullion_width_mm: float = 60.0,
+        mullion_profile: Literal["rectangular", "circular"] = "rectangular",
+        corner_mullion: Literal["none", "quad", "l", "trapezoid", "v"] = "none",
+        corner_mullion_mm: float | None = None,
+        dry_run: bool = False,
+        response: Response = "full",
+    ) -> dict:
+        """Revit's Curtain Wall drawn as a chain: a straight curtain wall on each leg of points ([[x, y], ...] local mm, 2 to 50, legs 300 mm or longer; closed=true adds the leg back to the first) on storey_id, from its level up height_mm (the storey's height when left out), thickness_mm deep. Each is divided into equal bays no wider than u_spacing_mm and rows no taller than v_spacing_mm, with mullions mullion_width_mm wide (rectangular or circular) on every grid line and glass between. Legs meet at their corners on one edge mullion, or on the corner mullion named (quad, l, trapezoid or v, sized by corner_mullion_mm). Drawn along a straight basic wall, a curtain wall cuts its own opening through it. Refine a wall's grid afterwards with set_element_parameters ({"curtain.u_spacing_mm": 1200}), set_curtain_panel (Solid or Empty panels). Returns added (the wall ids) beside the result; dry_run=true says what would change."""
+        grid = {"u_spacing_mm": u_spacing_mm, "v_spacing_mm": v_spacing_mm,
+                "mullion_width_mm": mullion_width_mm, "mullion_profile": mullion_profile,
+                "corner_mullion": corner_mullion, "corner_mullion_mm": corner_mullion_mm}  # fmt: skip
+        result = service.add_curtain_wall(project_id, expected_revision, storey_id, points, grid,
+                                          height_mm, thickness_mm, closed, dry_run)  # fmt: skip
         return edited(result, dry_run, response, expected_revision)
 
     @tool()
@@ -1176,7 +1322,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Curtain System by Face: a curtain grid laid on faces of the in-place form form_id (best an In-Place Mass, add_in_place_form mass=true, so only the glass shows). faces names them: "side:N" the face over the form's outline edge N (corner N to N+1), "top" its top; flat faces only (an extrusion's, a blend's flat sides and top; no revolution). Each face is divided into equal bays no wider than u_spacing_mm (level, along it; along x on the top) and rows no taller than v_spacing_mm (up it; along y on the top), with mullions mullion_width_mm wide and depth_mm deep on every grid line and round each face's edges, and glass panel_mm thick between, centred on the face. It follows its form when the form is edited, moved, rotated or mirrored, and goes when the form is deleted. Prints in plans, sections and elevations, renders as glass and metal and exports to IFC as a curtain wall. Returns added beside the result; dry_run=true says what would change."""
+        """Revit's Curtain System by Face: a curtain grid laid on faces of the in-place form form_id (best an In-Place Mass, add_in_place_form mass=true, so only the glass shows). faces names them: "side:N" the face over the form's outline edge N (corner N to N+1), "top" its top; flat faces (an extrusion's, a blend's flat sides and top), or a revolution's upright curved side (a drum) as flat facets each within 25 mm of the curve: faces ["round"] for all of them, or "round:K" for one. Each face is divided into equal bays no wider than u_spacing_mm (level, along it; along x on the top) and rows no taller than v_spacing_mm (up it; along y on the top), with mullions mullion_width_mm wide and depth_mm deep on every grid line and round each face's edges, and glass panel_mm thick between, centred on the face. It follows its form when the form is edited, moved, rotated or mirrored, and goes when the form is deleted. Prints in plans, sections and elevations, renders as glass and metal and exports to IFC as a curtain wall. Returns added beside the result; dry_run=true says what would change."""
         result = service.add_curtain_system(project_id, expected_revision, form_id, faces,
                                             u_spacing_mm, v_spacing_mm, mullion_width_mm,
                                             panel_mm, depth_mm, dry_run)  # fmt: skip
@@ -1283,12 +1429,12 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         return edited(result, dry_run, response, expected_revision)
 
     @tool()
-    def list_families() -> dict:
+    def list_families() -> FamiliesResult:
         """Get the built-in presets (wall thicknesses, manufacturer-reference windows/doors, Danish steel balconies, cornices and gutters) and the workspace's saved custom families. A custom family that extends another lists its resolved parameters, with what it stores itself in own_parameters. Product metadata separates published facts from modeling assumptions."""
         return families.list()
 
     @tool()
-    def get_family(family_id: str) -> dict:
+    def get_family(family_id: str) -> FamilyResult:
         """Read one family: resolved parameters, lineage (nearest first, each with the revision it is pinned to), the custom record, families built on it, and its instances across the workspace (current, behind the latest revision, or unlinked)."""
         return families.get(family_id)
 
@@ -1310,14 +1456,14 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
             "ceiling",
             "fixture",
         ],
-    ) -> dict:
+    ) -> FamilySchemaResult:
         """Field specs for a kind's family parameters: type, bounds, default, enum values, unit, help and whether the field is placement (chosen per instance) rather than type."""
         from tetragon.library import family_schema
 
         return family_schema(kind)
 
     @tool()
-    def check_family_instance(element: dict) -> dict:
+    def check_family_instance(element: dict) -> InstanceCheckResult:
         """Validate one element record without a project: {valid, errors[loc, msg]}. Missing placement gets neutral stand-ins; host fit and overlaps are checked when the batch is applied."""
         from tetragon.library import validate_element
 
@@ -1330,9 +1476,12 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         return families.history(family_id)
 
     @tool()
-    def restore_family_revision(family_id: str, revision: int, expected_revision: int) -> dict:
-        """Save an earlier revision of a custom family as its newest revision; nothing in history is lost. Families built on it are re-pinned. Existing instances change only through update_family_instances."""
-        return families.restore(family_id, revision, expected_revision).model_dump(mode="json")
+    def restore_family_revision(
+        family_id: str, revision: int, expected_revision: int, dry_run: bool = False
+    ) -> dict:
+        """Save an earlier revision of a custom family as its newest revision; nothing in history is lost. Families built on it are re-pinned. Existing instances change only through update_family_instances. dry_run=true checks it and says what would be saved (its record, revision and the families that would be pinned to it), writing nothing."""
+        restored = families.restore(family_id, revision, expected_revision, dry_run)
+        return restored if dry_run else restored.model_dump(mode="json")
 
     @tool()
     def save_family_from_element(
@@ -1344,11 +1493,12 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         description: str = "",
         tags: list[str] | None = None,
         expected_revision: int | None = None,
+        dry_run: bool = False,
     ) -> dict:
-        """Save an existing element's type to the library as a custom family, for reuse in every project of the workspace. Placement (host, offset, sill, origin, path), joins (trims, caps, outlets), identity and evidence stay behind; an in-place form's shape (outline, a blend's top, a revolution's axis and profile, height) is kept about the middle of its outline, its insertion point, so place_family_instances can place it anywhere (Revit's loadable Generic Model). With extends (a preset or custom family of the same kind) only the values that differ from it are stored. Updating an existing family needs its expected_revision. The project itself is not changed: link the element and its twins with link_family_instances."""
+        """Save an existing element's type to the library as a custom family, for reuse in every project of the workspace. Placement (host, offset, sill, origin, path), joins (trims, caps, outlets), identity and evidence stay behind; an in-place form's shape (outline, a blend's top, a revolution's axis and profile, height) is kept about the middle of its outline, its insertion point, so place_family_instances can place it anywhere (Revit's loadable Generic Model). With extends (a preset or custom family of the same kind) only the values that differ from it are stored. Updating an existing family needs its expected_revision. The project itself is not changed: link the element and its twins with link_family_instances. dry_run=true checks it and says what would be saved (its record, revision and the families that would be pinned to it), writing nothing."""
         return service.family_from_element(
             project_id, element_id, family_id, name, extends, description, tags or (),
-            expected_revision,
+            expected_revision, dry_run=dry_run,
         )  # fmt: skip
 
     @tool()
@@ -1362,11 +1512,12 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         kind: Literal["sweep", "cornice", "gutter"] = "sweep",
         material: str = "",
         expected_revision: int | None = None,
+        dry_run: bool = False,
     ) -> dict:
-        """Revit's profile family sketched in a view (the Family Editor's sketch): the detail lines and filled regions line_ids of view_id (add_annotation kinds detail_line, filled_region; a section or drafting view, say) joined end to end into closed loops, their ends within 0.5 mm, and saved to the library as a sweep, cornice or gutter family: the largest loop its profile, the loops inside it its voids, in the view's frame about insertion_point ([x, y] in it, model mm: x right, y up; the profile's origin, which a sweep's path runs through). An open end, three lines meeting or a loop outside the profile is refused, naming where. New families omit expected_revision; updates require it. The project is not changed: place it with add_sweep_along_walls (family) or place_family_instances."""
+        """Revit's profile family sketched in a view (the Family Editor's sketch): the detail lines and filled regions line_ids of view_id (add_annotation kinds detail_line, filled_region; a section or drafting view, say) joined end to end into closed loops, their ends within 0.5 mm, and saved to the library as a sweep, cornice or gutter family: the largest loop its profile, the loops inside it its voids, in the view's frame about insertion_point ([x, y] in it, model mm: x right, y up; the profile's origin, which a sweep's path runs through). An open end, three lines meeting or a loop outside the profile is refused, naming where. New families omit expected_revision; updates require it. The project is not changed: place it with add_sweep_along_walls (family) or place_family_instances. dry_run=true checks it and says what would be saved (its record, revision and the families that would be pinned to it), writing nothing."""
         return service.profile_family_from_view(
             project_id, view_id, line_ids, insertion_point, family_id, name, kind, material,
-            expected_revision,
+            expected_revision, dry_run=dry_run,
         )  # fmt: skip
 
     @tool()
@@ -1381,12 +1532,29 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         material: str = "",
         expected_revision: int | None = None,
         shape: Literal["extrusion", "blend", "revolution"] = "extrusion",
+        dimension_ids: list[str] | None = None,
+        height_from: str | None = None,
+        dry_run: bool = False,
     ) -> dict:
-        """Revit's Generic Model family sketched in a view (the Family Editor's sketch of an extrusion or revolve): the detail lines and filled regions line_ids of view_id joined end to end into one closed outline (ends within 0.5 mm), about insertion_point ([x, y] in the view's frame, model mm), saved to the library as a form family. shape "extrusion": sketched in a plan, extruded height_mm. shape "blend": sketched in a plan as two loops, its base and inside it its top with as many corners (each paired with the base corner nearest it), lofted height_mm. shape "revolution": sketched in a section or elevation, the insertion point on the axis at the profile's foot, the profile (x out from the axis, y up) turned about it, as tall as the profile (height_mm left out). Place it with place_family_instances (at, rotation_deg) or the workbench's Component. An open end, a branch or a second loop is refused. New families omit expected_revision; updates require it. The project is not changed."""
+        """Revit's Generic Model family sketched in a view (the Family Editor's sketch of an extrusion or revolve): the detail lines and filled regions line_ids of view_id joined end to end into one closed outline (ends within 0.5 mm), about insertion_point ([x, y] in the view's frame, model mm), saved to the library as a form family. shape "extrusion": sketched in a plan, extruded height_mm. shape "blend": sketched in a plan as two loops, its base and inside it its top with as many corners (each paired with the base corner nearest it), lofted height_mm. shape "revolution": sketched in a section or elevation, the insertion point on the axis at the profile's foot, the profile (x out from the axis, y up) turned about it, as tall as the profile (height_mm left out). Place it with place_family_instances (at, rotation_deg) or the workbench's Component. An open end, a branch or a second loop is refused. dimension_ids (Revit's labelled dimensions) are the view's dimensions whose text names a parameter (e.g. "width_mm"), each across or up the view: they make it parametric (see parametrize_form_family). One whose two ends lie either side of the insertion point at the same distance gives planes at -1/2 and +1/2 of it (EQ). Any other moves its far end, so its near end stays. In a section they set a revolution's radius (across) and heights (up). height_from names a new parameter for an extrusion's or blend's height. New families omit expected_revision; updates require it. The project is not changed. dry_run=true checks it and says what would be saved (its record, revision and the families that would be pinned to it), writing nothing."""
         return service.form_family_from_view(
             project_id, view_id, line_ids, insertion_point, family_id, name, height_mm,
-            material, expected_revision, shape,
+            material, expected_revision, shape, dimension_ids or (), height_from, dry_run=dry_run,
         )  # fmt: skip
+
+    @tool()
+    def parametrize_form_family(
+        family_id: str,
+        dimensions: dict[str, float],
+        planes: dict[str, FormPlane],
+        expected_revision: int,
+        tolerance_mm: float = 0.5,
+        height_from: str | None = None,
+        dry_run: bool = False,
+    ) -> dict:
+        """Make an extrusion, blend or revolution form family parametric (a blend's top locks to the planes too; a revolution's profile points lock to planes across "r", a radius from its axis, and "z", a height above its base, so its height is its profile's top), as Revit's Family Editor locks a sketch to reference planes labelled with parameters: dimensions {name: mm} (e.g. {"width_mm": 1200, "depth_mm": 600}) and planes {name: {axis: "x"|"y" ("r"|"z" for a revolution), of: dimension, factor, offset_mm}} (a plane x = factor * dimension + offset_mm about the insertion point; e.g. left {axis x, of width_mm, factor -0.5}). Each sketch corner's x and y lock to the plane across that axis it lies on, within tolerance_mm at the given dimensions; the rest stay in mm. Every plane must hold a corner. height_from names the dimension that sets its height (Revit's Height parameter), e.g. "height_mm" with {"height_mm": 1100} in dimensions. Returns the family and how many corners each plane holds. Then a type that extends it, place_family_instances with dimensions, or set_element_parameters with dimensions (every one) reshapes the form; update_family_instances moves existing instances onto it. dry_run=true checks it and says what would be saved (its record, revision and the families that would be pinned to it), writing nothing."""
+        return service.parametrize_form_family(family_id, dimensions, planes, expected_revision,
+                                               tolerance_mm, height_from, dry_run)  # fmt: skip
 
     @tool()
     def place_family_instances(
@@ -1395,16 +1563,25 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         family_id: str,
         instances: list[dict],
         replace: bool = False,
+        dry_run: bool = False,
     ) -> dict:
-        """Place one or more instances of a family in one revision-checked batch. Each instance gives id, storey and placement, plus any instance overrides. A window or door gives host and exactly one of offset_mm (left edge from the wall start), centre_mm (its centre from the wall start) or at ([x, y] on the wall, projected onto its centre line); sill_mm is from the wall base. A form (Revit's loadable Generic Model, a family saved from an in-place form) gives at ([x, y], its insertion point) and optionally rotation_deg (anticlockwise), its family's shape moved there, or its own outline. Instances of a custom family record its current revision. Existing IDs need replace=true. The whole batch is validated (host fit, overlaps) or nothing is saved."""
-        return service.place_family(project_id, expected_revision, family_id, instances, replace)
+        """Place one or more instances of a family in one revision-checked batch. Each instance gives id, storey and placement, plus any instance overrides. A window or door gives host and exactly one of offset_mm (left edge from the wall start), centre_mm (its centre from the wall start) or at ([x, y] on the wall, projected onto its centre line); sill_mm is from the wall base. A form (Revit's loadable Generic Model, a family saved from an in-place form) gives at ([x, y], its insertion point) and optionally rotation_deg (anticlockwise), its family's shape moved there, or its own outline. Instances of a custom family record its current revision. Existing IDs need replace=true. The whole batch is validated (host fit, overlaps) or nothing is saved. dry_run=true says what would change, saving nothing."""
+        return service.place_family(
+            project_id, expected_revision, family_id, instances, replace, dry_run=dry_run
+        )
 
     @tool()
     def link_family_instances(
-        project_id: str, expected_revision: int, family_id: str, element_ids: list[str]
+        project_id: str,
+        expected_revision: int,
+        family_id: str,
+        element_ids: list[str],
+        dry_run: bool = False,
     ) -> dict:
-        """Make existing elements instances of a family's current revision, e.g. a group found by find_repeated_elements after saving it. Values that differ from the family are kept and reported as each instance's overrides; geometry does not change."""
-        return service.link_family(project_id, expected_revision, family_id, element_ids)
+        """Make existing elements instances of a family's current revision, e.g. a group found by find_repeated_elements after saving it. Values that differ from the family are kept and reported as each instance's overrides; geometry does not change. dry_run=true says what would change, saving nothing."""
+        return service.link_family(
+            project_id, expected_revision, family_id, element_ids, dry_run=dry_run
+        )
 
     @tool()
     def update_family_instances(
@@ -1420,7 +1597,9 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         )
 
     @tool()
-    def get_family_usage(family_id: str | None = None, project_id: str | None = None) -> dict:
+    def get_family_usage(
+        family_id: str | None = None, project_id: str | None = None
+    ) -> FamilyUsageResult:
         """Count family instances across the workspace's projects (or one project): per project, how many follow the family's current revision, lag behind it, or carry no revision."""
         return families.usage(family_id, [project_id] if project_id else None)
 
@@ -1431,7 +1610,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         min_count: int = 2,
         ignore_parameters: list[str] | None = None,
         limit: int = 20,
-    ) -> dict:
+    ) -> RepeatedElementsResult:
         """Find elements that share one type, in one project or across the workspace: candidates to save once as a family and reuse. Groups list member IDs per project, the families already in use, saved families or presets the type already matches, and suggested_parameters (the values that differ from schema defaults) ready for save_family. ignore_parameters (e.g. width_mm, height_mm) leaves those to each instance, so one family covers several sizes. Placement and joins never split a group."""
         return families.repeated(
             [project_id] if project_id else None, kinds, max(2, min_count),
@@ -1439,8 +1618,8 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         )  # fmt: skip
 
     @tool()
-    def check_building_layout(project_id: str, tolerance_mm: float = 5) -> dict:
-        """Check declared interior wall grids, unsupported endpoints and conflicts with other hosts' windows/doors. Each interior wall can declare its wing's grid_angle_deg. Errors block builds; free ends are warnings requiring review."""
+    def check_building_layout(project_id: str, tolerance_mm: float = 5) -> LayoutCheckResult:
+        """Check declared interior wall grids, unsupported endpoints, wall ends that stop short of another wall and conflicts with other hosts' windows/doors. Each interior wall can declare its wing's grid_angle_deg. Errors block builds; free ends (free_end) and ends within 500 mm short of the wall they point at (short_end: short_of, gap_mm) are warnings requiring review."""
         from tetragon.design_options import state
         from tetragon.layout import check_layout
 
@@ -1451,21 +1630,21 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         )
 
     @tool()
-    def lint_project(project_id: str, checks: list[str] | None = None) -> dict:
-        """Fast pure-Python pre-build health check (no FreeCAD required): runs layout checks, quality/evidence summary, per-wall opening fit and overlap checks, custom family revision drift, empty composed sheets and unannotated views, latest build freshness, and the latest geometry audit JSON on disk when present. checks filters to a subset of: layout, evidence, openings, families, sheets, build, audit. Returns {project_id, revision, ok, counts, errors, warnings, info}."""
+    def lint_project(project_id: str, checks: list[str] | None = None) -> LintResult:
+        """Fast pure-Python pre-build health check (no FreeCAD required): runs layout checks, quality/evidence summary, per-wall opening fit and overlap checks, glazed door transoms and glazing bars just off the window transoms on their facade (with the fix), balcony decks above their door's threshold or more than a step below, rainwater that doesn't connect (an eave of a roof with gutters left without one, a gutter run with no outlet, an outlet with no downpipe, a downpipe crossing a door, window or balcony), custom family revision drift, empty composed sheets and unannotated views, latest build freshness and labels printing over each other on its sheets, and the latest geometry audit JSON on disk when present. checks filters to a subset of: layout, evidence, openings, rainwater, families, sheets, build, audit. Returns {project_id, revision, ok, counts, errors, warnings, info}."""
         from tetragon.lint import lint_project as run_lint
 
         return run_lint(service.workspace, project_id, checks=checks)
 
     @tool()
-    def get_building_schedule(project_id: str) -> dict:
+    def get_building_schedule(project_id: str) -> BuildingScheduleResult:
         """Audit floors, finished levels, clear heights, opening sill/head levels and explicit parameter evidence. Lists unverified dimensions; numerical precision is not source accuracy."""
         from tetragon.documentation import building_schedule
 
         return building_schedule(service.workspace.load(project_id))
 
     @tool()
-    def get_opening_schedule(project_id: str) -> dict:
+    def get_opening_schedule(project_id: str) -> OpeningScheduleResult:
         """Read resolved window fag/pane sizes, sprosser, door leaves, fixed sidelights, swing and sill/head levels. Preserves parameter evidence and separate supplier references; does not certify dimensions or products."""
         from tetragon.documentation import opening_schedule
 
@@ -1531,16 +1710,35 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         opening_ids: list[str],
         sill_above_floor_mm: float,
         evidence: Evidence,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Set sill height above each opening's finished floor. Converts to host-wall base, retains evidence, validates head clearance and saves atomically. Do not call an assumed dimension measured."""
-        return written(
+        """Set sill height above each opening's finished floor. Converts to host-wall base, retains evidence, validates head clearance and saves atomically. Do not call an assumed dimension measured. dry_run=true says what would change, saving nothing."""
+        return previewed(
             service.set_sills(
-                project_id, expected_revision, opening_ids, sill_above_floor_mm, evidence
+                project_id,
+                expected_revision,
+                opening_ids,
+                sill_above_floor_mm,
+                evidence,
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
+
+    @tool()
+    def align_door_lines(
+        project_id: str,
+        expected_revision: int,
+        door_ids: list[str] | None = None,
+        dry_run: bool = False,
+        response: Response = "full",
+    ) -> dict:
+        """Line glazed doors up with the windows beside them: each door transom or horizontal glazing bar that misses the nearest window transom on its facade (same storey, wall facing the same way) by 10-150 mm, as lint_project's door_line_off_transom warns, is moved onto it (the door's transom_height_mm, then its glazing bars against the glass that leaves). door_ids limits it to those doors; left out, every such door. Returns the project and aligned (each line moved: door, line, z_mm, window, transom_z_mm, off_mm, fix); refused where nothing is off. The whole result is validated or nothing is saved; dry_run=true says what would change, saving nothing."""
+        result = service.align_door_lines(project_id, expected_revision, door_ids, dry_run)
+        return edited(result, dry_run, response, expected_revision)
 
     @tool()
     def set_opening_head_heights(
@@ -1549,13 +1747,20 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         opening_ids: list[str],
         head_above_floor_mm: float,
         evidence: Evidence,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Align selected opening heads above their own finished floor, preserving sills and resizing heights. Use only the openings whose source supports alignment. Requires evidence, validates frame/glazing/host clearance, and saves atomically. Does not infer which facade heads should align."""
-        return written(
+        """Align selected opening heads above their own finished floor, preserving sills and resizing heights. Use only the openings whose source supports alignment. Requires evidence, validates frame/glazing/host clearance, and saves atomically. Does not infer which facade heads should align. dry_run=true says what would change, saving nothing."""
+        return previewed(
             service.set_heads(
-                project_id, expected_revision, opening_ids, head_above_floor_mm, evidence
+                project_id,
+                expected_revision,
+                opening_ids,
+                head_above_floor_mm,
+                evidence,
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -1571,7 +1776,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         risers: int = 9,
         going_mm: float = 280,
         rotation_deg: float = 0,
-    ) -> dict:
+    ) -> StairFlightProposal:
         """Propose editable treads, closed risers and side stringers; does not mutate a project. Local ascent is +Y. Lower support must cover the first riser's 18 mm footprint; upper landing starts at risers * going. Add explicit trim_by links to adjoining slabs, apply a revision-controlled batch, then check clashes, bearing coverage and headroom. Geometry is provisional design, not structural/regulatory certification."""
         from tetragon.stair_details import closed_stair_flight_parts
 
@@ -1596,11 +1801,15 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         expected_revision: int,
         balcony_id: str,
         scale: int = 20,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Add native model-linked balcony plan/front/side details with dimensions, clear rail gaps and component callouts. Uses selected balcony geometry only; no structural approval claim. Default A3 1:20. Cardinal rotations only for these orthographic detail sheets."""
-        return written(
-            service.balcony_sheets(project_id, expected_revision, balcony_id, scale),
+        """Add native model-linked balcony plan/front/side details with dimensions, clear rail gaps and component callouts. Uses selected balcony geometry only; no structural approval claim. Default A3 1:20. Cardinal rotations only for these orthographic detail sheets. dry_run=true says what would change, saving nothing."""
+        return previewed(
+            service.balcony_sheets(
+                project_id, expected_revision, balcony_id, scale, dry_run=dry_run
+            ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -1614,10 +1823,11 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         projection_mm: float = 180,
         depth_mm: float = 300,
         replace_existing: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Fit four masonry closures and two outward stepped cornices to a rectangular gable roof and its four exterior walls. Roof footprint must match outer wall faces. Explicit derived solids, not live roof bindings: regenerate after changing roof or wall geometry. Existing generated IDs require replace_existing=true; separate trims are never deleted. Dimensions and profile remain design assumptions, not structural certification."""
-        return written(
+        """Fit four masonry closures and two outward stepped cornices to a rectangular gable roof and its four exterior walls. Roof footprint must match outer wall faces. Explicit derived solids, not live roof bindings: regenerate after changing roof or wall geometry. Existing generated IDs require replace_existing=true; separate trims are never deleted. Dimensions and profile remain design assumptions, not structural certification. dry_run=true says what would change, saving nothing."""
+        return previewed(
             service.roof_edge_details(
                 project_id,
                 expected_revision,
@@ -1626,7 +1836,9 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
                 projection_mm,
                 depth_mm,
                 replace_existing,
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -1638,20 +1850,24 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         band_id: str,
         host_wall_id: str,
         side: Literal["left", "right"],
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Fit an existing horizontal cornice band to the left/right face looking from host start to end. Uses actual wall thickness, preserves span/profile/height and records derivation. Explicit geometry: refit after host changes. Does not infer which side is exterior, trim collisions, or certify attachment."""
+        """Fit an existing horizontal cornice band to the left/right face looking from host start to end. Uses actual wall thickness, preserves span/profile/height and records derivation. Explicit geometry: refit after host changes. Does not infer which side is exterior, trim collisions, or certify attachment. dry_run=true says what would change, saving nothing."""
         from tetragon.facade_details import fit_band
 
         band = fit_band(service.workspace.load(project_id), band_id, host_wall_id, side)
+        elements = [band.model_dump(mode="json")]
+        if dry_run:
+            return service.preview_apply(project_id, expected_revision, elements=elements)
         return written(
-            service.apply(project_id, expected_revision, elements=[band.model_dump(mode="json")]),
+            service.apply(project_id, expected_revision, elements=elements),
             response,
             expected_revision,
         )
 
     @tool()
-    def inspect_room_boundaries(project_id: str) -> dict:
+    def inspect_room_boundaries(project_id: str) -> RoomBoundariesResult:
         """Read the latest build's model-derived room enclosure audit and proposed outlines. Requires a new build after changes. No automatic repairs; ambiguous/open enclosures need review. Areas close openings and include shafts, not surveyed or statutory net areas."""
         inspected = service.inspect(project_id)
         build = inspected["build"]
@@ -1676,10 +1892,11 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         terrain_mm: float | None = None,
         drain_mm: float = 12000,
         replace_existing: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Hang a roof's rainwater that connects, as Revit's Roof: Gutter along connected edges, in one revision: one gutter run along each run of the roof's eaves (round a hip, along each gable eave, along an outline roof's eaves between gables; eaves=[names] for some only), mitred at its corners, with stop-ends at free ends, outlets and a hollow downpipe from each outlet down the facade to terrain_mm (absolute local mm) or the foot of its walls. Outlets default to one per drain_mm of run at its ends and corners, moved along the run to the first line clear of windows, doors, balconies and other elements; outlets={eave name: [offset_mm along that eave's run]} sets them, refused with the reason and the nearest clear places where a pipe can't drop. family: a gutter family id (default the half-round 150); downpipes=False hangs the runs alone. Returns the project, each run's outlets and pipes, and what was replaced. Deterministic ids (<roof>_gutter_<first eave>, ..._pipe_<n>); replace_existing=True regenerates, replacing the roof's gutters along those eaves and the pipes in their outlets."""
-        return written_with(
+        """Hang a roof's rainwater that connects, as Revit's Roof: Gutter along connected edges, in one revision: one gutter run along each run of the roof's eaves (round a hip, along each gable eave, along an outline roof's eaves between gables; eaves=[names] for some only), mitred at its corners, with stop-ends at free ends, outlets and a hollow downpipe from each outlet down the facade to terrain_mm (absolute local mm) or the foot of its walls. Outlets default to one per drain_mm of run at its ends and corners, moved along the run to the first line clear of windows, doors, balconies and other elements; outlets={eave name: [offset_mm along that eave's run]} sets them, refused with the reason and the nearest clear places where a pipe can't drop. family: a gutter family id (default the half-round 150); downpipes=False hangs the runs alone. Returns the project, each run's outlets and pipes, and what was replaced. Deterministic ids (<roof>_gutter_<first eave>, ..._pipe_<n>); replace_existing=True regenerates, replacing the roof's gutters along those eaves and the pipes in their outlets. dry_run=true says what would change, saving nothing."""
+        return edited(
             service.add_roof_rainwater(
                 project_id,
                 expected_revision,
@@ -1693,7 +1910,9 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
                 terrain_mm=terrain_mm,
                 drain_mm=drain_mm,
                 replace_existing=replace_existing,
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -1722,7 +1941,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         }
 
     @tool()
-    def generate_sweep_profile(name: str, parameters: dict | None = None) -> dict:
+    def generate_sweep_profile(name: str, parameters: dict | None = None) -> SweepProfileResult:
         """Generate a validated counter-clockwise 2D sweep profile in mm (x outward left of path, y up) from a named generator in list_profile_generators, together with bounding-box and area metrics."""
         from tetragon.profiles import generate as gen_profile
         from tetragon.profiles import metrics as profile_metrics
@@ -1744,10 +1963,11 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         material: str = "Rendered window hood cornice",
         display_color: str | None = None,
         replace_existing: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Add moulded classical window-head cornice hoods seated cleanly on the exterior face of each selected window/door's host wall."""
-        return written(
+        """Add moulded classical window-head cornice hoods seated cleanly on the exterior face of each selected window/door's host wall. dry_run=true says what would change, saving nothing."""
+        return previewed(
             service.add_window_hoods(
                 project_id,
                 expected_revision,
@@ -1761,7 +1981,9 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
                 material=material,
                 display_color=display_color,
                 replace_existing=replace_existing,
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -1779,10 +2001,11 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         step_color: str = "#9a958d",
         portal_color: str | None = None,
         replace_existing: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Add zero-clash granite threshold steps, flanking pilasters, and moulded portal crown hoods around selected entrance doors. Also returns clear_zones per wall so plinth and rustication runs can break cleanly around every portal."""
-        return written_with(
+        """Add zero-clash granite threshold steps, flanking pilasters, and moulded portal crown hoods around selected entrance doors. Also returns clear_zones per wall so plinth and rustication runs can break cleanly around every portal. dry_run=true says what would change, saving nothing."""
+        return edited(
             service.add_entrance_portals(
                 project_id,
                 expected_revision,
@@ -1795,7 +2018,9 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
                 step_color=step_color,
                 portal_color=portal_color,
                 replace_existing=replace_existing,
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -1807,17 +2032,20 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         kind: Literal["skylight", "firewall"],
         params: dict,
         replace_existing: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Add zero-clash roof assemblies: 'skylight' (roof_skylight: 4-bar flush frame + recessed glass seated above pitched roof) or 'firewall' (firewall_parapet: pitched parapet + flush saddle zinc coping under 300 mm protrusion). For gutters and downpipes use add_roof_rainwater, which runs them round every eave and connects them."""
-        return written(
+        """Add zero-clash roof assemblies: 'skylight' (roof_skylight: 4-bar flush frame + recessed glass seated above pitched roof) or 'firewall' (firewall_parapet: pitched parapet + flush saddle zinc coping under 300 mm protrusion). For gutters and downpipes use add_roof_rainwater, which runs them round every eave and connects them. dry_run=true says what would change, saving nothing."""
+        return previewed(
             service.add_roof_furniture(
                 project_id,
                 expected_revision,
                 kind,
                 params,
                 replace_existing=replace_existing,
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -1837,15 +2065,16 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         attach_walls: bool = True,
         material: str | None = None,
         display_color: str | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Roof by Footprint with Pick Walls: a roof over the outer faces of walls that enclose it (any order), every edge sloping at pitch_deg except those over gable_wall_ids (gables, party walls), running overhang_mm past the faces with its underside on the walls' top. rafter_cut two_cut_plumb ends the eaves in a fascia_depth_mm plumb fascia and a level seat (Revit's Two Cut - Plumb), plumb cuts through the slab. attach_walls caps the walls by the roof and raises them to it, so gable walls become gables."""
-        return written(service.roof_over_walls(
+        """Revit's Roof by Footprint with Pick Walls: a roof over the outer faces of walls that enclose it (any order), every edge sloping at pitch_deg except those over gable_wall_ids (gables, party walls), running overhang_mm past the faces with its underside on the walls' top. rafter_cut two_cut_plumb ends the eaves in a fascia_depth_mm plumb fascia and a level seat (Revit's Two Cut - Plumb), plumb cuts through the slab. attach_walls caps the walls by the roof and raises them to it, so gable walls become gables. dry_run=true says what would change, saving nothing."""
+        return previewed(service.roof_over_walls(
             project_id, expected_revision, wall_ids, pitch_deg=pitch_deg,
             overhang_mm=overhang_mm, rafter_cut=rafter_cut, fascia_depth_mm=fascia_depth_mm,
             thickness_mm=thickness_mm, gable_wall_ids=gable_wall_ids or [], roof_id=roof_id,
-            attach_walls=attach_walls, material=material, display_color=display_color,
-        ), response, expected_revision)  # fmt: skip
+            attach_walls=attach_walls, material=material, display_color=display_color, dry_run=dry_run
+        ), dry_run, response, expected_revision)  # fmt: skip
 
     @tool()
     def add_sweep_along_walls(
@@ -1860,14 +2089,15 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         material: str | None = None,
         display_color: str | None = None,
         under_roof_id: str | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Wall Sweep: a cornice or sweep along walls (any order along the run) on their exterior faces, at height_mm above their level (the profile's base), mitred where they meet and closed round a building. Its section is a library family (family, e.g. "masonry-cornice"; list_families) or a profile [[x, y], ...] in mm, x out from the face, y up. Give under_roof_id instead of height_mm to put its top at that roof's eave foot, so a Two Cut - Plumb roof's level seat lies on it with the fascia over its front."""
-        return written(service.sweep_along_walls(
+        """Revit's Wall Sweep: a cornice or sweep along walls (any order along the run) on their exterior faces, at height_mm above their level (the profile's base), mitred where they meet and closed round a building. Its section is a library family (family, e.g. "masonry-cornice"; list_families) or a profile [[x, y], ...] in mm, x out from the face, y up. Give under_roof_id instead of height_mm to put its top at that roof's eave foot, so a Two Cut - Plumb roof's level seat lies on it with the fascia over its front. dry_run=true says what would change, saving nothing."""
+        return previewed(service.sweep_along_walls(
             project_id, expected_revision, wall_ids, height_mm, family=family, profile=profile,
             kind=kind, sweep_id=sweep_id, material=material, display_color=display_color,
-            under_roof_id=under_roof_id,
-        ), response, expected_revision)  # fmt: skip
+            under_roof_id=under_roof_id, dry_run=dry_run
+        ), dry_run, response, expected_revision)  # fmt: skip
 
     @tool()
     def attach_walls(
@@ -1876,11 +2106,22 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         wall_ids: list[str],
         target_id: str,
         detach: bool = False,
+        end: Literal["top", "base"] = "top",
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Attach Top/Base: walls capped by the roof, floor or sweep target_id over them (Wall.cap_by) and raised to reach it, so loft partitions and knee walls follow the slope. detach=True is Detach Top/Base: the walls let go of it and, attached to nothing, go back to their level's height."""
-        return written(
-            service.attach_walls(project_id, expected_revision, wall_ids, target_id, detach=detach),
+        """Revit's Attach Top/Base: end "top" (default) caps the walls by the roof, floor or sweep target_id over them (Wall.cap_by) and raises them to reach it, so loft partitions and knee walls follow the slope; end "base" stands them on the floor, roof or sweep under them (Wall.base_by), lowered to reach it with their tops kept, so a wall on a sloped floor or a lower roof follows its top. detach=True is Detach Top/Base: the walls let go of it and, attached to nothing, go back to their level. dry_run=true says what would change, saving nothing."""
+        return previewed(
+            service.attach_walls(
+                project_id,
+                expected_revision,
+                wall_ids,
+                target_id,
+                detach=detach,
+                end=end,
+                dry_run=dry_run,
+            ),  # fmt: skip
+            dry_run,
             response,
             expected_revision,
         )
@@ -1902,16 +2143,17 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         roof_material: str | None = None,
         display_color: str | None = None,
         roof_display_color: str | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Dormers (kviste) on a roof, each with its front's middle at a plan point [x, y] in the project's mm, as the workbench's Dormer tool places them: the eave it stands over, its offset along it and its set-back from it are read off the point. Defaults: 1800 wide, 1500 front height, gable roof, a window centred in the front (window=False leaves it out). One batch; build the project to check them: the build refuses a dormer that crosses a ridge, hip, valley or the eave and names it."""
-        return written(service.add_dormers(
+        """Dormers (kviste) on a roof, each with its front's middle at a plan point [x, y] in the project's mm, as the workbench's Dormer tool places them: the eave it stands over, its offset along it and its set-back from it are read off the point. Defaults: 1800 wide, 1500 front height, gable roof, a window centred in the front (window=False leaves it out). One batch; build the project to check them: the build refuses a dormer that crosses a ridge, hip, valley or the eave and names it. dry_run=true says what would change, saving nothing."""
+        return previewed(service.add_dormers(
             project_id, expected_revision, roof_id, points, width_mm=width_mm,
             front_height_mm=front_height_mm, roof_type=roof_type, pitch_deg=pitch_deg,
             window=window, window_width_mm=window_width_mm, window_height_mm=window_height_mm,
             material=material, roof_material=roof_material, display_color=display_color,
-            roof_display_color=roof_display_color,
-        ), response, expected_revision)  # fmt: skip
+            roof_display_color=roof_display_color, dry_run=dry_run
+        ), dry_run, response, expected_revision)  # fmt: skip
 
     @tool()
     def set_phase(
@@ -1920,22 +2162,31 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         element_ids: list[str],
         created: Literal["existing", "new"] | None = None,
         demolished: Literal["none", "new"] | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Phase Created and Phase Demolished: the elements built in `created` (existing: the building as it stands; new: the work proposed) and demolished in `demolished` (new, or none to keep them). Only an existing element is demolished. Hosted elements follow their host: a demolished wall's doors and windows (a roof's dormers) are demolished, a new wall's are new. A phased project's builds make the proposal (nothing demolished) and draw each view by its phase and phase_filter; its package adds the existing (E-) and demolition (D-) sheets."""
-        return written(
-            service.set_phase(project_id, expected_revision, element_ids, created, demolished),
+        """Revit's Phase Created and Phase Demolished: the elements built in `created` (existing: the building as it stands; new: the work proposed) and demolished in `demolished` (new, or none to keep them). Only an existing element is demolished. Hosted elements follow their host: a demolished wall's doors and windows (a roof's dormers) are demolished, a new wall's are new. A phased project's builds make the proposal (nothing demolished) and draw each view by its phase and phase_filter; its package adds the existing (E-) and demolition (D-) sheets. dry_run=true says what would change, saving nothing."""
+        return previewed(
+            service.set_phase(
+                project_id, expected_revision, element_ids, created, demolished, dry_run=dry_run
+            ),
+            dry_run,
             response,
             expected_revision,
         )
 
     @tool()
     def demolish(
-        project_id: str, expected_revision: int, element_ids: list[str], response: Response = "full"
+        project_id: str,
+        expected_revision: int,
+        element_ids: list[str],
+        dry_run: bool = False,
+        response: Response = "full",
     ) -> dict:
-        """Revit's Demolish: existing elements demolished in the new phase, with the doors, windows and dormers they host. They stay in the building as it stands (views of phase existing) and leave the proposal; the demolition plan (phase new, phase_filter show_previous_demo) draws them dashed. A new door may then take a demolished window's place."""
-        return written(
-            service.demolish(project_id, expected_revision, element_ids),
+        """Revit's Demolish: existing elements demolished in the new phase, with the doors, windows and dormers they host. They stay in the building as it stands (views of phase existing) and leave the proposal; the demolition plan (phase new, phase_filter show_previous_demo) draws them dashed. A new door may then take a demolished window's place. dry_run=true says what would change, saving nothing."""
+        return previewed(
+            service.demolish(project_id, expected_revision, element_ids, dry_run=dry_run),
+            dry_run,
             response,
             expected_revision,
         )
@@ -1954,7 +2205,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         return result if dry_run else written_with(result, response, expected_revision)
 
     @tool()
-    def list_detail_families(project_id: str) -> dict:
+    def list_detail_families(project_id: str) -> DetailFamiliesResult:
         """The detail components a project can place: the library's (id and name) and the project's own detail families (id, name, size_mm, insertion and how many lines, fills and hatches each draws). Place either with add_detail_component; make one with detail_family."""
         from tetragon.detail_components import COMPONENTS
 
@@ -1983,9 +2234,10 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         solids: list[list[list[float]]] | None = None,
         hatches: list[dict] | None = None,
         replace: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Detail Item family, made in the project and placed like the library's detail components (add_detail_component, the Detail Component tool's Type Selector, legends). save, drawn from a view: the detail lines and filled regions annotation_ids of view drawing_id, about insertion_point [x, y] in the view's frame (x right, y up, model mm): lines stay lines, solid regions fill solid, patterned ones hatch; its size their extent about the point. Or save, given: size_mm [along, across] and lines/solids [[[x, y], ...], ...] and hatches [{points, pattern}] in its own frame about its insertion point. insertion "centre" (the point is its middle) or "base" (the middle of its bottom edge, so a repeating detail sits on its line). replace=true redraws an existing one (its instances follow). delete: one no view uses."""
+        """Revit's Detail Item family, made in the project and placed like the library's detail components (add_detail_component, the Detail Component tool's Type Selector, legends). save, drawn from a view: the detail lines and filled regions annotation_ids of view drawing_id, about insertion_point [x, y] in the view's frame (x right, y up, model mm): lines stay lines, solid regions fill solid, patterned ones hatch; its size their extent about the point. Or save, given: size_mm [along, across] and lines/solids [[[x, y], ...], ...] and hatches [{points, pattern}] in its own frame about its insertion point. insertion "centre" (the point is its middle) or "base" (the middle of its bottom edge, so a repeating detail sits on its line). replace=true redraws an existing one (its instances follow). delete: one no view uses. dry_run=true says what would change, saving nothing."""
         geometry = None
         if size_mm is not None or lines or solids or hatches:
             geometry = {"size_mm": size_mm, "lines": lines or [], "solids": solids or [],
@@ -1993,9 +2245,9 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         saved = service.detail_family(
             project_id, expected_revision, action, family_id, name=name, drawing_id=drawing_id,
             annotation_ids=annotation_ids, insertion_point=insertion_point, insertion=insertion,
-            geometry=geometry, replace=replace,
+            geometry=geometry, replace=replace, dry_run=dry_run,
         )  # fmt: skip
-        return written(saved, response, expected_revision)
+        return previewed(saved, dry_run, response, expected_revision)
 
     @tool()
     def set_revisions(
@@ -2003,16 +2255,19 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         expected_revision: int,
         revisions: list[RevisionRow] | None = None,
         remove_ids: list[str] | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Sheet Issues/Revisions: add or change revisions ({id, number e.g. P01, date, description, issued}), in sequence (a new one after the last), or remove them. Cloud what a revision changes with apply_drawing_annotations (kind revision_cloud, a closed boundary of model points, revision_id); a sheet's revision schedule lists the revisions clouded on its views and those in its own revisions list, and its title block shows the latest unless revision_label is set."""
-        return written(
+        """Revit's Sheet Issues/Revisions: add or change revisions ({id, number e.g. P01, date, description, issued}), in sequence (a new one after the last), or remove them. Cloud what a revision changes with apply_drawing_annotations (kind revision_cloud, a closed boundary of model points, revision_id); a sheet's revision schedule lists the revisions clouded on its views and those in its own revisions list, and its title block shows the latest unless revision_label is set. dry_run=true says what would change, saving nothing."""
+        return previewed(
             service.set_revisions(
                 project_id,
                 expected_revision,
                 [r.model_dump(exclude_unset=True) for r in revisions or []],
                 remove_ids or [],
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -2024,17 +2279,20 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         trees: list[dict] | None = None,
         plantings: list[dict] | None = None,
         remove_ids: list[str] | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """The site's trees, hedges and lawns, added or changed by id, or removed: trees [{id, position [x, y] local mm, crown_radius_mm (500-10000, default 2600), height_mm (default 7000), species (deciduous, linden, elm, plane, birch, blossom)}], plantings [{id, kind hedge (along points, width_mm, height_mm) or lawn (inside points), points [[x, y], ...]}]. Site plans and the ground floor's plans draw them as a planting plan does (a lobed canopy over its shadow, a hedge's band, a lawn's field), under the building; renders with context street, courtyard (or garden, for trees) set them unless they name their own. Illustrative, not surveyed."""
-        return written(
+        """The site's trees, hedges and lawns, added or changed by id, or removed: trees [{id, position [x, y] local mm, crown_radius_mm (500-10000, default 2600), height_mm (default 7000), species (deciduous, linden, elm, plane, birch, blossom)}], plantings [{id, kind hedge (along points, width_mm, height_mm) or lawn (inside points), points [[x, y], ...]}]. Site plans and the ground floor's plans draw them as a planting plan does (a lobed canopy over its shadow, a hedge's band, a lawn's field), under the building; renders with context street, courtyard (or garden, for trees) set them unless they name their own. Illustrative, not surveyed. dry_run=true says what would change, saving nothing."""
+        return previewed(
             service.set_site_landscape(project_id, expected_revision, trees or [],
-                                       plantings or [], remove_ids or []),
+                                       plantings or [], remove_ids or [], dry_run=dry_run), dry_run,
             response, expected_revision,
         )  # fmt: skip
 
     @tool()
-    def graphical_schedule(project_id: str, kind: Literal["window", "door"]) -> dict:
+    def graphical_schedule(
+        project_id: str, kind: Literal["window", "door"]
+    ) -> GraphicalScheduleResult:
         """A graphical door or window schedule, as Vectorworks and Revit present one: a row per type (grouped as Select All Instances groups them) with its elevation from outside, all at one scale so sizes compare, beside its marks (W01, D02...), type, width × height, count and levels. Writes A3 SVG sheets to the project's schedules folder and returns their paths (sheets), the number of types and the project revision. Read-only on the model."""
         return service.graphical_schedule(project_id, kind)
 
@@ -2046,10 +2304,11 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         name: str,
         options: list[OptionRow],
         primary: str | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's design options: add or change an option set, alternative designs for one part of the building (street balconies full width or in pairs, say). options: [{id, name}]; primary: one of them (default the first, or as it was). Option ids are unique across the project. Put elements in an option with set_design_option; builds, schedules and the live model make the main model and each set's primary option. Options of a set may stand in each other's place; a door or window in an option may stand in a main-model wall, not the reverse."""
-        return written(
+        """Revit's design options: add or change an option set, alternative designs for one part of the building (street balconies full width or in pairs, say). options: [{id, name}]; primary: one of them (default the first, or as it was). Option ids are unique across the project. Put elements in an option with set_design_option; builds, schedules and the live model make the main model and each set's primary option. Options of a set may stand in each other's place; a door or window in an option may stand in a main-model wall, not the reverse. dry_run=true says what would change, saving nothing."""
+        return previewed(
             service.set_option_set(
                 project_id,
                 expected_revision,
@@ -2057,7 +2316,9 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
                 name,
                 [o.model_dump() for o in options],
                 primary,
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -2068,44 +2329,63 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         expected_revision: int,
         element_ids: list[str],
         option_id: str | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Add to Set: put elements, and the doors, windows and dormers they host, in a design option (set_option_set), or back in the main model with option_id null."""
-        return written(
-            service.set_design_option(project_id, expected_revision, element_ids, option_id),
+        """Revit's Add to Set: put elements, and the doors, windows and dormers they host, in a design option (set_option_set), or back in the main model with option_id null. dry_run=true says what would change, saving nothing."""
+        return previewed(
+            service.set_design_option(
+                project_id, expected_revision, element_ids, option_id, dry_run=dry_run
+            ),
+            dry_run,
             response,
             expected_revision,
         )
 
     @tool()
     def make_primary_option(
-        project_id: str, expected_revision: int, option_id: str, response: Response = "full"
+        project_id: str,
+        expected_revision: int,
+        option_id: str,
+        dry_run: bool = False,
+        response: Response = "full",
     ) -> dict:
-        """Revit's Make Primary: the design option becomes its set's primary, the one builds, schedules and the live model make."""
-        return written(
-            service.make_primary_option(project_id, expected_revision, option_id),
+        """Revit's Make Primary: the design option becomes its set's primary, the one builds, schedules and the live model make. dry_run=true says what would change, saving nothing."""
+        return previewed(
+            service.make_primary_option(project_id, expected_revision, option_id, dry_run=dry_run),
+            dry_run,
             response,
             expected_revision,
         )
 
     @tool()
     def accept_primary_option(
-        project_id: str, expected_revision: int, set_id: str, response: Response = "full"
+        project_id: str,
+        expected_revision: int,
+        set_id: str,
+        dry_run: bool = False,
+        response: Response = "full",
     ) -> dict:
-        """Revit's Accept Primary: the set's primary option joins the main model; its other options and their elements are deleted and the set is removed. Irreversible except by Undo of the revision."""
-        return written(
-            service.accept_primary_option(project_id, expected_revision, set_id),
+        """Revit's Accept Primary: the set's primary option joins the main model; its other options and their elements are deleted and the set is removed. Irreversible except by Undo of the revision. dry_run=true says what would change, saving nothing."""
+        return previewed(
+            service.accept_primary_option(project_id, expected_revision, set_id, dry_run=dry_run),
+            dry_run,
             response,
             expected_revision,
         )
 
     @tool()
     def delete_design_option(
-        project_id: str, expected_revision: int, option_id: str, response: Response = "full"
+        project_id: str,
+        expected_revision: int,
+        option_id: str,
+        dry_run: bool = False,
+        response: Response = "full",
     ) -> dict:
-        """Revit's Delete for a design option: the option and its elements are deleted. The primary option is refused: make another primary first, or accept it."""
-        return written(
-            service.delete_design_option(project_id, expected_revision, option_id),
+        """Revit's Delete for a design option: the option and its elements are deleted. The primary option is refused: make another primary first, or accept it. dry_run=true says what would change, saving nothing."""
+        return previewed(
+            service.delete_design_option(project_id, expected_revision, option_id, dry_run=dry_run),
+            dry_run,
             response,
             expected_revision,
         )
@@ -2118,13 +2398,21 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         other_wall_id: str,
         join: Literal["miter", "butt", "none", "auto"],
         butting_wall_id: str | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Wall Joins at the corner where two walls meet end to end: miter, butt (butting_wall_id stops at the other's face, the other running through to the outside of the corner; default the wall of lower priority), none (Disallow Join: both end square) or auto (a mitre between walls of one role, else the exterior runs through). Sets both walls' start_join/end_join consistently."""
-        return written(
+        """Revit's Wall Joins at the corner where two walls meet end to end: miter, butt (butting_wall_id stops at the other's face, the other running through to the outside of the corner; default the wall of lower priority), none (Disallow Join: both end square) or auto (a mitre between walls of one role, else the exterior runs through). Sets both walls' start_join/end_join consistently. dry_run=true says what would change, saving nothing."""
+        return previewed(
             service.set_wall_join(
-                project_id, expected_revision, wall_id, other_wall_id, join, butting_wall_id
+                project_id,
+                expected_revision,
+                wall_id,
+                other_wall_id,
+                join,
+                butting_wall_id,
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -2137,12 +2425,13 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         paper: Literal["A4", "A3", "A2", "A1"] = "A3",
         render: bool = False,
         design: dict[str, str] | None = None,
+        build_id: str | None = None,
         ctx: Context = None,
     ) -> PackageResult:
-        """Package the project's current revision for handover (of one design: each option set's primary option, or the option design {set_id: option_id} chooses per set, as the manifest records): builds it (FreeCAD, IFC and, with sheets, the drawing set as PDF; the standard views are added first when the project has none, the plans and the elevations and sections each at the largest standard scale that fits the paper, unless scale is given), runs the clash audit, writes the schedules as CSV and the building schedule, and a manifest of the site, sources with their hashes (listed, not copied), evidence counts, warnings, audit, attribution and every file's SHA-256; then zips it. render=True adds a Cycles render (Blender). Check clash_count and warnings before handing it on: nothing in it is a survey."""
+        """Package the project's current revision for handover (of one design: each option set's primary option, or the option design {set_id: option_id} chooses per set, as the manifest records): builds it (FreeCAD, IFC and, with sheets, the drawing set as PDF; the standard views are added first when the project has none, the plans and the elevations and sections each at the largest standard scale that fits the paper, unless scale is given), runs the clash audit, writes the schedules as CSV and the building schedule, and a manifest of the site, sources with their hashes (listed, not copied), evidence counts, warnings, audit, attribution and every file's SHA-256; then zips it. render=True adds a Cycles render (Blender). With build_id, packages that build instead of building again: it must be of the current revision and design, with FreeCAD, IFC and (with drawings) PDF, the views already in it (build_project with formats fcstd, ifc, pdf). Check clash_count and warnings before handing it on: nothing in it is a survey."""
         return await off_loop(
             ctx, "Packaging", service.package, project_id, sheets=sheets, scale=scale,
-            paper=paper, render=render, design=design, staged=True,
+            paper=paper, render=render, design=design, build_id=build_id, staged=True,
         )  # fmt: skip
 
     @tool()
@@ -2202,10 +2491,11 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         paper: Literal["A4", "A3", "A2", "A1"] = "A1",
         prefix: str = "A",
         presentation: SheetPresentation | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Create a site sheet, numbered floor plans, four local-axis facades and two sections. The site sheet draws the address's registered plot boundary where the project has its Matriklen parcel (from create_project_from_outline), at the given scale or a coarser one the plot fits. Pass presentation={} or custom colours/options for illustrated material views, a compact frame and an additional axonometric sheet; those use separate IDs. Surface patterns are illustrative, not material specifications. Existing IDs are never overwritten. Build with svg/pdf for printable sheets and linked native TechDraw pages. Local axes are not presumed compass directions."""
-        return written(
+        """Create a site sheet, numbered floor plans, four local-axis facades and two sections. The site sheet draws the address's registered plot boundary where the project has its Matriklen parcel (from create_project_from_outline), at the given scale or a coarser one the plot fits. Pass presentation={} or custom colours/options for illustrated material views, a compact frame and an additional axonometric sheet; those use separate IDs. Surface patterns are illustrative, not material specifications. Existing IDs are never overwritten. Build with svg/pdf for printable sheets and linked native TechDraw pages. Local axes are not presumed compass directions. dry_run=true says what would change, saving nothing."""
+        return previewed(
             service.create_sheets(
                 project_id,
                 expected_revision,
@@ -2213,7 +2503,9 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
                 paper,
                 prefix,
                 presentation.model_dump() if presentation is not None else None,
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -2221,12 +2513,38 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
     Paper = Literal["A4", "A3", "A2", "A1"]
     PlanPoint = tuple[float, float]
 
-    def saved_with(project_id, expected_revision, response, extras, **batch):
+    def saved_with(project_id, expected_revision, response, extras, *, dry_run=False, **batch):
         """apply() a batch of views, sheets or levels; the result as written_with() gives it,
-        with `extras` beside it."""
+        with `extras` beside it. With `dry_run`, the batch's preview (preview_apply) and the
+        extras instead, saving nothing."""
+        if dry_run:
+            return {**service.preview_apply(project_id, expected_revision, **batch), **extras}
         saved = service.apply(project_id, expected_revision, **batch)
         result = {"project": saved.model_dump(mode="json"), **extras}
         return written_with(result, response, expected_revision)
+
+    @tool()
+    def add_room(
+        project_id: str,
+        expected_revision: int,
+        storey_id: str,
+        name: str,
+        wall_ids: list[str] | None = None,
+        outline: list[list[float]] | None = None,
+        number: str = "",
+        dry_run: bool = False,
+        response: Response = "full",
+    ) -> dict:
+        """Revit's Room on storey_id, named name with its Number: its boundary the inside faces of the walls around it (wall_ids in order: each wall's centre line moved half its thickness into the room, corners where neighbouring faces meet), or outline [[x, y], ...] (local mm, 3 or more corners). Give one of the two. Plans tag it with its name, number and area; schedules and colour fills read it; add_ceiling room_id puts a ceiling in it. Returns room_id and room beside the result; dry_run=true says what would change."""
+        from tetragon.placing import room_placed
+
+        data = service.workspace.load(project_id).model_dump(mode="json")
+        room = room_placed(data, storey_id, name, wall_ids, outline, number)
+        extras = {"room_id": room["id"], "room": room}
+        if dry_run:
+            return {**service.preview_apply(project_id, expected_revision, rooms=[room]),
+                    **extras}  # fmt: skip
+        return saved_with(project_id, expected_revision, response, extras, rooms=[room])
 
     @tool()
     def create_view(
@@ -2241,9 +2559,10 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         scale: int | None = None,
         name: str | None = None,
         paper: Paper | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """One new view, as Revit's View tab makes it (the standard set is create_view_sheets): floor_plan or ceiling_plan of a level (level_id; cut 1200 above it, a reflected ceiling plan 2300), section from a plan line ([[x, y], [x, y]] in local mm; it cuts along the line at its angle (Revit's oblique section: angle_deg on the view; a line within 1° of an axis cuts square to it), looking left of the line as drawn: drawn left to right it looks +y), elevation from a plan point at (looking at the side of the model facing it) or along a plan line (at the line's angle, looking left of it, for a facade that isn't square to the axes), or callout of parent_id's region between two corners in the parent view's own frame (plan x, y; across and up in a section or elevation), at the largest scale it fits its paper at. name renames it (unique among views of its type), scale sets 1:scale (default 100), paper its sheet size. Views are drawn architectural and can be annotated. Returns view_id beside the result."""
+        """One new view, as Revit's View tab makes it (the standard set is create_view_sheets): floor_plan or ceiling_plan of a level (level_id; cut 1200 above it, a reflected ceiling plan 2300), section from a plan line ([[x, y], [x, y]] in local mm; it cuts along the line at its angle (Revit's oblique section: angle_deg on the view; a line within 1° of an axis cuts square to it), looking left of the line as drawn: drawn left to right it looks +y), elevation from a plan point at (looking at the side of the model facing it) or along a plan line (at the line's angle, looking left of it, for a facade that isn't square to the axes), or callout of parent_id's region between two corners in the parent view's own frame (plan x, y; across and up in a section or elevation), at the largest scale it fits its paper at. name renames it (unique among views of its type), scale sets 1:scale (default 100), paper its sheet size. Views are drawn architectural and can be annotated. Returns view_id beside the result. dry_run=true says what would change, saving nothing."""
         from tetragon.view_edits import created_view
 
         project = service.workspace.load(project_id).model_dump(mode="json")
@@ -2253,7 +2572,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         )  # fmt: skip
         return saved_with(
             project_id, expected_revision, response, {"view_id": drawing["id"]},
-            drawings=[drawing],
+            drawings=[drawing], dry_run=dry_run
         )  # fmt: skip
 
     @tool()
@@ -2264,9 +2583,10 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         title: str | None = None,
         properties: dict | None = None,
         duplicate: Literal["duplicate", "with_detailing"] | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Change a view as Revit's Properties palette and Project Browser do. duplicate makes a copy ("<name> Copy 1", on no sheet; with_detailing copies its annotations too) and the rest applies to the copy. title renames it (unique among views of its type). properties {key: value}, set in order: scale, detail (outline or architectural), phase (existing or new), phase_filter, crop_view and crop_region_visible (true crops round the model), crop_region_mm ([min, min, max, max] along the view's axes: x and y in a plan, across and up in a section or elevation; turns crop_view on), cut (a plan's cut plane above its level, mm), view_depth (how far below its level a plan sees, mm, 0 or less: lower levels' elements rising above it are drawn), underlay (a level below drawn halftone under the plan, or "" for none), area_scheme (none or gross), color_scheme (none, name or department), rotation (a plan's turn on its sheet in degrees, -180 to 180: 90 turns the model a quarter clockwise, so a street along its y axis runs along the sheet's bottom; its crop region turns into the new frame; the live view is unturned) and sheet_number (the view's own sheet, unique). Returns view_id (the copy's when duplicating) beside the result."""
+        """Change a view as Revit's Properties palette and Project Browser do. duplicate makes a copy ("<name> Copy 1", on no sheet; with_detailing copies its annotations too) and the rest applies to the copy. title renames it (unique among views of its type). properties {key: value}, set in order: scale, detail (outline or architectural), phase (existing or new), phase_filter, crop_view and crop_region_visible (true crops round the model), crop_region_mm ([min, min, max, max] along the view's axes: x and y in a plan, across and up in a section or elevation; turns crop_view on), cut (a plan's cut plane above its level, mm), view_depth (how far below its level a plan sees, mm, 0 or less: lower levels' elements rising above it are drawn), underlay (a level below drawn halftone under the plan, or "" for none), area_scheme (none or gross), color_scheme (none, name or department), rotation (a plan's turn on its sheet in degrees, -180 to 180: 90 turns the model a quarter clockwise, so a street along its y axis runs along the sheet's bottom; its crop region turns into the new frame; the live view is unturned) and sheet_number (the view's own sheet, unique). Returns view_id (the copy's when duplicating) beside the result. dry_run=true says what would change, saving nothing."""
         from tetragon.view_edits import edited_view
 
         project = service.workspace.load(project_id).model_dump(mode="json")
@@ -2275,11 +2595,11 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         )
         return saved_with(
             project_id, expected_revision, response, {"view_id": found["drawing"]["id"]},
-            drawings=[found["drawing"]],
+            drawings=[found["drawing"]], dry_run=dry_run
         )  # fmt: skip
 
     @tool()
-    def list_views(project_id: str) -> dict:
+    def list_views(project_id: str) -> ViewsResult:
         """The project's views and sheets, as Revit's Project Browser lists them: each view's id, title, type (plan, ceiling, section, elevation, site, axonometric), scale, paper, detail, level (a plan's), the sheet it is on (a sheet of views' number, or its own sheet number), its annotation count, the view it is a callout of and whether it is cropped; each sheet of views with its views in order; and the views on no sheet (unplaced)."""
         from tetragon.view_edits import views_listed
 
@@ -2295,9 +2615,10 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         name: str,
         number: str | None = None,
         paper: Paper = "A3",
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """A sheet of several views, as Revit's Sheet and Place View make one: the views side by side above its title block, numbered number (default: the next of the commonest prefix, e.g. A-103 after A-102), on paper. A view sits on one sheet only; a sheet holds 12 views at most. Move a view on it with place_view_on_sheet's position, or add more there. Returns sheet_id beside the result."""
+        """A sheet of several views, as Revit's Sheet and Place View make one: the views side by side above its title block, numbered number (default: the next of the commonest prefix, e.g. A-103 after A-102), on paper. A view sits on one sheet only; a sheet holds 12 views at most. Move a view on it with place_view_on_sheet's position, or add more there. Returns sheet_id beside the result. dry_run=true says what would change, saving nothing."""
         from tetragon import placing
 
         project = service.workspace.load(project_id).model_dump(mode="json")
@@ -2305,7 +2626,12 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
             project, view_ids, number or placing.next_sheet_number(project), name, paper
         )
         return saved_with(
-            project_id, expected_revision, response, {"sheet_id": sheet["id"]}, sheets=[sheet]
+            project_id,
+            expected_revision,
+            response,
+            {"sheet_id": sheet["id"]},
+            sheets=[sheet],
+            dry_run=dry_run,
         )
 
     @tool()
@@ -2316,14 +2642,17 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         view_id: str,
         x_mm: float | None = None,
         y_mm: float | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Place View: a view added to a sheet of views, centred at (x_mm, y_mm) on its paper (mm from the paper's lower left), or beside the views there. A view sits on one sheet only; a sheet holds 12 views at most."""
+        """Revit's Place View: a view added to a sheet of views, centred at (x_mm, y_mm) on its paper (mm from the paper's lower left), or beside the views there. A view sits on one sheet only; a sheet holds 12 views at most. dry_run=true says what would change, saving nothing."""
         from tetragon import placing
 
         project = service.workspace.load(project_id).model_dump(mode="json")
         sheet = placing.view_placed(project, sheet_id, view_id, x_mm, y_mm)
-        return saved_with(project_id, expected_revision, response, {}, sheets=[sheet])
+        return saved_with(
+            project_id, expected_revision, response, {}, sheets=[sheet], dry_run=dry_run
+        )
 
     @tool()
     def place_schedule_on_sheet(
@@ -2336,15 +2665,18 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         graphical: bool = False,
         itemize: bool = True,
         remove: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's schedule dragged onto a sheet of views: a schedule (kind: door, window, wall, slab, stair, column, railing, fixture, dormer, room, material, area, sheet, or plant: the site's trees, hedges and lawns) drawn on the composed sheet with its top left at (x_mm, y_mm) from the paper's top left (default 16, 16), or moved there if the sheet has it already. graphical=true (doors and windows) draws the graphical schedule: a row per type with its elevation, marks, size and count. itemize=false lists a row per type with its count. remove=true takes it off. It lists the proposal (primary design options), as the other schedules; rows that don't fit above the title block are counted in a note. A sheet holds 6 schedules at most."""
+        """Revit's schedule dragged onto a sheet of views: a schedule (kind: door, window, wall, slab, stair, column, railing, fixture, dormer, room, material, area, sheet, or plant: the site's trees, hedges and lawns) drawn on the composed sheet with its top left at (x_mm, y_mm) from the paper's top left (default 16, 16), or moved there if the sheet has it already. graphical=true (doors and windows) draws the graphical schedule: a row per type with its elevation, marks, size and count. itemize=false lists a row per type with its count. remove=true takes it off. It lists the proposal (primary design options), as the other schedules; rows that don't fit above the title block are counted in a note. A sheet holds 6 schedules at most. dry_run=true says what would change, saving nothing."""
         from tetragon import placing
 
         project = service.workspace.load(project_id).model_dump(mode="json")
         sheet = placing.schedule_placed(project, sheet_id, kind, x_mm, y_mm, graphical, itemize,
                                         remove)  # fmt: skip
-        return saved_with(project_id, expected_revision, response, {}, sheets=[sheet])
+        return saved_with(
+            project_id, expected_revision, response, {}, sheets=[sheet], dry_run=dry_run
+        )
 
     @tool()
     def place_legend_on_sheet(
@@ -2358,15 +2690,18 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         keynotes: bool = False,
         title: str = "Keynote Legend",
         remove: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Legend placed on a sheet of views, as a legend view goes on several sheets: a view's legend (drawing_id and legend_id; legend_id may be left out when the view has one legend) drawn on the composed sheet as it is now, its top left at (x_mm, y_mm) from the paper's top left (default 16, 16); the same legend may go on any number of sheets. keynotes=true instead places a Keynote Legend by sheet under title: each key the sheet's own views' keynotes show, beside its text, in key order. Placed again, it moves there; remove=true takes it off. A sheet holds 10 legends at most."""
+        """Revit's Legend placed on a sheet of views, as a legend view goes on several sheets: a view's legend (drawing_id and legend_id; legend_id may be left out when the view has one legend) drawn on the composed sheet as it is now, its top left at (x_mm, y_mm) from the paper's top left (default 16, 16); the same legend may go on any number of sheets. keynotes=true instead places a Keynote Legend by sheet under title: each key the sheet's own views' keynotes show, beside its text, in key order. Placed again, it moves there; remove=true takes it off. A sheet holds 10 legends at most. dry_run=true says what would change, saving nothing."""
         from tetragon import placing
 
         project = service.workspace.load(project_id).model_dump(mode="json")
         sheet = placing.legend_on_sheet(project, sheet_id, x_mm, y_mm, drawing_id, legend_id,
                                         keynotes, title, remove)  # fmt: skip
-        return saved_with(project_id, expected_revision, response, {}, sheets=[sheet])
+        return saved_with(
+            project_id, expected_revision, response, {}, sheets=[sheet], dry_run=dry_run
+        )
 
     @tool()
     def add_level(
@@ -2375,9 +2710,10 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         elevation_mm: float,
         name: str | None = None,
         make_plan_view: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Level: a new level (storey) at elevation_mm (local mm, Z up), named name (default "Level <n>"); its height runs to the level above, or keeps the one below's. make_plan_view also makes its floor plan, as Revit's Make Plan View option does. Returns level_id and view_id (or null) beside the result."""
+        """Revit's Level: a new level (storey) at elevation_mm (local mm, Z up), named name (default "Level <n>"); its height runs to the level above, or keeps the one below's. make_plan_view also makes its floor plan, as Revit's Make Plan View option does. Returns level_id and view_id (or null) beside the result. dry_run=true says what would change, saving nothing."""
         from tetragon import placing
 
         project = service.workspace.load(project_id).model_dump(mode="json")
@@ -2389,7 +2725,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         extras = {"level_id": level["id"], "view_id": plans[0]["id"] if plans else None}
         return saved_with(
             project_id, expected_revision, response, extras, storeys=[level],
-            drawings=plans or None,
+            drawings=plans or None, dry_run=dry_run
         )  # fmt: skip
 
     @tool()
@@ -2416,7 +2752,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Add a note, aligned dimension (2+ collinear points), spot elevation, detail line, filled region, masking region or revision cloud to drawing_id. Accepts 2D view-space coordinates [u, v] by default (points_in='view', converted through the view's frame) or 3D/2D model millimetres (points_in='model'). Supports dry_run and response='summary'. Returns annotation_id and annotation beside the result."""
+        """Add a note, aligned dimension (2+ collinear points), spot elevation, detail line, filled region, masking region or revision cloud to drawing_id. Accepts 2D view-space coordinates [u, v] by default (points_in='view', converted through the view's frame) or 3D/2D model millimetres (points_in='model'). A dimension of two points takes text as its Label (Revit's): a parameter's name such as width_mm, drawn "width_mm = 3000", which makes a form family sketched in the view parametric (form_family_from_view's dimension_ids). Supports dry_run and response='summary'. Returns annotation_id and annotation beside the result."""
         from tetragon.view_edits import added_annotation
 
         project = service._editing(project_id, expected_revision).model_dump(mode="json")
@@ -2530,9 +2866,10 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         kinds: list[str],
         label: Literal["mark", "name", "width_height"] = "mark",
         offset_mm: list[float] | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Tag All Not Tagged: add a live tag to every element of `kinds` (window, door, wall, column, fixture, stair, slab, roof, ceiling) on plan drawing_id's storey that has none (sections and elevations take no tags). A tag shows its element's mark (W01, D02; else its name), name or width × height as the element is now, and stands at its anchor (an opening's middle, a wall's middle, a column's or fixture's centre) plus offset_mm [dx, dy] in model mm (default: a window's tag 400 outside its wall's exterior face, a door's 400 past the other face, others at the anchor), so it follows the element when it moves or changes. Returns tag_ids beside the result."""
+        """Revit's Tag All Not Tagged: add a live tag to every element of `kinds` (window, door, wall, column, fixture, stair, slab, roof, ceiling) on plan drawing_id's storey that has none (sections and elevations take no tags). A tag shows its element's mark (W01, D02; else its name), name or width × height as the element is now, and stands at its anchor (an opening's middle, a wall's middle, a column's or fixture's centre) plus offset_mm [dx, dy] in model mm (default: a window's tag 400 outside its wall's exterior face, a door's 400 past the other face, others at the anchor), so it follows the element when it moves or changes. Returns tag_ids beside the result. dry_run=true says what would change, saving nothing."""
         from tetragon.dimension_refs import tag_all
 
         project = service._editing(project_id, expected_revision).model_dump(mode="json")
@@ -2542,7 +2879,9 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         tags = tag_all(project, drawing, kinds, label, tuple(offset_mm) if offset_mm else None)
         drawing = {**drawing, "annotations": [*drawing["annotations"], *tags]}
         extras = {"tag_ids": [t["id"] for t in tags]}
-        return saved_with(project_id, expected_revision, response, extras, drawings=[drawing])
+        return saved_with(
+            project_id, expected_revision, response, extras, drawings=[drawing], dry_run=dry_run
+        )
 
     @tool()
     def set_view_graphics(
@@ -2556,9 +2895,10 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         hide_elements: list[str] | None = None,
         unhide_elements: list[str] | None = None,
         filters: list[dict] | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Visibility/Graphics and Hide in View, saved with the view: hide or show categories (wall, window, door, slab, roof, dormer, balcony, cornice, sweep, gutter, stair, column, railing, ceiling, fixture), draw categories halftone or full, hide or unhide single elements. filters replaces the view's view-filter overrides (Visibility/Graphics › Filters): [{"filter": id, "visible": bool, "halftone": bool}], each hiding (visible false) or halftoning what that filter (set_view_filter) matches; [] clears them. Its sheet and every export follow it. A view with a view template takes element changes only: its categories are the template's (set_view_template, or apply_view_template with no template_id to remove it). Returns graphics: what the view now hides and draws halftone."""
+        """Revit's Visibility/Graphics and Hide in View, saved with the view: hide or show categories (wall, window, door, slab, roof, dormer, balcony, cornice, sweep, gutter, stair, column, railing, ceiling, fixture), draw categories halftone or full, hide or unhide single elements. filters replaces the view's view-filter overrides (Visibility/Graphics › Filters): [{"filter": id, "visible": bool, "halftone": bool}], each hiding (visible false) or halftoning what that filter (set_view_filter) matches; [] clears them. Its sheet and every export follow it. A view with a view template takes element changes only: its categories are the template's (set_view_template, or apply_view_template with no template_id to remove it). Returns graphics: what the view now hides and draws halftone. dry_run=true says what would change, saving nothing."""
         from tetragon.view_graphics import effective, graphics_set
 
         project = service._editing(project_id, expected_revision).model_dump(mode="json")
@@ -2567,7 +2907,9 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
                                full=full_categories or (), hide_elements=hide_elements or (),
                                unhide_elements=unhide_elements or (), filters=filters)  # fmt: skip
         extras = {"graphics": effective(drawing, project)}
-        return saved_with(project_id, expected_revision, response, extras, drawings=[drawing])
+        return saved_with(
+            project_id, expected_revision, response, extras, drawings=[drawing], dry_run=dry_run
+        )
 
     @tool()
     def set_scope_box(
@@ -2580,13 +2922,16 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         top_mm: float = 30000.0,
         box_id: str | None = None,
         remove: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Scope Box: a named box in the model, its plan extent from min_mm to max_mm (local mm) and its height from bottom_mm to top_mm, that views are cropped to (assign_scope_box): a plan to its plan extent, a section or elevation to its extent across and its height. With box_id, that box is changed and every view on it is cropped to it again; with box_id and remove=true it is deleted, its views keeping their crop. Returns box_id beside the result."""
+        """Revit's Scope Box: a named box in the model, its plan extent from min_mm to max_mm (local mm) and its height from bottom_mm to top_mm, that views are cropped to (assign_scope_box): a plan to its plan extent, a section or elevation to its extent across and its height. With box_id, that box is changed and every view on it is cropped to it again; with box_id and remove=true it is deleted, its views keeping their crop. Returns box_id beside the result. dry_run=true says what would change, saving nothing."""
         if remove:
             if box_id is None:
                 raise ValueError("Give box_id to remove")
-            saved, box_id = service.set_scope_box(project_id, expected_revision, remove_id=box_id)
+            saved, box_id = service.set_scope_box(
+                project_id, expected_revision, remove_id=box_id, dry_run=dry_run
+            )
         else:
             if name is None or min_mm is None or max_mm is None:
                 raise ValueError("A scope box needs its name, min_mm and max_mm")
@@ -2594,7 +2939,11 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
                    "bottom_mm": bottom_mm, "top_mm": top_mm}  # fmt: skip
             if box_id is not None:
                 box["id"] = box_id
-            saved, box_id = service.set_scope_box(project_id, expected_revision, box)
+            saved, box_id = service.set_scope_box(
+                project_id, expected_revision, box, dry_run=dry_run
+            )
+        if dry_run:
+            return {**saved, "box_id": box_id}
         result = {"project": saved.model_dump(mode="json"), "box_id": box_id}
         return written_with(result, response, expected_revision)
 
@@ -2619,11 +2968,14 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         storey_id: str,
         points: list[list[float]],
         line_style: Literal["thin", "medium", "wide", "dashed", "hidden"] = "thin",
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Model Line: a 3D line through points [[x, y, z], ...] (local mm, z above storey_id's level; [x, y] at it; 2 to 200 points, apart) that views draw in its line style: floor plans of its level, sections where it lies beyond the cut, elevations always, site plans too. It has no thickness: it is never built, rendered or exported to IFC. Returns line_id beside the result; remove_model_lines deletes it."""
+        """Revit's Model Line: a 3D line through points [[x, y, z], ...] (local mm, z above storey_id's level; [x, y] at it; 2 to 200 points, apart) that views draw in its line style: floor plans of its level, sections where it lies beyond the cut, elevations always, site plans too. It has no thickness: it is never built, rendered or exported to IFC. Returns line_id beside the result; remove_model_lines deletes it. dry_run=true says what would change, saving nothing."""
         saved, line_id = service.add_model_line(project_id, expected_revision, storey_id, points,
-                                                line_style)  # fmt: skip
+                                                line_style, dry_run=dry_run)  # fmt: skip
+        if dry_run:
+            return {**saved, "line_id": line_id}
         result = {"project": saved.model_dump(mode="json"), "line_id": line_id}
         return written_with(result, response, expected_revision)
 
@@ -2633,15 +2985,19 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         expected_revision: int,
         table_text: str | None = None,
         entries: list[dict] | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Keynoting Settings: replace the project's keynote table, either from Revit's keynote file as text (table_text: a line each of key, text and the parent heading's key, tab-separated; # comments) or as entries [{"key", "text", "parent"?}]. Keys are 1 to 24 letters, digits, spaces and . - _ / (e.g. "04 21 13.A1"); texts up to 80 characters; a parent is another row's key. Elements take a key as their Keynote type parameter (set_element_parameters {"keynote": key}); add_keynote places keynotes. Refused while an element or keynote names a key the new table drops. Returns keys (how many) beside the result."""
-        saved = service.set_keynote_table(project_id, expected_revision, table_text, entries)
+        """Revit's Keynoting Settings: replace the project's keynote table, either from Revit's keynote file as text (table_text: a line each of key, text and the parent heading's key, tab-separated; # comments) or as entries [{"key", "text", "parent"?}]. Keys are 1 to 24 letters, digits, spaces and . - _ / (e.g. "04 21 13.A1"); texts up to 80 characters; a parent is another row's key. Elements take a key as their Keynote type parameter (set_element_parameters {"keynote": key}); add_keynote places keynotes. Refused while an element or keynote names a key the new table drops. Returns keys (how many) beside the result. dry_run=true says what would change, saving nothing."""
+        saved = service.set_keynote_table(project_id, expected_revision, table_text, entries,
+                                          dry_run=dry_run)  # fmt: skip
+        if dry_run:
+            return saved
         result = {"project": saved.model_dump(mode="json"), "keys": len(saved.keynotes)}
         return written_with(result, response, expected_revision)
 
     @tool()
-    def get_keynote_table(project_id: str) -> dict:
+    def get_keynote_table(project_id: str) -> KeynoteTableResult:
         """The project's keynote table: its rows (key, text, parent), the same as Revit's keynote file text (table_text), and per key what uses it (used: {key: {"elements": element ids whose Keynote it is, "views": views keynoting it}})."""
         return {"project_id": project_id, **service.keynote_table(project_id)}
 
@@ -2683,10 +3039,13 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         project_id: str,
         expected_revision: int,
         ids: list[str],
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Delete model lines by id (add_model_line's line_id)."""
-        saved = service.remove_model_lines(project_id, expected_revision, ids)
+        """Delete model lines by id (add_model_line's line_id). dry_run=true says what would change, saving nothing."""
+        saved = service.remove_model_lines(project_id, expected_revision, ids, dry_run=dry_run)
+        if dry_run:
+            return saved
         return written_with({"project": saved.model_dump(mode="json")}, response,
                             expected_revision)  # fmt: skip
 
@@ -2725,11 +3084,15 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         categories: list[str] | None = None,
         rules: list[dict] | None = None,
         remove: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's view filters: a named rule set picking elements, which views then hide or draw halftone (set_view_graphics filters). categories limits it to those categories (all where empty). rules are all met (AND): [{"parameter", "operator", "value"}], parameter an element field (material, width_mm, height_mm, sill_mm, phase_created, phase_demolished, name, role, …) or "type" (its type's name) or "level" (its level's name); operator equals, not_equals, contains, not_contains, greater or less (numbers compare as numbers, text without case). Add one (name and rules), change filter_id's name, categories or rules (every view using it follows), or remove it (remove: views using it drop it). Returns filter_id beside the result."""
+        """Revit's view filters: a named rule set picking elements, which views then hide or draw halftone (set_view_graphics filters). categories limits it to those categories (all where empty). rules are all met (AND): [{"parameter", "operator", "value"}], parameter an element field (material, width_mm, height_mm, sill_mm, phase_created, phase_demolished, name, role, …) or "type" (its type's name) or "level" (its level's name); operator equals, not_equals, contains, not_contains, greater or less (numbers compare as numbers, text without case). Add one (name and rules), change filter_id's name, categories or rules (every view using it follows), or remove it (remove: views using it drop it). Returns filter_id beside the result. dry_run=true says what would change, saving nothing."""
         project, filter_id = service.set_view_filter(project_id, expected_revision, filter_id,
-                                                     name, categories, rules, remove)  # fmt: skip
+                                                     name, categories, rules, remove,
+                                                     dry_run=dry_run)  # fmt: skip
+        if dry_run:
+            return {**project, "filter_id": filter_id}
         result = {"project": project.model_dump(mode="json"), "filter_id": filter_id}
         return written_with(result, response, expected_revision)
 
@@ -2743,13 +3106,16 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         halftone_categories: list[str] | None = None,
         from_drawing_id: str | None = None,
         remove: bool = False,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's view templates: Visibility/Graphics many views share. Add one with a name, from a view (from_drawing_id: Create Template from Current View) or from hidden_categories and halftone_categories; change an existing template_id's name or categories (every view assigned to it follows); or remove it (remove: its views keep its categories as their own). Assign it to views with apply_view_template. Returns template_id beside the result."""
+        """Revit's view templates: Visibility/Graphics many views share. Add one with a name, from a view (from_drawing_id: Create Template from Current View) or from hidden_categories and halftone_categories; change an existing template_id's name or categories (every view assigned to it follows); or remove it (remove: its views keep its categories as their own). Assign it to views with apply_view_template. Returns template_id beside the result. dry_run=true says what would change, saving nothing."""
         project, template_id = service.set_view_template(
             project_id, expected_revision, template_id, name, hidden_categories,
-            halftone_categories, from_drawing_id, remove,
+            halftone_categories, from_drawing_id, remove, dry_run=dry_run,
         )  # fmt: skip
+        if dry_run:
+            return {**project, "template_id": template_id}
         result = {"project": project.model_dump(mode="json"), "template_id": template_id}
         return written_with(result, response, expected_revision)
 
@@ -2759,14 +3125,17 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         expected_revision: int,
         drawing_ids: list[str],
         template_id: str | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Assign View Template: the views drawing_ids show template_id's Visibility/Graphics (hidden and halftone categories) while assigned, in place of their own; None removes their template, and they go back to their own. Hidden elements (Hide in View) stay each view's."""
+        """Revit's Assign View Template: the views drawing_ids show template_id's Visibility/Graphics (hidden and halftone categories) while assigned, in place of their own; None removes their template, and they go back to their own. Hidden elements (Hide in View) stay each view's. dry_run=true says what would change, saving nothing."""
         from tetragon.view_graphics import template_assigned
 
         project = service._editing(project_id, expected_revision).model_dump(mode="json")
         drawings = template_assigned(project, template_id, drawing_ids)
-        return saved_with(project_id, expected_revision, response, {}, drawings=drawings)
+        return saved_with(
+            project_id, expected_revision, response, {}, drawings=drawings, dry_run=dry_run
+        )
 
     @tool()
     def apply_drawing_annotations(
@@ -2775,13 +3144,20 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         drawing_id: str,
         annotations: list[DrawingAnnotation],
         remove_ids: list[str] | None = None,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Upsert notes, street/address labels, red dash-dot party lines, dimensions (two model points, or a string of references along one line in order: Revit's continuous dimension, a segment and label between each pair), angular dimensions (Revit's: kind angular_dimension, four model points: the vertex where two lines meet, a point on each line, and a point the arc passes through, whose side of the vertex picks which of the four angles is dimensioned), levels, section markers, and filled/masking regions (Revit's Filled Region: a closed boundary of model points filled with fill_pattern in fill_color, its boundary in line_style; a masking_region is opaque white and hides the model under it) and revision clouds (Revit's: kind revision_cloud, a closed boundary of model points round what a revision changed, revision_id one of set_revisions'). Model points use local mm; paper points use sheet mm. Parcel boundaries are allowed only on site plans. Party-wall lines must reference a wall explicitly identified as a separating wall or adjoining gable/brandmur; ordinary partitions are not party walls. Supply positions and evidence; this tool does not discover legal boundaries."""
-        return written(
+        """Upsert notes, street/address labels, red dash-dot party lines, dimensions (two model points, or a string of references along one line in order: Revit's continuous dimension, a segment and label between each pair), angular dimensions (Revit's: kind angular_dimension, four model points: the vertex where two lines meet, a point on each line, and a point the arc passes through, whose side of the vertex picks which of the four angles is dimensioned), levels, section markers, and filled/masking regions (Revit's Filled Region: a closed boundary of model points filled with fill_pattern in fill_color, its boundary in line_style; a masking_region is opaque white and hides the model under it) and revision clouds (Revit's: kind revision_cloud, a closed boundary of model points round what a revision changed, revision_id one of set_revisions'). Model points use local mm; paper points use sheet mm. Parcel boundaries are allowed only on site plans. Party-wall lines must reference a wall explicitly identified as a separating wall or adjoining gable/brandmur; ordinary partitions are not party walls. Supply positions and evidence; this tool does not discover legal boundaries. dry_run=true says what would change, saving nothing."""
+        return previewed(
             service.annotate(
-                project_id, expected_revision, drawing_id, annotations, remove_ids or []
+                project_id,
+                expected_revision,
+                drawing_id,
+                annotations,
+                remove_ids or [],
+                dry_run=dry_run,
             ),
+            dry_run,
             response,
             expected_revision,
         )
@@ -2792,9 +3168,12 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         return families.instantiate(family_id, **parameters)
 
     @tool()
-    def save_family(family: Family, expected_revision: int | None = None) -> dict:
-        """Save a reusable custom architectural family to the workspace library. New families omit expected_revision; updates require it, and every earlier revision is kept. extends names a preset or custom family of the same kind whose parameters this one builds on, so parameters need hold only the changes; the parent's revision is pinned on save, and families built on this one are re-pinned to its new revision. Defaults are typed parameters, never Python or formulas. Instance cross-parameter constraints are checked when applying the building batch."""
-        return families.save(family, expected_revision).model_dump(mode="json")
+    def save_family(
+        family: Family, expected_revision: int | None = None, dry_run: bool = False
+    ) -> dict:
+        """Save a reusable custom architectural family to the workspace library. New families omit expected_revision; updates require it, and every earlier revision is kept. extends names a preset or custom family of the same kind whose parameters this one builds on, so parameters need hold only the changes; the parent's revision is pinned on save, and families built on this one are re-pinned to its new revision. Defaults are typed parameters, never Python or formulas. Instance cross-parameter constraints are checked when applying the building batch. dry_run=true checks it and says what would be saved (its record, revision and the families that would be pinned to it), writing nothing."""
+        saved = families.save(family, expected_revision, dry_run)
+        return saved if dry_run else saved.model_dump(mode="json")
 
     @tool()
     def import_reference(
@@ -2803,28 +3182,32 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         kind: Literal["plan", "image", "regulation", "survey"],
         expected_revision: int,
         note: str = "",
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Copy a local reference from an explicitly configured source root. SHA-256 deduplicated; no upload. PDFs/images are evidence, not automatically measured geometry."""
+        """Copy a local reference from an explicitly configured source root. SHA-256 deduplicated; no upload. PDFs/images are evidence, not automatically measured geometry. dry_run=true says what would change, saving nothing."""
         from pathlib import Path
 
+        imported = service.workspace.import_reference(
+            project_id, Path(path), kind, note, expected_revision, dry_run
+        )
+        if dry_run:
+            return imported
         return written(
-            service.workspace.import_reference(
-                project_id, Path(path), kind, note, expected_revision
-            ),
+            imported,
             response,
             expected_revision,
         )
 
     @tool()
-    def inspect_source_evidence(project_id: str) -> dict:
+    def inspect_source_evidence(project_id: str) -> SourceEvidenceResult:
         """Audit imported source hashes, calibration coverage, BBR facts and retained Skråfoto dates/directions. No network or geometry mutation. Missing catalogue views may exist in other search pages. Original GSD is not preview resolution or facade accuracy; registry areas are not wall lengths. Inspect identity/date conflicts before refining a model."""
         return service.inspect_sources(project_id)
 
     @tool()
     def measure_reference_distance(
         project_id: str, reference_id: str, measurement: Measurement
-    ) -> dict:
+    ) -> ReferenceMeasurement:
         """Measure two points on a hash-verified reference and optionally compare with a model dimension without editing it. Plans require matching calibrated page and units. Photos require explicit coplanar rectangle corners (TL,TR,BR,BL), known width/height and control evidence. Returns replayable inputs, estimated distance and uncertainty limitations; never infer plane dimensions from a photograph or apply original-image GSD to a preview."""
         return service.measure_reference(
             project_id, reference_id, measurement.model_dump(mode="json")
@@ -2832,11 +3215,15 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
 
     @tool()
     def import_skraafoto_preview(
-        project_id: str, expected_revision: int, catalogue_reference_id: str, item_id: str
+        project_id: str,
+        expected_revision: int,
+        catalogue_reference_id: str,
+        item_id: str,
+        dry_run: bool = False,
     ) -> dict:
-        """Import a selected item from a verified, retained Skråfoto catalogue as a hashed JPEG preview plus provenance. Uses configured Dataforsyningen credentials with a fixed endpoint and allowlisted CDN. Preview is for visual selection, not full-resolution metrology. Read the licence in original metadata; no arbitrary URL input."""
+        """Import a selected item from a verified, retained Skråfoto catalogue as a hashed JPEG preview plus provenance. Uses configured Dataforsyningen credentials with a fixed endpoint and allowlisted CDN. Preview is for visual selection, not full-resolution metrology. Read the licence in original metadata; no arbitrary URL input. dry_run=true still fetches, and says what would change or be attached, writing nothing."""
         return service.import_skraafoto_preview(
-            project_id, expected_revision, catalogue_reference_id, item_id
+            project_id, expected_revision, catalogue_reference_id, item_id, dry_run
         )
 
     @tool()
@@ -2845,10 +3232,14 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         reference_id: str,
         expected_revision: int,
         calibration: Calibration,
+        dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Record two image/paper points, page number, and a known distance in mm. Returns the exact scale. Perspective photographs require rectification before using a single scale."""
-        project = service.calibrate(project_id, reference_id, expected_revision, calibration)
+        """Record two image/paper points, page number, and a known distance in mm. Returns the exact scale. Perspective photographs require rectification before using a single scale. dry_run=true says what would change, saving nothing."""
+        project = service.calibrate(project_id, reference_id, expected_revision, calibration,
+                                    dry_run)  # fmt: skip
+        if dry_run:
+            return {**project, "mm_per_unit": calibration.mm_per_unit}
         result = {
             "project": project.model_dump(mode="json"),
             "mm_per_unit": calibration.mm_per_unit,
@@ -2862,7 +3253,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         points: list[tuple[float, float]],
         origin: tuple[float, float],
         rotation_deg: float = 0,
-    ) -> dict:
+    ) -> TracedPoints:
         """Convert traced pixel/PDF-point positions into local mm using a reference's calibration. Y is flipped from page-down to model-up. This is drafting assistance, not automatic image recognition; returned geometry remains estimated."""
         from tetragon.coordinates import trace_points
 
@@ -2887,7 +3278,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         search_m: float = 15.0,
         band_m: float = 1.0,
         dar_id: str | None = None,
-    ) -> dict:
+    ) -> DhmTower:
         """A tower read from Danmarks Højdemodel's laser scan, so it is modelled from the scan, not guessed: from the highest surface cell within search_m of the EPSG:25832 point (or, with dar_id, anywhere inside that address building's outline: a large building's tower can stand far from its middle), its top_z and height_m over the terrain, then its plan band by band (every band_m down) to where it meets the roof round it: each band's floor z, centre, length, width, angle and area, the smallest rectangle round the cells above it. A spire narrows band by band; the shaft holds steady. With project_id, model gives each band in the project's millimetres (centre_mm, z_mm, angle_deg from its x axis): model the shaft (a wall ring or a column) and the spire (a roof) from them. Measured, not surveyed: a spire's tip, a lightning rod or a crane stands in the scan too."""
         return service.tower_from_dhm(easting, northing, project_id, search_m, band_m, dar_id)
 
@@ -2895,7 +3286,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
     def wing_roofs_from_dhm(
         wings: list[dict],
         project_id: str | None = None,
-    ) -> dict:
+    ) -> DhmWingRoofs:
         """Each wing's roof read from Danmarks Højdemodel's laser scan, where an outline's single roof is a stand-in: wings [{name, ring}], each footprint a ring of [x, y] points (in the project's model millimetres with project_id, else EPSG:25832 metres). Per wing: ground_z, eave_z, ridge_z, roof_top_z, pitch_deg, roof_form (pitched, flat, profile...), fit_rms_m, its roof_suggestion and warnings, as building_heights measures a building; edges a wing shares with another wing or a neighbouring building are party walls, not eaves. With project_id, model gives the heights in its millimetres (ground_mm, eave_mm, ridge_mm, roof_top_mm): model each wing's roof from them."""
         return service.wing_roofs_from_dhm(wings, project_id)
 
@@ -2907,55 +3298,65 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         project_id: str | None = None,
         rise_m: float = 2.0,
         min_area_m2: float = 20.0,
-    ) -> dict:
+    ) -> DhmCourtyards:
         """A building's open courtyards read from Danmarks Højdemodel's laser scan: inside its GeoDanmark outline (a DAR ID, or an EPSG:25832 point in it), the cells whose surface stands within rise_m of the terrain, in joined groups of min_area_m2 or more, largest first: each courtyard's centre, length, width, angle, area, ground_z and its median rise (low when open, higher under trees or a glass roof). With project_id, model gives them in the project's millimetres: cut them out of the floors and roof, or check the outline's walls round them."""
         return service.courtyard_from_dhm(dar_id, easting, northing, project_id, rise_m,
                                           min_area_m2)  # fmt: skip
 
     @tool()
-    def search_addresses(prefix: str, limit: int = 20, cursor: str | None = None) -> dict:
+    def search_addresses(prefix: str, limit: int = 20, cursor: str | None = None) -> RegistryPage:
         """Search current DAR entrance addresses through Datafordeler v3. Case-sensitive prefix; preserves ambiguous candidates and pagination."""
         return service.data.search_address(prefix, limit, cursor)
 
     @tool()
     def bind_site_address(
-        project_id: str, dar_id: str, expected_revision: int, response: Response = "full"
+        project_id: str,
+        dar_id: str,
+        expected_revision: int,
+        dry_run: bool = False,
+        response: Response = "full",
     ) -> dict:
-        """Resolve a selected DAR ID and record EPSG:25832 origin plus BBR/parcel IDs. Never changes local geometry dimensions."""
-        return written_with(
-            service.bind_address(project_id, dar_id, expected_revision), response, expected_revision
-        )
+        """Resolve a selected DAR ID and record EPSG:25832 origin plus BBR/parcel IDs. Never changes local geometry dimensions. dry_run=true still fetches, and says what would change or be attached, writing nothing."""
+        bound = service.bind_address(project_id, dar_id, expected_revision, dry_run)
+        return bound if dry_run else written_with(bound, response, expected_revision)
 
     @tool()
-    def fetch_building_record(bbr_id: str) -> dict:
+    def fetch_building_record(bbr_id: str) -> RegistryPage:
         """Read BBR building facts with provenance. Registry area/storey counts are not survey dimensions."""
         return service.data.building(bbr_id)
 
     @tool()
     def collect_site_context(
-        project_id: str, expected_revision: int, radius_m: float = 100, response: Response = "full"
+        project_id: str,
+        expected_revision: int,
+        radius_m: float = 100,
+        dry_run: bool = False,
+        response: Response = "full",
     ) -> dict:
-        """Fetch and retain BBR, Skråfoto catalogue and a site map as hashed project references. Requires a resolved site origin; keeps registry metadata separate from measured geometry."""
-        return written(
-            service.collect_site_context(project_id, expected_revision, radius_m),
+        """Fetch and retain BBR, Skråfoto catalogue and a site map as hashed project references. Requires a resolved site origin; keeps registry metadata separate from measured geometry. dry_run=true still fetches, and says what would change or be attached, writing nothing."""
+        return previewed(
+            service.collect_site_context(project_id, expected_revision, radius_m, dry_run),
+            dry_run,
             response,
             expected_revision,
         )
 
     @tool()
-    def search_skraafoto(bbox: list[float], limit: int = 20, collection: str | None = None) -> dict:
+    def search_skraafoto(
+        bbox: list[float], limit: int = 20, collection: str | None = None
+    ) -> SkraafotoPage:
         """Find oblique/aerial image metadata and asset links. bbox=[minE,minN,maxE,maxN] in EPSG:25832 metres. Credentials are redacted from returned URLs."""
         return service.data.skraafoto(bbox, limit, collection)
 
     @tool()
-    def site_overview(dar_id: str, radius_m: float = 60) -> dict:
+    def site_overview(dar_id: str, radius_m: float = 60) -> SiteOverview:
         """Gather a selected DAR address's BBR facts, basis and orthophoto map files, GeoDanmark building outlines (EPSG:25832 roof edges with DVR90 roof heights; the address building flagged) and the best-centred Skråfoto photo per collection and direction, newest first. Maps are written under the workspace .cache/studio. Outlines are roof edges, not wall lines; registry facts are not survey dimensions."""
         return service.site(dar_id, radius_m)
 
     @tool()
     def photos_of_element(
         project_id: str, element_id: str, limit: int = 3, size_m: float | None = None
-    ) -> dict:
+    ) -> ElementPhotos:
         """The Skråfoto oblique photos (Dataforsyningen, open data) that see a straight wall's exterior face, or a door's or window's in it, most squarely first and the newest first among those looking the same way, each cropped on its middle (size_m across, default 1.4 times the wall's length, at least 20 m) and written as a JPEG under the workspace .cache/studio. A photo's direction is where it looks: a "north" photo sees south-facing walls; nadir and glancing views are left out. Returns facing_deg (the face's compass bearing), point_map (EPSG:25832, DVR90) and photos [{direction, datetime, collection, item_id, facing (1 square on), image, window_px, note}]. Needs a georeferenced site. Approximate projection, not rectified: read openings and materials from it, never measure."""
         return service.photos_of_element(project_id, element_id, max(1, min(int(limit), 8)),
                                          size_m)  # fmt: skip
@@ -2969,7 +3370,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         height_m: float | None = None,
         size_m: float = 60,
         max_px: int = 1280,
-    ) -> dict:
+    ) -> SkraafotoView:
         """Crop one Skråfoto photo around an EPSG:25832 ground point projected with its published camera model; height_m is DVR90 metres, defaulting to the GeoDanmark roof height at the point, else 10 m. Reads only the needed tiles from the official CDN and writes a JPEG under the workspace .cache/studio. Approximate projection, not rectified: never measure from it."""
         return service.skraafoto_view(
             collection, item_id, easting, northing, height_m, size_m, max_px
@@ -2978,12 +3379,12 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
     @tool()
     def site_parcels(
         dar_id: str | None = None, project_id: str | None = None, radius_m: float = 60
-    ) -> dict:
+    ) -> ParcelsResult:
         """Cadastral parcels (Matriklen jordstykker: matrikelnummer, ejerlav, boundary polygons in EPSG:25832) around a DAR address or a project's site, the address's own parcel first and flagged. With project_id the rings also come in the project's local millimetres, ready for parcel lines on a site plan (party_line annotations with boundary_type parcel). The map boundary is the registered one; only a surveyor fixes the legal boundary on site."""
         return service.parcels(dar_id, project_id, radius_m)
 
     @tool()
-    def site_planning(dar_id: str | None = None, project_id: str | None = None) -> dict:
+    def site_planning(dar_id: str | None = None, project_id: str | None = None) -> SitePlanning:
         """The plans governing a DAR address or a project's site, from Plandata.dk's open register: adopted local plans (lokalplaner) and municipal plan framework areas (kommuneplanrammer) containing the address point, each with its number, name, use, adoption date, document link and the limits the register gives (plot ratio, max storeys, max height). Empty limits mean the plan sets them in its text or not at all; the plan's own text governs. create_project_from_outline keeps them (plandata.json) and the proposal package names them."""
         return service.site_planning(dar_id, project_id)
 
@@ -2997,21 +3398,21 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         radius_m: int = 50,
         fov_deg: float = 60.0,
         size_px: int = 640,
-    ) -> dict:
+    ) -> StreetViewResult:
         """Optional, needs the user's Google Maps Platform key (tetragon configure-key google_maps). Turn the nearest outdoor Street View panorama toward an EPSG:25832 target point (height_m above the street sets the pitch) and write the JPEG under the workspace .cache/studio. Give from_easting/from_northing to look from a chosen street position. Reference only: read windows, colours and plinths from it; never render, deliver or trace it. Street View can't see courtyards; use Skråfoto there."""
         return service.street_view(
             easting, northing, height_m, from_easting, from_northing, radius_m, fov_deg, size_px
         )
 
     @tool()
-    def geocode_address(address: str, region: str | None = None) -> dict:
+    def geocode_address(address: str, region: str | None = None) -> GeocodeResult:
         """Optional, needs the user's Google Maps Platform key. Free-text geocoding anywhere, with EPSG:25832 coordinates added inside Denmark. In Denmark prefer search_addresses (DAR), which gives the entrance point and the BBR building."""
         return service.geocode(address, region)
 
     @tool()
     def building_heights(
         dar_id: str | None = None, easting: float | None = None, northing: float | None = None
-    ) -> dict:
+    ) -> BuildingHeights:
         """Measure one building in Danmarks Højdemodel (0.4 m laser-scanned surface and terrain grids, DVR90): ground level, eave, ridge and roof-top heights, roof form and pitch, which outline edges are party walls shared with neighbours, and a height profile across the building. Pass a DAR address ID, or an EPSG:25832 point inside the building. The grids are written as GeoTIFFs under the workspace .cache/studio. Estimates with warnings, not a survey: read the profile for mansard and mixed roofs."""
         return service.building_heights(dar_id, easting, northing)
 
@@ -3049,7 +3450,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
     async def render_project(
         project_id: str, build_id: str, options: dict | None = None, ctx: Context = None
     ) -> RenderResult:
-        """Render an immutable mesh build in Blender Cycles (Metal GPU on macOS), producing PNG and editable .blend (set keep_scene=False to omit the .blend). Key RenderOptions fields: look (summer-golden, summer-day, nordic-overcast, blue-hour, aerial-oblique), shot (street_eye, elevation, aerial_oblique) with optional facade wall ID, photoreal (True for Cycles photoreal materials, 3D window rooms and glass), glass_preset (clear_single, double_low_e, reflective), exposure (EV float or "auto" probe metering), sky (auto, physical, overcast), sun ({time, latitude_deg, longitude_deg}), view (garden, street, detail, axonometric), context (studio, garden, street, courtyard), width (320..3840), height (240..2160), samples (8..256), device (auto, cpu), asset_pack, camera_location_m, camera_target_m, camera_lens_mm, vertical_lines (parallel, converging), site_reference (True to read ortho_ground_image, ortho_ground_extent_m and context_buildings from prepare_site_reference's bundle), plantings, trees, courtyard_props, balcony_staging, film_grain, aerial_haze, visibility_km (0.5..80 km Koschmieder haze with sky-matched airlight), aperture_blades, keep_scene, gates (report, off), guardrails (warn, or refuse: past a sun of 1.5x, weathering 0.5 or f/4 the render is refused unless override_reason says why). First build with format mesh."""
+        """Render an immutable mesh build in Blender Cycles (Metal GPU on macOS), producing PNG and editable .blend (set keep_scene=False to omit the .blend). Key RenderOptions fields: look (summer-golden, summer-day, nordic-overcast, blue-hour, aerial-oblique), shot (street_eye, elevation, aerial_oblique) with optional facade wall ID, photoreal (True for Cycles photoreal materials, 3D window rooms and glass), glass_preset (clear_single, double_low_e, reflective), exposure (EV float or "auto" probe metering), sky (auto, physical, overcast), sun ({time, latitude_deg, longitude_deg}), view (garden, street, detail, axonometric, interior: with room, a room id, the camera at eye height at the room's back looking at its widest windows, light portals over them), context (studio, garden, street, courtyard), width (320..3840), height (240..2160), samples (8..256; an interior view's up to 1024), device (auto, cpu), asset_pack, camera_location_m, camera_target_m, camera_lens_mm, vertical_lines (parallel, converging), site_reference (True to read ortho_ground_image, ortho_ground_extent_m and context_buildings from prepare_site_reference's bundle), plantings, trees, courtyard_props, balcony_staging, film_grain, aerial_haze, visibility_km (0.5..80 km Koschmieder haze with sky-matched airlight), aperture_blades, keep_scene, gates (report, off), guardrails (warn, or refuse: past a sun of 1.5x, weathering 0.5 or f/4 the render is refused unless override_reason says why). First build with format mesh."""
         return await off_loop(
             ctx, "Preparing the scene", service.render, project_id, build_id, options, staged=True
         )
@@ -3071,7 +3472,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         )  # fmt: skip
 
     @tool()
-    def list_render_looks() -> dict:
+    def list_render_looks() -> LooksResult:
         """List the named photoreal render looks shipped with Tetragon (id, version, ref, title, intent, profile and sun rule) and the quality presets (preview, final, hero). Pass a look's id or ref to render_preset, plan_render_shots or render_project."""
         from tetragon.looks import list_looks
         from tetragon.render_tools import QUALITY_PRESETS
@@ -3091,7 +3492,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         look: str = "summer-golden",
         shots: list[Literal["street_eye", "elevation", "aerial_oblique"]] | None = None,
         facade: str | None = None,
-    ) -> dict:
+    ) -> ShotPlan:
         """Rank the project's facades, solve camera placements (street_eye, elevation, aerial_oblique) and the look's sun WITHOUT running Blender. Also checks site-reference context buildings for neighbour walls within 12 m and low glazing to recommend the best cover shot with composition warnings."""
         from tetragon.render_tools import plan_shots
 
@@ -3139,7 +3540,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         profile: (
             Literal["daylight_street", "aerial_oblique", "overcast", "blue_hour", "interior"] | None
         ) = None,
-    ) -> dict:
+    ) -> LookCheckResult:
         """Re-evaluate a published render's stored look-gate metrics against its own profile or another (daylight_street, aerial_oblique, overcast, blue_hour, interior) without re-rendering."""
         from tetragon.look_gates import recheck
 
@@ -3204,7 +3605,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         project_id: str,
         target: str,
         max_px: int = 1200,
-    ) -> dict:
+    ) -> PreviewResult:
         """Create a downscaled JPEG preview under <project>/.cache/previews/ for a render_id (renders/<id>/render.png), a latest-build drawing_id (PNG or rasterised PDF), or a contained project-relative image path. Returns {project_id, source, preview_path, original_size, preview_size, bytes}."""
         from tetragon.render_compare import preview_image as make_preview
 
@@ -3216,7 +3617,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         render_id: str,
         photo_path: str,
         save_contact: bool = True,
-    ) -> dict:
+    ) -> PhotoComparison:
         """Compare a project render against a reference photo (inside the workspace or configured source roots) using Rec. 709 luma, tonal range, clipping, saturation, colourfulness and pale-share metrics. Reports per-metric deltas (render minus photo), actionable lighting/exposure diagnostics, and when save_contact=true writes a labelled side-by-side contact PNG under <project>/.cache/comparisons/."""
         from tetragon.render_compare import compare_render_to_photo as compare_photo
 
@@ -3237,11 +3638,18 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
 
     @tool()
     def restore_revision(
-        project_id: str, revision: int, expected_revision: int, response: Response = "full"
+        project_id: str,
+        revision: int,
+        expected_revision: int,
+        dry_run: bool = False,
+        response: Response = "full",
     ) -> dict:
-        """Restore an earlier project snapshot as a new revision; preserves the history being rolled back."""
-        return written(
-            service.restore(project_id, revision, expected_revision), response, expected_revision
+        """Restore an earlier project snapshot as a new revision; preserves the history being rolled back. dry_run=true says what would change, saving nothing."""
+        return previewed(
+            service.restore(project_id, revision, expected_revision, dry_run=dry_run),
+            dry_run,
+            response,
+            expected_revision,
         )
 
     @tool()
@@ -3280,12 +3688,12 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         return jobs.start("address_to_package", project_id, arguments)
 
     @tool()
-    def get_job(job_id: str) -> dict:
+    def get_job(job_id: str) -> JobRecord:
         """A background job: status (queued, running, done, failed, cancelled; interrupted when the server stopped while it ran), stage (the last it named) and stages, times and elapsed_s, and once done its result, as the tool itself returns it, or once failed its error {code, message, hint, details}. Poll every few seconds while it runs."""
         return jobs.get(job_id)
 
     @tool()
-    def list_jobs(project_id: str | None = None, limit: int = 20) -> dict:
+    def list_jobs(project_id: str | None = None, limit: int = 20) -> JobsPage:
         """Background jobs, newest first (limit 1-200), without their results; project_id for one project's. Read one with get_job."""
         return jobs.list(project_id, limit)
 
@@ -3309,7 +3717,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         from_revision: int,
         to_revision: int | None = None,
         include_records: bool = False,
-    ) -> dict:
+    ) -> DiffResult:
         """What changed from one revision to another (to_revision defaults to the current one): for each collection that changed (elements, storeys, drawings, sheets, rooms, grids, room_separators, option_sets, revisions, references), the ids added, changed and removed, and the project fields changed (name, site, notes). include_records adds each changed record's differing fields as {before, after}, added records whole, and the changed project fields' values. Either order: from a later revision to an earlier one says what restoring it would change."""
         from tetragon.history import revision_diff
 
@@ -3385,7 +3793,12 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
             project_id = ((context.arguments if context else None) or {}).get("project_id")
             if not project_id:
                 return None
-            values = [e.id for e in service.workspace.load(project_id).elements]
+            from tetragon.storage import UnknownProject
+
+            try:
+                values = [e.id for e in service.workspace.load(project_id).elements]
+            except (UnknownProject, ValueError):
+                return None
         elif argument.name == "kind":
             from tetragon.library import KINDS
 

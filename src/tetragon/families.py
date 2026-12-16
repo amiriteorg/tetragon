@@ -356,6 +356,36 @@ PRESETS["danish-concrete-balcony-norrebro"] = {
         status="concept",
     ),
 }
+# The same concrete slab with the Frederiksberg railing as it is built on Copenhagen streets:
+# round balusters between a top rail, a second flat under it and a lower flat, posts only at
+# the corners.
+PRESETS["danish-concrete-balcony-frederiksberg"] = {
+    **PRESETS["danish-concrete-balcony-norrebro"],
+    "railing_style": "frederiksberg",
+    "continuous_railing": False,
+    "upper_flat_mm": 100,
+    "corner_posts_only": True,
+    "product": product(
+        "Danish concrete balcony",
+        "Frederiksberg",
+        [],
+        {
+            "frame_height_mm": 160,
+            "baluster_diameter_mm": 12,
+            "flat_width_mm": 50,
+            "flat_height_mm": 10,
+            "post_mm": 40,
+        },
+        "Inspired geometry, not a supplier fabrication model. A 160 mm concrete slab, its top "
+        "the deck, cantilevered from the facade; a Frederiksberg railing of Ø12 mm round "
+        "balusters between a 50 × 10 mm top rail, a second flat 100 mm under it and a lower "
+        "flat, 40 mm posts at the corners only, in black powder-coated steel. Assumed: the "
+        "slab's concrete, reinforcement, drip, fall and finish, the railing's fixing to the "
+        "slab, 1100 mm railing height and 89 mm maximum gap. The slab, its anchorage and loads "
+        "are not designed.",
+        status="concept",
+    ),
+}
 # A deprecated id builds the same balcony with the record it always carried.
 DEPRECATED = {
     old: {**PRESETS[new], "product": legacy_products[new]}

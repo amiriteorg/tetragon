@@ -124,6 +124,7 @@ def start(kind, template=None):
         "roof_by_face": RoofByFaceTool,
         "door_panel": DoorPanelTool,
         "curtain_panel": CurtainPanelTool,
+        "curtain_grid": CurtainGridTool,
         "boundary": BoundaryTool,
         "attach": AttachTool,
         "detach": AttachTool,
@@ -1566,6 +1567,11 @@ class CurtainSystemTool(Tool):
         for key in self.faces:
             if key == "top":
                 lines.append([*ring, ring[0]])
+            elif key.startswith("round:"):  # a drum's facet: its own edge, over the form
+                from tetragon.curtain_system import face
+
+                points = face(self.form, key, self.elevation())["points"]
+                lines.append([(p[0], p[1], top) for p in points[:2]])
             else:
                 i = int(key.split(":")[1])
                 lines.append([ring[i], ring[(i + 1) % len(ring)]])
@@ -1901,7 +1907,8 @@ class RoofOpeningTool(PolygonSketch, Tool):
         return None
 
     def ready(self):
-        if not any(e["kind"] == "roof" for e in self.session.project["elements"]):
+        if not any(e["kind"] == "roof" or placing.is_extruded_roof(e)
+                   for e in self.session.project["elements"]):  # fmt: skip
             message("There is no roof to open: place a roof first.", error=True)
             return False
         return super().ready()
@@ -1922,10 +1929,16 @@ class RoofOpeningTool(PolygonSketch, Tool):
         from tetragon.geometry2d import inside
 
         levels = {s["id"]: s["elevation_mm"] for s in self.session.project["storeys"]}
-        roofs = sorted((e for e in self.session.project["elements"] if e["kind"] == "roof"),
-                       key=lambda r: levels.get(r["storey"], 0) + r.get("eaves_mm", 0))  # fmt: skip
+
+        def eaves(r):  # a Roof by Extrusion runs at its path's height
+            return r["path"][0][2] if placing.is_extruded_roof(r) else r.get("eaves_mm", 0)
+
+        roofs = sorted((e for e in self.session.project["elements"]
+                        if e["kind"] == "roof" or placing.is_extruded_roof(e)),
+                       key=lambda r: levels.get(r["storey"], 0) + eaves(r))  # fmt: skip
         for roof in roofs:
-            footprint = roof_points({"roof_type": "gable", **roof})
+            footprint = (placing.extruded_roof_footprint(roof) if placing.is_extruded_roof(roof)
+                         else roof_points({"roof_type": "gable", **roof}))  # fmt: skip
             if all(inside(tuple(p[:2]), footprint) for p in points):
                 return roof
         return None
@@ -1972,13 +1985,17 @@ class RoofOpeningTool(PolygonSketch, Tool):
             message("Sketch the opening inside one roof's footprint.", error=True)
             return
         try:
-            record = placing.roof_opened(roof, [p[:2] for p in self.points], self.cut)
+            if placing.is_extruded_roof(roof):  # its opening a void it is cut by
+                records = list(placing.extruded_roof_opened(
+                    self.session.project, roof, [p[:2] for p in self.points], self.cut))  # fmt: skip
+            else:
+                records = [placing.roof_opened(roof, [p[:2] for p in self.points], self.cut)]
         except ValueError as exc:
             message(str(exc), error=True)
             return
         self.points = []
         self.draw([])
-        self.session.edit([record], (), f"Opening in {roof['id']}",
+        self.session.edit(records, (), f"Opening in {roof['id']}",
                           lambda ok, text: message(text, error=not ok))  # fmt: skip
         self.prompt()
 
@@ -4424,7 +4441,8 @@ class DetailGroupTool(AnnotationTool):
         else:
             step = "a first corner" if not self.points else "the opposite corner"
             what = {"create_detail_family": "the detail lines and regions to draw it from",
-                    "create_profile_family": "the profile's closed detail lines"}.get(
+                    "create_profile_family": "the profile's closed detail lines (and the "
+                                             "dimensions labelled with its parameters)"}.get(
                         self.kind, "the detailing")  # fmt: skip
             message(f"{self.title}: click {step} of a window round {what}. Esc to finish.")
 
@@ -4437,12 +4455,15 @@ class DetailGroupTool(AnnotationTool):
         to2d = view_frame(drawing)[0]
         (x0, x1), (y0, y1) = sorted((first[0], second[0])), sorted((first[1], second[1]))
         found = []
+        # A profile family's sketch takes its labelled dimensions too (Revit's Label).
+        sketched = ("detail_line", "filled_region", *(
+            ("dimension",) if self.kind == "create_profile_family" else ()))  # fmt: skip
         for a in drawing.get("annotations", []):
-            if (a["kind"] not in GROUPABLE or a.get("group") or a.get("element_id")
-                    or a.get("space", "model") != "model"):  # fmt: skip
+            if ((a["kind"] not in GROUPABLE and a["kind"] not in sketched) or a.get("group")
+                    or a.get("element_id") or a.get("space", "model") != "model"):  # fmt: skip
                 continue
             if self.kind in ("create_detail_family", "create_profile_family") and a[
-                    "kind"] not in ("detail_line", "filled_region"):  # fmt: skip
+                    "kind"] not in sketched:  # fmt: skip
                 continue
             seen = [to2d(p) for p in [*a["points"], *a.get("leader", [])]]
             if all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in seen):
@@ -4539,20 +4560,26 @@ class DetailGroupTool(AnnotationTool):
             return (near[0], near[1])
         return point
 
-    def create_profile_family(self, ids, insertion, name=None, kind=None, height=None):
+    def create_profile_family(self, ids, insertion, name=None, kind=None, height=None,
+                              height_from=None):  # fmt: skip
         """Revit's profile family sketched in this view: `ids` joined into a closed profile and
         its voids about `insertion` (tetragon.profiles.profile_from_detailing), named `name`
         and of `kind` (sweep, cornice or gutter) or as the dialogs ask, saved to the library
         (save-family, as Studio's profile editor saves). Of kind "form", sketched in a plan:
         a Generic Model family, the outline extruded `height`; of kind "revolve", sketched in a
         section or elevation with the insertion point on its axis at its foot: the profile
-        turned about it (studio.form_family_payload)."""
+        turned about it (studio.form_family_payload). Dimensions in the sketch labelled with a
+        parameter's name (Revit's Label) make a form, blend or revolve family parametric; a
+        form's or a blend's height then may be a parameter too, `height_from`."""
         import json
         import re
 
         from tetragon import studio as logic
         from tetragon.profiles import profile_from_detailing
 
+        kinds = {a["id"]: a["kind"] for a in self.drawing().get("annotations", [])}
+        labels = [i for i in ids if kinds.get(i) == "dimension"]
+        ids = [i for i in ids if kinds.get(i) != "dimension"]
         try:
             profile, voids = profile_from_detailing(self.drawing(), ids, insertion)
         except ValueError as exc:
@@ -4572,9 +4599,21 @@ class DetailGroupTool(AnnotationTool):
             if not ok:
                 self.prompt()
                 return
+        if labels and kind not in ("form", "blend", "revolve"):
+            message("Only a form, blend or revolve family takes labelled dimensions: leave them "
+                    "out of a profile's sketch.", error=True)  # fmt: skip
+            self.prompt()
+            return
         if kind in ("form", "blend") and height is None:
             height, ok = QtGui.QInputDialog.getDouble(None, "Create Profile Family",
                                                       "Height (mm):", 1000.0, 1.0, 100000.0, 0)  # fmt: skip
+            if not ok:
+                self.prompt()
+                return
+        if labels and kind in ("form", "blend") and height_from is None:
+            height_from, ok = QtGui.QInputDialog.getText(
+                None, "Create Profile Family",
+                "Height parameter (blank keeps the height fixed):", text="height_mm")  # fmt: skip
             if not ok:
                 self.prompt()
                 return
@@ -4583,8 +4622,9 @@ class DetailGroupTool(AnnotationTool):
         try:
             if kind in ("form", "blend", "revolve"):
                 shape = {"form": "extrusion", "revolve": "revolution"}.get(kind, kind)
-                payload = logic.form_family_payload(family_id, str(name), self.drawing(), ids,
-                                                    insertion, height, shape=shape)  # fmt: skip
+                payload = logic.form_family_payload(
+                    family_id, str(name), self.drawing(), ids, insertion, height, shape=shape,
+                    dimension_ids=labels, height_from=str(height_from or "").strip() or None)  # fmt: skip
             else:
                 payload = logic.profile_family_payload(family_id, str(name), kind, profile,
                                                        voids)  # fmt: skip
@@ -4597,8 +4637,10 @@ class DetailGroupTool(AnnotationTool):
         def done(code, out, err):
             ok, data = logic.parse_cli_result(code, out, err)
             tool = "Component" if ok and data["kind"] == "form" else "Sweep"
-            message(f"{data['name']} is a {data['kind']} family ({data['id']}): place it with "
-                    f"{tool}." if ok else data, error=not ok)  # fmt: skip
+            driven = ", ".join((data.get("parameters", {}).get("dimensions") or {}) if ok else ())
+            message(f"{data['name']} is a {data['kind']} family ({data['id']})"
+                    f"{f', driven by {driven}' if driven else ''}: place it with {tool}."
+                    if ok else data, error=not ok)  # fmt: skip
             self.saved_family = data if ok else None
 
         self.session.cli(["save-family", str(path)], done, key=f"save-family-{payload['id']}")
@@ -5363,6 +5405,134 @@ class CurtainPanelTool(Tool):
                                                    if ok else text, error=not ok))  # fmt: skip
 
 
+class CurtainGridTool(Tool):
+    """Revit's Curtain Grid: click a curtain wall and a grid line is placed there, its mullion
+    and the panels either side following (placing.curtain_grid_line; the wall's grid becomes
+    one of lines placed by hand): in plan a vertical one where the click falls along it; in a
+    section, elevation or 3D view the Options Bar's Line, Vertical or Horizontal, where the
+    click meets the wall's face. With the Options Bar's Remove, a click takes away the grid
+    line nearest it. Esc to finish."""
+
+    title = "Curtain Grid"
+    check_label, check_name = "Remove", "removing"
+    removing = False
+    choice_label, choice_name = "Line", "axis"
+    choices = [("Vertical", "u"), ("Horizontal", "v")]
+    axis = "u"
+
+    def types(self):
+        return []
+
+    def default_template(self):
+        return None
+
+    def prompt(self):
+        what = "take away its grid line nearest there" if self.removing else "place a grid line"
+        message(f"Curtain Grid: click a curtain wall to {what}. Esc to finish.")
+
+    def on_face(self, position):
+        """In a view along the walls (a section, an elevation, 3D): (wall, mm along it, mm up
+        it from its base, the model point) where the pick ray meets the nearest curtain wall's
+        centre plane within it, or None."""
+        x, y = position
+        p = tuple(self.view.getPoint(x, y))
+        d = tuple(self.view.getViewDirection())
+        levels = {s["id"]: s["elevation_mm"] for s in self.session.project["storeys"]}
+        best = None
+        for wall in self.known():
+            if wall["kind"] != "wall" or not wall.get("curtain"):
+                continue
+            (ax, ay), (bx, by) = wall["start"][:2], wall["end"][:2]
+            length = math.dist((ax, ay), (bx, by))
+            ux, uy = (bx - ax) / length, (by - ay) / length
+            denom = d[0] * -uy + d[1] * ux
+            if abs(denom) < 1e-9:
+                continue  # the view looks along the wall
+            s = ((ax - p[0]) * -uy + (ay - p[1]) * ux) / denom
+            q = (p[0] + s * d[0], p[1] + s * d[1], p[2] + s * d[2])
+            t = (q[0] - ax) * ux + (q[1] - ay) * uy
+            z = q[2] - levels.get(wall["storey"], 0) - wall.get("base_mm", 0)
+            if 0 <= t <= length and 0 <= z <= wall["height_mm"] and (best is None or s < best[0]):
+                best = (s, wall, t, z, q)
+        return best[1:] if best else None
+
+    def along(self, position):
+        """(wall, mm along it from its start, the plan point there) under the cursor, or
+        None."""
+        point = self.plan_point(position)
+        if point is None:
+            return None
+        found = placing.curtain_bay_at(self.known(), point, 2 * self.tolerance(position),
+                                       self.level)  # fmt: skip
+        if found is None:
+            return None
+        wall = found[0]
+        (ax, ay), (bx, by) = wall["start"][:2], wall["end"][:2]
+        length = math.dist((ax, ay), (bx, by))
+        t = ((point[0] - ax) * (bx - ax) + (point[1] - ay) * (by - ay)) / length
+        return wall, round(t / 10) * 10, (ax + (bx - ax) * t / length, ay + (by - ay) * t / length)
+
+    def move(self, position):
+        if self.plan_point(position) is None or abs(self.view.getViewDirection()[2]) < 0.99:
+            self.move_on_face(position)
+            return
+        found = self.along(position)
+        if found is None:
+            self.draw([])
+            return
+        wall, t, (x, y) = found
+        (ax, ay), (bx, by) = wall["start"][:2], wall["end"][:2]
+        length = math.dist((ax, ay), (bx, by))
+        nx, ny = -(by - ay) / length, (bx - ax) / length
+        half = wall["thickness_mm"] / 2 + 200
+        self.draw([[(x - nx * half, y - ny * half), (x + nx * half, y + ny * half)]],
+                  [((x + nx * half, y + ny * half), "Remove" if self.removing else f"{t:.0f}")])  # fmt: skip
+
+    def move_on_face(self, position):
+        """The line the click would place, across the wall's face at the cursor."""
+        found = self.on_face(position)
+        if found is None:
+            self.draw([])
+            return
+        wall, t, z, (qx, qy, qz) = found
+        (ax, ay), (bx, by) = wall["start"][:2], wall["end"][:2]
+        base = qz - z
+        if self.axis == "u":
+            line = [(qx, qy, base), (qx, qy, base + wall["height_mm"])]
+            label = f"{round(t / 10) * 10:.0f}"
+        else:
+            line = [(ax, ay, qz), (bx, by, qz)]
+            label = f"{round(z / 10) * 10:.0f}"
+        self.draw([line], [(line[1], "Remove" if self.removing else label)])
+
+    def click(self, position):
+        in_plan = self.plan_point(position) is not None and abs(
+            self.view.getViewDirection()[2]) >= 0.99  # fmt: skip
+        if in_plan:
+            found = self.along(position)
+            axis, at = "u", found[1] if found else None
+        else:
+            found = self.on_face(position)
+            axis = self.axis
+            at = (round((found[1] if axis == "u" else found[2]) / 10) * 10) if found else None
+        if found is None:
+            message("Click a curtain wall.", error=True)
+            return
+        wall = found[0]
+        try:
+            record = placing.curtain_grid_line(wall, at, axis, remove=self.removing,
+                                               tolerance_mm=4 * self.tolerance(position))  # fmt: skip
+        except ValueError as exc:
+            message(str(exc), error=True)
+            return
+        name = wall.get("name") or wall["id"]
+        kind = "grid line" if axis == "u" else "horizontal grid line"
+        done = f"a {kind} taken away" if self.removing else f"a {kind} at {at:.0f}"
+        self.session.edit([record], (), f"Curtain Grid {name}",
+                          lambda ok, text: message(f"{name}: {done}." if ok else text,
+                                                   error=not ok))  # fmt: skip
+
+
 class DoorPanelTool(Tool):
     """Revit's curtain panel changed to a door panel: click a curtain wall's bay to make it a
     glazed door (the Options Bar's Leaves: one or two), or glass again where it is a door
@@ -5394,8 +5564,6 @@ class DoorPanelTool(Tool):
         return placing.curtain_bay_at(self.known(), point, 2 * self.tolerance(position), self.level)
 
     def move(self, position):
-        from tetragon.curtain import bays
-
         found = self.hit(position)
         if found is None:
             self.draw([])
@@ -5404,8 +5572,7 @@ class DoorPanelTool(Tool):
         (ax, ay), (bx, by) = wall["start"][:2], wall["end"][:2]
         length = math.dist((ax, ay), (bx, by))
         ux, uy = (bx - ax) / length, (by - ay) / length
-        count = bays(wall)
-        a, b = bay * length / count, (bay + 1) * length / count
+        a, b = placing.curtain_bay_span(wall, bay)  # between its own grid lines
         half = wall["thickness_mm"] / 2 + 100
         box = [(ax + ux * t - uy * n, ay + uy * t + ux * n)
                for t, n in ((a, -half), (b, -half), (b, half), (a, half), (a, -half))]  # fmt: skip
@@ -5723,7 +5890,20 @@ class AttachTool(Tool):
     """Revit's Attach Top/Base and Detach Top/Base for walls: the walls selected, or clicked
     one by one, then a click on the roof, floor or sweep over them. Attached, a wall is capped
     by it and raised to reach it, so a partition or knee wall follows the slope; detached, it
-    goes back to its level's height. Esc to finish."""
+    goes back to its level's height. With Base on the Options Bar (Revit's Attach Wall: Base,
+    kept between uses) the walls' bases attach to the floor, roof or sweep under them instead,
+    lowered to reach it. Esc to finish."""
+
+    check_label, check_name = "Base", "attach_base"
+
+    @property
+    def attach_base(self):
+        return _state.get("attach_base", False)
+
+    @attach_base.setter
+    def attach_base(self, on):
+        _state["attach_base"] = on
+        self.prompt()
 
     def __init__(self, session, view, kind):
         super().__init__(session, view, kind)
@@ -5740,7 +5920,8 @@ class AttachTool(Tool):
         return None
 
     def prompt(self):
-        verb = "attach their tops to" if self.kind == "attach" else "detach their tops from"
+        end = "bases" if self.attach_base else "tops"
+        verb = f"attach their {end} to" if self.kind == "attach" else f"detach their {end} from"
         if self.walls:
             ids = ", ".join(w["id"] for w in self.walls)
             message(f"{len(self.walls)} walls ({ids}): click the roof, floor or sweep to {verb}.")
@@ -5753,7 +5934,9 @@ class AttachTool(Tool):
     def click(self, position):
         element = element_at(self, position)
         if element is None:
-            message("Click on a wall, or on the roof, floor or sweep over them.", error=True)
+            message(
+                "Click on a wall, or on the roof, floor or sweep over or under them.", error=True
+            )
             return
         if element["kind"] == "wall":
             ids = [w["id"] for w in self.walls]
@@ -5769,10 +5952,13 @@ class AttachTool(Tool):
             return
         storeys = self.session.project["storeys"]
         try:
+            base = self.attach_base
             if self.kind == "attach":
-                records = placing.attached_tops(self.walls, element, storeys)
+                attached = placing.attached_bases if base else placing.attached_tops
+                records = attached(self.walls, element, storeys)
             else:
-                records = placing.detached_tops(self.walls, element, storeys)
+                detached = placing.detached_bases if base else placing.detached_tops
+                records = detached(self.walls, element, storeys)
         except ValueError as exc:
             message(str(exc), error=True)
             return
@@ -5784,7 +5970,8 @@ class AttachTool(Tool):
         self.session.edit(
             records,
             (),
-            f"{'Attach' if self.kind == 'attach' else 'Detach'} Top {element['id']}",
+            f"{'Attach' if self.kind == 'attach' else 'Detach'} "
+            f"{'Base' if self.attach_base else 'Top'} {element['id']}",
             lambda ok, out: message(text if ok else out, error=not ok),
         )
         self.walls = []
@@ -7334,8 +7521,10 @@ class StairTool(Tool):
         return self.draw_mode == "risers"
 
     def sketched(self):
-        """The stair the riser lines sketched so far make (placing.sketched_stair)."""
-        return placing.sketched_stair(self.session.project, self.level, self.lines)
+        """The stair the riser lines sketched so far make (placing.sketched_stair): runs split
+        where a landing's gap or a turn comes (placing.riser_runs), a landing between each."""
+        return placing.sketched_stair(self.session.project, self.level, [],
+                                      runs=placing.riser_runs(self.lines))  # fmt: skip
 
     def spiral(self, start):
         """The spiral stair from the clicked centre to `start` (placing.spiral_stair): the
@@ -7382,8 +7571,10 @@ class StairTool(Tool):
             return
         if self.draw_mode == "risers":
             lines = [*self.lines, *([[self.start_point, point]] if self.start_point else [])]
-            sides = [[line[0] for line in lines], [line[1] for line in lines]]
-            label = f"{len(lines)} risers" if lines else ""
+            runs = placing.riser_runs(lines)
+            sides = [[line[side] for line in run] for run in runs for side in (0, 1)]
+            label = (f"{len(lines)} risers" + (f", {len(runs)} runs" if len(runs) > 1 else "")
+                     if lines else "")  # fmt: skip
             self.draw([*lines, *(side for side in sides if len(side) > 1),
                        *(cross(point) if self.start_point is None else [])],
                       [(point, label)] if label else [])  # fmt: skip

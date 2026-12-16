@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import tempfile
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,20 @@ from PIL import Image
 from tetragon.context_massing import map_to_local, massing
 from tetragon.coordinates import model_to_map
 from tetragon.models import Site
+from tetragon.storage import atomic_json
+
+
+def _atomic_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".tetragon-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
 def _project_footprint_boxes(
@@ -513,7 +529,7 @@ def build_site_reference(
         bbox = [ce - half, cn - half, ce + half, cn + half]
         ortho_bytes = provider.map_image(bbox, width=1600, height=1600, layer="ortho")
         ortho_path = out_dir / "live_ortho.jpg"
-        ortho_path.write_bytes(ortho_bytes)
+        _atomic_bytes(ortho_path, ortho_bytes)
         if fetch_live or not outlines_raw:
             fetched = provider.building_outlines(bbox, limit=150)
             fresh = fetched.get("features", []) if isinstance(fetched, dict) else list(fetched)
@@ -546,8 +562,9 @@ def build_site_reference(
         outlines_raw = fetch_outlines_tiled(data(), roofs_bbox)
         side = max(64, min(4096, int(round(2 * half / 0.25))))
         roofs_ortho = out_dir / "wide_ortho.jpg"
-        roofs_ortho.write_bytes(
-            data().map_image(roofs_bbox, width=side, height=side, layer="ortho")
+        _atomic_bytes(
+            roofs_ortho,
+            data().map_image(roofs_bbox, width=side, height=side, layer="ortho"),
         )
     # Warp georeferenced orthophoto into a generous model-space square around the subject
     # building: 55 m about it, or as far as the neighbours reach (from the wide photo), so an
@@ -575,5 +592,5 @@ def build_site_reference(
         "context_buildings_count": len(neighbours),
         "context_buildings": neighbours,
     }
-    (out_dir / "site_reference.json").write_text(json.dumps(bundle, indent=2, ensure_ascii=False))
+    atomic_json(out_dir / "site_reference.json", bundle)
     return bundle

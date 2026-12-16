@@ -1,7 +1,8 @@
 """Revit's ribbon for the Tetragon workbench (see tetragon.ribbon): tabs of panels, large
 buttons with their names under them, small ones with their names beside them, three to a
 column, and the panel's name at its foot. It shows while the workbench is active. Icons take
-FreeCAD's text colour, so they read in light and dark themes.
+FreeCAD's text colour, so they read in light and dark themes, and tetragon.sh's glacier for
+what a command makes (tetragon_studio.icon_accent).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ Qt = QtCore.Qt
 _state = {"ribbon": None}
 ICON = 32  # Revit's large buttons
 SMALL_ICON = 16  # and its small ones
-DISABLED = 0.35  # a greyed-out button's icon: its ink and its blue both ink, at 35 %
+DISABLED = 0.35  # a greyed-out button's icon: its ink and its accent both ink, at 35 %
 CONTEXT_COLOR = QtGui.QColor(52, 168, 83)  # Revit's contextual tab is marked in green
 
 
@@ -151,9 +152,10 @@ class Ribbon(QtGui.QToolBar):
         small = len(button) > 3 and button[3] == SMALL
         tool = QtGui.QToolButton()
         size = SMALL_ICON if small else ICON
+        accent = tetragon_studio.icon_accent()
         tool.setIcon(
             tetragon_studio.svg_icon(
-                icon, color, size, disabled_color=color, disabled_opacity=DISABLED
+                icon, color, size, disabled_color=color, disabled_opacity=DISABLED, accent=accent
             )
         )
         tool.setIconSize(QtCore.QSize(size, size))
@@ -178,6 +180,7 @@ class Ribbon(QtGui.QToolBar):
                         SMALL_ICON,
                         disabled_color=color,
                         disabled_opacity=DISABLED,
+                        accent=accent,
                     ),
                     names.get(entry, entry),
                 )

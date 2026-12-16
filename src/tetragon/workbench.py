@@ -15,18 +15,22 @@ def icon(name):
 
 def pixmap(command):
     """A command's icon for FreeCAD's menus, toolbars and Customize dialog: the ribbon's
-    (tetragon.ribbon.icon). The icons are drawn in #000000 for the ribbon to recolour, and
-    FreeCAD draws a Pixmap as it is, so it gets a copy in the theme's text colour, kept in
-    FreeCAD's cache. Without FreeCAD or that cache, the icon as drawn."""
+    (tetragon.ribbon.icon). The icons are drawn in #000000 and #0070FF for the ribbon to
+    recolour, and FreeCAD draws a Pixmap as it is, so it gets a copy in the theme's text colour
+    and accent (tetragon_studio.icon_accent: tetragon.sh's glacier), kept in FreeCAD's cache.
+    Without FreeCAD or that cache, the icon as drawn."""
     from tetragon.ribbon import icon as icon_name
 
     name = icon_name(command)
     try:
         import FreeCAD as App
 
-        ink = studio_panel().icon_ink()
+        panel = studio_panel()
+        ink = panel.icon_ink()
         folder = Path(App.getUserCachePath()) / "Tetragon" / "icons" / ink.lstrip("#")
         themed = (ICONS / f"{name}.svg").read_text().replace("#000000", ink)
+        if hasattr(panel, "icon_accent"):
+            themed = themed.replace("#0070FF", panel.icon_accent())
         path = folder / f"{name}.svg"
         if not path.is_file() or path.read_text() != themed:
             folder.mkdir(parents=True, exist_ok=True)
@@ -145,8 +149,10 @@ class Rebuild:
         )
 
     def failed(self, error):
-        if self.process is not None:
+        core, _ = qt()
+        if self.process is not None and error == core.QProcess.FailedToStart:
             self.progress.close()
+            self.progress.deleteLater()
             message(
                 "Could not start build",
                 "Check the Tetragon Python environment and configured FreeCAD runtime, then try again.",
@@ -158,11 +164,14 @@ class Rebuild:
     def finished(self, code, status):
         if self.process is None:
             return
-        output = bytes(self.process.readAllStandardOutput()).decode()
-        errors = bytes(self.process.readAllStandardError()).decode()
-        self.progress.close()
-        self.process.deleteLater()
-        self.process = None
+        try:
+            output = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
+            errors = bytes(self.process.readAllStandardError()).decode("utf-8", "replace")
+        finally:
+            self.progress.close()
+            self.progress.deleteLater()
+            self.process.deleteLater()
+            self.process = None
         if code:
             try:
                 detail = json.loads(errors)["error"]
@@ -336,6 +345,9 @@ class Audit:
         self.process.setProcessEnvironment(env)
         self.process.finished.connect(self.finished)
         self.process.errorOccurred.connect(self.failed)
+        from tetragon.freecad_native import serial_booleans
+
+        serial_booleans()  # the audit's exit signal must not cut OCC's thread waits short
         self.process.start(
             str(python),
             [
@@ -351,8 +363,10 @@ class Audit:
         )
 
     def failed(self, error):
-        if self.process is not None:
+        core, _ = qt()
+        if self.process is not None and error == core.QProcess.FailedToStart:
             self.progress.close()
+            self.progress.deleteLater()
             message("Could not start audit", "Check the Tetragon Python and FreeCAD runtime.", True)
             self.process.deleteLater()
             self.process = None
@@ -360,11 +374,14 @@ class Audit:
     def finished(self, code, status):
         if self.process is None:
             return
-        output = bytes(self.process.readAllStandardOutput()).decode()
-        errors = bytes(self.process.readAllStandardError()).decode()
-        self.progress.close()
-        self.process.deleteLater()
-        self.process = None
+        try:
+            output = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
+            errors = bytes(self.process.readAllStandardError()).decode("utf-8", "replace")
+        finally:
+            self.progress.close()
+            self.progress.deleteLater()
+            self.process.deleteLater()
+            self.process = None
         if code:
             try:
                 detail = json.loads(errors)["error"]
@@ -467,8 +484,10 @@ class Package:
         )
 
     def failed(self, error):
-        if self.process is not None:
+        core, _ = qt()
+        if self.process is not None and error == core.QProcess.FailedToStart:
             self.progress.close()
+            self.progress.deleteLater()
             message(
                 "Could not start packaging", "Check the Tetragon Python and FreeCAD runtime.", True
             )
@@ -478,11 +497,14 @@ class Package:
     def finished(self, code, status):
         if self.process is None:
             return
-        output = bytes(self.process.readAllStandardOutput()).decode()
-        errors = bytes(self.process.readAllStandardError()).decode()
-        self.progress.close()
-        self.process.deleteLater()
-        self.process = None
+        try:
+            output = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
+            errors = bytes(self.process.readAllStandardError()).decode("utf-8", "replace")
+        finally:
+            self.progress.close()
+            self.progress.deleteLater()
+            self.process.deleteLater()
+            self.process = None
         if code:
             try:
                 detail = json.loads(errors)["error"]

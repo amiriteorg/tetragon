@@ -346,7 +346,11 @@ def arched_solid(width, height, rise, inset, bottom, depth):
     # silhouette or rectangular glass hidden behind an ornamental arch.
     radius = width * width / (8 * rise) + rise / 2
     r, half = radius - inset, width / 2 - inset
-    spring = height - radius + math.sqrt(r * r - half * half) if r >= half > 0 else None
+    spring = (
+        height - radius + math.sqrt(max(0.0, r * r - half * half))
+        if r >= half - 1e-9 and half > 0
+        else None
+    )
     if spring is None or bottom >= spring:
         raise ValueError("Arch framing leaves no valid opening")
     y = -depth / 2
@@ -923,68 +927,97 @@ def _on_line(point, wall):
     return math.dist(point, (ox + t * dx, oy + t * dy)) < 1e-6
 
 
-def curtain_shape(spec, elevation):
+def curtain_shape(spec, elevation, neighbours=()):
     """A curtain wall's solids (tetragon.curtain): its glass panels first, then its
     mullions, each a box in the wall's frame."""
     import Part
 
-    from tetragon.curtain import DOOR_DEPTH_MM, layout
+    from tetragon.curtain import DOOR_DEPTH_MM, curtain_corners, layout
 
-    parts = layout(spec)
+    parts = layout(spec, curtain_corners(spec, [o for o, _ in neighbours]))
     depth, panel = parts["depth"], parts["panel"]
     solids = [Part.makeBox(x1 - x0, panel, z1 - z0, vector((x0, -panel / 2, z0)))
               for x0, x1, z0, z1 in parts["panels"]]  # fmt: skip
     # Mullions the wall's depth; the door panels' leaf frames (the last of them) thinner.
     first_frame = len(parts["mullions"]) - parts["frames"]
+    round_bars = (spec.get("curtain") or {}).get("mullion_profile") == "circular"
     for i, (x0, x1, z0, z1) in enumerate(parts["mullions"]):
         d = depth if i < first_frame else min(depth, DOOR_DEPTH_MM)
+        if round_bars and i < first_frame:
+            # Revit's Circular Mullion: a round bar the mullion's width across, up a vertical
+            # one, along a horizontal one, centred where the rectangular one stands.
+            if z1 - z0 >= x1 - x0:
+                r = (x1 - x0) / 2
+                solids.append(Part.makeCylinder(r, z1 - z0, vector((x0 + r, 0, z0))))
+            else:
+                r = (z1 - z0) / 2
+                solids.append(Part.makeCylinder(r, x1 - x0, vector((x0, 0, z0 + r)),
+                                                vector((1, 0, 0))))  # fmt: skip
+            continue
         solids.append(Part.makeBox(x1 - x0, d, z1 - z0, vector((x0, -d / 2, z0))))
+    # The corner mullions this wall builds (curtain.corner_post), up its full height.
+    for outline in parts.get("posts", []):
+        solids.append(prism([(x, y, 0) for x, y in outline], (0, 0, spec["height_mm"])))
     # Solid panels last, the glass's thickness: opaque spandrels (render_mesh: metal).
     solids += [Part.makeBox(x1 - x0, panel, z1 - z0, vector((x0, -panel / 2, z0)))
                for x0, x1, z0, z1 in parts.get("solid", [])]  # fmt: skip
     return moved(Part.makeCompound(solids), wall_transform(spec, elevation))
 
 
-def wall_shape(spec, elevation, openings, neighbours=(), arch_neighbours=None):
+def wall_shape(spec, elevation, openings, neighbours=(), arch_neighbours=None, band=None):
     """`arch_neighbours` gives each opening's walls that trim its head arch (see
     head_arch_shape), None for an untrimmed one. A curtain wall is its panels and mullions
-    (curtain_shape)."""
+    (curtain_shape); a stacked wall its parts (stacked_shape). `band` (lower, upper) builds
+    only that band across the wall, from `spec`'s layers, as a stacked wall's part."""
     import Part
 
     if spec.get("curtain"):
-        return curtain_shape(spec, elevation)
+        return curtain_shape(spec, elevation, neighbours)
+    if spec.get("stack") and band is None:
+        return stacked_shape(spec, elevation, openings, neighbours, arch_neighbours)
 
-    layers = spec["layers"] or [{"thickness_mm": spec["thickness_mm"]}]
-    if abs(sum(layer["thickness_mm"] for layer in layers) - spec["thickness_mm"]) > 0.01:
+    lower, upper = band or (-spec["thickness_mm"] / 2, spec["thickness_mm"] / 2)
+    layers = spec["layers"] or [{"thickness_mm": upper - lower}]
+    if abs(sum(layer["thickness_mm"] for layer in layers) - (upper - lower)) > 0.01:
         raise ValueError(
             "Edit layer thicknesses with the project schema before changing total thickness"
         )
-    y = -spec["thickness_mm"] / 2
+    y = lower
     shapes = []
     from tetragon.wall_arcs import bulge, local_host
+
+    # A stacked part's openings, holes and reveals cut its own faces: as in a wall moved across
+    # onto its band, as thick as it (stacked_walls.shifted).
+    if band is None:
+        host = spec
+    else:
+        from tetragon.stacked_walls import shifted
+
+        host = shifted(spec, lower, upper)
 
     # A door or window in a curved wall is flat, set on the tangent at its middle: its cutter
     # reaches through the arc's bulge across it.
     cutters = [
         opening_cutter(
-            o, local_host(spec, o, 2 * bulge(spec, o["width_mm"]) + 2), elevation, joined
+            o, local_host(host, o, 2 * bulge(host, o["width_mm"]) + 2), elevation, joined
         )  # fmt: skip
         for o, joined in zip(openings, arch_neighbours or [None] * len(openings), strict=True)
     ]
     # Revit's Wall Openings (models.WallCut): a box through the wall each; on a curved wall,
     # on the tangent at its middle, through the arc's bulge across it.
     for cut in spec.get("cuts", []):
-        host = local_host(spec, cut, 2 * bulge(spec, cut["width_mm"]) + 2)
-        depth = host["thickness_mm"] + 2
+        local = local_host(host, cut, 2 * bulge(host, cut["width_mm"]) + 2)
+        depth = local["thickness_mm"] + 2
         box = Part.makeBox(cut["width_mm"], depth, cut["height_mm"],
                            vector((cut["offset_mm"], -depth / 2, cut["sill_mm"])))  # fmt: skip
-        cutters.append(moved(box, wall_transform(host, elevation)))
+        cutters.append(moved(box, wall_transform(local, elevation)))
     # Revit's Wall Reveals (models.WallReveal): a groove in the face, horizontal ones run past
     # the wall's ends so they carry through a mitred corner, vertical ones up past its top.
-    length, t = math.dist(spec["start"], spec["end"]), spec["thickness_mm"]
+    # A part's reveal is in its own face (host: the part's band, as a wall).
+    length, t = math.dist(spec["start"], spec["end"]), host["thickness_mm"]
     for reveal in spec.get("reveals", []):
         cutters.append(moved(reveal_groove(reveal, length, t, spec["height_mm"]),
-                             wall_transform(spec, elevation)))  # fmt: skip
+                             wall_transform(host, elevation)))  # fmt: skip
     envelope = wall_envelope(spec, elevation, neighbours)
     # Mitre caps reach at most four half-thicknesses of the thicker wall at a corner.
     pad = 2.5 * max(o["thickness_mm"] for o, _ in neighbours) if neighbours else 0
@@ -992,6 +1025,12 @@ def wall_shape(spec, elevation, openings, neighbours=(), arch_neighbours=None):
     near = neighbours
     if _fixed is not None and neighbours is _fixed.walls:
         near = _fixed.reaching(own)
+    if not spec.get("arc_mm"):
+        # Revit's Automatically Embed: a curtain wall standing in this wall cuts its opening.
+        for other, z in neighbours:
+            hole = embedded_cutter(spec, elevation, other, z)
+            if hole is not None:
+                cutters.append(hole)
     for other, z in near:
         if other["id"] != spec["id"] and yields(spec, other):
             reach = envelope_reach(other, z, pad)
@@ -1012,6 +1051,66 @@ def wall_shape(spec, elevation, openings, neighbours=(), arch_neighbours=None):
         shapes.append(shape.removeSplitter())
         y += layer["thickness_mm"]
     return Part.makeCompound(shapes) if len(shapes) > 1 else shapes[0]
+
+
+def stacked_shape(spec, elevation, openings, neighbours=(), arch_neighbours=None):
+    """Revit's Stacked Wall (tetragon.stacked_walls): each part the band of the wall its
+    thickness and offset give, over its height, built as a wall of the part's layers. Its
+    corners follow the wall's own joins, the mitre carried across to the part's band; doors,
+    windows, holes and reveals cut each part they reach, their heights taken from its base."""
+    import Part
+
+    from tetragon.stacked_walls import band, parts
+
+    solids = []
+    for bottom, height, part in parts(spec):
+        record = {**spec, "stack": [], "base_mm": spec["base_mm"] + bottom,
+                  "height_mm": height, "layers": part.get("layers") or []}  # fmt: skip
+        record["cuts"] = [{**c, "sill_mm": c["sill_mm"] - bottom} for c in spec.get("cuts", [])]
+        record["reveals"] = [{**r, "z_mm": r.get("z_mm", 0) - bottom}
+                             for r in spec.get("reveals", [])]  # fmt: skip
+        lifted = [{**o, "sill_mm": o.get("sill_mm", 0) - bottom} for o in openings]
+        shape = wall_shape(record, elevation, lifted, neighbours, arch_neighbours, band(part))
+        solids.extend(shape.Solids)
+    return Part.makeCompound(solids)
+
+
+def embedded_cutter(spec, elevation, other, z):
+    """Revit's Automatically Embed: where curtain wall `other` (at storey elevation `z`) stands
+    along straight basic wall `spec`, parallel to it and within their half thicknesses of its
+    line, the box it cuts through `spec`: over the curtain wall's span along `spec` and its
+    height, through `spec`'s thickness. None where it doesn't stand in it."""
+    import Part
+
+    if not other.get("curtain") or other.get("arc_mm") or spec.get("curtain"):
+        return None
+    if other["id"] == spec["id"]:
+        return None
+    (ax, ay), (bx, by) = spec["start"][:2], spec["end"][:2]
+    length = math.hypot(bx - ax, by - ay)
+    if length < 1:
+        return None
+    ux, uy = (bx - ax) / length, (by - ay) / length
+    (cx, cy), (dx, dy) = other["start"][:2], other["end"][:2]
+    run = math.hypot(dx - cx, dy - cy)
+    if run < 1 or abs(ux * (dy - cy) - uy * (dx - cx)) / run > 0.02:
+        return None  # not parallel
+    reach = (spec["thickness_mm"] + other["thickness_mm"]) / 2
+    if any(abs((px - ax) * uy - (py - ay) * ux) > reach for px, py in ((cx, cy), (dx, dy))):
+        return None  # not on this wall's line
+    t0, t1 = sorted(((px - ax) * ux + (py - ay) * uy) for px, py in ((cx, cy), (dx, dy)))
+    t0, t1 = max(0.0, t0), min(length, t1)
+    if t1 - t0 < 1:
+        return None
+    base = elevation + spec["base_mm"]
+    bottom = z + other["base_mm"] - base
+    top = bottom + other["height_mm"]
+    bottom, top = max(bottom - 1, -1.0), min(top, spec["height_mm"] + 1)
+    if top - bottom < 1:
+        return None
+    t = spec["thickness_mm"] + 2
+    box = Part.makeBox(t1 - t0, t, top - bottom, vector((t0, -t / 2, bottom)))
+    return moved(box, wall_transform(spec, elevation))
 
 
 def closure_returns(spec, elevation, openings):
@@ -1333,13 +1432,13 @@ def outline_roof_shape(spec):
                     Part.Face(Part.makePolygon([*bottom, bottom[0]])),
                     Part.Face(Part.makePolygon([*top, top[0]])),
                 ]
-                for i in range(len(band)):
-                    j = (i + 1) % len(band)
-                    if (bottom[i] - bottom[j]).Length < 1e-6:
+                for k in range(len(band)):
+                    j = (k + 1) % len(band)
+                    if (bottom[k] - bottom[j]).Length < 1e-6:
                         continue
                     faces.append(
                         Part.Face(
-                            Part.makePolygon([bottom[i], bottom[j], top[j], top[i], bottom[i]])
+                            Part.makePolygon([bottom[k], bottom[j], top[j], top[k], bottom[k]])
                         )
                     )
                 column = Part.Solid(Part.Shell(faces))
@@ -2062,6 +2161,15 @@ def sweep_shape(spec, elevation):
         wire = Part.Wire(Part.makePolygon(points + points[:1]).Edges)
         return path.makePipeShell([wire], True, False, transition)
 
+    if spec.get("profile_end"):
+        # Revit's Swept Blend: the start profile at the path's start blended to the end
+        # profile at its end, along its one straight segment (models.Sweep.profile_end).
+        def section(profile, at):
+            points = [at + left * x + vertical * y for x, y in profile]
+            return Part.Wire(Part.makePolygon(points + points[:1]).Edges)
+
+        sections = [section(spec["profile"], pts[0]), section(spec["profile_end"], pts[-1])]
+        return path.makePipeShell(sections, True, False, transition).removeSplitter()
     shape = swept(spec["profile"])
     for hole in spec.get("profile_voids", []):
         shape = shape.cut(swept(hole))
@@ -2507,7 +2615,7 @@ def balcony_shape(spec, elevation):
     for index, (a, b) in enumerate(segments):
         length = math.dist(a, b)
         ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
-        bays = 1 if continuous else math.ceil(length / 1200)
+        bays = 1 if continuous or spec.get("corner_posts_only") else math.ceil(length / 1200)
         for bay in range(bays):
             start = (a[0] + ux * length * bay / bays, a[1] + uy * length * bay / bays)
             end = (a[0] + ux * length * (bay + 1) / bays, a[1] + uy * length * (bay + 1) / bays)
@@ -2526,6 +2634,9 @@ def balcony_shape(spec, elevation):
             sb = (end[0] - ux * ends[1], end[1] - uy * ends[1])
             top_w, top_h = members["top"]
             flats = [rail(sa, sb, top_w, top_h, height - top_h)]
+            if spec.get("upper_flat_mm"):
+                # Frederiksberg: a second flat under the top rail, the balusters through it.
+                flats.append(rail(sa, sb, top_w, top_h, height - 2 * top_h - spec["upper_flat_mm"]))
             bottom_z = members["bottom_z"]
             if members["bottom"]:
                 flats.append(rail(sa, sb, *members["bottom"], bottom_z))
@@ -2730,6 +2841,8 @@ class ElementProxy(ArchComponent.Component):
         obj.setEditorMode("TrimBy", 1)
         obj.addProperty("App::PropertyLinkList", "CapBy", "Tetragon")
         obj.setEditorMode("CapBy", 1)
+        obj.addProperty("App::PropertyLinkList", "BaseBy", "Tetragon")
+        obj.setEditorMode("BaseBy", 1)
         obj.addProperty("App::PropertyString", "HostSpecification", "Tetragon")
         # An opening's head arch is trimmed by these walls at its host's corners, as
         # [spec, elevation] pairs; empty without an arch (see refresh_head_arch_neighbours).
@@ -2911,6 +3024,16 @@ class ElementProxy(ArchComponent.Component):
             obj.Shape = capped_shape(obj.Shape, caps)
             if obj.Shape.isNull() or obj.Shape.Volume <= 0:
                 raise ValueError(f"Capping removed the entire element: {spec['id']}")
+        # Older FCStd files have no BaseBy property.
+        bases = []
+        for base in getattr(obj, "BaseBy", []):
+            if base.Shape.isNull() or not sound(base):
+                raise ValueError(f"Invalid base shape: {base.TetragonId}")
+            bases.append(base.Shape)
+        if bases:
+            obj.Shape = based_shape(obj.Shape, bases)
+            if obj.Shape.isNull() or obj.Shape.Volume <= 0:
+                raise ValueError(f"Attaching its base removed the entire element: {spec['id']}")
 
     def onDocumentRestored(self, obj):
         self._ready = False
@@ -3130,7 +3253,7 @@ def point_above_roofs(shape, caps, slack=1.0):
     """A vertex of a capped wall that rises over its roofs, or None.
 
     Compared with the highest roof alone, a wall could stand through a lower part of its roof
-    unnoticed: one building's partitions stood up to 134 mm through the roof at the middle wing's
+    unnoticed: interior partitions stood up to 134 mm through the roof at a lower middle wing's
     ridge. Each vertex is tested against the roofs straight above it: none there (past an
     eave, or in a crack between facets), or the highest roof surface there below it. A line
     grazing a roof's edge can miss it, so four lines 0.5 mm aside are tried as well.
@@ -3162,7 +3285,7 @@ def capped_shape(shape, caps):
     faces swept up past the wall's top: the top faces of adjacent facets meet exactly at hips
     and valleys, where their trimmed undersides leave a sliver of plan uncovered. The tools are
     cut one at a time, undersides first. Fused into one region instead, FreeCAD returned an
-    invalid or silently empty region where many facets meet (an angled wing): walls failed
+    invalid or silently empty region where many facets meet (e.g. an angled wing): walls failed
     validation, or stood on inside the roof. Where two tools only touch (facets at a ridge), a
     one-at-a-time cut can leave the wall's zero-thickness slice in their shared plane standing
     as a fin; then the fused region is tried, and kept only if the wall it leaves is valid,
@@ -3231,6 +3354,27 @@ def capped_shape(shape, caps):
     return result
 
 
+def based_shape(shape, bases):
+    """`shape` with everything below the top of the elements it stands on removed
+    (`Wall.base_by`, Revit's Attach Base): the elements themselves and each of their
+    upward-facing faces swept down past the wall's bottom, cut one at a time, so a wall on a
+    sloped floor, a ramp or a lower roof follows its top surface."""
+    bottom = shape.BoundBox.ZMin
+    tools = []
+    for base in bases:
+        tools.extend(base.Solids)
+        for face in base.Faces:
+            u0, u1, v0, v1 = face.ParameterRange
+            if face.normalAt((u0 + u1) / 2, (v0 + v1) / 2).z > 1e-6:
+                tools.append(face.extrude(vector((0, 0, bottom - face.BoundBox.ZMax - 1000))))
+    result = shape
+    for tool in tools:
+        if result.BoundBox.intersect(tool.BoundBox):
+            result = result.cut(tool)
+    split = result.removeSplitter()
+    return split if split.isValid() else result
+
+
 def add_element(doc, spec, elevation, floor):
     """A new element object on its storey's floor, not yet linked to the elements it joins."""
     import FreeCAD as App
@@ -3256,6 +3400,8 @@ def link_element(objects, spec):
     if spec["kind"] == "paint":
         obj.TrimBy = [objects[spec["host"]]]
     obj.CapBy = [objects[id] for id in spec.get("cap_by", [])]
+    if hasattr(obj, "BaseBy"):
+        obj.BaseBy = [objects[id] for id in spec.get("base_by", [])]
 
 
 def build_document(project):
@@ -3520,7 +3666,7 @@ def sync_document(doc, project, design=None):
     for id in changes["removed"]:
         obj = objects.pop(id)
         for other in objects.values():
-            for prop in ("TrimBy", "CapBy", "Openings"):
+            for prop in ("TrimBy", "CapBy", "BaseBy", "Openings"):
                 links = getattr(other, prop, [])
                 if obj in links:
                     setattr(other, prop, [o for o in links if o is not obj])

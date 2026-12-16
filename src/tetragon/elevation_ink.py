@@ -8,7 +8,8 @@ step of DEEP_MM or more (a balcony against the facade, a garden wall before it) 
 STEP_MM or more (a reveal, a cornice's underside) 0.25; less (a slight set-back, a crease, a
 glazing bar) 0.18 for the masses (walls, roofs, slabs, dormers, columns) and 0.13 for joinery
 and details. Elements more than BEYOND_MM behind the facade's plane draw 0.18 at most. The
-ground line is 0.7, coursing 0.09 in grey.
+ground line is 0.7, coursing 0.09 in grey. Glass hides what stands behind it: an element
+seen nowhere but through a window is not drawn.
 """
 
 import math
@@ -24,6 +25,8 @@ MOULDING_GAP = 0.35
 # Inside the building: left out of the depth samples (they lie behind its walls).
 INTERIOR = {"fixture", "ceiling"}
 DENSITY = 4  # depth samples per paper mm
+# An element's face nearer than this to the nearest depth at a cell counts as seen there.
+HIDDEN_TOLERANCE_MM = 1.0
 GROUND_REACH_MM = 3000  # the ground line runs on past the building, model mm
 SEAM_MM = 500  # a zinc roof's or cladding's standing seams
 
@@ -113,11 +116,13 @@ def coursing(kind, material):
     return None
 
 
-def elevation_ink(selected, specs, project, oriented, group, scale, to_paper, frame):
+def elevation_ink(selected, specs, project, oriented, group, scale, to_paper, frame, profile=None):
     """The technical elevation's line work: [markup]. `selected` {id: object}; `oriented`
     turns a shape into the view's frame (x right, y up, z toward the viewer); `group(markup)`
     wraps markup in the view's frame (model mm) in its projection group; `to_paper((x, y))`
-    maps a point of that frame to paper; `frame` is the sheet's drawable x range on paper."""
+    maps a point of that frame to paper; `frame` is the sheet's drawable x range on paper.
+    `profile` (silhouette pen, ground pen, colour) draws only the silhouette and the ground
+    line, in those pens: a coloured elevation's profile lines over its faces."""
     import numpy as np
     import Part
 
@@ -136,6 +141,42 @@ def elevation_ink(selected, specs, project, oriented, group, scale, to_paper, fr
         plane = max(shape.BoundBox.ZMax for shape in turned.values())
     beyond = {id: plane - shape.BoundBox.ZMax > BEYOND_MM for id, shape in turned.items()}
 
+    # How near the building comes at each point of the view: its faces toward the viewer
+    # rasterised into a depth buffer, DENSITY samples per paper mm.
+    faced = {}  # id: its triangles toward the viewer, the view's frame
+    for id, shape in turned.items():
+        vertices, indices = shape.tessellate(0.5 * scale)
+        if not indices:
+            continue
+        points = np.array([(v.x, v.y, v.z) for v in vertices])[np.array(indices)]
+        normal = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+        # A solid's triangles facing away lie behind its own front; a loose face's may not.
+        faced[id] = points[normal[:, 2] > -1e-9] if shape.Solids else points
+    built = [faced[id] for id in faced if kinds[id] not in INTERIOR]
+    triangles = np.concatenate(built) if built else np.zeros((0, 3, 3))
+    if not len(triangles):
+        return []
+    low = triangles[:, :, :2].reshape(-1, 2).min(axis=0) - 2 * scale
+    high = triangles[:, :, :2].reshape(-1, 2).max(axis=0) + 2 * scale
+    cell = scale / DENSITY
+    width, height = (np.ceil((high - low) / cell).astype(int) + 1).tolist()
+    depth = depth_buffer(triangles, low, cell, width, height)
+    # Elements the buffer sees nowhere are left out, as Revit's elevations leave them: a
+    # facade's floors, partitions and walls behind it, and what stands inside its windows (the
+    # buffer takes glass as opaque; the hidden-line pass alone saw stairs through it). They
+    # hide none that is drawn, and leaving them out saves much of the pass's time. One too
+    # thin for the buffer to judge (no cell centre under it) stays in.
+    hidden = set()
+    if faced:
+        ids = list(faced)
+        owner = np.concatenate([np.full(len(faced[id]), k) for k, id in enumerate(ids)])
+        covers, seen = seen_triangles(
+            np.concatenate([faced[id] for id in ids]), depth, low, cell, HIDDEN_TOLERANCE_MM
+        )
+        judged = np.bincount(owner[covers], minlength=len(ids)) > 0
+        shown = np.bincount(owner[seen], minlength=len(ids)) > 0
+        hidden = {id for k, id in enumerate(ids) if judged[k] and not shown[k]}
+
     # One hidden-line pass over a few compounds, by the pen class an element draws with
     # (one shape per element would take three times as long). The walls of each class are
     # fused: a facade of storeys' walls reads as one wall, without a line at each joint.
@@ -145,18 +186,44 @@ def elevation_ink(selected, specs, project, oriented, group, scale, to_paper, fr
 
     classes = {}
     for id in turned:
-        classes.setdefault((role(id), beyond[id]), []).append(id)
+        if id not in hidden:
+            classes.setdefault((role(id), beyond[id]), []).append(id)
     shapes = {}
     for key, ids in classes.items():
         walls = [turned[id] for id in ids if kinds[id] == "wall"]
         others = [turned[id] for id in ids if kinds[id] != "wall"]
         if len(walls) > 1:
-            try:
-                fused = walls[0].fuse(walls[1:]).removeSplitter()
-                if fused.isValid():
-                    walls = [fused]
-            except Exception:  # an awkward join: the walls as they are
-                pass
+            # Partition walls into BoundBox-overlapping components so disjoint wings don't enter
+            # one giant OCC multi-fuse.
+            boxes = [w.BoundBox for w in walls]
+            n_w = len(walls)
+            parent = list(range(n_w))
+
+            def _find(x, parent=parent):
+                while parent[x] != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+
+            for wi in range(n_w):
+                bi = boxes[wi]
+                for wj in range(wi + 1, n_w):
+                    if bi.intersect(boxes[wj]):
+                        parent[_find(wi)] = _find(wj)
+            groups_w = {}
+            for wi in range(n_w):
+                groups_w.setdefault(_find(wi), []).append(walls[wi])
+            merged = []
+            for comp in groups_w.values():
+                if len(comp) == 1:
+                    merged.append(comp[0])
+                    continue
+                try:
+                    fused = comp[0].fuse(comp[1:]).removeSplitter()
+                    merged.append(fused if fused.isValid() else Part.makeCompound(comp))
+                except Exception:  # an awkward join: the walls as they are
+                    merged.extend(comp)
+            walls = merged
         shapes[key] = Part.makeCompound(walls + others)
     algo = Part.HLRBRep.Algo()
     for shape in shapes.values():
@@ -176,48 +243,6 @@ def elevation_ink(selected, specs, project, oriented, group, scale, to_paper, fr
                 points = [(p.x, p.y) for p in edge.discretize(Deflection=0.05 * scale)]
                 segments += [(a, b) for a, b in zip(points, points[1:], strict=False)]
         edges[key] = segments
-
-    # How near the building comes at each point of the view: its faces toward the viewer
-    # rasterised into a depth buffer, DENSITY samples per paper mm.
-    triangles = []
-    for id, shape in turned.items():
-        if kinds[id] in INTERIOR:
-            continue
-        vertices, indices = shape.tessellate(0.5 * scale)
-        if not indices:
-            continue
-        points = np.array([(v.x, v.y, v.z) for v in vertices])[np.array(indices)]
-        normal = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
-        # A solid's triangles facing away lie behind its own front; a loose face's may not.
-        triangles.append(points[normal[:, 2] > -1e-9] if shape.Solids else points)
-    triangles = np.concatenate(triangles) if triangles else np.zeros((0, 3, 3))
-    if not len(triangles):
-        return []
-    low = triangles[:, :, :2].reshape(-1, 2).min(axis=0) - 2 * scale
-    high = triangles[:, :, :2].reshape(-1, 2).max(axis=0) + 2 * scale
-    cell = scale / DENSITY
-    width, height = (np.ceil((high - low) / cell).astype(int) + 1).tolist()
-    depth = np.full((height, width), -np.inf)
-    for triangle in triangles:
-        xy = (triangle[:, :2] - low) / cell
-        lo = np.maximum(np.floor(xy.min(axis=0) - 0.5).astype(int), 0)
-        hi = np.minimum(np.ceil(xy.max(axis=0) - 0.5).astype(int), [width - 1, height - 1])
-        if np.any(hi < lo):
-            continue
-        (ax, ay), (bx, by), (cx, cy) = xy
-        det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
-        if abs(det) < 1e-9:
-            continue
-        y, x = np.mgrid[lo[1] : hi[1] + 1, lo[0] : hi[0] + 1] + 0.5
-        wa = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / det
-        wb = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / det
-        wc = 1 - wa - wb
-        inside = (wa >= -1e-6) & (wb >= -1e-6) & (wc >= -1e-6)
-        if not inside.any():
-            continue
-        z = wa * triangle[0, 2] + wb * triangle[1, 2] + wc * triangle[2, 2]
-        region = depth[lo[1] : hi[1] + 1, lo[0] : hi[0] + 1]
-        np.copyto(region, np.maximum(region, np.where(inside, z, -np.inf)))
 
     def sample(points):
         """The depth buffer at points ([N, 2], the view's frame): -inf off the building."""
@@ -271,9 +296,14 @@ def elevation_ink(selected, specs, project, oriented, group, scale, to_paper, fr
             strokes.setdefault(width_mm, []).append(segment)
 
     out = []
+    if profile:
+        strokes = {profile[0]: strokes.get(SILHOUETTE, [])}
+    ink, ground_pen = (profile[2], profile[1]) if profile else ("rgb(0, 0, 0)", GROUND_PEN)
     # Coursing first, under the lines, where the face itself is what the elevation shows.
     pattern = []
-    for id in turned:
+    for id in turned if not profile else ():
+        if id in hidden:
+            continue
         mode = coursing(kinds[id], (specs[id].get("material") or "").lower())
         if not mode:
             continue
@@ -298,10 +328,10 @@ def elevation_ink(selected, specs, project, oriented, group, scale, to_paper, fr
         )
     for width_mm in sorted(strokes):
         d = " ".join(f"M{a[0]:.2f} {a[1]:.2f}L{b[0]:.2f} {b[1]:.2f}" for a, b in strokes[width_mm])
-        css = "silhouette" if width_mm == SILHOUETTE else f"pen-{width_mm:g}"
+        css = "silhouette" if width_mm == SILHOUETTE or profile else f"pen-{width_mm:g}"
         out.append(
             group(
-                f'<g class="{css}" fill="none" stroke="rgb(0, 0, 0)" stroke-linecap="round" '
+                f'<g class="{css}" fill="none" stroke="{ink}" stroke-linecap="round" '
                 f'stroke-linejoin="round" stroke-width="{width_mm * scale:g}" '
                 f'transform="scale(1, -1)"><path d="{d}"/></g>'
             )
@@ -313,10 +343,96 @@ def elevation_ink(selected, specs, project, oriented, group, scale, to_paper, fr
     (ax, ay), (bx, _) = to_paper((x0, ground)), to_paper((x1, ground))
     ax, bx = max(ax, frame[0]), min(bx, frame[1])
     out.append(
-        f'<path class="ground-line" d="M{ax:.3f},{ay:.3f} H{bx:.3f}" stroke="#000" '
-        f'stroke-width="{GROUND_PEN}" stroke-linecap="butt" fill="none"/>'
+        f'<path class="ground-line" d="M{ax:.3f},{ay:.3f} H{bx:.3f}" stroke="{ink}" '
+        f'stroke-width="{ground_pen}" stroke-linecap="butt" fill="none"/>'
     )
     return out
+
+
+def covered_cells(triangles, low, cell, width, height, tiles=(2, 4, 8, 16, 32), cells=1 << 21):
+    """Each cell centre a triangle covers on a (height, width) grid of `cell` from `low` (the
+    view's frame), with its depth there: batches of (triangle, row, col, depth) arrays.
+    `triangles` [N, 3, 3] (x, y, depth). The triangles go through in batches by size, each
+    spanning at most a tile's cells each way (a facade's many window bars and frames the
+    smallest), about `cells` cells a batch; those larger than the largest tile one by one.
+    All take the same arithmetic, as a triangle-by-triangle loop does."""
+    import numpy as np
+
+    if not len(triangles):
+        return
+    xy = (triangles[:, :, :2] - low) / cell
+    lo = np.maximum(np.floor(xy.min(axis=1) - 0.5).astype(int), 0)
+    hi = np.minimum(np.ceil(xy.max(axis=1) - 0.5).astype(int), [width - 1, height - 1])
+    a, b, c = xy[:, 0], xy[:, 1], xy[:, 2]
+    det = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+    usable = np.all(hi >= lo, axis=1) & (np.abs(det) >= 1e-9)
+    span = (hi - lo + 1).max(axis=1)
+    done = ~usable
+    for tile in tiles:
+        batch = np.flatnonzero(~done & (span <= tile))
+        done[batch] = True
+        offset = np.arange(tile)
+        step = max(1, cells // (tile * tile))
+        for first in range(0, len(batch), step):
+            part = batch[first : first + step]
+            (ax, ay), (bx, by), (cx, cy) = (v[part].T[:, :, None, None] for v in (a, b, c))
+            d = det[part][:, None, None]
+            col = lo[part, 0][:, None, None] + offset[None, None, :]
+            row = lo[part, 1][:, None, None] + offset[None, :, None]
+            x, y = col + 0.5, row + 0.5
+            wa = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / d
+            wb = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / d
+            wc = 1 - wa - wb
+            inside = (wa >= -1e-6) & (wb >= -1e-6) & (wc >= -1e-6)
+            inside &= (col <= hi[part, 0][:, None, None]) & (row <= hi[part, 1][:, None, None])
+            z = triangles[part, 0, 2][:, None, None] * wa
+            z = z + triangles[part, 1, 2][:, None, None] * wb
+            z = z + triangles[part, 2, 2][:, None, None] * wc
+            shape = z.shape
+            yield (np.broadcast_to(part[:, None, None], shape)[inside],
+                   np.broadcast_to(row, shape)[inside], np.broadcast_to(col, shape)[inside],
+                   z[inside])  # fmt: skip
+    for index in np.flatnonzero(~done):
+        (ax, ay), (bx, by), (cx, cy) = xy[index]
+        (x0, y0), (x1, y1) = lo[index], hi[index]
+        y, x = np.mgrid[y0 : y1 + 1, x0 : x1 + 1] + 0.5
+        wa = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / det[index]
+        wb = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / det[index]
+        wc = 1 - wa - wb
+        inside = (wa >= -1e-6) & (wb >= -1e-6) & (wc >= -1e-6)
+        t = triangles[index]
+        z = wa * t[0, 2] + wb * t[1, 2] + wc * t[2, 2]
+        rows, cols = np.nonzero(inside)
+        yield (np.full(len(rows), index), rows + y0, cols + x0, z[inside])
+
+
+def depth_buffer(triangles, low, cell, width, height, **batching):
+    """The nearest depth at each cell centre of a (height, width) grid of `cell` from `low`
+    (the view's frame), -inf where no triangle covers it: `triangles` [N, 3, 3] (x, y, depth),
+    rasterised as covered_cells gives them (`batching`: its tiles and cells). The buffer is the
+    one a triangle-by-triangle loop gives."""
+    import numpy as np
+
+    depth = np.full((height, width), -np.inf)
+    for _, rows, cols, z in covered_cells(triangles, low, cell, width, height, **batching):
+        np.maximum.at(depth, (rows, cols), z)
+    return depth
+
+
+def seen_triangles(triangles, depth, low, cell, tolerance):
+    """Which triangles the depth buffer judges, and which of those it sees: (covers, seen),
+    boolean [N] arrays. A triangle covers a cell centre or none (too thin for the buffer to
+    judge it); it is seen where it lies within `tolerance` of the nearest depth at a cell it
+    covers."""
+    import numpy as np
+
+    height, width = depth.shape
+    covers = np.zeros(len(triangles), bool)
+    seen = np.zeros(len(triangles), bool)
+    for index, rows, cols, z in covered_cells(triangles, low, cell, width, height):
+        covers[index] = True
+        seen[index[z >= depth[rows, cols] - tolerance]] = True
+    return covers, seen
 
 
 def visible_pattern(face, normal, mode, sample, scale):
@@ -342,6 +458,8 @@ def visible_pattern(face, normal, mode, sample, scale):
     ]  # fmt: skip
     xs = [p[0] for ring in rings for p in ring]
     ys = [p[1] for ring in rings for p in ring]
+    if not xs or not ys:
+        return []
     segments = []
     if mode == "seam":
         for k in range(math.ceil(min(xs) / SEAM_MM), math.floor(max(xs) / SEAM_MM) + 1):

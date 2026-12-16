@@ -1735,6 +1735,8 @@ def insert_summary(element, project, title=""):
             place += f", {element['role']}"
         if element.get("cap_by"):
             place += f", capped by {', '.join(element['cap_by'])}"
+        if element.get("base_by"):
+            place += f", standing on {', '.join(element['base_by'])}"
     elif kind in ("sweep", "cornice", "gutter"):
         path = element["path"]
         length = sum(math.dist(a, b) for a, b in zip(path, path[1:], strict=False))
@@ -1798,7 +1800,14 @@ FORM_SECTIONS = {
         (
             "Size",
             False,
-            ("width_mm", "projection_mm", "construction", "material", "deck_material"),
+            (
+                "width_mm",
+                "projection_mm",
+                "construction",
+                "material",
+                "deck_material",
+                "slab_color",
+            ),
         ),
         (
             "Railing",
@@ -1810,6 +1819,8 @@ FORM_SECTIONS = {
                 "baluster_profile",
                 "post_mm",
                 "bottom_rail_mm",
+                "upper_flat_mm",
+                "corner_posts_only",
                 "continuous_railing",
                 "railing_openings",
             ),
@@ -1865,10 +1876,10 @@ FORM_SECTIONS = {
     ],
     "wall": [
         ("Size", False, ("thickness_mm", "height_mm", "material")),
-        ("Build-up", False, ("layers",)),
+        ("Build-up", False, ("layers", "stack")),
         ("Role", False, ("role", "party_wall", "adjacent_property")),
         ("Curtain wall", True, ("curtain",)),
-        ("Junctions", True, ("start_join", "end_join", "cap_by", "trim_by")),
+        ("Junctions", True, ("start_join", "end_join", "cap_by", "base_by", "trim_by")),
         ("Advanced", True, ("grid_angle_deg", "display_color")),
         ("Phasing", True, ("phase_created", "phase_demolished")),
         ("Keynote", True, ("keynote",)),
@@ -1876,7 +1887,7 @@ FORM_SECTIONS = {
     ],
 }
 # Shown above the form (product) or only when editing one placed element.
-FAMILY_HIDDEN = {"product", "name", "trim_by", "cap_by", "start_join", "end_join"}
+FAMILY_HIDDEN = {"product", "name", "trim_by", "cap_by", "base_by", "start_join", "end_join"}
 EDIT_HIDDEN = {"product"}
 
 
@@ -1954,6 +1965,9 @@ ERROR_FIELDS = (
     ("Duplicate", "element_id"),
     ("capping element", "cap_by"),
     ("capped only by", "cap_by"),
+    ("base element", "base_by"),
+    ("base attaches only", "base_by"),
+    ("both its top and its base", "base_by"),
 )
 PLACEMENT_INPUTS = (
     "offset_mm",
@@ -2056,8 +2070,74 @@ def profile_family_payload(family_id, name, kind, profile, voids, material="", c
     }
 
 
+PARAMETER_LABEL = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,47}$")
+# A labelled dimension's reference planes, named for the side each lies on: (low, high).
+PLANE_SIDES = {"x": ("left", "right"), "y": ("front", "back"), "r": ("inner", "outer"),
+               "z": ("bottom", "top")}  # fmt: skip
+
+
+def labelled_planes(drawing, ids, insertion_point, shape="extrusion", tolerance_mm=0.5):
+    """Revit's labelled dimensions in a family's sketch: the view's dimensions `ids`, each one's
+    text a parameter's name (Revit's Label), as that parameter and the reference planes at its
+    ends, about `insertion_point` in the view's frame. A dimension across x (a revolution's
+    section: r) or up y (z) whose ends lie either side of the insertion point at the same
+    distance is an EQ pair: planes at -1/2 and +1/2 of it. Any other moves its far end: a plane
+    at +-1 times it from its near end, which stays. Returns (dimensions {name: mm}, planes
+    {name: models.FormPlane fields})."""
+    from tetragon.detailing import view_frame
+
+    by_id = {a["id"]: a for a in drawing.get("annotations", [])}
+    to2d = view_frame(drawing)[0]
+    px, py = float(insertion_point[0]), float(insertion_point[1])
+    across = ("r", "z") if shape == "revolution" else ("x", "y")
+    dimensions, planes = {}, {}
+    for i in ids:
+        a = by_id.get(i)
+        if a is None or a["kind"] != "dimension":
+            raise ValueError(f"{i} is no dimension of {drawing['id']}")
+        label = a.get("text", "").strip()
+        if not PARAMETER_LABEL.match(label):
+            raise ValueError(f"Dimension {i} is labelled {label!r}: label it with a parameter's "
+                             "name, such as width_mm")  # fmt: skip
+        if len(a["points"]) != 2:
+            raise ValueError(f"Dimension {i} has {len(a['points'])} references: a labelled "
+                             "dimension has two")  # fmt: skip
+        (x0, y0), (x1, y1) = [(to2d(p)[0] - px, to2d(p)[1] - py) for p in a["points"]]
+        if abs(y1 - y0) <= tolerance_mm:
+            axis, ends = across[0], sorted((x0, x1))
+        elif abs(x1 - x0) <= tolerance_mm:
+            axis, ends = across[1], sorted((y0, y1))
+        else:
+            raise ValueError(f"Dimension {i} runs neither across nor up the view: a labelled "
+                             "dimension measures one of them")  # fmt: skip
+        low, high = ends
+        size = round(high - low, 1) + 0.0
+        if size <= 0:
+            raise ValueError(f"Dimension {i} measures nothing")
+        if label in dimensions and abs(dimensions[label] - size) > tolerance_mm:
+            raise ValueError(f"{label} is {dimensions[label]:g} mm by one dimension and "
+                             f"{size:g} mm by another")  # fmt: skip
+        dimensions[label] = size
+        sides = PLANE_SIDES[axis]
+        if abs(low + high) <= tolerance_mm and low < 0 < high:  # EQ about the insertion point
+            made = {f"{label}_{sides[0]}": {"axis": axis, "of": label, "factor": -0.5},
+                    f"{label}_{sides[1]}": {"axis": axis, "of": label, "factor": 0.5}}  # fmt: skip
+        elif abs(low) <= abs(high):  # the near end stays, the high end moves
+            made = {f"{label}_{sides[1]}": {"axis": axis, "of": label, "factor": 1.0,
+                                            "offset_mm": round(low, 1) + 0.0}}  # fmt: skip
+        else:
+            made = {f"{label}_{sides[0]}": {"axis": axis, "of": label, "factor": -1.0,
+                                            "offset_mm": round(high, 1) + 0.0}}  # fmt: skip
+        for plane, fields in made.items():
+            if plane in planes and planes[plane] != fields:
+                raise ValueError(f"{label} is dimensioned twice on its {plane.rsplit('_')[-1]} "
+                                 "side from different places")  # fmt: skip
+            planes[plane] = fields
+    return dimensions, planes
+
+
 def form_family_payload(family_id, name, drawing, ids, insertion_point, height_mm=None,
-                        material="", shape="extrusion"):  # fmt: skip
+                        material="", shape="extrusion", dimension_ids=(), height_from=None):  # fmt: skip
     """Revit's Generic Model family sketched in a view as Revit's Family Editor sketches one:
     the view's closed detail lines `ids` (tetragon.profiles.profile_from_detailing) about
     `insertion_point`, as a form family (tetragon.library's form families: placed at a point,
@@ -2065,7 +2145,10 @@ def form_family_payload(family_id, name, drawing, ids, insertion_point, height_m
     a plan too, as two loops, its base and, inside it, its top with as many corners (each
     paired with the base corner nearest it), lofted `height_mm`; a revolution in a section or
     elevation, its profile (x out from the axis through the insertion point, y up) turned
-    about it, as tall as the profile."""
+    about it, as tall as the profile. Revit's labelled dimensions `dimension_ids` among the
+    view's annotations make it parametric (labelled_planes, library.parametrized_form): each
+    sketch corner on one of their planes locks to it; `height_from` names a parameter that is
+    its height (an extrusion's or a blend's, `height_mm`)."""
     from pydantic import ValidationError
 
     from tetragon.models import Form
@@ -2116,6 +2199,17 @@ def form_family_payload(family_id, name, drawing, ids, insertion_point, height_m
     parameters["height_mm"] = round(float(height_mm), 1)
     if material.strip():
         parameters["material"] = material.strip()
+    if dimension_ids or height_from:
+        from tetragon.library import parametrized_form
+
+        dimensions, planes = labelled_planes(drawing, dimension_ids, insertion_point, shape)
+        if height_from:
+            if not PARAMETER_LABEL.match(height_from) or height_from in dimensions:
+                raise ValueError(f"The height's parameter {height_from!r} is a new name, such "
+                                 "as height_mm")  # fmt: skip
+            dimensions[height_from] = parameters["height_mm"]
+        parameters, _ = parametrized_form(parameters, dimensions, planes,
+                                          height_from=height_from or None)  # fmt: skip
     try:
         Form.model_validate({"id": "f", "storey": "s", **parameters})
     except ValidationError as exc:

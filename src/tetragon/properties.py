@@ -9,6 +9,7 @@ apply`, which validates them.
 
 from __future__ import annotations
 
+import copy
 import math
 
 from tetragon.element_fields import IDENTITY, INSTANCE_FIELDS, norm
@@ -46,6 +47,7 @@ NAMES = {
         "top_storey": ("Constraints", "Top Constraint"),
         "top_offset_mm": ("Constraints", "Top Offset"),
         "cap_by": ("Constraints", "Top is Attached to"),
+        "base_by": ("Constraints", "Base is Attached to"),
         "trim_by": ("Constraints", "Cut by"),
         "start_join": ("Constraints", "Start Join"),
         "end_join": ("Constraints", "End Join"),
@@ -375,7 +377,8 @@ def palette(elements, schemas, levels, metrics=None):
 
 def edited(elements, key, value, every=None):
     """The records with one palette value set on each: Head Height moves the sill, as in
-    Revit. Phase Created and Phase Demolished, given `every` element of the model, set the
+    Revit. A dotted key ("curtain.corner_mullion") sets one field of a nested record, keeping
+    its others; an element without that record is refused. Phase Created and Phase Demolished, given `every` element of the model, set the
     phase of what each element hosts too (tetragon.phasing.phase_records): demolishing a wall
     demolishes its windows."""
     if key in PHASE_LABELS_FOR and every is not None:
@@ -395,10 +398,22 @@ def edited(elements, key, value, every=None):
             else:
                 record.pop("top_storey", None)
                 record.pop("top_offset_mm", None)
+        elif "." in key:
+            # One field of a nested record (e.g. "curtain.corner_mullion"), the rest kept.
+            head, field = key.split(".", 1)
+            inner = record.get(head)
+            if not isinstance(inner, dict):
+                raise ValueError(f"{record['id']} has no {head} to set {field} in")
+            record[head] = {**inner, field: value}
         else:
             record[key] = value
         out.append(record)
     return out
+
+
+# A wall's type parameters edited in their own dialog from Type Properties (Revit's Structure
+# › Edit…): its layers, and a stacked wall's parts.
+STRUCTURE = ("layers", "stack")
 
 
 def type_fields(kind, schema):
@@ -416,7 +431,11 @@ def type_rows(element, schema):
         group, label = name_of(kind, spec["name"], spec)
         if group == "Constraints":
             group = "Construction"
-        editable = spec.get("type") in ("number", "integer", "enum", "bool", "string")
+        # A wall's Structure (its layers, or a stacked wall's parts) opens its own editor, as
+        # Revit's Edit… button does.
+        editable = spec.get("type") in ("number", "integer", "enum", "bool", "string") or (
+            kind == "wall" and spec["name"] in STRUCTURE
+        )
         groups[group].append(
             {
                 "key": spec["name"],
@@ -441,14 +460,17 @@ def switched(elements, ids, source_id):
     type values and family, each keeping its own instance values."""
     source = next(e for e in elements if e["id"] == source_id)
     kind = source["kind"]
-    keep = IDENTITY | INSTANCE_FIELDS.get(kind, set()) | {"name"}
+    keep = (
+        IDENTITY | INSTANCE_FIELDS.get(kind, set()) | PALETTE_INSTANCE.get(kind, set()) | {"name"}
+    )
     values = {k: v for k, v in source.items() if k not in keep}
     for key in ("family", "family_revision"):
         values[key] = source.get(key)
     ids, out = set(ids), []
     for element in elements:
         if element["id"] in ids and element["kind"] == kind:
-            record = {**element, **values}
+            base = {k: v for k, v in element.items() if k in keep}
+            record = {**base, **copy.deepcopy(values)}
             if record.get("family_revision") is None:
                 record.pop("family_revision", None)
             out.append(record)
@@ -471,9 +493,11 @@ def deletion(elements, ids):
         if element["id"] in remove:
             continue
         record = dict(element)
-        for key in ("trim_by", "cap_by"):
+        for key in ("trim_by", "cap_by", "base_by"):
             if any(id in remove for id in record.get(key) or ()):
                 record[key] = [id for id in record[key] if id not in remove]
+        if record.get("stacked_from") in remove:
+            record.pop("stacked_from", None)
         if record != element:
             changed.append(record)
     order = [e["id"] for e in elements if e["id"] in remove]
@@ -948,6 +972,9 @@ def annotation_palette(annotation, drawing, project=None):
         shown = [row("value", "Value", round(sum(lengths), 1), {"unit": "mm"})]
         if len(lengths) > 1:  # a string: its overall value, then each segment's
             shown.append(row("segments", "Segments", " · ".join(f"{v:.0f}" for v in lengths)))
+        else:  # Revit's Label: the parameter it sets in a family's sketch
+            shown.append(row("text", "Label", annotation.get("text", ""), {"type": "string"},
+                             True))  # fmt: skip
         groups.append(("Other", shown))
     elif kind == "legend":
         rows = " · ".join(e["label"] for e in annotation["entries"])
@@ -1027,6 +1054,16 @@ def annotation_edited(drawing, annotation_id, key, value, families=None):
             raise ValueError(f"No line style {value} for this")
     elif key == "text" and kind == "legend":
         value = str(value).strip()[:160]
+    elif key == "text" and kind == "dimension":
+        from tetragon.studio import PARAMETER_LABEL
+
+        value = str(value).strip()
+        if len(annotation["points"]) != 2:
+            raise ValueError("A dimension string has no label: label a dimension of two "
+                             "references")  # fmt: skip
+        if value and not PARAMETER_LABEL.match(value):
+            raise ValueError(f"{value!r} isn't a parameter's name: a letter, then letters, "
+                             "digits or _ (such as width_mm)")  # fmt: skip
     elif key == "keynote_display" and kind == "keynote":
         if value not in ("key", "text"):
             raise ValueError("A keynote shows its key or its text")

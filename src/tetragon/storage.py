@@ -33,6 +33,12 @@ def safe_id(value: str) -> str:
     return value
 
 
+def safe_build_id(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value):
+        raise ValueError("Invalid build ID")
+    return value
+
+
 def contained(root: Path, path: Path) -> Path:
     root, path = root.resolve(), path.resolve()
     if not path.is_relative_to(root):
@@ -132,7 +138,13 @@ class Workspace:
         kind: str,
         note: str = "",
         expected_revision: int | None = None,
-    ) -> Project:
+        dry_run: bool = False,
+    ):
+        """A source file copied into the project (content-addressed) and recorded as one of its
+        references, as a new revision; a file already there changes nothing. With `dry_run`,
+        the same checks and its hash, copying and saving nothing: {"dry_run", "valid",
+        "project_id", "revision", "duplicate", "reference" (the record it would add, or the
+        one already there)}."""
         source = source.expanduser().resolve()
         if not any(source.is_relative_to(root) for root in self.source_roots):
             raise ValueError(
@@ -160,9 +172,18 @@ class Workspace:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
         checksum = digest.hexdigest()
-        if any(r.sha256 == checksum for r in project.references):
-            return project
+        existing = next((r for r in project.references if r.sha256 == checksum), None)
         relative = f"references/{checksum}{source.suffix.lower()}"
+        if dry_run:
+            would = existing or Reference(
+                id="src_" + checksum[:16], name=source.name, kind=kind, relative_path=relative,
+                sha256=checksum, captured_at=datetime.now(UTC).isoformat(), note=note,
+            )  # fmt: skip
+            return {"dry_run": True, "valid": True, "project_id": project_id,
+                    "revision": project.revision, "duplicate": existing is not None,
+                    "reference": would.model_dump(mode="json")}  # fmt: skip
+        if existing is not None:
+            return project
         dest = contained(self.root, self.project_dir(project_id) / relative)
         dest.parent.mkdir(parents=True, exist_ok=True)
         # Copy and hash again to detect source changes while Google Drive hydrates the file.
@@ -173,6 +194,8 @@ class Workspace:
                 for block in iter(lambda: inp.read(1024 * 1024), b""):
                     digest.update(block)
                     out.write(block)
+                out.flush()
+                os.fsync(out.fileno())
             if digest.hexdigest() != checksum:
                 raise ValueError("Source changed during import; retry")
             os.replace(temp, dest)
@@ -190,6 +213,18 @@ class Workspace:
             )
         )
         return self.save(project, expected_revision=expected_revision)
+
+    def would_attach(self, project: Project, data: bytes, name: str, kind: str) -> dict:
+        """What attach_bytes would record, with its checks and nothing written: {name, kind,
+        bytes, sha256, id, duplicate (already one of the project's references)}."""
+        suffix = Path(name).suffix.lower()
+        if suffix not in {".json", ".png", ".jpg"} or len(data) > 20_000_000:
+            raise ValueError("Unsupported provider asset")
+        checksum = hashlib.sha256(data).hexdigest()
+        existing = next((r for r in project.references if r.sha256 == checksum), None)
+        return {"name": name, "kind": kind, "bytes": len(data), "sha256": checksum,
+                "id": existing.id if existing else "src_" + checksum[:16],
+                "duplicate": existing is not None}  # fmt: skip
 
     def attach_bytes(
         self, project: Project, data: bytes, name: str, kind: str, note: str = ""
@@ -210,6 +245,8 @@ class Workspace:
             try:
                 with os.fdopen(fd, "wb") as stream:
                     stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
                 os.replace(temp, path)
             finally:
                 Path(temp).unlink(missing_ok=True)

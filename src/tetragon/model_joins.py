@@ -37,10 +37,15 @@ def _with(record, trims):
     return out
 
 
-def _reaches(elements, start, goal):
-    """Whether `start` is cut, through a chain of trims, by `goal` (a join the other way would
-    close a loop)."""
+def _reaches(elements, start, goal, skip=None):
+    """Whether `start` depends on `goal` through trim_by, cap_by, base_by or hosted elements
+    (so adding a cut the other way would close a loop). `skip` optionally ignores one (a, b)
+    edge when testing a switch."""
     by_id = {e["id"]: e for e in elements}
+    hosted = {}
+    for e in elements:
+        if e.get("kind") in ("window", "door", "dormer") and e.get("host"):
+            hosted.setdefault(e["host"], []).append(e["id"])
     seen, todo = set(), [start]
     while todo:
         current = todo.pop()
@@ -49,7 +54,17 @@ def _reaches(elements, start, goal):
         if current in seen:
             continue
         seen.add(current)
-        todo += _cut_by(by_id.get(current, {}))
+        rec = by_id.get(current, {})
+        deps = [
+            *rec.get("trim_by", []),
+            *rec.get("cap_by", []),
+            *rec.get("base_by", []),
+            *hosted.get(current, []),
+        ]
+        for nxt in deps:
+            if skip is not None and (current, nxt) == skip:
+                continue
+            todo.append(nxt)
     return False
 
 
@@ -90,6 +105,10 @@ def switched(elements, first, second):
         cutter, cut = a, b
     else:
         raise ValueError(f"{first} and {second} aren't joined: Join Geometry first")
+    if _reaches(elements, cut["id"], cutter["id"], skip=(cut["id"], cutter["id"])):
+        raise ValueError(
+            f"Switching {first} and {second} would make a dependency loop through other joins"
+        )
     return [
         _with(cut, [i for i in _cut_by(cut) if i != cutter["id"]]),
         _with(cutter, [*_cut_by(cutter), cut["id"]]),

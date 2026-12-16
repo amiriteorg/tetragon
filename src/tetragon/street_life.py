@@ -259,8 +259,9 @@ def _chunks(runs, size):
 
 
 class Planner:
-    def __init__(self, seed, ground, sight, near, keep_out):
+    def __init__(self, seed, ground, sight, near, keep_out, density=1.0):
         self.seed, self.ground, self.sight, self.near = seed, ground, sight, near
+        self.density = density  # RenderOptions.street_density: the moving life's multiplier
         self.keep_out = keep_out  # balcony boxes, for crowns
         self.camera = sight.camera if sight else None
 
@@ -445,7 +446,7 @@ def _front_life(f, plan, life):
         envelope = CAR if kind == "car" else BIKE
         rng = plan.rng(*rng_key, "moving", k)
         for a, b in runs_for(d, envelope, "vehicle", heading, 0.5, MOVING_JUNCTION_M, 20.0):
-            life["traffic"].append(_lane(f, kind, a, b, d, heading, density, rng))
+            life["traffic"].append(_lane(f, kind, a, b, d, heading, density * plan.density, rng))
 
     # Passers-by on the pavements, walking both ways along them.
     for side, _sign in sides():
@@ -472,7 +473,7 @@ def _front_life(f, plan, life):
             life["crowds"].append(
                 dict(
                     points_m=[[round(x, 3), round(y, 3)] for x, y in ring],
-                    per_100_m2=WALKERS_PER_100_M2,
+                    per_100_m2=round(WALKERS_PER_100_M2 * plan.density, 3),
                     standing_share=0.2,
                     heading_deg=round(f.heading_deg(1), 2),
                     seed=rng.randrange(1_000_000),
@@ -655,7 +656,7 @@ def plan(options, model, cull=True):
         watched.update({f"framed:{i}": (boxes[i], None) for i in framed if i in boxes})
         sight = Sight(options.camera_location_m, options.camera_target_m, watched)
     keep_out = [boxes[i] for i in balcony_ids if i in boxes]
-    planner = Planner(options.seed, ground, sight, NEAR_M, keep_out)
+    planner = Planner(options.seed, ground, sight, NEAR_M, keep_out, options.street_density)
     if street:
         fronts = [StreetFront.model_validate(f) for f in options.street_fronts]
         keep = street_separators(fronts)

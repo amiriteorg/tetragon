@@ -84,7 +84,12 @@ def address_to_package(service, dar_id, project_id, *, name=None, storeys=None,
                     overrides={"guardrails": "refuse", "keep_scene": False}, gates="report",
                 )  # fmt: skip
             except Exception as exc:  # recorded: the package goes on without it
-                done.append({"look": look, "shot": shot, "error": str(exc)[:300]})
+                from tetragon.errors import describe
+
+                roots = (service.workspace.root, service.settings.workspace)
+                done.append(
+                    {"look": look, "shot": shot, "error": describe(exc, roots)["message"][:300]}
+                )
                 continue
             gates = rendered.get("look_gates") or {}
             done.append({"look": look, "shot": shot, "image": rendered.get("image"),

@@ -193,7 +193,7 @@ def _triangulation(outline, drain_points):
                         if other is not None:
                             tris.remove(other)
                             far = next(i for i in other if i not in edge)
-                            tris += [(edge[1], far, k), (far, edge[0], k)]
+                            tris += [(edge[1], k, far), (k, edge[0], far)]
                 break
     boundary = {(i, (i + 1) % n) for i in range(n)} | {((i + 1) % n, i) for i in range(n)}
     for _ in range(2000):

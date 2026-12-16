@@ -120,6 +120,46 @@ def test_restore_keeps_history(service):
         library.restore("w", 9, 2)
 
 
+def test_a_dry_run_checks_a_save_and_writes_nothing(service):
+    """save(dry_run=True): the record as it would be saved, its revision, whether it is new and
+    the families that would be pinned to it, through the same checks; nothing on disk changes.
+    restore and capture preview the same way."""
+    library = service.families
+    root = library.path("x").parent
+
+    def files():
+        return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+
+    new = library.save(Family(id="base", name="Base", kind="window", parameters=WINDOW),
+                       dry_run=True)  # fmt: skip
+    assert new["dry_run"] and new["valid"] and new["creates"] and new["revision"] == 0
+    assert new["family"]["parameters"] == WINDOW and new["rebased"] == []
+    assert not library.path("base").exists()
+    save(library, "base", WINDOW)
+    save(library, "white", {"display_color": "#ffffff"}, extends="base")
+    save(library, "whiter", {"frame_mm": 40}, extends="white")
+    before = files()
+    update = Family(id="base", name="Base", kind="window", parameters={**WINDOW, "frame_mm": 62})
+    preview = library.save(update, 0, dry_run=True)
+    assert (preview["creates"], preview["revision"]) == (False, 1)
+    assert preview["rebased"] == ["white", "whiter"]  # the whole lineage below it
+    assert update.revision == 0  # the record given is left as it was
+    assert files() == before and library.load("base").revision == 0
+    assert library.load("white").extends_revision == 0
+    with pytest.raises(ConflictError):
+        library.save(update, 5, dry_run=True)
+    with pytest.raises(ConflictError, match="missing family"):
+        library.save(Family(id="nope", name="N", kind="window", parameters=WINDOW), 0,
+                     dry_run=True)  # fmt: skip
+    with pytest.raises(ValueError, match="would extend itself"):
+        library.save(Family(id="base", name="B", kind="window", parameters={},
+                            extends="whiter"), 0, dry_run=True)  # fmt: skip
+    library.save(update, 0)
+    back = library.restore("base", 0, 1, dry_run=True)
+    assert back["revision"] == 2 and back["family"]["parameters"]["frame_mm"] == 55
+    assert library.load("base").revision == 1
+
+
 def test_place_centres_openings_and_records_the_revision(service):
     revision = house(service)
     save(service.families, "w", WINDOW)

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import html
 import io
 import json
 import logging
 import math
 import re
+import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlsplit, urlunsplit
@@ -171,6 +173,8 @@ def _outline(feature):
             ring[i][0] * ring[i - 1][1] - ring[i - 1][0] * ring[i][1] for i in range(len(ring))
         )
         rings.append((abs(area), ring))
+    if not rings:
+        return None
     ring = max(rings, key=lambda row: row[0])[1]  # Largest part of a multipolygon.
     identifier = props.get("id_lokalId")
     if not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", identifier):
@@ -201,14 +205,17 @@ def redact_payload(value, secret):
     if isinstance(value, list):
         return [redact_payload(v, secret) for v in value]
     if isinstance(value, str):
-        for encoded in {secret, quote(secret, safe=""), quote_plus(secret)}:
-            value = value.replace(encoded, "[REDACTED]")
+        if secret:
+            for encoded in {secret, quote(secret, safe=""), quote_plus(secret)}:
+                if encoded:
+                    value = value.replace(encoded, "[REDACTED]")
         if value.startswith(("https://", "http://")):
             parts = urlsplit(value)
             clean = [
                 (k, v)
                 for k, v in parse_qsl(parts.query, keep_blank_values=True)
-                if k.lower() not in {"token", "apikey", "api_key", "access_token", "password"}
+                if k.lower()
+                not in {"token", "apikey", "api_key", "access_token", "password", "key"}
             ]
             value = urlunsplit(
                 (parts.scheme, parts.netloc, parts.path, urlencode(clean), parts.fragment)
@@ -221,6 +228,33 @@ class DanishData:
     def __init__(self, settings: Settings, transport=None):
         self.settings = settings
         self.transport = transport
+        self._client: httpx.Client | None = None
+        self._client_lock = threading.Lock()
+
+    def _http_client(self) -> httpx.Client:
+        with self._client_lock:
+            if self._client is None or self._client.is_closed:
+                self._client = httpx.Client(
+                    timeout=httpx.Timeout(30, connect=10),
+                    follow_redirects=False,
+                    transport=self.transport,
+                    trust_env=False,
+                )
+            return self._client
+
+    def close(self) -> None:
+        with self._client_lock:
+            if self._client is not None and not self._client.is_closed:
+                self._client.close()
+            self._client = None
+
+    def __del__(self):
+        client = getattr(self, "_client", None)
+        if client is not None and not client.is_closed:
+            try:
+                client.close()
+            except Exception:
+                pass
 
     def _request(
         self,
@@ -259,32 +293,25 @@ class DanishData:
             headers["token"] = key
         # Redirects disabled: query-string credentials must never follow to another host.
         try:
-            with httpx.Client(
-                timeout=httpx.Timeout(30, connect=10),
-                follow_redirects=False,
-                transport=self.transport,
-                trust_env=False,
-            ) as client:
-                with client.stream(
-                    method, url, params=params, json=body, headers=headers
-                ) as response:
-                    if response.status_code != 200:
-                        status = response.status_code
-                        hint = {
-                            401: "credential rejected",
-                            403: "credential lacks access",
-                            410: "service retired",
-                            429: "rate limited; retry later",
-                        }.get(status, "request failed")
-                        raise ProviderError(f"{provider}: HTTP {status} ({hint})")
-                    chunks = []
-                    size = 0
-                    for chunk in response.iter_bytes():
-                        size += len(chunk)
-                        if size > 20_000_000:
-                            raise ProviderError(f"{provider}: response exceeds 20 MB limit")
-                        chunks.append(chunk)
-                    raw = b"".join(chunks)
+            client = self._http_client()
+            with client.stream(method, url, params=params, json=body, headers=headers) as response:
+                if response.status_code != 200:
+                    status = response.status_code
+                    hint = {
+                        401: "credential rejected",
+                        403: "credential lacks access",
+                        410: "service retired",
+                        429: "rate limited; retry later",
+                    }.get(status, "request failed")
+                    raise ProviderError(f"{provider}: HTTP {status} ({hint})")
+                chunks = []
+                size = 0
+                for chunk in response.iter_bytes():
+                    size += len(chunk)
+                    if size > 20_000_000:
+                        raise ProviderError(f"{provider}: response exceeds 20 MB limit")
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
             if binary:
                 if not raw.startswith(IMAGE_SIGNATURES[image_format]):
                     raise ProviderError(f"{provider}: expected {image_format.upper()} image")
@@ -292,7 +319,16 @@ class DanishData:
             if xml:
                 # Providers may echo the request; the key never leaves this method.
                 text = raw.decode("utf-8")
-                return text if key is None else text.replace(key, "")
+                if key is not None:
+                    for encoded in {
+                        key,
+                        quote(key, safe=""),
+                        quote_plus(key),
+                        html.escape(key),
+                    }:
+                        if encoded:
+                            text = text.replace(encoded, "")
+                return text
             data = json.loads(raw)
             # Providers may reflect credential-bearing links in payloads. Remove the value everywhere.
             return data if key is None else redact_payload(data, key)
@@ -528,42 +564,37 @@ class DanishData:
             "User-Agent": "Tetragon/0.1",
         }
         try:
-            with httpx.Client(
-                timeout=httpx.Timeout(30, connect=10),
-                follow_redirects=False,
-                transport=self.transport,
-                trust_env=False,
-            ) as client:
+            client = self._http_client()
 
-                def fetch(offset, length):
-                    end = offset + length - 1
-                    request_headers = {**headers, "Range": f"bytes={offset}-{end}"}
-                    with client.stream("GET", url, headers=request_headers) as response:
-                        if response.status_code == 416:
-                            return b""
-                        if response.status_code == 200:
-                            raise ProviderError("Skråfoto image: server ignored the byte range")
-                        if response.status_code != 206:
-                            hint = {401: "credential rejected", 403: "credential lacks access"}
-                            raise ProviderError(
-                                f"Skråfoto image: HTTP {response.status_code} "
-                                f"({hint.get(response.status_code, 'request failed')})"
-                            )
-                        match = re.fullmatch(
-                            r"bytes (\d+)-(\d+)/(\d+|\*)",
-                            response.headers.get("content-range", ""),
+            def fetch(offset, length):
+                end = offset + length - 1
+                request_headers = {**headers, "Range": f"bytes={offset}-{end}"}
+                with client.stream("GET", url, headers=request_headers) as response:
+                    if response.status_code == 416:
+                        return b""
+                    if response.status_code == 200:
+                        raise ProviderError("Skråfoto image: server ignored the byte range")
+                    if response.status_code != 206:
+                        hint = {401: "credential rejected", 403: "credential lacks access"}
+                        raise ProviderError(
+                            f"Skråfoto image: HTTP {response.status_code} "
+                            f"({hint.get(response.status_code, 'request failed')})"
                         )
-                        if not match or int(match[1]) != offset or int(match[2]) > end:
-                            raise ProviderError("Skråfoto image: unexpected byte range response")
-                        chunks, size = [], 0
-                        for chunk in response.iter_bytes():
-                            size += len(chunk)
-                            if size > length:
-                                raise ProviderError("Skråfoto image: range response too large")
-                            chunks.append(chunk)
-                        return b"".join(chunks)
+                    match = re.fullmatch(
+                        r"bytes (\d+)-(\d+)/(\d+|\*)",
+                        response.headers.get("content-range", ""),
+                    )
+                    if not match or int(match[1]) != offset or int(match[2]) > end:
+                        raise ProviderError("Skråfoto image: unexpected byte range response")
+                    chunks, size = [], 0
+                    for chunk in response.iter_bytes():
+                        size += len(chunk)
+                        if size > length:
+                            raise ProviderError("Skråfoto image: range response too large")
+                        chunks.append(chunk)
+                    return b"".join(chunks)
 
-                yield CogReader(fetch)
+            yield CogReader(fetch)
         except CogError as exc:
             raise ProviderError(f"Skråfoto image: {exc}") from None
         except httpx.HTTPError as exc:

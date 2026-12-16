@@ -103,6 +103,8 @@ result honest.
      - `attach_walls` caps loft partitions and knee walls by the roof or floor over them
        (Revit's Attach Top/Base).
      - `set_wall_join` sets a corner's join: miter, butt (naming the wall that butts) or none.
+     - `align_door_lines` moves glazed door transoms and glazing bars just off the window
+       transoms on their facade (lint's door line warnings) onto them; preview with a dry run.
    - **Existing and new work (phasing).** A model made from an address is the building as it
      stands: every element `existing`. Mark the proposal's work as Revit phases it:
      - `demolish(element_ids)` demolishes existing elements in the new phase, with the doors,

@@ -134,9 +134,10 @@ class Jobs:
             "error": None,
         }
         cancel = threading.Event()
-        self.live[job_id] = cancel  # before the record, so it never reads as interrupted
-        self.root.mkdir(parents=True, exist_ok=True)
-        atomic_json(self.path(job_id), record)
+        with self.lock:
+            self.live[job_id] = cancel  # before the record, so it never reads as interrupted
+            self.root.mkdir(parents=True, exist_ok=True)
+            atomic_json(self.path(job_id), record)
         threading.Thread(
             target=self._run,
             args=(job_id, call, staged, project_id, arguments, cancel),
@@ -156,7 +157,8 @@ class Jobs:
             finally:
                 self.slots.release()
         finally:
-            self.live.pop(job_id, None)
+            with self.lock:
+                self.live.pop(job_id, None)
 
     def _work(self, job_id, call, staged, project_id, arguments, cancel):
         from tetragon.errors import describe
@@ -197,29 +199,53 @@ class Jobs:
         """A job's record. One left queued or running by a server that has since stopped reads
         as interrupted (its file is left as it was)."""
         record = self.read(job_id)
-        if record["status"] not in FINISHED and job_id not in self.live:
-            record["status"] = "interrupted"
+        with self.lock:
+            is_live = job_id in self.live
+        if record["status"] not in FINISHED and not is_live:
+            # It may have finished between the read and the check: a job's final record is
+            # written before it leaves `live`, so a second read has it.
+            record = self.read(job_id)
+            if record["status"] not in FINISHED:
+                record["status"] = "interrupted"
         return record
 
     def cancel(self, job_id: str) -> dict:
         """Ask a job to stop: a queued one never starts, a running one stops at its next
         stage. A finished job is returned as it is."""
-        record = self.get(job_id)
-        if record["status"] in FINISHED:
+        with self.lock:
+            record = self.read(job_id)
+            if record["status"] not in FINISHED and job_id not in self.live:
+                record["status"] = "interrupted"
+            if record["status"] in FINISHED:
+                return record
+            flag = self.live.get(job_id)
+            if flag is not None:
+                flag.set()
+            record = {**record, "cancel_requested": True}
+            atomic_json(self.path(job_id), record)
             return record
-        flag = self.live.get(job_id)
-        if flag is not None:
-            flag.set()
-        return self.update(job_id, cancel_requested=True)
 
     def list(self, project_id: str | None = None, limit: int = 20) -> dict:
         """Jobs newest first, without their results; project_id for one project's."""
         if not 1 <= limit <= 200:
             raise ValueError("limit must be 1-200")
-        paths = sorted(self.root.glob("*.json"), reverse=True) if self.root.is_dir() else []
+        paths = (
+            sorted(
+                (p for p in self.root.glob("*.json") if JOB_ID.fullmatch(p.stem)),
+                reverse=True,
+            )
+            if self.root.is_dir()
+            else []
+        )
+        if project_id is None:
+            shown = [
+                {k: v for k, v in self.get(path.stem).items() if k not in ("result", "arguments")}
+                for path in paths[:limit]
+            ]
+            return {"total": len(paths), "jobs": shown}
         jobs = []
         for path in paths:
             record = self.get(path.stem)
-            if project_id is None or record["project_id"] == project_id:
+            if record["project_id"] == project_id:
                 jobs.append({k: v for k, v in record.items() if k not in ("result", "arguments")})
         return {"total": len(jobs), "jobs": jobs[:limit]}

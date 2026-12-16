@@ -28,7 +28,7 @@ class Settings:
     )
     # FreeCAD worker limit; engine.build accepts 60-3600 s. Large buildings may need more.
     build_timeout_s: int = field(
-        default_factory=lambda: int(os.environ.get("TETRAGON_BUILD_TIMEOUT_S", "300"))
+        default_factory=lambda: int(os.environ.get("TETRAGON_BUILD_TIMEOUT_S") or "300")
     )
     credentials_dir: Path = field(
         default_factory=lambda: Path(
@@ -46,13 +46,21 @@ class Settings:
         )
         value = os.environ.get(env, "")
         if not value:
+            if self.credentials_dir.is_symlink():
+                raise ValueError("Credentials directory must not be a symlink")
+            if self.credentials_dir.exists() and (
+                stat.S_IMODE(self.credentials_dir.stat().st_mode) & 0o022
+            ):
+                raise ValueError("Credentials directory must not be group- or world-writable")
             path = self.credentials_dir / (provider + ".key")
             if not path.exists():
                 raise ValueError(
                     f"Missing {provider} credential. Run tetragon configure-key {provider}"
                 )
-            if path.is_symlink() or stat.S_IMODE(path.stat().st_mode) & 0o077:
-                raise ValueError(f"{provider} key file must be private (mode 0600), not a symlink")
+            if path.is_symlink() or not path.is_file() or stat.S_IMODE(path.stat().st_mode) & 0o077:
+                raise ValueError(
+                    f"{provider} key file must be a private regular file (mode 0600), not a symlink"
+                )
             value = path.read_text().strip()
         if not value or "\n" in value or "\r" in value:
             raise ValueError(f"Invalid {provider} key format")

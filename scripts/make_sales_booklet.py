@@ -26,7 +26,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
-from tetragon import client_profile
+from tetragon import brand, client_profile
 from tetragon.sales_vectors import level_name
 
 MM = 72 / 25.4
@@ -36,14 +36,8 @@ WIDTH, HEIGHT = 297 * MM, 210 * MM
 # same. Binary streams: reportlab's ASCII85 adds a quarter to every image.
 JPEG_QUALITY = 92
 rl_config.useA85 = 0
-BRAND = HexColor("#0070ff")
-# The Tetragon mark on a 1024 grid (y down): white shapes on a brand-blue square.
-MARK = [
-    [(91, 91), (933, 91), (933, 933), (768, 933), (768, 256), (91, 256)],
-    [(91, 347), (677, 347), (677, 933), (512, 933), (512, 512), (91, 512)],
-    [(91, 603), (421, 603), (421, 933), (256, 933), (256, 768), (91, 768)],
-    [(91, 859), (165, 859), (165, 933), (91, 933)],
-]
+# The wordmark's colour: the graphite of the mark (tetragon.brand).
+BRAND = HexColor(brand.GRAPHITE)
 
 
 def apply_profile(profile):
@@ -239,12 +233,13 @@ def wordmark(c, fonts, dark=False, panel=False, logo=None):
 
 
 def tetragon_mark(c, x, top, size):
-    """Tetragon mark with its top-left corner at (x, top) in page points."""
+    """The Tetragon mark (tetragon.brand) with its top-left corner at (x, top) in page points."""
     scale = size / 1024
-    c.setFillColor(BRAND)
-    c.rect(x, top - size, size, size, fill=1, stroke=0)
-    c.setFillColor(white)
-    for shape in MARK:
+    c.setFillColor(HexColor(brand.GRAPHITE))
+    radius = brand.CORNER * scale
+    c.roundRect(x, top - size, size, size, radius, fill=1, stroke=0)
+    for face, shape in brand.FACES:
+        c.setFillColor(HexColor(brand.COLOURS[face]))
         path = c.beginPath()
         (x0, y0), *rest = shape
         path.moveTo(x + x0 * scale, top - y0 * scale)
@@ -792,7 +787,8 @@ def main():
             image(
                 c, Path(render["image"]), pymupdf.Rect(15.5 * MM, 20.5 * MM, 281.5 * MM, 198 * MM)
             )
-            caption = labels[render["options"]["view"]]
+            view_name = render["options"]["view"]
+            caption = labels.get(view_name, view_name.replace("_", " ").capitalize())
             if (
                 render["options"].get("context") == "street"
                 and render["options"]["view"] == "garden"

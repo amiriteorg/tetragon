@@ -13,13 +13,13 @@ from mcp.client.stdio import stdio_client
 WRITES = {
     "create_project", "apply_building_changes", "restore_revision", "set_opening_sill_heights",
     "set_element_parameters", "change_element_type", "delete_elements", "modify_elements",
-    "set_opening_head_heights", "create_balcony_detail_sheets", "create_roof_edge_details",
+    "set_opening_head_heights", "align_door_lines", "create_balcony_detail_sheets", "create_roof_edge_details",
     "fit_facade_band", "add_roof_rainwater",
     "add_window_hoods", "add_entrance_portals", "add_roof_furniture", "add_roof_over_walls",
     "add_sweep_along_walls", "attach_walls", "add_dormers", "set_phase", "demolish",
     "set_revisions", "set_option_set", "set_site_landscape", "set_design_option", "make_primary_option",
     "accept_primary_option", "delete_design_option", "set_wall_join", "create_view_sheets",
-    "apply_drawing_annotations", "add_annotation", "add_detail_component", "detail_family", "add_legend", "tag_all_in_view", "cut_shaft", "cut_roof_opening", "add_extruded_roof", "add_wall_reveal", "cut_wall_opening", "add_ramp", "stack_stair", "flip_elements", "add_model_text", "add_toposurface", "add_paint", "toposurface_from_dhm", "join_geometry", "create_model_group", "place_model_group", "sync_model_group", "ungroup_model_group", "detail_group", "apply_facade_spec", "set_view_graphics", "set_view_filter", "set_scope_box", "assign_scope_box", "duplicate_dependent_view", "place_matchlines", "add_model_line", "add_in_place_form", "add_curtain_system", "add_by_face", "add_wall_dimensions", "update_to_face", "set_curtain_panel", "remove_model_lines", "set_keynote_table", "add_keynote", "add_keynote_legend", "set_view_template", "apply_view_template", "import_reference", "calibrate_reference", "bind_site_address",
+    "apply_drawing_annotations", "add_annotation", "add_detail_component", "detail_family", "add_legend", "tag_all_in_view", "cut_shaft", "add_curtain_wall", "add_floor", "add_ceiling", "add_room", "cut_roof_opening", "add_extruded_roof", "add_wall_reveal", "cut_wall_opening", "add_ramp", "add_stair", "stack_stair", "flip_elements", "add_model_text", "add_toposurface", "add_paint", "toposurface_from_dhm", "join_geometry", "create_model_group", "place_model_group", "sync_model_group", "ungroup_model_group", "detail_group", "apply_facade_spec", "set_view_graphics", "set_view_filter", "set_scope_box", "assign_scope_box", "duplicate_dependent_view", "place_matchlines", "add_model_line", "add_in_place_form", "add_curtain_system", "add_by_face", "add_wall_dimensions", "update_to_face", "set_curtain_panel", "remove_model_lines", "set_keynote_table", "add_keynote", "add_keynote_legend", "set_view_template", "apply_view_template", "import_reference", "calibrate_reference", "bind_site_address",
     "collect_site_context", "create_view", "edit_view", "create_sheet", "place_view_on_sheet",
     "place_schedule_on_sheet", "place_legend_on_sheet", "add_level",
 }  # fmt: skip

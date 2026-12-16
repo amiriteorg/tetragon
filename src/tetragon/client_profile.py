@@ -10,8 +10,10 @@ Standard library only: the sales view exporter imports this under FreeCAD's Pyth
 """
 
 import json
+import math
 import os
 import re
+import string
 from pathlib import Path
 
 DATA = Path(__file__).with_name("data")
@@ -52,9 +54,19 @@ def load(path=None) -> dict:
         profile = _merge(profile, _read(source))
     _check(profile, json.loads(SCHEMA.read_text()), source)
     for key, fields in TEMPLATES.items():
+        template = profile["booklet"]["text"][key]
+        allowed = set(fields)
         try:
-            profile["booklet"]["text"][key].format(**dict.fromkeys(fields, ""))
-        except (KeyError, IndexError, ValueError) as error:
+            for _lit, field_name, format_spec, conversion in string.Formatter().parse(template):
+                if field_name is not None:
+                    if (
+                        field_name not in allowed
+                        or conversion is not None
+                        or "{" in (format_spec or "")
+                    ):
+                        raise ValueError("disallowed format field")
+            template.format(**dict.fromkeys(fields, ""))
+        except (KeyError, IndexError, ValueError, AttributeError) as error:
             raise ValueError(
                 f"{source}: booklet.text.{key} may use only {{{'}, {'.join(fields)}}}"
             ) from error
@@ -116,7 +128,9 @@ def _check(value, schema, source, where="profile"):
     checks = {
         "object": lambda v: isinstance(v, dict),
         "string": lambda v: isinstance(v, str),
-        "number": lambda v: isinstance(v, int | float) and not isinstance(v, bool),
+        "number": lambda v: (
+            isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+        ),
         "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
         "null": lambda v: v is None,
     }

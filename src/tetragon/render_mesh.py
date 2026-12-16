@@ -476,6 +476,19 @@ def own_colour(spec, role):
     )
 
 
+# Words naming a paint coat on steel: such steel keeps its paint when a render's
+# metal_finish makes bare steel galvanised (a mixed scheme, e.g. lacquered street railings
+# beside galvanised courtyard ones).
+COATINGS = ("powder", "lacquer", "painted", "lakeret", "malet")
+
+
+def coated_metal(spec, role):
+    """Whether a metal solid is painted steel by its element's material (powder-coated,
+    lacquered or painted), not bare or galvanised steel."""
+    material = spec.get("material", "").lower()
+    return role == "metal" and any(word in material for word in COATINGS)
+
+
 def material_role(spec, index, count, host=None):
     """A solid's render material. `host`: a curtain system's form, which its parts follow."""
     kind = spec["kind"]
@@ -642,13 +655,24 @@ def export_mesh(objects, project, path):
         solids = objects[spec["id"]].Shape.Solids
         host = specs.get(spec.get("host")) if spec["kind"] == "curtain_system" else None
         for index, solid in enumerate(solids):
-            role = material_role(spec, index, len(solids), host)
+            # A stacked wall's solid renders as the part it lies in (tetragon.stacked_walls).
+            part = None
+            if spec["kind"] == "wall" and spec.get("stack"):
+                from tetragon.stacked_walls import part_at
+                from tetragon.stacked_walls import part_record as stacked_record
+
+                base = levels[spec["storey"]] + spec.get("base_mm", 0)
+                part = stacked_record(spec, part_at(spec, solid.BoundBox.Center.z - base))
+            role = material_role(part or spec, index, len(solids), host)
             # A sill or head arch takes its own colour, never the opening's; a dormer's roof
             # and window theirs, never its cladding's.
             sill, arch = opening_parts(spec, len(solids))
             own = spec if spec["kind"] != "dormer" else part_record(spec, index, len(solids))[0]
+            own = part or own
             color = (
-                spec["external_sill"].get("display_color")
+                own.get("slab_color")
+                if own["kind"] == "balcony" and role == "concrete"
+                else spec["external_sill"].get("display_color")
                 if index == sill
                 else spec["head_arch"].get("display_color")
                 if index == arch
@@ -658,7 +682,10 @@ def export_mesh(objects, project, path):
             )
             # A brick head arch is its own mesh, with UVs for its radial joints (stik_mesh).
             stik = index == arch and role == "brick"
-            group = groups.setdefault((role, color, stik), {"vertices": [], "triangles": []})
+            coated = coated_metal(own, role)
+            group = groups.setdefault(
+                (role, color, stik, coated), {"vertices": [], "triangles": []}
+            )
             if stik:
                 vertices, faces, uv = stik_mesh(
                     solid, spec, host_for(specs, spec), levels[spec["storey"]]
@@ -672,10 +699,13 @@ def export_mesh(objects, project, path):
             triangles += len(faces)
             if triangles > 5_000_000:
                 raise ValueError("Render mesh exceeds five million triangles")
-        for (role, color, stik), geometry in groups.items():
+        for (role, color, stik, coated), geometry in groups.items():
             entry = {"element_id": spec["id"], "role": role, **geometry}
             if color:
                 entry["display_color"] = color
+            if coated:
+                # Painted steel: the worker keeps it painted under a galvanised metal_finish.
+                entry["finish"] = "coated"
             if stik:
                 # The worker's stik texture: joints across u at whole multiples of this.
                 entry["joint_pitch_m"] = STIK_PITCH_MM / 1000

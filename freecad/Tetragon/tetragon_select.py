@@ -26,7 +26,22 @@ from tetragon import placing, view_tools
 Qt = QtCore.Qt
 DRAG_PIXELS = 6  # how far a press moves before it is a box, screen pixels
 BLUE = QtGui.QColor(0, 112, 255)  # Revit's selection
-_state = {"keys": None, "observer": None, "current": {}, "previous": {}, "tab": None}
+_state = {"keys": None, "observer": None, "current": {}, "previous": {}, "tab": None,
+          "members": (), "editing": {}}  # fmt: skip
+
+
+def edit_group(doc_name, instance_id):
+    """Revit's Edit Group on a document's group instance (None ends it): while it lasts, a
+    click selects one of the instance's members, not the whole instance (whole_groups)."""
+    if instance_id is None:
+        _state["editing"].pop(doc_name, None)
+    else:
+        _state["editing"][doc_name] = instance_id
+
+
+def editing_group(doc_name):
+    """The group instance being edited in a document (Edit Group), or None."""
+    return _state["editing"].get(doc_name)
 
 
 def watch(record):
@@ -50,7 +65,11 @@ def watch_keys():
             def _later(self, *_):
                 QtCore.QTimer.singleShot(0, remember)
 
-            addSelection = removeSelection = setSelection = clearSelection = _later
+            def addSelection(self, *_):
+                QtCore.QTimer.singleShot(0, whole_groups)
+                QtCore.QTimer.singleShot(0, remember)
+
+            removeSelection = setSelection = clearSelection = _later
 
         _state["observer"] = Selection()
         Gui.Selection.addObserver(_state["observer"])
@@ -349,6 +368,38 @@ def view_under_cursor():
     return record if inside else None
 
 
+def whole_groups():
+    """Revit's click on a model group: a selected member brings the rest of its group instance
+    (model_groups.with_groups), unless Tab picked it on its own."""
+    import FreeCAD as App
+    import tetragon_live
+
+    from tetragon import model_groups
+
+    try:
+        doc = App.ActiveDocument
+        if doc is None:
+            return
+        ids = tetragon_live.FreeCADView().selected_ids(doc.Name)
+        if not set(_state["members"]) <= set(ids):
+            _state["members"] = ()  # the member Tab picked isn't selected any more
+        session = tetragon_live._state["sessions"].get(doc.Name)
+        elements = ((session.project if session is not None else None) or {}).get("elements", [])
+        members = set(_state["members"])
+        editing = editing_group(doc.Name)
+        if editing:  # Edit Group: the edited instance's members are picked one by one
+            members |= {e["id"] for e in elements
+                        if (e.get("group") or {}).get("instance") == editing}  # fmt: skip
+        wanted = model_groups.with_groups(elements, ids, tuple(members))
+        if wanted != ids and set(wanted) != set(ids):
+            objects = {o.TetragonId: o for o in doc.Objects if hasattr(o, "TetragonId")}
+            select(doc, objects, wanted)
+    except Exception:
+        import traceback
+
+        App.Console.PrintError("Tetragon group selection: " + traceback.format_exc())
+
+
 def tab_select(record):
     """Select the next of what lies under the cursor: Revit's Tab (view_tools.tab_groups)."""
     import tetragon_live
@@ -372,7 +423,11 @@ def tab_select(record):
         for e in found
         if e["kind"] == "wall"
     }
-    groups = view_tools.tab_groups([e["id"] for e in found], chains)
+    from tetragon import model_groups
+
+    instances = {e["id"]: model_groups.instance_ids(session.project["elements"], e["id"])
+                 for e in found if e.get("group")}  # fmt: skip
+    groups = view_tools.tab_groups([e["id"] for e in found], chains, instances)
     if not groups:
         return
     current = tetragon_live.FreeCADView().selected_ids(doc.Name)
@@ -380,12 +435,20 @@ def tab_select(record):
     if state and math.dist(state[0], position) <= 3 and state[1] == groups:
         index = state[2] + 1
     else:  # what is selected there already counts as the first
-        index = next((i + 1 for i, g in enumerate(groups) if g == current), 0)
+        index = next((i + 1 for i, g in enumerate(groups) if set(g) == set(current)), 0)
     index %= len(groups)
     _state["tab"] = (position, groups, index)
-    select(doc, objects, groups[index])
     group = groups[index]
-    what = group[0] if len(group) == 1 else f"{group[0]} and {len(group) - 1} joined walls"
+    # A group's member picked on its own stays alone (whole_groups).
+    _state["members"] = tuple(group) if len(group) == 1 and group[0] in instances else ()
+    select(doc, objects, group)
+    by_id = {e["id"]: e for e in found}
+    if len(group) > 1 and group == instances.get(group[0]):
+        what = f"group {by_id[group[0]]['group']['name']} ({len(group)} elements)"
+    elif len(group) == 1:
+        what = group[0] + (" in its group" if group[0] in instances else "")
+    else:
+        what = f"{group[0]} and {len(group) - 1} joined walls"
     tetragon_live.FreeCADView().message(f"Tab: {what} ({index + 1} of {len(groups)}).")
 
 
@@ -491,6 +554,7 @@ def filter_selection(view, choose=None):
     else:
         kinds = choose(rows)
     kept = view_tools.filtered(elements, ids, kinds)
+    _state["members"] = tuple(kept)  # what the Filter keeps stays as kept (whole_groups)
     view.select(doc, [objects[i] for i in kept])
     view.message(f"Filter: {len(kept)} of {len(ids)} elements kept.")
 
@@ -514,7 +578,9 @@ def select_all_visible(view):
     shown = {
         e["id"]
         for e in elements
-        if view.visible(objects[e["id"]]) and (not level or e.get("storey") == level)
+        if e["id"] in objects
+        and view.visible(objects[e["id"]])
+        and (not level or e.get("storey") == level)
     }
     ids = [i for i in view_tools.all_instances(elements, selected) if i in shown]
     view.select(doc, [objects[i] for i in ids])

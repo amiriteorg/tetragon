@@ -128,11 +128,12 @@ class GroupMembership(Model):
 class ByFace(Model):
     """Revit's by-face elements' link to their mass (Model by Face; tetragon.placing's
     walls_by_face, floors_by_face, roof_by_face): the in-place form `form` and, for a wall, its
-    face ("side:N") and the Location Line put on it. Update to Face (placing.updated_to_face)
+    face ("side:N"; on a revolution's curved side, its half "round:0" or "round:1") and the
+    Location Line put on it. Update to Face (placing.updated_to_face)
     makes the element again from the form as it is now."""
 
     form: ID
-    face: Annotated[str, Field(pattern=r"^(top|side:\d{1,3})$")] | None = Field(
+    face: Annotated[str, Field(pattern=r"^(top|side:\d{1,3}|round:[01])$")] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
     location: Literal["centerline", "finish-exterior", "finish-interior"] | None = Field(
@@ -260,15 +261,70 @@ class CurtainGrid(Model):
     u_spacing_mm: Annotated[float, Field(ge=300, le=6000)] = 1500.0
     v_spacing_mm: Annotated[float, Field(ge=300, le=6000)] = 1500.0
     mullion_width_mm: Annotated[float, Field(ge=20, le=300)] = 60.0
+    # Revit's mullion type: Rectangular (the wall's depth through, mullion_width_mm across) or
+    # Circular (a round bar mullion_width_mm across). A door panel's frame stays rectangular.
+    mullion_profile: Literal["rectangular", "circular"] = Field(
+        default="rectangular", exclude_if=lambda v: v == "rectangular"
+    )
+    # Revit's corner mullion, where this wall's end meets at an angle the end of another
+    # curtain wall taking the same one (tetragon.curtain.corner_post): "quad", a square post;
+    # "l", two legs along the walls, the panels meeting their ends; "trapezoid", a side square
+    # to each wall, the panels meeting them; "v", a leg square to each wall across its end
+    # (mullion_width_mm thick), the two meeting in a V on the inside, the panels meeting the
+    # legs' sides. Neither wall keeps its own edge mullion there.
+    # "none" (or two different ones): the walls meet as an L, one edge mullion between them.
+    corner_mullion: Literal["none", "quad", "l", "trapezoid", "v"] = Field(
+        default="none", exclude_if=lambda v: v == "none"
+    )
+    # Its size: a quad's side, an L's Leg (from where the centre lines meet), a trapezoid's
+    # Center Width, a V's Leg (from the inner joint). Left out: the larger wall thickness as the side, and as the distance
+    # from the corner of an L's leg ends and a trapezoid's sides. The wall sorting first sets it.
+    corner_mullion_mm: Annotated[float, Field(ge=10, le=2000)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     panel_mm: Annotated[float, Field(ge=4, le=100)] = 24.0
     doors: list[CurtainDoor] = Field(default_factory=list, max_length=50,
                                      exclude_if=lambda v: not v)  # fmt: skip
     # Cells whose panel is not glass: Solid or Empty (CurtainPanel).
     panels: list[CurtainPanel] = Field(default_factory=list, max_length=400,
                                        exclude_if=lambda v: not v)  # fmt: skip
+    # Revit's Curtain Grid placed by hand (the type's Layout: None): grid lines at these
+    # distances (mm) from the wall's start (u) or base (v), in order; left out, equal bays
+    # (rows) no larger than the spacing. A curtain wall's only, not a curtain system's.
+    u_lines_mm: list[Annotated[float, Field(gt=0, le=100000)]] | None = Field(
+        default=None, max_length=200, exclude_if=lambda v: v is None
+    )
+    v_lines_mm: list[Annotated[float, Field(gt=0, le=100000)]] | None = Field(
+        default=None, max_length=200, exclude_if=lambda v: v is None
+    )
+    # Revit's type Layout along (u) and up (v): Maximum Spacing (equal bays no larger than the
+    # spacing), Fixed Distance (bays of the spacing from the start or base, the remainder at
+    # the end or top) or Fixed Number (`u_number`/`v_number` equal bays).
+    u_layout: Literal["maximum_spacing", "fixed_distance", "fixed_number"] = Field(
+        default="maximum_spacing", exclude_if=lambda v: v == "maximum_spacing"
+    )
+    v_layout: Literal["maximum_spacing", "fixed_distance", "fixed_number"] = Field(
+        default="maximum_spacing", exclude_if=lambda v: v == "maximum_spacing"
+    )
+    u_number: Annotated[int, Field(ge=1, le=200)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    v_number: Annotated[int, Field(ge=1, le=200)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def one_door_a_bay(self):
+        for axis in ("u", "v"):
+            layout, number = getattr(self, f"{axis}_layout"), getattr(self, f"{axis}_number")
+            if (layout == "fixed_number") != (number is not None):
+                raise ValueError(f"A Fixed Number layout gives {axis}_number, and only it does")
+            if layout != "maximum_spacing" and getattr(self, f"{axis}_lines_mm") is not None:
+                raise ValueError(f"Grid lines placed by hand ({axis}_lines_mm) are a grid's "
+                                 "without a layout: leave its layout Maximum Spacing")  # fmt: skip
+        for lines in (self.u_lines_mm, self.v_lines_mm):
+            if lines and any(b <= a for a, b in zip(lines, lines[1:], strict=False)):
+                raise ValueError("A curtain grid's lines run in order, each past the last")
         if len({d.bay for d in self.doors}) != len(self.doors):
             raise ValueError("A curtain wall bay holds one door panel")
         cells = [(p.bay, p.row) for p in self.panels]
@@ -289,6 +345,29 @@ class WallCut(Model):
     width_mm: Annotated[float, Field(gt=0)]
     sill_mm: Annotated[float, Field(ge=0)] = 0.0
     height_mm: Annotated[float, Field(gt=0)]
+
+
+class StackedPart(Model):
+    """One part of Revit's stacked wall (tetragon.stacked_walls): `height_mm` high, the next
+    part on top of it, the last left out to take the rest of the wall (Revit's Variable);
+    `thickness_mm` thick, its centre line `offset_mm` off the wall's location line, + to the
+    wall's left (its interior side), e.g. a brick plinth standing proud of the rendered wall
+    above. Its own material, colour and layers; left out, the wall's."""
+
+    height_mm: Positive | None = Field(default=None, exclude_if=lambda v: v is None)
+    thickness_mm: Positive
+    offset_mm: Coordinate = Field(default=0.0, exclude_if=lambda v: not v)
+    material: str = Field(default="", max_length=120, exclude_if=lambda v: not v)
+    display_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    layers: list[Layer] = Field(default_factory=list, max_length=20, exclude_if=lambda v: not v)
+
+    @model_validator(mode="after")
+    def layered(self):
+        if self.layers and abs(sum(x.thickness_mm for x in self.layers) - self.thickness_mm) > 0.01:
+            raise ValueError("A stacked part's layers add up to its thickness")
+        return self
 
 
 class WallReveal(Model):
@@ -338,6 +417,10 @@ class Wall(ElementBase):
     # Roofs (roof or sweep elements) whose underside caps the wall: everything above it is
     # removed, so a loft partition or knee wall follows the slope. Empty keeps the flat top.
     cap_by: list[ID] = Field(default_factory=list, max_length=20)
+    # Floors, roofs or sweeps whose top the wall stands on, as Revit's Attach Base: everything
+    # below their top surface is removed, so a wall on a sloped floor or a lower roof follows
+    # it. Left out when empty, so older files read and write as before.
+    base_by: list[ID] = Field(default_factory=list, max_length=20, exclude_if=lambda v: not v)
     # How each end joins the walls it meets, as Revit's Wall Joins (see tetragon.wall_joins):
     # "auto" mitres a corner of two walls of one role and butts the lesser of two roles
     # against the other; "miter"; "butt" stops this wall at the other's face; "none" is
@@ -363,6 +446,9 @@ class Wall(ElementBase):
     reveals: list[WallReveal] = Field(
         default_factory=list, max_length=20, exclude_if=lambda v: not v
     )
+    # Revit's Stacked Wall: parts one above another, each its own thickness, offset, material
+    # and layers (StackedPart, tetragon.stacked_walls). Left out for a basic wall.
+    stack: list[StackedPart] = Field(default_factory=list, max_length=8, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def geometry(self):
@@ -377,6 +463,21 @@ class Wall(ElementBase):
             radius = (chord * chord / 4 + self.arc_mm**2) / (2 * abs(self.arc_mm))
             if radius <= self.thickness_mm / 2:
                 raise ValueError("A curved wall's radius must exceed half its thickness")
+        if self.stack:
+            if len(self.stack) < 2:
+                raise ValueError("A stacked wall has at least two parts")
+            if self.curtain is not None or self.arc_mm:
+                raise ValueError("A stacked wall is a straight basic wall")
+            if self.layers:
+                raise ValueError("A stacked wall's parts carry its layers, not the wall")
+            heights = [p.height_mm for p in self.stack]
+            if any(h is None for h in heights[:-1]):
+                raise ValueError("Only a stacked wall's top part takes the rest of its height")
+            fixed = sum(h for h in heights if h is not None)
+            if heights[-1] is None and fixed >= self.height_mm - 1e-6:
+                raise ValueError("A stacked wall's parts below its top fill the whole wall")
+            if heights[-1] is not None and abs(fixed - self.height_mm) > 0.01:
+                raise ValueError("A stacked wall's parts add up to its height")
         if self.curtain is not None:
             if self.arc_mm:
                 raise ValueError("A curtain wall runs straight")
@@ -384,23 +485,36 @@ class Wall(ElementBase):
                 raise ValueError("A curtain wall has panels and mullions, not layers")
             if self.curtain.panel_mm >= self.thickness_mm:
                 raise ValueError("A curtain wall's panels are thinner than its mullions' depth")
-            if self.curtain.mullion_width_mm * 3 > min(
-                self.curtain.u_spacing_mm, self.curtain.v_spacing_mm
-            ):
+            if (self.curtain.mullion_profile == "circular"
+                    and self.curtain.panel_mm >= self.curtain.mullion_width_mm):  # fmt: skip
+                raise ValueError("A curtain wall's panels are thinner than its round mullions")
+            from tetragon import curtain
+
+            record = {"start": self.start, "end": self.end, "height_mm": self.height_mm,
+                      "curtain": self.curtain.model_dump()}  # fmt: skip
+            length = math.dist(self.start, self.end)
+            for lines, total, along in ((self.curtain.u_lines_mm, length, "length"),
+                                        (self.curtain.v_lines_mm, self.height_mm, "height")):  # fmt: skip
+                if lines and lines[-1] >= total:
+                    raise ValueError(f"A curtain grid line at {lines[-1]:g} lies past the wall's "
+                                     f"{along} ({total:g})")  # fmt: skip
+            xs, zs = curtain.u_lines(record), curtain.v_lines(record)
+            bays = [
+                min(b - a for a, b in zip(xs, xs[1:], strict=False)),
+                min(b - a for a, b in zip(zs, zs[1:], strict=False)),
+            ]
+            if self.curtain.mullion_width_mm * 3 > min(bays) + 1e-6:
                 raise ValueError("A curtain wall's mullions take at most a third of a bay")
             if self.curtain.doors:
-                from tetragon import curtain
-
-                record = {"start": self.start, "end": self.end, "height_mm": self.height_mm,
-                          "curtain": self.curtain.model_dump()}  # fmt: skip
-                count = curtain.bays(record)
+                count = len(xs) - 1
                 if any(d.bay >= count for d in self.curtain.doors):
                     raise ValueError(f"A curtain wall door panel's bay is one of its {count} "
                                      f"bays (0..{count - 1})")  # fmt: skip
-                bay = math.dist(self.start, self.end) / count - self.curtain.mullion_width_mm
-                leaves = max(d.leaves for d in self.curtain.doors)
-                if bay / leaves < 2 * curtain.DOOR_STILE_MM + 300:
-                    raise ValueError("A curtain wall's bay is too narrow for its door leaves")
+                for d in self.curtain.doors:
+                    bay = xs[d.bay + 1] - xs[d.bay] - self.curtain.mullion_width_mm
+                    if bay / d.leaves < 2 * curtain.DOOR_STILE_MM + 300:
+                        raise ValueError("A curtain wall's bay is too narrow for its door "
+                                         "leaves")  # fmt: skip
                 if self.height_mm < 1800:
                     raise ValueError("A curtain wall with doors stands at least 1800 high")
         if self.layers and abs(sum(x.thickness_mm for x in self.layers) - self.thickness_mm) > 0.01:
@@ -888,6 +1002,31 @@ class ModelText(ElementBase):
         return self
 
 
+class FormPlane(Model):
+    """A reference plane of a parametric form family, as Revit's Family Editor draws one and
+    labels its dimension with a parameter: across `axis` ("x": a line x = value, "y": y = value)
+    at `factor` times the family's dimension `of` plus `offset_mm`, about the insertion point
+    (no dimension: `offset_mm` alone, a fixed plane). A revolution's planes are in its section:
+    across "r" (a radius from its axis) or "z" (a height above its base). No expression is
+    evaluated: a plane is only that product and sum."""
+
+    axis: Literal["x", "y", "r", "z"]
+    of: ID | None = Field(default=None, exclude_if=lambda v: v is None)
+    factor: Annotated[float, Field(ge=-10, le=10)] = 0.0
+    offset_mm: Coordinate = 0.0
+
+
+class FormPlacement(Model):
+    """Where a parametric form family's instance stands: its insertion point `at` (plan mm)
+    and its turn (degrees, anticlockwise). Its outline is its sketch there."""
+
+    at: Point2
+    rotation_deg: Annotated[float, Field(ge=-360, le=360)] = 0.0
+
+
+SketchRef = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")] | Coordinate
+
+
 class Form(ElementBase):
     """Revit's Model In-Place (Architecture › Component › Model In-Place): a one-off element
     modelled in the project without a family, as an Extrusion: its plan `outline` (model mm)
@@ -916,6 +1055,102 @@ class Form(ElementBase):
     top_outline: list[Point2] | None = Field(default=None, exclude_if=lambda v: v is None)
     profile: list[Point2] | None = Field(default=None, exclude_if=lambda v: v is None)
     axis: Point2 | None = Field(default=None, exclude_if=lambda v: v is None)
+    # A parametric form family (Revit's Family Editor: sketch lines locked to reference planes
+    # whose dimensions are the family's parameters): its length `dimensions`, its reference
+    # `planes`, and its `sketch`, the outline's corners about the insertion point, each
+    # coordinate a plane's name (locked to it) or mm (fixed). An instance's `placement` puts the
+    # sketch in the project. The outline is derived from these whenever the form is validated,
+    # so a changed dimension, on the type or the instance, reshapes it. A revolution's sketch is
+    # its profile ([radius, height] refs on "r" and "z" planes), turned about `placement.at`.
+    dimensions: dict[ID, Annotated[float, Field(gt=0, le=100000)]] | None = Field(
+        default=None, max_length=20, exclude_if=lambda v: v is None
+    )
+    planes: dict[ID, FormPlane] | None = Field(
+        default=None, max_length=40, exclude_if=lambda v: v is None
+    )
+    sketch: list[tuple[SketchRef, SketchRef]] | None = Field(
+        default=None, min_length=3, max_length=200, exclude_if=lambda v: v is None
+    )
+    # A parametric form's height as one of its dimensions (Revit's Height parameter).
+    height_from: ID | None = Field(default=None, exclude_if=lambda v: v is None)
+    # A parametric blend's top: its corners as `sketch`'s, at the same planes.
+    sketch_top: list[tuple[SketchRef, SketchRef]] | None = Field(
+        default=None, min_length=3, max_length=200, exclude_if=lambda v: v is None
+    )
+    placement: FormPlacement | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def parametric(self):
+        """The outline of a parametric form: its sketch's corners at its planes, by its
+        dimensions, placed."""
+        if self.sketch is None:
+            if (self.dimensions is not None or self.planes is not None or self.sketch_top
+                    or self.height_from):  # fmt: skip
+                raise ValueError("A form's dimensions and planes drive its sketch: give one")
+            return self
+        revolution = self.shape == "revolution"
+        if revolution and self.height_from is not None:
+            raise ValueError("A revolution's height is its profile's top: lock that to a z "
+                             "plane instead of height_from")  # fmt: skip
+        if (self.shape == "blend") != (self.sketch_top is not None):
+            raise ValueError("A parametric blend sketches its top too (sketch_top); an "
+                             "extrusion has none")  # fmt: skip
+        dimensions, planes = self.dimensions or {}, self.planes or {}
+        for name, plane in planes.items():
+            if (plane.axis in ("r", "z")) != revolution:
+                raise ValueError(f"Plane {name} runs across {plane.axis}: a revolution's planes "
+                                 "run across r or z, an extrusion's or a blend's across x or y")  # fmt: skip
+            if plane.of is not None and plane.of not in dimensions:
+                raise ValueError(f"Plane {name} is set by dimension {plane.of}, which the "
+                                 f"form has not got (it has {', '.join(dimensions) or 'none'})")  # fmt: skip
+
+        def at(ref, axis):
+            if not isinstance(ref, str):
+                return float(ref)
+            plane = planes.get(ref)
+            if plane is None:
+                raise ValueError(f"The sketch names plane {ref}, which the form has not got")
+            if plane.axis != axis:
+                raise ValueError(f"Plane {ref} runs across {plane.axis}: it can't set a corner's "
+                                 f"{axis}")  # fmt: skip
+            size = dimensions[plane.of] if plane.of is not None else 0.0
+            return plane.factor * size + plane.offset_mm
+
+        place = self.placement or FormPlacement(at=(0.0, 0.0))
+        c, s = (
+            math.cos(math.radians(place.rotation_deg)),
+            math.sin(math.radians(place.rotation_deg)),
+        )
+        ax, ay = place.at
+
+        def placed(sketch):
+            local = [(at(x, "x"), at(y, "y")) for x, y in sketch]
+            return [
+                (round(ax + x * c - y * s, 1) + 0.0, round(ay + x * s + y * c, 1) + 0.0)
+                for x, y in local
+            ]
+
+        if revolution:
+            self.profile = [(round(at(r, "r"), 1) + 0.0, round(at(z, "z"), 1) + 0.0)
+                            for r, z in self.sketch]  # fmt: skip
+            reach, top = max(r for r, _ in self.profile), max(z for _, z in self.profile)
+            if reach <= 0 or top <= 0:
+                raise ValueError("A revolution's profile reaches out from its axis and up from "
+                                 "its base")  # fmt: skip
+            self.axis = (ax, ay)
+            self.outline = [(ax - reach, ay - reach), (ax + reach, ay - reach),
+                            (ax + reach, ay + reach), (ax - reach, ay + reach)]  # fmt: skip
+            self.height_mm = top
+            return self
+        if self.height_from is not None:
+            if self.height_from not in dimensions:
+                raise ValueError(f"Its height is dimension {self.height_from}, which the form "
+                                 "has not got")  # fmt: skip
+            self.height_mm = dimensions[self.height_from]
+        self.outline = placed(self.sketch)
+        if self.sketch_top is not None:
+            self.top_outline = placed(self.sketch_top)
+        return self
 
     @model_validator(mode="after")
     def geometry(self):
@@ -943,7 +1178,7 @@ class SystemPanel(Model):
     every row of the bay when left out) is Solid (an opaque panel, the glass's thickness) or
     Empty (none; its mullions stay). Cells a face's edge trims stay glass."""
 
-    face: Annotated[str, Field(pattern=r"^(top|side:\d{1,3})$")]
+    face: Annotated[str, Field(pattern=r"^(top|side:\d{1,3}|round:\d{1,3})$")]
     bay: Annotated[int, Field(ge=0, le=200)]
     row: Annotated[int, Field(ge=0, le=200)] | None = Field(
         default=None, exclude_if=lambda v: v is None
@@ -956,7 +1191,7 @@ class SystemDoor(Model):
     (CurtainDoor): bay `bay` of an upright side face opens as a glazed door from the face's
     foot to its first grid line at door height (its top, if none is)."""
 
-    face: Annotated[str, Field(pattern=r"^side:\d{1,3}$")]
+    face: Annotated[str, Field(pattern=r"^(side|round):\d{1,3}$")]
     bay: Annotated[int, Field(ge=0, le=200)]
     leaves: Literal[1, 2] = 1
     hinge: Literal["left", "right"] = "left"
@@ -975,7 +1210,7 @@ class CurtainSystem(ElementBase):
     kind: Literal["curtain_system"] = "curtain_system"
     material: str = "Glass"
     host: ID
-    faces: list[Annotated[str, Field(pattern=r"^(top|side:\d{1,3})$")]] = Field(
+    faces: list[Annotated[str, Field(pattern=r"^(top|side:\d{1,3}|round:\d{1,3})$")]] = Field(
         min_length=1, max_length=200
     )
     grid: CurtainGrid = Field(default_factory=CurtainGrid)
@@ -989,6 +1224,12 @@ class CurtainSystem(ElementBase):
 
     @model_validator(mode="after")
     def its_grid(self):
+        if (self.grid.u_lines_mm is not None or self.grid.v_lines_mm is not None
+                or self.grid.u_layout != "maximum_spacing"
+                or self.grid.v_layout != "maximum_spacing"):  # fmt: skip
+            raise ValueError("A curtain system's grid is spaced on each face: grid lines placed "
+                             "by hand (u_lines_mm, v_lines_mm) and other layouts are a "
+                             "curtain wall's")  # fmt: skip
         if len(set(self.faces)) != len(self.faces):
             raise ValueError("A curtain system lies on a face once")
         cells = [(p.face, p.bay, p.row) for p in self.panels]
@@ -1217,10 +1458,26 @@ class Sweep(ElementBase):
     gutter_eaves: list[EaveName] = Field(
         default_factory=list, max_length=200, exclude_if=lambda v: not v
     )
+    # Revit's Swept Blend: the profile at the path's end, as many corners as `profile`, the
+    # sweep blending from one to the other along a single straight segment. Left out of other
+    # sweeps, so older files read, write and build as before.
+    profile_end: list[Point2] | None = Field(
+        default=None, min_length=3, max_length=500, exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def geometry(self):
         validate_polygon(self.profile)
+        if self.profile_end is not None:
+            validate_polygon(self.profile_end)
+            if self.kind != "sweep":
+                raise ValueError("A swept blend is a sweep, not a cornice or a gutter")
+            if len(self.path) != 2:
+                raise ValueError("A swept blend runs along one straight segment")
+            if len(self.profile_end) != len(self.profile):
+                raise ValueError("A swept blend's end profile has as many corners as its start")
+            if self.profile_voids or self.gutter_outlets:
+                raise ValueError("A swept blend has no voids or outlets")
         from tetragon.geometry2d import validate_holes
 
         validate_holes(self.profile, self.profile_voids)
@@ -1295,6 +1552,11 @@ class Balcony(ElementBase):
     # slab frame_height_mm thick over the whole outline, its top the deck and deck_material its
     # concrete; the railing (material) stands on it, with no frame, boards or soffit.
     construction: Literal["steel", "concrete"] = "steel"
+    # A concrete balcony's slab colour in renders (its railing takes display_color), e.g. a
+    # darker grey precast concrete slab. Left out: the render's concrete. Concrete balconies only.
+    slab_color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     # Zero keeps existing projects open underneath. Enabled plates are white iBOND.
     soffit_mm: Annotated[float, Field(ge=0, le=10)] = 0
     soffit_fall_percent: Annotated[float, Field(ge=0, le=5)] = 0
@@ -1335,6 +1597,14 @@ class Balcony(ElementBase):
     # Underside of the lower flat (Frederiksberg, Vesterbro), or the foot of the balusters of
     # the other styles with posts, above the deck.
     bottom_rail_mm: Annotated[float, Field(ge=0, le=200)] = 80
+    # The Frederiksberg railing as it is built on Copenhagen streets: a second flat, of the top
+    # rail's size, this far under it (its top to the top rail's underside), and posts only at
+    # each run's ends and corners, the balusters running between. Left out at their defaults,
+    # so other railings read and write as before.
+    upper_flat_mm: Annotated[float, Field(ge=0, le=400)] = Field(
+        default=0.0, exclude_if=lambda v: not v
+    )
+    corner_posts_only: bool = Field(default=False, exclude_if=lambda v: not v)
     # Rounded top edges of the hardwood handrail; zero keeps them square.
     handrail_radius_mm: Annotated[float, Field(ge=0, le=20)] = 0
     # Fixing to the facade; "none" models none. Tension rods (trækstænger) run from lugs at the
@@ -1471,8 +1741,16 @@ class Balcony(ElementBase):
                 )
             if "concrete" not in self.deck_material.lower():
                 raise ValueError("A concrete balcony's deck_material names its concrete")
+        elif self.slab_color:
+            raise ValueError("slab_color applies to a concrete balcony's slab")
         if self.baluster_profile == "square" and self.railing_style != "frederiksberg":
             raise ValueError("Square balusters apply to the Frederiksberg railing")
+        if self.upper_flat_mm and self.railing_style != "frederiksberg":
+            raise ValueError(
+                "A second flat under the top rail applies to the Frederiksberg railing"
+            )
+        if self.corner_posts_only and self.continuous_railing:
+            raise ValueError("A continuous railing has no posts to keep at its corners")
         if self.handrail_gap_mm and (not self.handrail_width_mm or self.continuous_railing):
             raise ValueError("A handrail gap needs a handrail and posts to carry it")
         if self.continuous_railing and self.railing_style not in ("norrebro", "osterbro"):
@@ -1620,10 +1898,16 @@ class Stair(ElementBase):
             raise ValueError("A stair has one landing between each two of its runs")
         sketched = [run for run in self.runs if run.sketch is not None]
         if sketched:
-            if len(self.runs) != 1 or sketched[0].spiral is not None:
-                raise ValueError("A sketched stair is one sketched run")
-            if sketched[0].risers != len(sketched[0].sketch.risers):
-                raise ValueError("A sketched run rises once at each of its riser lines")
+            # Revit's stair by sketch: each run its riser lines, landings between them.
+            if len(sketched) != len(self.runs) or any(r.spiral is not None for r in sketched):
+                raise ValueError("A sketched stair's runs are all sketched")
+            if any(landing.winders for landing in self.landings):
+                raise ValueError("A sketched stair's landings are flat: sketch winders as "
+                                 "riser lines instead")  # fmt: skip
+            for number, run in enumerate(sketched, 1):
+                if run.risers != len(run.sketch.risers):
+                    raise ValueError(f"Sketched run {number} rises once at each of its riser "
+                                     "lines")  # fmt: skip
         spirals = [run for run in self.runs if run.spiral is not None]
         if spirals:
             if len(self.runs) != 1:
@@ -2046,6 +2330,8 @@ class DrawingAnnotation(Model):
             # Revit's continuous dimension: a string of references along one line, in order.
             start, end = self.points[0], self.points[-1]
             length = math.dist(start, end)
+            if length < 1:
+                raise ValueError("A dimension's ends must be apart")
             along = [
                 sum((p[i] - start[i]) * (end[i] - start[i]) for i in range(3)) / length
                 for p in self.points
@@ -2147,6 +2433,9 @@ class SheetPresentation(Model):
     # A plan draws the project's section and elevation markers, as working plans do. Left out
     # when False, so presentation styles without it read and write as before.
     show_view_markers: bool = Field(default=False, exclude_if=lambda v: not v)
+    # An elevation draws the building's outline (0.35 mm) and a ground line (0.5 mm) over its
+    # coloured faces, as Revit's and ISO 128's profile lines; off, every edge has one weight.
+    profile_lines: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class SourceOverlay(Model):
@@ -2282,7 +2571,8 @@ class Drawing(Model):
     # A plan drawn turned on its sheet (Revit's rotated crop region): its sheet shows the
     # model turned by -rotation_deg about the origin, so a street along the model's y axis can
     # run along the sheet's bottom (rotation_deg 90 or -90); its crop region is measured in
-    # that turned frame. Sheets only: the live view shows the model as it lies. 0 left out.
+    # that turned frame. The workbench's view turns its camera the same way (view_tools
+    # .view_spec), showing it uncropped. 0 left out.
     rotation_deg: Annotated[float, Field(gt=-180, le=180)] = Field(
         default=0.0, exclude_if=lambda v: not v
     )
@@ -2802,13 +3092,37 @@ class Project(Model):
         for element in self.elements:
             if element.design_option is not None and element.design_option not in option_sets:
                 raise ValueError(f"{element.id}: unknown design option {element.design_option}")
+        storeys = {x.id: x for x in self.storeys}
+        elements = {x.id: x for x in self.elements}
+        for element in self.elements:
+            if isinstance(element, Wall) and element.top_storey is not None:
+                # Top Constraint: the wall reaches its top level, plus its offset.
+                top = storeys.get(element.top_storey)
+                own = storeys.get(element.storey)
+                if top is None:
+                    raise ValueError(f"{element.id}: unknown top constraint {element.top_storey}")
+                if own is not None:
+                    height = (
+                        top.elevation_mm
+                        + element.top_offset_mm
+                        - own.elevation_mm
+                        - element.base_mm
+                    )
+                    if height < 1 or height > 1_000_000:
+                        raise ValueError(
+                            f"{element.id}: its top constraint {top.id} is not above its base"
+                        )
+                    new_height = round(height, 3)
+                    if new_height != element.height_mm:
+                        element.height_mm = new_height
+                        element.geometry()
         # Multistory stairs: a copy repeats a stair (or railing) of its own kind that is no
         # copy itself.
         for element in self.elements:
             base_id = getattr(element, "stacked_from", None)
             if base_id is None:
                 continue
-            base = next((e for e in self.elements if e.id == base_id), None)
+            base = elements.get(base_id)
             if base is None or base.kind != element.kind or getattr(base, "stacked_from", None):
                 raise ValueError(f"{element.id}: it repeats {base_id}, which is no {element.kind} "
                                  "of its own")  # fmt: skip
@@ -2816,7 +3130,7 @@ class Project(Model):
         for element in self.elements:
             if element.kind != "paint":
                 continue
-            host = next((e for e in self.elements if e.id == element.host), None)
+            host = elements.get(element.host)
             faces = {"wall": ("exterior", "interior"), "slab": ("top", "bottom"),
                      "roof": ("top", "bottom"), "ceiling": ("bottom",)}  # fmt: skip
             if host is None or host.kind not in faces:
@@ -2850,7 +3164,7 @@ class Project(Model):
         for element in self.elements:
             if element.kind != "curtain_system":
                 continue
-            host = next((e for e in self.elements if e.id == element.host), None)
+            host = elements.get(element.host)
             if host is None or host.kind != "form" or host.void:
                 raise ValueError(f"{element.id}: a curtain system lies on an in-place form's "
                                  f"faces, not on {element.host}")  # fmt: skip
@@ -2966,13 +3280,12 @@ class Project(Model):
         if unknown:
             raise ValueError(f"Unknown view templates: {sorted(unknown)}")
         drawings = {d.id for d in self.drawings}
+        legends = {d.id: {a.id for a in d.annotations if a.kind == "legend"} for d in self.drawings}
         numbers = [d.sheet_number for d in self.drawings if d.sheet_number]
         for sheet in self.sheets:
             missing = {v.drawing for v in sheet.views} - drawings
             if missing:
                 raise ValueError(f"Sheet {sheet.number} places unknown views: {sorted(missing)}")
-            legends = {d.id: {a.id for a in d.annotations if a.kind == "legend"}
-                       for d in self.drawings}  # fmt: skip
             for placed in sheet.legends:
                 if not placed.keynotes and placed.legend not in legends.get(placed.drawing, ()):
                     raise ValueError(f"Sheet {sheet.number} places a legend {placed.legend} "
@@ -2980,23 +3293,6 @@ class Project(Model):
             numbers.append(sheet.number)
         if len(set(numbers)) != len(numbers):
             raise ValueError("Sheet numbers must be unique")
-        storeys = {x.id: x for x in self.storeys}
-        for element in self.elements:
-            if isinstance(element, Wall) and element.top_storey is not None:
-                # Top Constraint: the wall reaches its top level, plus its offset.
-                top = storeys.get(element.top_storey)
-                own = storeys.get(element.storey)
-                if top is None:
-                    raise ValueError(f"{element.id}: unknown top constraint {element.top_storey}")
-                if own is not None:
-                    height = (top.elevation_mm + element.top_offset_mm
-                              - own.elevation_mm - element.base_mm)  # fmt: skip
-                    if height < 1:
-                        raise ValueError(
-                            f"{element.id}: its top constraint {top.id} is not above its base"
-                        )
-                    element.height_mm = round(height, 3)
-        elements = {x.id: x for x in self.elements}
         references = {x.id: x for x in self.references}
         from graphlib import CycleError, TopologicalSorter
 
@@ -3018,6 +3314,18 @@ class Project(Model):
                     f"{element.id}: a wall is capped only by a roof, sweep or slab, or a dormer"
                 )
             dependencies[element.id] |= set(caps)
+            bases = getattr(element, "base_by", [])
+            if len(bases) != len(set(bases)):
+                raise ValueError(f"{element.id}: duplicate base element")
+            if set(bases) - elements.keys():
+                raise ValueError(f"{element.id}: unknown base element")
+            if any(elements[b].kind not in ("roof", "sweep", "slab") for b in bases):
+                raise ValueError(
+                    f"{element.id}: a wall's base attaches only to a roof, sweep or slab"
+                )
+            if set(bases) & set(caps):
+                raise ValueError(f"{element.id}: an element is both its top and its base")
+            dependencies[element.id] |= set(bases)
         from tetragon.wall_joins import problems
 
         joins = problems(
@@ -3030,7 +3338,8 @@ class Project(Model):
                 isinstance(e, Wall) and (e.start_join != "auto" or e.end_join != "auto")
                 for e in self.elements
             )
-            else []
+            else [],
+            option_sets,
         )
         if joins:
             raise ValueError(joins[0])

@@ -341,3 +341,103 @@ def test_rainwater_on_a_model_made_from_an_address_drains_past_its_floors():
     for pipe in pipes_of(result).values():
         top, foot = pipe["path"]  # straight down: too close to the facade for a swan neck
         assert top[:2] == foot[:2] and foot[2] == -2800
+
+
+def _drained(**house_kw):
+    from tetragon.rainwater import roof_rainwater
+
+    data = house(**house_kw)
+    return dict(data, elements=data["elements"] + roof_rainwater(data, "roof")["elements"])
+
+
+def test_rainwater_hung_by_roof_rainwater_connects():
+    from tetragon.rainwater_checks import rainwater_issues
+
+    assert rainwater_issues(_drained()) == []
+    assert rainwater_issues(_drained(roof_type="gable")) == []
+    assert rainwater_issues(_drained(windows=[("gw0", 100), ("fw0", 100)])) == []
+
+
+def test_an_eave_left_dry_an_outlet_without_its_pipe_and_a_run_without_outlets_are_named():
+    from tetragon.rainwater_checks import rainwater_issues
+
+    data = _drained(roof_type="gable")
+    # The high eave's run and its pipe gone: the gable's other eave still has its gutter.
+    dry = dict(data, elements=[e for e in data["elements"] if "gutter_high" not in e["id"]])
+    assert [(i["code"], i["details"]) for i in rainwater_issues(dry)] == [
+        ("eave_without_gutter", {"eaves": ["high"]})
+    ]
+    no_pipe = dict(
+        data, elements=[e for e in data["elements"] if e["id"] != "roof_gutter_low_pipe_1"]
+    )
+    [issue] = rainwater_issues(no_pipe)
+    assert issue["code"] == "outlet_without_downpipe" and issue["element_ids"] == [
+        "roof_gutter_low"
+    ]
+    blind = [
+        dict(e, gutter_outlets=[]) if e["id"] == "roof_gutter_high" else e for e in data["elements"]
+    ]
+    codes = [i["code"] for i in rainwater_issues(dict(data, elements=blind))]
+    assert codes == ["gutter_without_outlet"]
+
+
+def test_a_hand_drawn_run_in_pieces_drains_through_any_of_them():
+    from tetragon.rainwater_checks import rainwater_issues, runs
+
+    # As the cases drew them: the run, its outlet piece and a stop-end, their paths 80 mm apart
+    # across it (other profiles), meeting along it.
+    piece = instantiate("half-round-gutter", id="run", storey="upper",
+                        path=[[0, 80, 3000], [4000, 80, 3000]])  # fmt: skip
+    outlet = instantiate("half-round-gutter", id="outlet", storey="upper",
+                         path=[[4001, 0, 3000], [4300, 0, 3000]],
+                         gutter_outlets=[{"offset_mm": 150, "diameter_mm": 91}])  # fmt: skip
+    stop = instantiate("half-round-gutter", id="stop", storey="upper",
+                       path=[[-2, 0, 3000], [0, 0, 3000]])  # fmt: skip
+    far = instantiate("half-round-gutter", id="far", storey="upper",
+                      path=[[9000, 0, 3000], [12000, 0, 3000]])  # fmt: skip
+    assert [[g["id"] for g in run] for run in runs([piece, outlet, stop, far])] == [
+        ["run", "outlet", "stop"], ["far"]
+    ]  # fmt: skip
+    data = {"storeys": [{"id": "upper", "elevation_mm": 3000}],
+            "elements": [piece, outlet, stop, far]}  # fmt: skip
+    issues = rainwater_issues(data)
+    assert [(i["code"], i["element_ids"]) for i in issues] == [
+        ("gutter_without_outlet", ["far"]),
+        ("outlet_without_downpipe", ["outlet"]),
+    ]
+
+
+def test_a_downpipe_down_a_window_column_crosses_it_one_beside_it_does_not():
+    from tetragon.rainwater_checks import rainwater_issues
+
+    data = _drained(windows=[("gw0", 3000), ("fw0", 3000)])
+    pipe = next(e for e in data["elements"] if e["id"] == "roof_gutter_low_pipe_1")
+
+    def moved(x):
+        # Its top stays in the outlet; its run down the facade moves along it.
+        path = pipe["path"][:2] + [[x, p[1], p[2]] for p in pipe["path"][2:]]
+        return dict(
+            data, elements=[dict(e, path=path) if e is pipe else e for e in data["elements"]]
+        )
+
+    # The windows span x 3000 to 4200 on the south wall; the pipe runs 75 mm off its face.
+    [issue] = rainwater_issues(moved(3600))
+    assert issue["code"] == "downpipe_in_the_way"
+    # In order down the pipe: the first floor's window, then the ground floor's.
+    assert issue["element_ids"] == ["roof_gutter_low_pipe_1", "win1", "win0"]
+    # 60 mm clear of the windows' edge: close, not across them.
+    assert rainwater_issues(moved(3000 - 45 - 60)) == []
+
+
+def test_lint_runs_the_rainwater_check(tmp_path):
+    from tetragon.lint import lint_project
+    from tetragon.storage import Workspace
+
+    data = _drained(roof_type="gable")
+    data["elements"] = [e for e in data["elements"] if "gutter_high" not in e["id"]]
+    workspace = Workspace(tmp_path)
+    workspace.save(Project.model_validate(data))
+    report = lint_project(workspace, "house", ["rainwater"])
+    assert [(w["code"], w["element_ids"]) for w in report["warnings"]] == [
+        ("eave_without_gutter", ["roof"])
+    ]

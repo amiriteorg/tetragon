@@ -4,6 +4,486 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
+## Unreleased
+
+### Modelling
+
+- **The Frederiksberg railing's street detail.** `upper_flat_mm` puts a second flat, of the
+  top rail's size, that far under it, and `corner_posts_only` keeps the posts to each run's
+  ends and corners, the round balusters running between, as the railings on Copenhagen's
+  streets are built. Both are left out at their defaults, so
+  other railings build as before.
+
+- **Stacked walls, as Revit's.** `Wall.stack` lists the wall's parts one above another
+  (`StackedPart`): each its own height (the top one takes the rest), thickness, `offset_mm` of
+  its centre line (+ inward), material, colour and layers, e.g. a brick plinth standing proud
+  under a rendered wall. Each part is built as its band of the wall (tetragon.stacked_walls,
+  freecad_native.stacked_shape): corners mitre as the wall's do, carried out to the part's
+  faces; doors, windows, wall openings and reveals cut each part they reach. Plans cut the
+  part at their height, and the render and coloured elevations take each part's material and
+  colour. The material takeoff lists each part's materials over the part's own area, less
+  the doors and windows over its height. A door or window stands in the part at its middle
+  height (stacked_walls.part_host): its frame, head arch and sill on that part's own faces,
+  and each part's holes cut through its own band.
+
+- **Attach Base, as Revit's Attach Top/Base.** A wall stands on a floor, roof or sweep
+  (`Wall.base_by`): everything below its top surface is cut away, so a wall on a sloped floor
+  or across a lower roof follows it, and attaching lowers its base to reach it, its top kept.
+  `attach_walls` takes `end` "top" (as before) or "base", the CLI `attach-walls --base`, and
+  the workbench's Attach Top/Base a Base box on the Options Bar. Before, only tops attached,
+  though the parity table said both.
+
+- **A concrete balcony's slab colour.** `slab_color` (a hex colour, concrete balconies only)
+  colours the slab in renders, e.g. a thin precast slab a darker grey than the render's concrete;
+  the railing keeps `display_color`. Left out, nothing changes.
+- **Balcony deck warnings come with their fix.** Each `balcony_deck_level` warning gives
+  `fix`: the balcony's `base_mm` that sets its deck 25 mm under the door's threshold, the step
+  every balcony door on the saved cases has, ready for `set_element_parameters`.
+- **Short wall ends come with their fix.** Each `short_end` warning gives `fix`: the
+  `modify_elements` Trim/Extend that extends the wall onto the face it stops short of, keeping
+  its far end. On a multi-wing block the 25 fixes, applied one at a time, each validated and
+  left no short ends.
+- **Rainwater that doesn't connect.** `lint_project` has a `rainwater` check, warning where a
+  roof with gutters has an eave without one (`eave_without_gutter`), a gutter run has no outlet
+  (`gutter_without_outlet`; a hand-drawn run's pieces and stop-ends, meeting end to end,
+  count as one run), an outlet has no downpipe (`outlet_without_downpipe`), or a downpipe
+  crosses a door's or window's opening or a balcony (`downpipe_in_the_way`, the pipe against
+  the element, not roof_rainwater's routing margin). Rainwater hung by `add_roof_rainwater`
+  passes. On the saved projects it finds three dormer gutters with no outlet and pipes
+  running down window columns.
+- **Balcony decks at their doors' thresholds.** `lint_project`'s openings check warns
+  (`balcony_deck_level`) where a balcony's deck stands above the threshold of the door that
+  opens onto it (rain runs in, an outward leaf catches) or more than 200 mm below it (a step
+  higher than a riser). A door's deck is the one in front of it, on the wall's exterior side,
+  nearest its threshold within a metre, so the balconies stacked below in plan don't count.
+  Every door and balcony on the saved cases passes (25 mm steps).
+- **Door lines on the window transoms.** `lint_project`'s openings check warns
+  (`door_line_off_transom`) where a glazed door's transom or a horizontal glazing bar misses
+  the nearest window transom on its facade (same storey, wall facing the same way) by more than
+  10 mm but less than 150 mm. Each warning gives the fix ready for `set_element_parameters`: the
+  door's `transom_height_mm`, or its `glazing_bars` with that bar moved. On the saved cases it
+  finds 11–27 mm misses from rounded row ratios, and every fix clears them.
+- **Wall ends that stop short.** The layout check (`check_building_layout`, `lint_project`'s
+  `layout_short_end`) now warns where any wall's end stops within 500 mm of another wall it
+  points at, naming that wall and the gap to its face, as when a partition stops 130 mm short of
+  a party wall or a run of wall leaves a gap. An end inside another wall's footprint meets it,
+  and so does one at a corner's face where two walls join; walls at other heights (a gable on a
+  wall, a rail above it) and curved walls are left out. An interior partition's end that stops
+  short is reported as short instead of free. Warnings only: nothing that built is refused.
+- **Railings turn at landings.** Place on Stair gave each run its own railing per side, stopping
+  at every landing. Now each side runs on round a flat landing: down onto the landing's top,
+  along its edge on the stringers' line, the way round that keeps off the runs (round an L's
+  or U's outside, straight on past a straight landing), and up onto the next run over the
+  going before its first riser, so a side is one railing from bottom to top. At an L-stair's
+  inner corner each run keeps its own railing, meeting as at a newel; the first run's inner
+  side, which used to be left out there, now ends at its last riser. Winder turns, sketched
+  stairs and spirals are unchanged. Railings already placed stay as they were.
+- **V Corner Mullions.** `corner_mullion: "v"` on both grids puts a leg square to each wall
+  across its end, the mullion width thick, the two meeting in a V on the inside; each wall's
+  panels meet its leg's side. `corner_mullion_mm` sets the legs' length from the inner joint.
+- **L and Trapezoid Corner Mullions.** Curtain walls meeting at an angle with
+  `corner_mullion: "l"` on both grids share an L, its legs running along each wall and the
+  panels meeting their ends; with `"trapezoid"`, a mullion whose sides stand square to each
+  wall, the panels meeting them. `corner_mullion_mm` sets an L's leg, a trapezoid's centre
+  width or a quad post's side; left out, the larger wall thickness sets it.
+- **Curtain walls meet at corners.** Two curtain walls meeting at an angle made the build refuse
+  them, their edge mullions crossing; they now meet as an L, one keeping its edge mullion and
+  the other stopping at its face. With Revit's Quad Corner Mullion (`corner_mullion: "quad"` on
+  both grids) a square post the walls' thickness across stands on the corner instead.
+- **A drum's facets are picked by a click by its side.** Curtain System, Curtain Panel and Door
+  Panel take the facet of a revolution's upright curved side nearest the click, at its angle
+  round the axis; a selected facet draws as its own edge.
+- **Curtain systems round a drum.** Curtain System by Face on a revolution's upright curved side
+  (`add_curtain_system` with faces `round`) lays it in flat facets, each within 25 mm of the
+  curve (`round:0` onwards, anticlockwise from the axis's east), each a bay or more with its
+  rows; their bays take Solid, Empty and door panels as flat faces' do.
+- **Curtain walls embed in basic walls** (Revit's Automatically Embed). A curtain wall drawn
+  along a straight basic wall, parallel and within their half thicknesses of its line, cuts its
+  opening through it over its span and height. The build refused the pair before, as walls
+  overlapping.
+- **By Face openings in a Roof by Extrusion.** `cut_roof_opening` and Opening › By Face cut one
+  square to the slope under the opening: a void prism along the slope's normal through the
+  piece of the roof's top over the plan outline, as Revit's Opening by Face cuts.
+- **Circular mullions** (Revit's mullion type). A curtain wall's grid takes
+  `mullion_profile: "circular"`: each mullion a round bar `mullion_width_mm` across, up or
+  along its grid line; a door panel's frame stays rectangular.
+- **Floors by face in a revolution.** Mass Floors in a revolution (`add_by_face` element
+  `floor`) put a floor at each level it spans, its boundary the circle of its profile's widest
+  radius at that height, faceted with its corners on the circle and its edges within 25 mm of
+  it; Update to Face remakes them.
+- **Walls by face on a drum.** Wall by Face on a revolution's upright curved side (`add_by_face`
+  with faces `round`) makes two curved walls, each a half circle, their exteriors facing out
+  and their Location Line on the face; Update to Face remakes them when the drum changes.
+- **Swept Blend** (Revit's). A sweep takes `profile_end`, its profile at the path's end with as
+  many corners as its start profile, and blends from one to the other along a single straight
+  segment: a tapering coping, a widening plinth, a hopper's run.
+- **Edit Group** (Revit's, Modify › Create). It takes the selected model group instance into
+  edit mode: a click picks one of its members instead of the whole instance, to change it;
+  Update Group finishes, updating the other instances, and ends the mode.
+- **The workbench's Update Group updates again.** After #413 kept members' ids, it read a sync
+  that removed nothing as a group without other instances, and refused it. It now saves the
+  same edit as `sync_model_group` (`edits.group_updated`).
+- **Update Group keeps the members' ids.** Syncing a model group rebuilt every other
+  instance's members as copies with new ids, which took their tags, dimensions and other
+  annotations with them. Each member is now rebuilt in place under its own id, matched by kind
+  and place (a door or window by its host and offset); only a member added to the source gets
+  a new id, and only one taken out of it goes.
+- **Curtain Grid in elevations.** In a section, elevation or 3D view, Curtain Grid places a
+  vertical or horizontal grid line (the Options Bar's Line) where the click meets the curtain
+  wall, or with Remove takes the nearest away.
+- **Curtain Grid** (Revit's, Architecture › Build). A click along a curtain wall in plan places
+  a vertical grid line there, its mullion and panels following; with the Options Bar's
+  Remove, a click takes away the grid line nearest it (`placing.curtain_grid_line`, which
+  places horizontal lines too). The wall's grid becomes one of lines placed by hand.
+- **Curtain wall layouts** (Revit's curtain type Layout). A curtain wall's grid takes
+  `u_layout` and `v_layout`: Maximum Spacing (as before), Fixed Distance (bays of the spacing
+  from the start or base, the remainder last) or Fixed Number (`u_number`, `v_number` equal
+  bays).
+- **Curtain Panel and Door Panel pick the bay you click on any grid.** They took a wall's bays
+  as equal parts of it, so on a grid of lines placed by hand a click could change the bay
+  beside it; they now pick, and Door Panel highlights, the bay between the wall's own grid
+  lines.
+- **Curtain grid lines placed by hand** (Revit's Curtain Grid on a type whose Layout is
+  None). A curtain wall's grid takes `u_lines_mm` and `v_lines_mm`, the distances of its grid
+  lines from its start and base; its bays, rows, mullions, panels and door panels follow
+  them instead of equal spacing. A curtain system's grid stays spaced.
+- **Roof plans mark a Roof by Extrusion's slopes.** Its planar slopes get Revit's slope arrow
+  and pitch, as other roofs' do.
+- **Vertical openings in a Roof by Extrusion.** Opening › Vertical and `cut_roof_opening` cut
+  one through it: a void over the outline, through its whole height, that it is cut by
+  (`remove=n` takes it away again). By Face openings still take roofs only.
+- **Sketched stairs with landings** (Revit's stair by sketch). Riser lines sketched with a
+  gap much deeper than the going, or a turn, make several runs with a flat landing between
+  each two. A landing is the rectangle from one run's last riser line to the next run's first
+  (a turn's square, a U stair's half landing), or an outline given to `sketched_stair`. Plans,
+  railings and builds follow each run.
+- **A click on a model group selects the group** (Revit). A click on a grouped element
+  selects its whole group instance, and Tab over it offers the instance, then the element on
+  its own, which then stays alone so it can be edited before Update Group.
+- **A dimension's Label** (Revit's Label, in Properties): a dimension of two references can be
+  labelled with a parameter's name, and views and sheets then draw it as "width_mm = 3000". A
+  label is a parameter's name, and a dimension string has none.
+- **Labelled dimensions in a family's sketch** (Revit's Label). Create Profile Family's window
+  takes dimensions labelled with a parameter's name along with the sketch's detail lines, as
+  does `form_family_from_view` (`dimension_ids`). Each labelled dimension becomes that
+  parameter and the reference planes at its ends: an EQ pair when it is symmetric about the
+  insertion point, otherwise a plane at its far end. A form, blend or revolve family saved
+  from the sketch is then parametric, and a dialog (or `height_from`) can make its height a
+  parameter.
+- **Parametric revolutions.** `parametrize_form_family` makes a revolution family parametric:
+  its profile's points lock to planes across `r` (a radius from the axis) and `z` (a height
+  above the base), so a finial or a dome can have its radius and heights as dimensions.
+- **Parametric heights.** `parametrize_form_family` takes `height_from`, the dimension that sets
+  a parametric form's height (Revit's Height parameter), so a type, a placement or an instance
+  edit can change the height as other dimensions change the outline.
+- **Parametric blends.** `parametrize_form_family` makes a blend family parametric too: its
+  top's corners lock to reference planes as its base's do (`sketch_top`), so a plinth or a
+  stepped base can have a top width and depth of its own.
+- **Parametric form families** (Revit's Family Editor: sketch lines locked to labelled
+  reference planes). `parametrize_form_family` gives an extrusion form family `dimensions`
+  ({name: mm}, such as `width_mm` and `depth_mm`) and reference `planes` (each across x or y at
+  a factor of one dimension plus an offset; no expression is evaluated). Each sketch corner
+  lying on a plane locks to it, and the rest keep their millimetres. The outline is derived
+  whenever the form is validated, so other dimensions reshape it: a type that extends the
+  family, dimensions given at placement (merged with the type's), or an edit of an instance's
+  `dimensions`. A placed instance keeps its `placement` (point and turn), so it is reshaped
+  where it stands. Blends and revolutions aren't parametric yet.
+
+### Rendering
+
+- **Painted steel stays painted under a galvanised finish.** `metal_finish: "galvanised"`
+  made every piece of steel in the render galvanised, so a scheme with lacquered railings
+  on one side and galvanised ones on the other (concrete street balconies beside steel
+  courtyard ones) could not be shown. Steel whose element material names a paint coat
+  (powder-coated, lacquered, painted, also *lakeret* and *malet*) now keeps the powder-coat
+  material, tinted by its display colour; bare steel still goes galvanised. The render mesh
+  marks such solids `"finish": "coated"` (an optional field). An element already described as
+  powder-coated in a galvanised render now renders painted, as its material says.
+- **Crowds add up to their density.** Each crowd's figures were rounded on their own, so
+  `street_life: "auto"`'s pavement stretches (about 58 m² each, under one figure apiece) all
+  took one: a street got about 1.7 passers-by per 100 m² for its 1.2, and `street_density` 2
+  laid no more than 1. The fractions now carry from crowd to crowd (on the test block, 15 and
+  15 people became 9 and 18 for the 8.8 and 17.7 asked).
+- **How busy the street is.** `street_density` scales `street_life: "auto"`'s moving cars,
+  cyclists and passers-by (0.1 to 3 times; parked cars and fixtures unchanged), for a quiet
+  evening street or a busy shopping street. It is refused with the default `"fixtures"`,
+  which lays none of them.
+- **Interior views** (`view: "interior"` with `room`). The camera stands at eye height at the
+  room's back, a quarter off to one side where two walls have windows, and looks level at its
+  widest windows through a 20 mm lens (`tetragon.interiors`). Those windows open to the sky:
+  no illustrative room box behind them, and a Cycles light portal over each. Interior views may
+  sample up to 1024. Walls render by their own material on the room side; finish them with
+  Paint for plaster inside.
+
+### Views
+
+- **Technical elevations draw only what faces the viewer.** Elements the elevation's depth
+  buffer sees nowhere (its floors, partitions and the walls and windows behind the facade,
+  with window glass taken as opaque, as Revit draws it) are left out of the hidden-line
+  pass. On a perimeter block's courtyard elevation it had let 143 of the street side's
+  windows and doors show through, over the facade's walls; a ray test from the courtyard finds
+  each of them behind the building. The pass also runs on about half its elements there,
+  faster.
+
+- **Elevations' depth buffer, 4-5x faster.** The technical elevation's line hierarchy (and a
+  coloured one's profile lines) rasterised each of a facade's 60 000 triangles in its own numpy
+  pass; they now go through in batches by size, the same buffer cell for cell. On a
+  five-storey block's four elevations it took 1.2-1.8 s each, now 0.3-0.4 s.
+
+- **Profile lines on coloured elevations, when asked.** `presentation.profile_lines` (off by
+  default) draws the building's outline at 0.35 mm and a ground line at 0.5 mm over a coloured
+  elevation's faces, as Revit's and ISO 128's profile lines, from the technical elevation's
+  silhouette (tetragon.elevation_ink). Off, an elevation keeps one weight for every edge.
+
+- **Balcony widths in columns stack where their columns overlap.** With
+  `balcony_dimension_layout: "column"`, every column's Ca. width stood in one row under the
+  facade, so a balcony in front of another (their columns overlapping on paper) printed over
+  it ("Ca. Ca. 2200" on a courtyard elevation). A column that overlaps another, its line or its
+  label, takes the next row, 6 mm lower, as Revit stacks dimension strings.
+
+- **Party-wall labels keep off dimension values too.** A party line listed before a
+  dimension had its label placed before the value was drawn: on a plan with courtyard
+  balconies, the label at the wall head printed over the balcony's upright "Ca. 1300" and its
+  door. Party lines are now placed after the rest of a drawing, clear of the values drawn by
+  then as of the room tags. On a five-storey block with courtyard balconies the label
+  collisions went from 4 (one per upper floor) to 0.
+
+- **Party-wall labels keep off room tags.** A party line's label stood at its first point
+  whatever was there, often on a room's name or area. In a plan it now goes there if that's
+  clear of the room tags, else to the middle of a segment or another corner of its line, and
+  stays at its first point where nothing is clear. On a multi-wing block rebuilt from main it took these
+  overlaps from 14 to 5.
+- **A callout's head keeps off the marks.** A callout's head went off its region's top right
+  corner whatever stood there, so its name could print over a door's mark. It now goes there
+  if that's clear of the door and window marks and room tags already drawn, else off another
+  corner (or further out from one), else where it covers least. The showcase's plans now have
+  no labels printing over each other.
+- **A stair's UP and DN keep off the room tag.** A stairwell's name and area stood where its
+  stair's UP or DN went first, before the first riser, and printed over it. The label now keeps
+  off room tags as it keeps off the stair's lines: tried before the start as before, else just
+  past the tag, back along the walk line from its far edge. On the showcase plans it took the
+  room-tag clashes from three to none.
+- **Short chain segments' values clear their neighbours.** A segment of a plan's dimension
+  chain too short for its value (a 300 mm pier between windows at 1:100) had the value pushed
+  past its end, onto the next window's value. It is now centred on its segment and raised a row
+  out of the chain, a second row where the segment before was raised too, so the values read
+  staggered and none prints over another.
+- **Party-wall labels print once where they crowd.** Party lines a metre or two apart (a stair
+  hall's walls, each house's) each said "Party-wall line" at their first point, a label 14.6 mm
+  long 10 mm from the next at 1:100, printing over each other. A party line's label that would
+  overlap one already drawn with the same text is left out; every line is still drawn, and a
+  label of its own text (a parcel's, "Brandmur 7") is kept.
+- **Plan chains dimension what the plan cuts.** A window below a plan's cut (a cellar window
+  under the ground floor's, in a wall starting below the floor) shows as wall there, but the
+  wall's dimension chain still took its edges: the short segments it made pushed their values
+  onto their neighbours', where a tight ground-floor plan printed a 400 under a 1000. Openings whose head
+  is below the cut are left out of the chain; windows above it (drawn overhead) stay in.
+- **Labels printing over each other.** `lint_project`'s build check reads the latest build's
+  sheets and warns (`label_collisions`), one warning per sheet, where two labels overlap by more
+  than 0.3 mm: each label's box estimated from its text, font size and anchor, turned with it.
+  On the saved cases' builds it finds dimension values printed on one spot (a 400 hidden under
+  a 1000's white halo) and party-wall labels stacked on each other.
+- **A rotated plan's live view turns as its sheet does.** The workbench's camera turns about z
+  by the plan's rotation, so a street along the model's y axis reads along the bottom live
+  too. Its crop region, measured in the turned frame, isn't applied live.
+
+### Workbench
+
+- **Structure › Edit… in Type Properties.** A wall's layers and a stacked wall's parts, read
+  only there before, open Studio's editor in a dialog (Edit Assembly, Edit Stacked Wall) from
+  an Edit… button that counts them; OK saves them on every wall of the type, as Revit does.
+
+- **A stacked wall's parts in Studio's form.** The Build-up section edits `Wall.stack` in
+  rows, the top part first as Revit lists them, under Material, Height (Variable for the part
+  taking the rest), Thickness and Offset headings, with Add part (a Variable part on top) and
+  remove; a part's layers and colour are kept. Before, the stack was raw JSON.
+
+- **Icons in tetragon.sh's glacier.** What a command makes was drawn in the logo blue; the
+  ribbon, its menus and FreeCAD's own menus and toolbars now draw it in the site's glacier:
+  `#a9d6e5` on a dark ribbon, a deeper `#3d7f96` on a light one, so it keeps 3:1 against
+  it (3.8:1; the pale glacier would be 1.3:1). The icons are unchanged: the workbench tints
+  their accent as it draws them.
+- **Keynote Legend no longer looks like Legend.** Both drew a framed list with blue squares.
+  Keynote Legend now draws the keynote tags it lists, a box with a dash as on Element and User
+  Keynote, each followed by its text.
+- **Curtain System keeps its grid when greyed out.** Its icon drew black mullions over blue
+  glass, and a disabled button draws both in one grey, leaving a plain box like Model
+  In-Place's. The glass is now four panes with the mullions as gaps between them.
+- **Spiral Full-Step looks like a spiral stair.** The stair Draw panel's Spiral Full-Step icon
+  was a circle with four spokes in one quarter, read as a wheel or a clock. It now draws a
+  spiral run in plan: treads in blue fanning round three quarters of a turn between the inner
+  and outer edges.
+
+### Brand
+
+- **tetragon.sh's icons in ice and glacier.** The site showed copies of the ribbon icons from
+  before the 09.12 redraw, black and blue on panes of frosted ice. They are today's icons
+  now, drawn as the dark ribbon draws them, on panes of the site's glass. The roadmap's 0.9
+  lists what has been merged for it since 0.8.0.
+- **Sheets carry the new mark, drawn flat for print.** Presentation sheet frames and the sales
+  booklet's default wordmark had the old white L shapes on blue and a blue TETRAGON. They now
+  carry the stepped pyramid drawn flat: its tops and sides in pale greys on a rounded graphite
+  square (`tetragon.brand`, shared by both), and a graphite TETRAGON. Sheets stay vector. The
+  default sheet accent colour is unchanged.
+
+### Development
+
+- **Authoring helpers for case scripts.** `tetragon.authoring` gives a build script its
+  evidence records (`evidence`) and its hashed references (`reference_records`: copied into the
+  project once, again only when the source changes), as models.Evidence and models.Reference
+  take them; `geometry2d.offset_ring` takes one distance per edge, e.g. an outline brought in
+  to each wall's centre line. Every case script carried its own copy of these.
+
+
+- **The pre-push gate leaves the repository alone.** Git exports the repository it pushes
+  from to its hooks (`GIT_DIR`, `GIT_INDEX_FILE`). Under the new pre-push gate,
+  `test_case_tools`' `git init` and `git add` on a repository of their own reached the real
+  one instead. It re-initialised the shared repository as bare, which broke the main checkout,
+  and put the test's files in the worktree's index. The hook now unsets git's hook variables
+  before the gate, and the tests start without them (`tests/conftest.py`).
+
+
+### MCP
+
+- **The height model's part reads return typed results, and are tested whole.**
+  `tower_from_dhm` (top, seed, bands down to the roof, ground and height, the bands in
+  millimetres with a project), `courtyard_from_dhm` (the courtyards open to the ground) and
+  `wing_roofs_from_dhm` (each wing's heights and roof) advertise output schemas, each called
+  over MCP against a tower-and-courtyard block in the test router: 56 of the 58 read-only tools.
+  Left: the profile generator list (keyed by generator) and `instantiate_family` (a record of
+  whichever kind).
+
+- **The site reads return typed results.** `site_overview` (the address, BBR facts, maps,
+  outlines and Skråfoto choices), `photos_of_element` (the face's bearing and map point and its
+  photos), `site_planning` (local plans, framework areas and provenance) and
+  `building_heights` (ground, eave, ridge, roof top, pitch, roof form and suggestion, party
+  edges, profile and grids; the roof heights null where the scan finds no roof) advertise
+  output schemas: 53 of the 58 read-only tools. Left: the three DHM part tools, the profile
+  generator list (keyed by generator) and `instantiate_family` (a record of whichever kind).
+
+- **The Google and Skråfoto view tools return typed results.** `geocode_address` (its
+  matches, with EPSG:25832 coordinates inside Denmark, and provenance), `view_street_view`
+  (the cached view, its panorama, camera, distance, heading and pitch, source and terms) and
+  `view_skraafoto` (the cached crop, its direction, time and window) advertise output schemas:
+  49 of the 58 read-only tools. The 9 left are the height model's and the site registries'
+  answers, which vary with what they find, the profile generator list (keyed by generator) and
+  `instantiate_family` (a record of whichever kind).
+- **The image tools return typed results.** `preview_image` (the preview written, its size
+  and the original's) and `compare_render_to_photo` (both images' metrics, their deltas and
+  diagnostics, the contact image or null) advertise output schemas: 46 of the 58 read-only
+  tools. The 12 left fetch from outside services (the height model, Skråfoto, Street View,
+  geocoding, the planning registry) or return what varies with their input.
+- **`align_door_lines`.** Moves each glazed door's transom and horizontal glazing bars that
+  just miss the window transoms on its facade (lint's `door_line_off_transom`, 10-150 mm off)
+  onto them, in one revision: the transom first, then the bars against the glass it leaves.
+  `door_ids` limits it to some doors; `dry_run` says what it would move, saving nothing; it
+  is refused where nothing is off. On a multi-storey block it moved 74 lines and left none.
+- **The planning, reference and proposal tools return typed results.** `plan_render_shots`
+  (its shots by name, facades, cover and warnings), `check_render_look`,
+  `measure_reference_distance` (the distance, its comparison and evidence, geometry unchanged),
+  `trace_plan_points` and `propose_closed_stair_flight` advertise output schemas: 44 of the
+  58 read-only tools. The rest fetch from outside services or return what varies with their
+  input.
+- **The lookup tools return typed results.** `find_elements_at`, `convert_coordinates`,
+  `get_family`, `get_job` and `graphical_schedule` advertise output schemas naming the
+  fields they always return (the elements found with their count, the converted points and
+  the origin used, the family's parameters, lineage, children and usage, the job's status,
+  stages and result, the schedule's sheets): 39 of the 58 read-only tools. The rest fetch
+  from outside services or return what varies with their input.
+- **The site fetches preview with `dry_run` too.** `bind_site_address`,
+  `collect_site_context` and `import_skraafoto_preview` still fetch from the registers and
+  Skråfoto, then say what would change (the site) or be attached (each file's name, size,
+  hash and whether the project has it already), writing nothing. Every one of the 100
+  project- and library-writing tools now previews.
+- **Family saves preview with `dry_run`.** `save_family`, `save_family_from_element`,
+  `profile_family_from_view`, `form_family_from_view`, `parametrize_form_family` and
+  `restore_family_revision` take `dry_run=true`: the library's checks (parent, lineage,
+  revision) and what would be saved, its revision and the families that would be pinned
+  to it, with nothing written. So do `import_reference` (the file checked and hashed, the
+  reference it would add, nothing copied) and `calibrate_reference`. 97 of the 100 project- and
+  library-writing tools now preview; the three left fetch from outside services.
+- **The registry and Skråfoto searches return typed results.** `search_addresses`,
+  `fetch_building_record` and `search_skraafoto` advertise output schemas: a page of
+  records, `has_more`, the cursor where there is one, and provenance. So does `site_parcels`
+  (its parcels, the address's own, provenance and attribution): 34 of the 58 read-only tools.
+- **Eight more read tools return typed results.** `list_views`, `get_keynote_table`,
+  `list_model_groups`, `list_detail_groups`, `list_detail_families`,
+  `get_element_relations`, `diff_revisions` and `list_render_looks` advertise an output
+  schema and return structured content beside their text, which is unchanged. So do
+  `get_building_schedule`, `get_opening_schedule`, `lint_project`, `list_jobs`,
+  `inspect_source_evidence`, `check_building_layout`, `list_families` and
+  `get_family_schema`, and `check_family_instance`, `generate_sweep_profile`,
+  `find_repeated_elements`, `get_family_usage` and `inspect_room_boundaries`: 30 of the 58
+  read-only tools now do.
+- **Every write says what it changed.** The changes a write or a dry run reports left out
+  eight of the project's collections: trees, plantings, view templates, view filters,
+  model lines, scope boxes, keynotes and detail families. A scope box added read as no
+  change. They are reported now, keynotes by their key, and a test keeps every list of the
+  project tracked.
+- **Scope boxes, drawing annotations, family instances and facade bands preview with
+  `dry_run`.** `set_scope_box`, `apply_drawing_annotations`, `place_family_instances` and
+  `fit_facade_band` take `dry_run=true`, as do `link_family_instances`,
+  `create_view_sheets`, `create_balcony_detail_sheets` and `create_roof_edge_details`. Of the
+  server's 100 project-writing tools, 11 still take no preview: the family library tools and
+  imports and site context. `detail_family` and `restore_revision` preview too.
+- **Model lines, keynotes, view filters and templates preview with `dry_run`.**
+  `add_model_line`, `remove_model_lines`, `set_keynote_table`, `set_view_filter` and
+  `set_view_template` take `dry_run=true`, the new line's, filter's or template's id beside the
+  preview.
+- **Revisions, design options, the site and opening heights preview with `dry_run`.**
+  `set_revisions`, `set_site_landscape`, `set_opening_sill_heights`,
+  `set_opening_head_heights`, `set_option_set`, `set_design_option`, `make_primary_option`,
+  `accept_primary_option` and `delete_design_option` take `dry_run=true`, through a service
+  helper that validates the changed project and reports what would change without saving it.
+- **Views, sheets and levels preview with `dry_run`.** `create_view`, `edit_view`,
+  `apply_view_template`, `set_view_graphics`, `create_sheet`, `place_view_on_sheet`,
+  `place_schedule_on_sheet`, `place_legend_on_sheet`, `add_level` and `tag_all_in_view` take
+  `dry_run=true`: the batch's preview with the ids they would make, saving nothing.
+- **Facade details preview with `dry_run`.** `add_window_hoods`, `add_entrance_portals`,
+  `add_roof_furniture` and `add_roof_rainwater` take `dry_run=true` too; the portals' and
+  rainwater's previews carry their clear zones, runs and removals.
+- **Modelling tools preview with `dry_run`.** `add_roof_over_walls`, `add_dormers`,
+  `add_sweep_along_walls`, `attach_walls`, `set_wall_join`, `set_phase` and `demolish` take
+  `dry_run=true` and say what they would change, saving nothing, as the other edit tools
+  do. 56 of the server's 100 project-writing tools had no preview; these are its modelling
+  core.
+- **`add_room`.** Revit's Room over MCP: its outline the inside faces of the walls around
+  it, picked in order either way round (each centre line moved half the wall's thickness
+  into the room), or a given outline, with its name and Number.
+- **`add_ceiling`.** Revit's Ceiling over MCP: in a room (its outline at the walls' faces,
+  as Automatic Ceiling finds it), by Pick Walls or a sketched outline, with another
+  ceiling's type (`like_id`) and its height above the level.
+- **`add_floor`.** Revit's Floor over MCP: by Pick Walls (the walls around it in order, its
+  corners where their centre lines meet) or a sketched outline, its top at the level, another
+  floor's type with `like_id` and its own thickness with `thickness_mm`. Before, an agent
+  worked the corners out itself and sent the record through `apply_building_changes`.
+- **`add_curtain_wall`.** Revit's Curtain Wall drawn as a chain over MCP: a curtain wall on
+  each leg of a polyline (closed or open) on a level, the grid's spacing, mullions and corner
+  mullion given, the legs sharing their ends so their corners meet on one edge mullion or the
+  corner mullion named. Before, a curtain wall came only through `apply_building_changes` with
+  the whole record.
+- **One field of a curtain grid.** `set_element_parameters` takes dotted fields, setting one
+  field of a nested record and keeping the rest: `{"curtain.corner_mullion": "quad"}` on
+  curtain walls. An element without that record is refused, naming it.
+- **`add_annotation` labels a dimension as Properties does.** Text on a dimension of two
+  points is its Label, a parameter's name drawn "width_mm = 3000"; other text, or a label on
+  a dimension string, is refused instead of drawn.
+- **`add_stair`** (modelling toolset): Revit's Stair drawn as the workbench draws one, by its
+  runs (start and picks, winders for quarter turns), by sketch (riser lines split into runs
+  at their landings, or runs and landing outlines) or spiral, with railings on both sides of
+  each run unless `railings=false`. Stairs no longer need a raw record through
+  `apply_building_changes`.
+- **A package of a build you already have.** `create_proposal_package` (and
+  `Tetragon.package`) takes `build_id`. It packages that build instead of building the model
+  again, when the build is of the current revision and design and has FreeCAD, IFC and, with
+  drawings, PDF. A build that falls short is refused, with what to build. `standard_views`
+  adds a project's standard views on their own, so the build can carry them.
+- **A job finishing as it is polled reads done, not interrupted.** `get_job` read a running
+  record and then found the job gone from the running set: it had finished in between, and
+  the poll said "interrupted". About one run in ten of the pipeline's job test failed so. The
+  record is now read again before a job is called interrupted. A job left running by a server
+  that stopped still reads as interrupted.
+
 ## 0.8.0 (2026-12-12)
 
 ### Brand

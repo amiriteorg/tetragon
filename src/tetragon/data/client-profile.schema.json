@@ -329,6 +329,11 @@
                   "type": "string",
                   "minLength": 1,
                   "description": "Axonometric view."
+                },
+                "interior": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Interior view."
                 }
               }
             },

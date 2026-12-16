@@ -444,6 +444,13 @@ SHORTCUTS = (
         "spandrel), Empty or Glass",
     ),
     (
+        "Tetragon_CurtainGrid",
+        "Curtain Grid",
+        "",
+        "Click along a curtain wall to place a vertical grid line there, its mullion and panels "
+        "following; with Remove, take away the grid line nearest the click",
+    ),
+    (
         "Tetragon_DoorPanel",
         "Door Panel",
         "",
@@ -611,11 +618,18 @@ SHORTCUTS = (
         "Free the selected elements' group instances: their members become plain elements",
     ),
     (
+        "Tetragon_EditGroup",
+        "Edit Group",
+        "",
+        "Edit the selected model group instance: a click selects one of its members to change; "
+        "Update Group finishes, updating the group's other instances",
+    ),
+    (
         "Tetragon_UpdateGroup",
         "Update Group",
         "",
         "After editing one instance of a model group, rebuild its other instances from it, "
-        "each where it stands (Revit's Finish Edit Group)",
+        "each where it stands (Revit's Finish Edit Group); it ends Edit Group too",
     ),
     (
         "Tetragon_ModelLine",
@@ -1066,13 +1080,15 @@ def combined(current, picked, how=None):
     return list(dict.fromkeys(picked))
 
 
-def tab_groups(hit_ids, chains=None):
+def tab_groups(hit_ids, chains=None, instances=None):
     """What Revit's Tab selects in turn under the cursor: the nearest element, then, for a
     wall, the chain of walls joined to it (`chains`: a wall's id to its chain's ids), then
-    each element behind it. Each a list of ids, once each."""
+    each element behind it. A model group's member comes after its whole instance
+    (`instances`: a member's id to its instance's ids), as a click selects the group and Tab
+    a member of it. Each a list of ids, once each."""
     groups = []
     for id in hit_ids:
-        for group in ([id], (chains or {}).get(id) or []):
+        for group in ((instances or {}).get(id) or [], [id], (chains or {}).get(id) or []):
             if group and group not in groups:
                 groups.append(list(group))
     return groups
@@ -1153,6 +1169,13 @@ def view_spec(drawing, project):
         spec["crop"] = crop_region(drawing)
         spec["crop_visible"] = bool(drawing.get("crop_region_visible"))
     if kind in ("plan", "site"):
+        if drawing.get("rotation_deg"):
+            # Revit's rotated view: its camera turned about z as its sheet turns the model
+            # (by -rotation_deg), so it reads as the sheet does. Its crop region is measured in
+            # the turned frame: the live view shows it uncropped.
+            spec["rotation_deg"] = drawing["rotation_deg"]
+            for key in ("crop_axes", "crop_region", "crop", "crop_visible"):
+                spec.pop(key, None)
         if kind == "plan":
             storeys = sorted(project["storeys"], key=lambda s: s["elevation_mm"])
             below = [s for s in storeys if s["elevation_mm"] <= position] or storeys[:1]
@@ -1293,6 +1316,8 @@ def clip_segment(start, end, rect):
             t1 = min(t1, t)
         if t0 > t1:
             return None
+    if math.hypot(dx * (t1 - t0), dy * (t1 - t0)) < 1e-6:
+        return None
     return ((x0 + dx * t0, y0 + dy * t0), (x0 + dx * t1, y0 + dy * t1))
 
 

@@ -21,16 +21,26 @@ COLLECTIONS = (
     "option_sets",
     "revisions",
     "references",
+    "trees",
+    "plantings",
+    "view_templates",
+    "view_filters",
+    "model_lines",
+    "scope_boxes",
+    "keynotes",
+    "detail_families",
 )
+# A collection's records keyed by another field than "id".
+KEYS = {"keynotes": "key"}
 # The project's own fields outside its collections.
-FIELDS = ("name", "site", "notes")
+FIELDS = ("name", "site", "notes", "client", "number")
 
 
-def collection_changes(old: list[dict], new: list[dict]) -> dict:
-    """Ids added, changed and removed between two lists of records, each in its list's order.
-    A record whose kind changes counts as changed."""
-    before = {row["id"]: row for row in old}
-    after = {row["id"]: row for row in new}
+def collection_changes(old: list[dict], new: list[dict], key: str = "id") -> dict:
+    """Ids (or `key`s) added, changed and removed between two lists of records, each in its
+    list's order. A record whose kind changes counts as changed."""
+    before = {row[key]: row for row in old}
+    after = {row[key]: row for row in new}
     return {
         "added": [i for i in after if i not in before],
         "changed": [i for i, row in after.items() if i in before and row != before[i]],
@@ -44,7 +54,7 @@ def project_diff(old: dict | None, new: dict) -> dict:
     old = old or {}
     changes = {}
     for name in COLLECTIONS:
-        found = collection_changes(old.get(name, []), new.get(name, []))
+        found = collection_changes(old.get(name, []), new.get(name, []), KEYS.get(name, "id"))
         if any(found.values()):
             changes[name] = found
     return {

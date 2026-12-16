@@ -37,13 +37,20 @@ _E = 2 * math.sqrt(_N) / (1 + _N)
 
 def to_utm32(latitude: float, longitude: float) -> tuple[float, float]:
     """(easting, northing) in EPSG:25832 metres for ETRS89 degrees."""
-    if not (math.isfinite(latitude) and math.isfinite(longitude)) or abs(latitude) >= 84:
-        raise ValueError("Latitude and longitude must be finite, within ±84°")
+    if (
+        not (math.isfinite(latitude) and math.isfinite(longitude))
+        or abs(latitude) >= 84
+        or abs(longitude - CENTRAL_MERIDIAN_DEG) >= 85
+    ):
+        raise ValueError("Latitude and longitude must be finite, within ±84° and ±85° of 9°E")
     phi = math.radians(latitude)
     dlam = math.radians(longitude - CENTRAL_MERIDIAN_DEG)
     t = math.sinh(math.atanh(math.sin(phi)) - _E * math.atanh(_E * math.sin(phi)))
     xi_p = math.atan2(t, math.cos(dlam))
-    eta_p = math.atanh(math.sin(dlam) / math.sqrt(1 + t * t))
+    arg = math.sin(dlam) / math.sqrt(1 + t * t)
+    if abs(arg) >= 1.0:
+        raise ValueError("Coordinate lies outside UTM zone 32N projection domain")
+    eta_p = math.atanh(arg)
     xi, eta = xi_p, eta_p
     for j, alpha in enumerate(_ALPHA, start=1):
         xi += alpha * math.sin(2 * j * xi_p) * math.cosh(2 * j * eta_p)
@@ -55,13 +62,15 @@ def from_utm32(easting: float, northing: float) -> tuple[float, float]:
     """(latitude, longitude) in ETRS89 degrees for EPSG:25832 metres."""
     if not (math.isfinite(easting) and math.isfinite(northing)):
         raise ValueError("Easting and northing must be finite")
+    if abs(easting - FALSE_EASTING) > 10_000_000 or abs(northing) > 10_000_000:
+        raise ValueError("Easting and northing are outside UTM zone 32N bounds")
     xi = northing / (K0 * _A)
     eta = (easting - FALSE_EASTING) / (K0 * _A)
     xi_p, eta_p = xi, eta
     for j, beta in enumerate(_BETA, start=1):
         xi_p -= beta * math.sin(2 * j * xi) * math.cosh(2 * j * eta)
         eta_p -= beta * math.cos(2 * j * xi) * math.sinh(2 * j * eta)
-    chi = math.asin(math.sin(xi_p) / math.cosh(eta_p))
+    chi = math.asin(max(-1.0, min(1.0, math.sin(xi_p) / math.cosh(eta_p))))
     phi = chi + sum(d * math.sin(2 * j * chi) for j, d in enumerate(_DELTA, start=1))
     lam = math.atan2(math.sinh(eta_p), math.cos(xi_p))
     return math.degrees(phi), CENTRAL_MERIDIAN_DEG + math.degrees(lam)

@@ -32,6 +32,7 @@ RIBBON = (
                     ("Tetragon_Drain", "Drain", "ribbon-drain", SMALL),
                     ("Tetragon_DoorPanel", "Door\nPanel", "ribbon-door-panel", SMALL),
                     ("Tetragon_CurtainPanel", "Curtain\nPanel", "ribbon-curtain-panel", SMALL),
+                    ("Tetragon_CurtainGrid", "Curtain\nGrid", "ribbon-curtain-grid", SMALL),
                 ),
             ),
             (
@@ -311,8 +312,9 @@ RIBBON = (
                 "Create",
                 (
                     ("Tetragon_CreateGroup", "Create\nGroup", "ribbon-create-group", SMALL),
-                    ("Tetragon_Ungroup", "Ungroup", "ribbon-ungroup", SMALL),
+                    ("Tetragon_EditGroup", "Edit\nGroup", "ribbon-edit-group", SMALL),
                     ("Tetragon_UpdateGroup", "Update\nGroup", "ribbon-update-group", SMALL),
+                    ("Tetragon_Ungroup", "Ungroup", "ribbon-ungroup", SMALL),
                     (
                         "Tetragon_CreateSimilar",
                         "Create\nSimilar",

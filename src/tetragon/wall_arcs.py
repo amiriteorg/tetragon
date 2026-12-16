@@ -37,15 +37,9 @@ def circle(wall):
     side = -1 if s > 0 else 1
     cx, cy = mx + nx * offset * side, my + ny * offset * side
     start = math.atan2(ay - cy, ax - cx)
-    end = math.atan2(by - cy, bx - cx)
-    sweep = end - start
-    # A bulge to the left of start-to-end runs clockwise about the centre.
-    if s > 0:
-        while sweep > 0:
-            sweep -= 2 * math.pi
-    else:
-        while sweep < 0:
-            sweep += 2 * math.pi
+    # Exact signed sweep from sagitta (avoids atan2 cancellation for very flat arcs).
+    # Positive bulge (to the chord's left) sweeps clockwise (negative angle).
+    sweep = -4.0 * math.atan2(s, chord / 2.0)
     return (cx, cy), radius, start, sweep
 
 
@@ -103,8 +97,12 @@ def polyline(wall, across=0.0, step=SEGMENT_MM):
 def local_host(wall, opening, extra_mm=0.0):
     """The straight wall a door or window in a curved wall is set in: tangent to the arc at
     the opening's middle, placed so the opening's offset_mm means the same along it, and
-    `extra_mm` thicker (a cutter's room for the arc's bulge across the opening). A straight
-    wall is its own."""
+    `extra_mm` thicker (a cutter's room for the arc's bulge across the opening). In a stacked
+    wall, the part it stands in (stacked_walls.part_host). A straight wall is its own."""
+    if wall.get("stack") and "height_mm" in opening:
+        from tetragon.stacked_walls import part_host
+
+        return part_host(wall, opening)
     if not is_curved(wall):
         return wall
     middle = opening["offset_mm"] + opening["width_mm"] / 2
@@ -185,6 +183,8 @@ def host_for(specs, element, through=False):
     wall, the tangent wall it is set in (local_host; `through`: thick enough for a void to
     pass the arc's bulge across it); else the host itself."""
     host = specs[element["host"]]
+    if element.get("kind") in ("window", "door") and host.get("stack"):
+        return local_host(host, element)
     if element.get("kind") in ("window", "door") and is_curved(host):
         extra = 2 * bulge(host, element["width_mm"]) + 2 if through else 0.0
         return local_host(host, element, extra)

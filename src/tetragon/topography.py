@@ -45,28 +45,27 @@ def triangles(points):
     big = 20 * span
     work = [*plan, (mx - big, my - big), (mx + big, my - big), (mx, my + big)]
     n = len(plan)
-    tris = [(n, n + 1, n + 2)]
-    circles = {tris[0]: _circumcircle(*(work[i] for i in tris[0]))}
+    super_tri = (n, n + 1, n + 2)
+    circles = {super_tri: _circumcircle(*(work[i] for i in super_tri))}
     for i, (px, py) in enumerate(plan):
-        bad = [t for t in tris if circles[t] and
-               (px - circles[t][0]) ** 2 + (py - circles[t][1]) ** 2 < circles[t][2] - 1e-9]  # fmt: skip
+        bad = [
+            t for t, c in circles.items() if c and (px - c[0]) ** 2 + (py - c[1]) ** 2 < c[2] - 1e-9
+        ]
         edges = {}
         for t in bad:
             for e in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
                 key = tuple(sorted(e))
                 edges[key] = edges.get(key, 0) + 1
         for t in bad:
-            tris.remove(t)
             circles.pop(t, None)
         for (a, b), count in edges.items():
             if count == 1:
                 t = (a, b, i)
                 circle = _circumcircle(work[a], work[b], work[i])
                 if circle is not None:
-                    tris.append(t)
                     circles[t] = circle
     out = []
-    for t in tris:
+    for t in circles:
         if max(t) >= n:
             continue
         (ax, ay), (bx, by), (cx, cy) = (plan[i] for i in t)
@@ -94,10 +93,16 @@ def contours(points, tris, interval_mm=500.0):
         raise ValueError("A contour interval is above 0")
     zs = [float(p[2]) for p in points]
     first = math.ceil(min(zs) / interval_mm) * interval_mm
+    tri_spans = [
+        (t, min(zs[t[0]], zs[t[1]], zs[t[2]]), max(zs[t[0]], zs[t[1]], zs[t[2]])) for t in tris
+    ]
     out = []
     level = first
-    while level <= max(zs) + 1e-9:
-        for t in tris:
+    z_max = max(zs)
+    while level <= z_max + 1e-9:
+        for t, lo, hi in tri_spans:
+            if level < lo or level > hi:
+                continue
             crossings = []
             for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
                 za, zb = zs[a], zs[b]

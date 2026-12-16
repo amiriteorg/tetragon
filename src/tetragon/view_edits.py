@@ -300,7 +300,17 @@ def added_annotation(
             updated = placing.dimension_added(updated, ann_id, extra)
         ann = dict(updated["annotations"][-1])
         if text and text.strip():
-            ann["text"] = text.strip()[:160]
+            # Revit's Label: the parameter a dimension of two references sets, as Properties
+            # takes it (properties.annotation_edited), drawn "width_mm = 3000".
+            from tetragon.studio import PARAMETER_LABEL
+
+            if len(points) != 2:
+                raise ValueError("A dimension string has no label: label a dimension of two "
+                                 "points")  # fmt: skip
+            if not PARAMETER_LABEL.match(text.strip()):
+                raise ValueError(f"{text.strip()!r} isn't a parameter's name: a letter, then "
+                                 "letters, digits or _ (such as width_mm)")  # fmt: skip
+            ann["text"] = text.strip()
     elif kind == "detail_line":
         updated = placing.detail_line(drawing, view_pts, line_style=line_style or "thin", z=depth)
         ann = dict(updated["annotations"][-1])

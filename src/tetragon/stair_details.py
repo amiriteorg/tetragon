@@ -636,6 +636,38 @@ def sketch_plan(spec, run, cut_mm):
             "up": walk[0] if walk else None}  # fmt: skip
 
 
+def sketched_plan(spec, cut_mm):
+    """A sketched stair's plan symbol (stair_plan's keys), run by run (sketch_plan) with the
+    landings between them: a run wholly above the cut dashed, without a break, and the walk
+    line through each run and landing up to where the cut breaks a run."""
+    below, above, breaks, walk = [], [], [], []
+    stopped = False
+    landings = spec.get("landings", [])
+    for index, run in enumerate(spec["runs"]):
+        lines = [list(line) for line in run["sketch"]["risers"]]
+        if run.get("base_mm", 0) > cut_mm + 1e-6:  # wholly above the cut
+            above += lines + [[line[side] for line in lines] for side in (0, 1)]
+            stopped = True
+        else:
+            symbol = sketch_plan(spec, run, cut_mm)
+            below += symbol["below"]
+            above += symbol["above"]
+            breaks += symbol["breaks"]
+            if not stopped:
+                walk += symbol["walk"]
+                stopped = bool(symbol["breaks"])
+        if index < len(landings) and not stopped:
+            outline = landings[index]["outline"]
+            walk.append((sum(p[0] for p in outline) / len(outline),
+                         sum(p[1] for p in outline) / len(outline)))  # fmt: skip
+    for landing in landings:
+        ring = [tuple(p) for p in landing["outline"]] + [tuple(landing["outline"][0])]
+        (below if landing["top_mm"] <= cut_mm + 1e-6 else above).append(ring)
+    walk = [p for i, p in enumerate(walk) if i == 0 or math.dist(p, walk[i - 1]) > 1e-6]
+    return {"below": below, "above": above, "breaks": breaks, "walk": walk,
+            "up": walk[0] if walk else None}  # fmt: skip
+
+
 def _run_frame(run):
     angle = math.radians(run.get("rotation_deg", 0))
     c, s = math.cos(angle), math.sin(angle)
@@ -863,7 +895,7 @@ def stair_plan(spec, cut_mm):
     if spec["runs"][0].get("spiral"):
         return spiral_plan(spec, spec["runs"][0], cut_mm)
     if spec["runs"][0].get("sketch"):
-        return sketch_plan(spec, spec["runs"][0], cut_mm)
+        return sketched_plan(spec, cut_mm)
     w, g, r = spec["width_mm"], spec["going_mm"], spec["riser_mm"]
     below, above, breaks, walk = [], [], [], []
     stopped = False

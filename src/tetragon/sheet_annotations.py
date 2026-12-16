@@ -4,16 +4,18 @@ import html
 import math
 
 
-def grid_north_mark(site, width):
+def grid_north_mark(site, width, view_turn_deg=0.0):
     """A plan sheet's orientation mark where the project's site has a map origin
     (EPSG:25832): an arrow in the top right corner to grid north, labelled "N (grid)". The
     local axes turn north_angle_deg from the map's, so grid north points up the sheet turned
-    clockwise by that angle; it lies within about 3° of true north in Denmark. None without
-    an origin: the sheet then keeps its local Y mark, which claims no north."""
+    clockwise by that angle (adjusted by any plan view_turn_deg); it lies within about 3° of
+    true north in Denmark. None without an origin: the sheet then keeps its local Y mark,
+    which claims no north."""
     site = site or {}
     if site.get("origin_easting_m") is None or site.get("origin_northing_m") is None:
         return None
-    x, angle = width - 27, float(site.get("north_angle_deg") or 0)
+    x = width - 27
+    angle = float(site.get("north_angle_deg") or 0) - float(view_turn_deg or 0)
     return (
         f'<g class="grid-north" transform="rotate({angle:g} {x} 29.5)">'
         f'<path d="M{x},38 v-17 l-2,4 m2,-4 l2,4" stroke="#26343b" fill="none"/></g>'
@@ -471,12 +473,14 @@ def render_legends(items, paper, scale, families=None):
     return output
 
 
-def render_annotations(items, paper, text, dimension, path, width, height, gaps=None):
+def render_annotations(items, paper, text, dimension, path, width, height, gaps=None, avoid=()):
     """`gaps(annotation, points)` may split a party line into the pieces to draw. Regions are
-    render_regions'."""
+    render_regions'. `avoid` holds paper boxes (x0, y0, x1, y1), a plan's room tags, that a party
+    line's label keeps off where another place along its line is clear."""
     from tetragon.detailing import REGIONS
+    from tetragon.label_collisions import box, overlap
 
-    output = []
+    output, party_labels = [], []
     for a in items:
         if a["kind"] in REGIONS or a["kind"] in (
             "revision_cloud",  # tetragon.revisions draws clouds
@@ -515,8 +519,9 @@ def render_annotations(items, paper, text, dimension, path, width, height, gaps=
                         start, end, oy or 8, prefix="Ca. ",
                         position=a.get("label_position", "auto"),
                     )  # fmt: skip
-                else:
-                    dimension(start, end, oy or 8)
+                else:  # a labelled one (Revit's Label) shows its parameter's name too
+                    dimension(start, end, oy or 8, name=(label.strip() or None)
+                              if len(points) == 2 else None)  # fmt: skip
             continue
         elif kind == "level":
             output.append(
@@ -543,6 +548,29 @@ def render_annotations(items, paper, text, dimension, path, width, height, gaps=
         if kind == "note" and styled(a):
             output.append(note_svg(a, x, y, [paper(p) for p in a.get("leader", [])]))
             continue
+        if label and kind == "party_line":
+            # At its first point, else the middle of a segment or another corner of its line
+            # clear of the room tags (a party line's label stood on a room's area); where none
+            # is, at its first point still.
+            def on_tag(px, py, label=label, a=a):
+                c = box(px, py, label, a["font_mm"], "start", (a["rotation_deg"], px, py))
+                xs, ys = [q[0] for q in c], [q[1] for q in c]
+                return any(min(xs) < r[2] and r[0] < max(xs) and min(ys) < r[3] and r[1] < max(ys)
+                           for r in avoid)  # fmt: skip
+
+            if avoid and on_tag(x, y):
+                places = [((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+                          for p, q in zip(points, points[1:], strict=False)] + points[1:]  # fmt: skip
+                clear = [(px + ox, py + oy) for px, py in places if not on_tag(px + ox, py + oy)]
+                if clear:
+                    x, y = clear[0]
+            # Party lines a few metres apart (a stair hall's, each house's) all said "Party-wall
+            # line" at their first points, printing over each other; a label overlapping one
+            # already drawn with the same text is left out: its line's dash-dot says the rest.
+            corners = box(x, y, label, a["font_mm"], "start", (a["rotation_deg"], x, y))
+            if any(t == label and overlap(c, corners) > 0 for t, c in party_labels):
+                continue
+            party_labels.append((label, corners))
         if label:
             output.append(
                 text(

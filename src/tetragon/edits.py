@@ -59,7 +59,7 @@ def parameters_set(project, ids, values, evidence=None):
 
     if not values:
         raise ValueError("Give the values to set: {field: value}")
-    if fixed := sorted(FIXED & values.keys()):
+    if fixed := sorted(FIXED & {k.split(".")[0] for k in values}):
         raise ValueError(f"{', '.join(fixed)} name an element and can't be set; copy it instead")
     chosen = _elements(project, ids)
     current = {e["id"]: e for e in project["elements"]}
@@ -134,6 +134,29 @@ def type_switched(project, ids, source_id=None, family_record=None):
 
 
 # ---------------------------------------------------------------- deleting
+
+
+def group_updated(project, instance_id):
+    """Revit's Finish Edit Group as one edit (tetragon.model_groups.synced): the group's other
+    instances rebuilt from `instance_id` as it is now, each where it stands, their members
+    keeping their ids; a member taken out of the source goes with what it hosted outside the
+    group and the annotations on it (deleted). {"elements": records to save, "remove": ids,
+    "drawings": changed drawings, "members": the rebuilt ids, "annotations": annotations
+    removed, "others": how many other instances the group has}."""
+    from tetragon import model_groups
+
+    made, remove = model_groups.synced(project["elements"], instance_id)
+    group_id, _ = model_groups.instance_of(project["elements"], instance_id)
+    others = len(model_groups.groups(project["elements"])[group_id]["instances"]) - 1
+    out = {"elements": made, "remove": [], "drawings": [], "members": [r["id"] for r in made],
+           "annotations": [], "others": others}  # fmt: skip
+    if remove:
+        found = deleted(project, remove)
+        gone = set(found["remove"])
+        out.update(elements=[*[r for r in found["elements"] if r["id"] not in gone], *made],
+                   remove=found["remove"], drawings=found["drawings"],
+                   annotations=found["annotations"])  # fmt: skip
+    return out
 
 
 def deleted(project, ids):

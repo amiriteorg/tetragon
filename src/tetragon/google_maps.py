@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 from datetime import UTC, datetime
 
 import httpx
@@ -43,33 +44,64 @@ class GoogleMaps:
     def __init__(self, settings: Settings, transport=None):
         self.settings = settings
         self.transport = transport
+        self._client: httpx.Client | None = None
+        self._client_lock = threading.Lock()
+
+    def _http_client(self) -> httpx.Client:
+        with self._client_lock:
+            if self._client is None or self._client.is_closed:
+                self._client = httpx.Client(
+                    timeout=httpx.Timeout(30, connect=10),
+                    follow_redirects=False,
+                    transport=self.transport,
+                    trust_env=False,
+                )
+            return self._client
+
+    def close(self) -> None:
+        with self._client_lock:
+            if self._client is not None and not self._client.is_closed:
+                self._client.close()
+            self._client = None
+
+    def __del__(self):
+        client = getattr(self, "_client", None)
+        if client is not None and not client.is_closed:
+            try:
+                client.close()
+            except Exception:
+                pass
 
     def _get(self, url: str, params: dict, *, image: bool = False):
         key = self.settings.credential("google_maps")
         try:
-            with httpx.Client(
-                timeout=httpx.Timeout(30, connect=10),
-                follow_redirects=False,
-                transport=self.transport,
-                trust_env=False,
-            ) as client:
-                response = client.get(
-                    url,
-                    params={**params, "key": key},
-                    headers={"User-Agent": "Tetragon/0.1"},
-                )
-                raw = response.content
+            client = self._http_client()
+            with client.stream(
+                "GET",
+                url,
+                params={**params, "key": key},
+                headers={"User-Agent": "Tetragon/0.1"},
+            ) as response:
+                if response.status_code != 200:
+                    hint = {
+                        403: "key rejected or the API is not enabled for it",
+                        404: "nothing found",
+                    }
+                    raise ProviderError(
+                        f"Google Maps: HTTP {response.status_code} "
+                        f"({hint.get(response.status_code, 'request failed')})"
+                    )
+                chunks = []
+                size = 0
+                for chunk in response.iter_bytes():
+                    size += len(chunk)
+                    if size > 10_000_000:
+                        raise ProviderError("Google Maps: response exceeds 10 MB")
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
         except httpx.HTTPError as exc:
             # Never interpolate the exception: its URL carries the key.
             raise ProviderError(f"Google Maps: {type(exc).__name__}; no response kept") from None
-        if response.status_code != 200:
-            hint = {403: "key rejected or the API is not enabled for it", 404: "nothing found"}
-            raise ProviderError(
-                f"Google Maps: HTTP {response.status_code} "
-                f"({hint.get(response.status_code, 'request failed')})"
-            )
-        if len(raw) > 10_000_000:
-            raise ProviderError("Google Maps: response exceeds 10 MB")
         if image:
             if not raw.startswith(b"\xff\xd8\xff"):
                 raise ProviderError("Google Maps: expected a JPEG image")
@@ -101,7 +133,12 @@ class GoogleMaps:
         if data["status"] != "OK":
             return None
         location = data.get("location") or {}
-        if not all(isinstance(location.get(k), (int, float)) for k in ("lat", "lng")):
+        if not all(
+            isinstance(location.get(k), (int, float))
+            and not isinstance(location.get(k), bool)
+            and math.isfinite(location.get(k))
+            for k in ("lat", "lng")
+        ):
             raise ProviderError("Google Maps: panorama without a location")
         return {
             "pano_id": str(data.get("pano_id", "")),
@@ -145,7 +182,7 @@ class GoogleMaps:
         """Addresses matching free text, anywhere: a fallback where DAR doesn't reach."""
         if not isinstance(address, str) or not 2 <= len(address.strip()) <= 300:
             raise ValueError("Address must be 2–300 characters")
-        if region is not None and not (len(region) == 2 and region.isalpha()):
+        if region is not None and not (len(region) == 2 and region.isascii() and region.isalpha()):
             raise ValueError("Region must be a two-letter country code")
         params = {"address": address.strip()}
         if region:
@@ -155,7 +192,12 @@ class GoogleMaps:
         for row in (data.get("results") or [])[:limit]:
             geometry = row.get("geometry") or {}
             location = geometry.get("location") or {}
-            if not all(isinstance(location.get(k), (int, float)) for k in ("lat", "lng")):
+            if not all(
+                isinstance(location.get(k), (int, float))
+                and not isinstance(location.get(k), bool)
+                and math.isfinite(location.get(k))
+                for k in ("lat", "lng")
+            ):
                 continue
             rows.append(
                 {

@@ -129,6 +129,8 @@ def editor(row, commit, enabled=True):
         if not enabled and row["editable"]:
             label.setEnabled(False)
         return label
+    if row["key"] in properties.STRUCTURE and kind == "list":
+        return structure_button(row, commit)
     if kind == "enum":
         box = QtGui.QComboBox()
         labels = spec.get("labels") or spec["values"]
@@ -170,6 +172,40 @@ def editor(row, commit, enabled=True):
 
     field.editingFinished.connect(finished)
     return field
+
+
+def structure_button(row, commit):
+    """Revit's Structure › Edit…: a wall's layers, or a stacked wall's parts, in Studio's own
+    editor (tetragon_studio.LayersEditor, StackEditor) in a dialog; OK commits the value."""
+    count = len(row["value"] or [])
+    noun = "parts" if row["key"] == "stack" else "layers"
+    edit = QtGui.QPushButton(f"Edit… ({count} {noun})" if count else "Edit…")
+    edit.setAccessibleName(f"Edit {row['label']}")
+
+    def opened():
+        import tetragon_studio
+
+        dialog = QtGui.QDialog(edit.window())
+        dialog.setWindowTitle("Edit Assembly" if row["key"] == "layers" else "Edit Stacked Wall")
+        layout = QtGui.QVBoxLayout(dialog)
+        editor = (tetragon_studio.StackEditor() if row["key"] == "stack"
+                  else tetragon_studio.LayersEditor())  # fmt: skip
+        editor.set_value(row["value"])
+        layout.addWidget(editor)
+        buttons = QtGui.QDialogButtonBox(QtGui.QDialogButtonBox.Ok | QtGui.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(560, 220)
+        edit.dialog = dialog  # kept for tests and while it is open
+        if dialog.exec_():
+            value = editor.value()
+            row["value"] = value
+            edit.setText(f"Edit… ({len(value)} {noun})" if value else "Edit…")
+            commit(row, value)
+
+    edit.clicked.connect(opened)
+    return edit
 
 
 class PropertiesPalette(QtGui.QWidget):

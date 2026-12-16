@@ -34,6 +34,7 @@ def export_geometry_snapshot(doc, objects, path, preferences, exporter):
     import FreeCAD as App
 
     snapshot = App.newDocument("TetragonIFCSnapshot")
+    object_set = set(objects.values())
     copies = {}
     try:
         for source in doc.Objects:
@@ -45,7 +46,7 @@ def export_geometry_snapshot(doc, objects, path, preferences, exporter):
                     "Building Storey": Arch.makeFloor,
                 }[kind]
                 target = factory(name=source.Name)
-            elif source in objects.values():
+            elif source in object_set:
                 target = snapshot.addObject("Part::Feature", source.Name)
                 target.Shape = source.Shape.copy()
                 target.addProperty("App::PropertyString", "IfcType")
@@ -81,7 +82,7 @@ def arched_outline(width, height, rise, segments=24):
     `segments` chords of the circle that rises `rise` over its spring line to `height`."""
     radius = width * width / (8 * rise) + rise / 2
     centre = height - radius
-    spring = centre + math.sqrt(radius * radius - width * width / 4)
+    spring = centre + math.sqrt(max(0.0, radius * radius - width * width / 4))
     start = math.atan2(spring - centre, width / 2)
     head = [
         (
@@ -154,9 +155,15 @@ def export_ifc(doc, objects, project, path, phased=False):
     # Trimming and capping make one element's shape depend on another's, which the exporter
     # would take for containment and leave the trimming or capping element out; so do a
     # roof's links to the dormers that open it.
-    if any(
-        getattr(obj, "TrimBy", []) or getattr(obj, "CapBy", []) for obj in objects.values()
-    ) or any(spec["kind"] == "dormer" for spec in project["elements"]):
+    exported_elements = [s for s in project["elements"] if s["id"] in objects]
+    if (
+        len(exported_elements) < len(project["elements"])
+        or any(
+            getattr(obj, "TrimBy", []) or getattr(obj, "CapBy", []) or getattr(obj, "BaseBy", [])
+            for obj in objects.values()
+        )
+        or any(spec["kind"] == "dormer" for spec in exported_elements)
+    ):
         export_geometry_snapshot(doc, objects, path, preferences, exportIFC)
     else:
         exportIFC.export(sites, str(path), preferences=preferences)
@@ -382,8 +389,8 @@ def export_ifc(doc, objects, project, path, phased=False):
 
     # The faceted bodies FreeCAD wrote for the elements tessellated below are deleted first,
     # while the file is as FreeCAD wrote it. Deleted once the properties had been added, each
-    # took about a second (a 1,200-element building: 15 bodies, 16 s); the file and its numbering are the same.
-    for spec in project["elements"]:
+    # took about a second (15 bodies, 16 s); the file and its numbering are the same.
+    for spec in exported_elements:
         if retessellated(spec) or spec["kind"] == "dormer":
             product = model.by_guid(identity(spec["id"]))
             old_representation = product.Representation
@@ -417,7 +424,7 @@ def export_ifc(doc, objects, project, path, phased=False):
                     model, product=product, ifc_class=ifc_class
                 )
             product.PredefinedType, product.ObjectType = predefined, object_type
-    for spec in project["elements"]:
+    for spec in exported_elements:
         product = model.by_guid(identity(spec["id"]))
         if retessellated(spec):
             # FreeCAD's faceted-BREP fallback scales to metres before applying its

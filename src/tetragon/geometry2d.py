@@ -52,6 +52,17 @@ def inside(p, ring):
 
 
 def rings_touch(a, b):
+    if not a or not b:
+        return False
+    ax0, ax1 = min(p[0] for p in a), max(p[0] for p in a)
+    bx0, bx1 = min(p[0] for p in b), max(p[0] for p in b)
+    if ax1 < bx0 - 1e-7 or bx1 < ax0 - 1e-7:
+        return False
+    ay0, ay1 = min(p[1] for p in a), max(p[1] for p in a)
+    by0, by1 = min(p[1] for p in b), max(p[1] for p in b)
+    if ay1 < by0 - 1e-7 or by1 < ay0 - 1e-7:
+        return False
+
     def cross(p, q, r):
         return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
 
@@ -90,24 +101,31 @@ def validate_holes(outline, holes):
 
 def offset_ring(points, distance):
     """An anticlockwise ring moved `distance` out past every edge, its corners mitred: each
-    corner where its two edges' moved lines meet. Edges running straight on keep their point,
-    moved square to them. A distance of 0 gives the ring back."""
-    if not distance:
-        return [tuple(p) for p in points]
+    corner where its two edges' moved lines meet. `distance` is one for every edge, or a list
+    with one per edge (edge i from point i to i + 1; negative moves it in), e.g. a building's
+    outline brought in to each wall's centre line. Edges running straight on keep their
+    point, moved square to the second of them. A distance of 0 gives the ring back."""
     count = len(points)
+    distances = list(distance) if isinstance(distance, (list, tuple)) else [distance] * count
+    if len(distances) != count:
+        raise ValueError("Give one offset per edge of the ring")
+    if not any(distances):
+        return [tuple(p) for p in points]
     lines = []
     for i in range(count):
         (x1, y1), (x2, y2) = points[i], points[(i + 1) % count]
         size = math.hypot(x2 - x1, y2 - y1)
         nx, ny = (y2 - y1) / size, -(x2 - x1) / size  # outward, right of an anticlockwise edge
-        lines.append(((x1 + nx * distance, y1 + ny * distance), (x2 - x1, y2 - y1), (nx, ny)))
+        d = distances[i]
+        lines.append(((x1 + nx * d, y1 + ny * d), (x2 - x1, y2 - y1), (nx, ny)))
     out = []
     for i in range(count):
         (ax, ay), (adx, ady), _ = lines[i - 1]
         (bx, by), (bdx, bdy), (nx, ny) = lines[i]
         cross = adx * bdy - ady * bdx
         if abs(cross) <= 1e-9 * math.hypot(adx, ady) * math.hypot(bdx, bdy):
-            out.append((points[i][0] + nx * distance, points[i][1] + ny * distance))
+            d = distances[i]
+            out.append((points[i][0] + nx * d, points[i][1] + ny * d))
             continue
         t = ((bx - ax) * bdy - (by - ay) * bdx) / cross
         out.append((ax + t * adx, ay + t * ady))
