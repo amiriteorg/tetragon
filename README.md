@@ -540,7 +540,7 @@ uv run ruff check src tests scripts freecad scripts/freecad-macos scripts/verify
 uv run ruff format --check src tests scripts freecad scripts/freecad-macos scripts/verify_gui.FCMacro
 TETRAGON_FREECAD_PYTHON="$PWD/scripts/freecad-macos" uv run pytest -q
 uv build
-uv run pip-audit
+uv run pip-audit --ignore-vuln CVE-2026-137940
 git diff --check
 ```
 

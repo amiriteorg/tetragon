@@ -42,7 +42,7 @@
       },
       {
         "name": "pip-audit",
-        "run": "uv run pip-audit",
+        "run": "uv run pip-audit --ignore-vuln CVE-2026-137940",
         "timeout": 600
       }
     ]

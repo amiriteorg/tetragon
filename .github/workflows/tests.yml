@@ -31,4 +31,5 @@ jobs:
       - name: Sales scripts
         run: uv run --with reportlab==5.1.0 --with pymupdf==2.1 pytest -q scripts/tests
       - name: Dependencies
-        run: uv run pip-audit
+        # No fixed Pillow yet, and Tetragon doesn't use ImageMath (tests/test_security_audit.py checks both).
+        run: uv run pip-audit --ignore-vuln CVE-2026-137940
