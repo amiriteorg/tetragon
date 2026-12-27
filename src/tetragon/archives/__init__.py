@@ -1,6 +1,15 @@
 """Municipal building archive catalogue, local access policy, intake, page review and adapters."""
 
+from tetragon.archives.adapters import (
+    AcquireOutcome,
+    ArchivePortalAdapter,
+    PortalCaseCandidate,
+    PortalSelection,
+    PortalTarget,
+    adapter_for_municipality,
+)
 from tetragon.archives.catalogue import ArchiveCatalogue
+from tetragon.archives.filarkiv import FilArkivAdapter
 from tetragon.archives.intake import (
     IntakeError,
     attach_acquisition,
@@ -9,6 +18,7 @@ from tetragon.archives.intake import (
     stage_downloaded_bytes,
     stage_manual_pdf,
 )
+from tetragon.archives.jobs import ArchiveBatchQueue
 from tetragon.archives.pages import (
     calibrate_page_derivative,
     classify_page_text,
@@ -26,14 +36,24 @@ from tetragon.archives.policy import (
     MunicipalArchiveRoute,
     sanitize_landing_url,
 )
+from tetragon.archives.weblager import WebLagerAdapter
 
 __all__ = [
+    "AcquireOutcome",
+    "ArchiveBatchQueue",
     "ArchiveCatalogue",
     "ArchivePolicy",
+    "ArchivePortalAdapter",
     "AuthorisationBasis",
+    "FilArkivAdapter",
     "IntakeError",
     "MunicipalArchiveRoute",
+    "PortalCaseCandidate",
+    "PortalSelection",
+    "PortalTarget",
     "VERIFIED_STARTING_ROUTES",
+    "WebLagerAdapter",
+    "adapter_for_municipality",
     "attach_acquisition",
     "calibrate_page_derivative",
     "classify_page_text",
