@@ -884,14 +884,27 @@ def _iter_extract_records(path: Path) -> tuple[str, str | None, list[dict[str, A
             if isinstance(obj, dict) and isinstance(obj.get("records"), list):
                 return (checksum, obj.get("effective_utc"), obj["records"])
             return (checksum, obj.get("effective_utc") if isinstance(obj, dict) else None, [obj])
-        # Try JSON object first, else NDJSON
+        # Try a multi-line JSON object first; if that fails, parse as NDJSON lines.
         try:
             obj = json.loads(text)
-            if isinstance(obj, dict) and isinstance(obj.get("records"), list):
-                return (checksum, obj.get("effective_utc"), obj["records"])
-        except json.JSONDecodeError:
-            pass
-    records = [json.loads(line) for line in text.splitlines() if line.strip()]
+        except json.JSONDecodeError as whole_err:
+            lines = [line for line in text.splitlines() if line.strip()]
+            try:
+                records = [json.loads(line) for line in lines]
+            except json.JSONDecodeError as line_err:
+                raise InventoryError(
+                    f"Malformed JSON/NDJSON extract in {path.name}: {line_err}"
+                ) from whole_err
+            return (checksum, None, records)
+        if isinstance(obj, dict) and isinstance(obj.get("records"), list):
+            return (checksum, obj.get("effective_utc"), obj["records"])
+        if isinstance(obj, dict):
+            return (checksum, obj.get("effective_utc"), [obj])
+        raise InventoryError(f"Expected JSON object or NDJSON in {path.name}")
+    try:
+        records = [json.loads(line) for line in text.splitlines() if line.strip()]
+    except json.JSONDecodeError as exc:
+        raise InventoryError(f"Malformed JSON/NDJSON extract in {path.name}: {exc}") from exc
     return (checksum, None, records)
 
 

@@ -15,13 +15,16 @@ from pathlib import Path
 from typing import Any
 
 
-# Hard-disable network socket creation inside this worker process.
+# Hard-disable network socket creation inside this worker subprocess.
 def _blocked_socket(*_args, **_kwargs):
     raise PermissionError("Network access is disabled in Tetragon's PDF worker")
 
 
-socket.socket = _blocked_socket  # type: ignore[assignment]
-socket.create_connection = _blocked_socket  # type: ignore[assignment]
+def disable_network() -> None:
+    """Replace socket constructors with blockers when running as an isolated worker process."""
+    socket.socket = _blocked_socket  # type: ignore[assignment]
+    socket.create_connection = _blocked_socket  # type: ignore[assignment]
+
 
 HTML_MARKERS = (b"<!doctype html", b"<html", b"<head", b"<body", b"<title", b"<script")
 ACTIVE_CONTENT_MARKERS = {
@@ -520,4 +523,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    disable_network()
     raise SystemExit(main())

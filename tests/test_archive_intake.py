@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+import tetragon.archives._pdf_worker as _pdf_worker
 from tetragon.archives import (
     ArchiveCatalogue,
     ArchivePolicy,
@@ -526,3 +527,21 @@ def test_dry_run_stale_revision_crash_recovery_and_catalogue_backup(tmp_path):
     cat.restore(bak)
     assert cat.get_acquisition(acq_id)["review_status"] == "attached"
     assert os.path.exists(cat.db_path)
+
+
+def test_pdf_worker_direct_interface_and_network_isolation(tmp_path):
+    pdf = tmp_path / "sheet.pdf"
+    pdf.write_bytes(make_synthetic_pdf([{"text": "Facade mod gade 1:100"}]))
+    inspected = _pdf_worker.inspect_pdf_file(pdf)
+    assert inspected["valid"] is True
+    assert inspected["page_count"] == 1
+    assert "Facade mod gade" in inspected["pages"][0]["text"]
+
+    html = tmp_path / "login.pdf"
+    html.write_bytes(b"<!DOCTYPE html><html><body>MitID</body></html>")
+    rejected = _pdf_worker.inspect_pdf_file(html)
+    assert rejected["valid"] is False
+    assert rejected["error_code"] == "html_response"
+
+    with pytest.raises(PermissionError, match="Network access is disabled"):
+        _pdf_worker._blocked_socket()

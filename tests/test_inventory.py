@@ -18,6 +18,7 @@ from tetragon.inventory import (
     GREATER_COPENHAGEN_MUNICIPALITIES,
     ConflictingVersionError,
     CursorExpiredError,
+    InventoryError,
     InventoryStore,
     PaginationIntegrityError,
     SnapshotDriftError,
@@ -694,3 +695,32 @@ def test_danish_data_graphql_pinned_snapshot_and_smoke_query(tmp_path, monkeypat
     # Normalization preserves raw field values cleanly
     norm = normalize_building_row(_building(BLDG_A, year=1910, storeys=4), SNAP)
     assert norm["construction_year"] == 1910 and norm["storeys"] == 4
+
+
+def test_extract_parser_handles_pretty_json_ndjson_and_malformed_input(tmp_path):
+    store = InventoryStore(tmp_path / "ws")
+    preset = GREATER_COPENHAGEN_1850_1970.with_municipalities(["0101"])
+
+    # Multi-line pretty-printed single JSON object (no "records" wrapper)
+    pretty = tmp_path / "pretty.json"
+    pretty.write_text(json.dumps(_building(BLDG_A, muni="0101"), indent=2), encoding="utf-8")
+    status = sync_from_extracts(
+        store=store,
+        preset=preset,
+        run_id="run-pretty",
+        buildings_path=pretty,
+        snapshot_utc=SNAP,
+    )
+    assert status["total_unique_buildings"] == 1
+
+    # Malformed multi-line JSON/NDJSON raises InventoryError instead of failing silently
+    broken = tmp_path / "broken.ndjson"
+    broken.write_text('{"id_lokalId": "a"}\n{not valid json\n', encoding="utf-8")
+    with pytest.raises(InventoryError, match="Malformed JSON/NDJSON extract"):
+        sync_from_extracts(
+            store=store,
+            preset=preset,
+            run_id="run-broken",
+            buildings_path=broken,
+            snapshot_utc=SNAP,
+        )
