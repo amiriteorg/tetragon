@@ -476,6 +476,7 @@ def parser():
     c = sub.add_parser("import-render-assets", help="Import an immutable local HDRI/PBR asset pack")
     c.add_argument("file", type=Path, help="AssetPack JSON; source files must be in allowed roots")
     c = sub.add_parser("reference")
+    c.add_argument("--note", default="")
     c.add_argument("id")
     c.add_argument("file", type=Path)
     c.add_argument("--kind", choices=["plan", "image", "regulation", "survey"], required=True)
@@ -1294,7 +1295,7 @@ def main():
             result = import_pack(service.workspace, json.loads(args.file.read_text()))
         elif command == "reference":
             result = service.workspace.import_reference(
-                args.id, args.file, args.kind, expected_revision=args.revision
+                args.id, args.file, args.kind, note=args.note, expected_revision=args.revision
             ).model_dump(mode="json")
         elif command == "address":
             result = service.data.search_address(args.prefix, args.limit)

@@ -2462,3 +2462,35 @@ def sources_archive_banner(state: str, detail: str = "") -> tuple[str, str]:
     }
     level, base = messages.get(state, ("info", "Archive state updated."))
     return (level, f"{base} {detail}".strip() if detail else base)
+
+
+# Operator-selected public landing pages only. Never accept a URL from a project.
+FILARKIV_PORTALS = {
+    "København": "https://public.filarkiv.dk/101",
+    "Frederiksberg": "https://public.filarkiv.dk/147",
+}
+
+
+def filarkiv_note(municipality: str, case: str) -> str:
+    case = case.strip()
+    if municipality not in FILARKIV_PORTALS or not re.fullmatch(
+        r"[A-Za-z0-9ÆØÅæøå][A-Za-z0-9ÆØÅæøå ./_-]{0,79}", case
+    ):
+        raise ValueError("Choose a municipality and enter a case number, not a URL.")
+    return f"FilArkiv · {municipality} · {case}"
+
+
+def case_files(paths):
+    selected = []
+    for path in dict.fromkeys(map(Path, paths)):
+        if path.suffix.lower() != ".pdf" or path.is_symlink() or not path.is_file():
+            raise ValueError("Select local PDF files from one case.")
+        if path.stat().st_size > 250_000_000:
+            raise ValueError("PDF exceeds Tetragon's 250 MB limit.")
+        with path.open("rb") as stream:
+            if stream.read(5) != b"%PDF-":
+                raise ValueError("A selected file has no PDF header. Check for a login page.")
+        selected.append((str(path), "plan"))
+    if not selected:
+        raise ValueError("Choose at least one PDF.")
+    return selected

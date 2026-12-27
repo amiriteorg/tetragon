@@ -2758,6 +2758,95 @@ class ReferenceRow(QtGui.QFrame):
         self.thumb.setPixmap(rounded)
 
 
+class FilArkivDialog(QtGui.QDialog):
+    """Keep municipal authentication and document selection in the system browser."""
+
+    def __init__(self, studio):
+        super().__init__(studio)
+        self.setWindowTitle("Import a FilArkiv case")
+        self.setMinimumWidth(420)
+        self.files = []
+        self.note = ""
+        project = studio.project
+        address = (project.get("site") or {}).get("address") or ""
+        layout = QtGui.QVBoxLayout(self)
+        layout.addWidget(label("Project " + project["id"], "heading"))
+        if address:
+            field = QtGui.QLineEdit(address)
+            field.setReadOnly(True)
+            layout.addWidget(field)
+            layout.addWidget(
+                button("Copy address", slot=lambda: QtGui.QApplication.clipboard().setText(address))
+            )
+        self.city = QtGui.QComboBox()
+        self.city.addItem("Select municipality")
+        self.city.addItems(list(logic.FILARKIV_PORTALS))
+        layout.addWidget(self.city)
+        self.launch = button("Open FilArkiv in browser", slot=self.open_portal)
+        layout.addWidget(self.launch)
+        layout.addWidget(
+            label(
+                "Sign in with MitID in your browser. Verify the property and download the "
+                "plan PDFs for a single case. Only choose files you may keep in this project.",
+                "small",
+                wrap=True,
+            )
+        )
+        self.number = QtGui.QLineEdit()
+        self.number.setPlaceholderText("Case number (sagsnummer)")
+        layout.addWidget(self.number)
+        self.pick = button("Choose downloaded PDFs…", slot=self.choose)
+        layout.addWidget(self.pick)
+        self.names = QtGui.QListWidget()
+        self.names.setMaximumHeight(135)
+        layout.addWidget(self.names)
+        layout.addWidget(
+            label("Existing copies keep their original source notes.", "small", wrap=True)
+        )
+        self.confirm = button("Import plans", variant="primary", slot=self.review)
+        layout.addLayout(hbox(None, button("Cancel", slot=self.reject), self.confirm))
+        self.city.currentIndexChanged.connect(self.reset_case)
+        self.number.textChanged.connect(self.clear_files)
+        self.reset_case()
+
+    def reset_case(self, *_):
+        self.launch.setEnabled(self.city.currentIndex() > 0)
+        self.number.clear()
+        self.clear_files()
+
+    def clear_files(self, *_):
+        self.files = []
+        self.names.clear()
+        self.confirm.setEnabled(False)
+        self.pick.setEnabled(self.city.currentIndex() > 0 and bool(self.number.text().strip()))
+
+    def open_portal(self):
+        url = logic.FILARKIV_PORTALS[self.city.currentText()]
+        if not QtGui.QDesktopServices.openUrl(QtCore.QUrl(url)):
+            QtGui.QMessageBox.warning(self, "FilArkiv", "Open this address in your browser: " + url)
+
+    def choose(self):
+        paths, _ = QtGui.QFileDialog.getOpenFileNames(
+            self, "Plans from one case", str(Path.home() / "Downloads"), "PDF plans (*.pdf *.PDF)"
+        )
+        if not paths:
+            return
+        self.clear_files()
+        try:
+            self.note = logic.filarkiv_note(self.city.currentText(), self.number.text())
+            self.files = logic.case_files(paths)
+        except (ValueError, OSError) as exc:
+            QtGui.QMessageBox.warning(self, "FilArkiv", str(exc))
+            return
+        for path, _ in self.files:
+            self.names.addItem(path)
+        self.confirm.setEnabled(True)
+
+    def review(self):
+        if self.files:
+            self.accept()
+
+
 class SourcesPage(Page):
     def __init__(self, studio):
         super().__init__(studio)
@@ -2769,6 +2858,8 @@ class SourcesPage(Page):
         self.body.addLayout(hbox(self.title, self.count, None, self.add_button, spacing=6))
         self.subtitle = ElidedLabel("", role="small")
         self.body.addWidget(self.subtitle)
+        self.case_button = button("Import FilArkiv case…", slot=self.import_case)
+        self.body.addWidget(self.case_button)
 
         self.drop, drop = card("drop", margins=14, spacing=4)
         self.drop.setAcceptDrops(True)
@@ -2888,6 +2979,7 @@ class SourcesPage(Page):
         self.no_project.setVisible(not project)
         self.drop.setVisible(bool(project))
         self.add_button.setEnabled(bool(project))
+        self.case_button.setVisible(bool(project))
         # The drop zone already invites the first file; a second empty message only repeats it.
         self.empty.setVisible(False)
         self.subtitle.setText(
@@ -3064,6 +3156,30 @@ class SourcesPage(Page):
                 row.set_thumbnail(image)
             except RuntimeError:
                 pass
+
+    def import_case(self):
+        project = self.studio.project
+        if not project:
+            return
+        target = (project["id"], project["revision"])
+        dialog = FilArkivDialog(self.studio)
+        if dialog.exec_() != QtGui.QDialog.Accepted:
+            return
+        current = self.studio.project
+        if not current or target != (current["id"], current["revision"]):
+            self.banner.show_message("warn", "Project changed. Review the case again.")
+            return
+        self.case_button.setEnabled(False)
+        self.banner.show_message("loading", "Importing selected plans…", closable=False)
+
+        def done(ok, message):
+            self.case_button.setEnabled(True)
+            if ok:
+                self.banner.show_message("success", "Case processed. Existing PDFs were kept.")
+            else:
+                self.banner.show_message("error", message + " Check Sources before retrying.")
+
+        self.studio.add_sources(dialog.files, done, note=dialog.note)
 
     def choose(self):
         paths, _ = QtGui.QFileDialog.getOpenFileNames(
@@ -7297,7 +7413,7 @@ class Studio(QtGui.QWidget):
 
         self.cli(["mcp-config"], done, key="mcp-config")
 
-    def add_sources(self, files, done, progress=None):
+    def add_sources(self, files, done, progress=None, *, note=""):
         """Import (path, kind) pairs one by one; each import advances the project revision."""
         project = self.project
         if not project:
@@ -7332,7 +7448,8 @@ class Studio(QtGui.QWidget):
 
             # The user picked this file, so its folder is trusted for this import only.
             self.cli(
-                logic.reference_args(project["id"], path, kind, state["revision"]),
+                logic.reference_args(project["id"], path, kind, state["revision"])
+                + (["--note", note] if note else []),
                 finished,
                 key="reference",
                 source_roots=[Path(path).parent],
