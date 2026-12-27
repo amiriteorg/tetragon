@@ -338,12 +338,29 @@ class DanishData:
                 f"{provider}: {type(exc).__name__}; no response data retained"
             ) from None
 
-    def _graphql(self, registry, entity, fields, where, first=20, after=None):
+    def _graphql(
+        self,
+        registry,
+        entity,
+        fields,
+        where,
+        first=20,
+        after=None,
+        *,
+        virkningstid: str | None = None,
+        registreringstid: str | None = None,
+    ):
         if registry not in ("DAR", "BBR", "MAT", "GeoDanmarkVektor"):
             raise ValueError("Unsupported register")
         now = datetime.now(UTC).isoformat()
+        effective_at = virkningstid or now
+        registered_at = registreringstid or effective_at
         cursor = ",after:" + json.dumps(after) if after else ""
-        query = f"{{ {entity}(where:{{{where}}},virkningstid:{json.dumps(now)},registreringstid:{json.dumps(now)},first:{first}{cursor}){{nodes{{{fields}}} pageInfo{{hasNextPage endCursor}}}}}}"
+        query = (
+            f"{{ {entity}(where:{{{where}}},virkningstid:{json.dumps(effective_at)},"
+            f"registreringstid:{json.dumps(registered_at)},first:{first}{cursor})"
+            f"{{nodes{{{fields}}} pageInfo{{hasNextPage endCursor}}}}}}"
+        )
         endpoint = f"https://graphql.datafordeler.dk/{registry}/v3"
         result = self._request("datafordeler", endpoint, method="POST", body={"query": query})
         if result.get("errors"):
@@ -361,7 +378,8 @@ class DanishData:
                     "registry": registry,
                     "endpoint": endpoint,
                     "retrieved_at": now,
-                    "valid_at": now,
+                    "valid_at": effective_at,
+                    "registered_at": registered_at,
                 },
             }
         except (KeyError, TypeError):
