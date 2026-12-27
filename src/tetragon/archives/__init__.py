@@ -9,6 +9,16 @@ from tetragon.archives.intake import (
     stage_downloaded_bytes,
     stage_manual_pdf,
 )
+from tetragon.archives.pages import (
+    calibrate_page_derivative,
+    classify_page_text,
+    create_page_derivative,
+    derivative_to_parent_page_point,
+    get_derivative,
+    list_reviewed_pages,
+    review_acquisition_pages,
+    verify_derivative,
+)
 from tetragon.archives.policy import (
     VERIFIED_STARTING_ROUTES,
     ArchivePolicy,
@@ -25,9 +35,17 @@ __all__ = [
     "MunicipalArchiveRoute",
     "VERIFIED_STARTING_ROUTES",
     "attach_acquisition",
+    "calibrate_page_derivative",
+    "classify_page_text",
+    "create_page_derivative",
+    "derivative_to_parent_page_point",
     "evaluate_property_match",
+    "get_derivative",
+    "list_reviewed_pages",
+    "review_acquisition_pages",
     "run_pdf_worker",
     "sanitize_landing_url",
     "stage_downloaded_bytes",
     "stage_manual_pdf",
+    "verify_derivative",
 ]
