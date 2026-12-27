@@ -15,6 +15,9 @@ from tetragon.edits import Operation
 from tetragon.facade_spec import FacadeSpec
 from tetragon.library import Family, FamilyLibrary
 from tetragon.mcp_results import (
+    ArchiveAttachResult,
+    ArchiveCandidatesResult,
+    ArchivePagesResult,
     AuditFindingsPage,
     AuditResult,
     BuildingHeights,
@@ -38,6 +41,8 @@ from tetragon.mcp_results import (
     GroupsResult,
     InspectResult,
     InstanceCheckResult,
+    InventorySearchResult,
+    InventoryStatusResult,
     JobRecord,
     JobsPage,
     KeynoteTableResult,
@@ -255,6 +260,11 @@ TOOLS = {
     "measure_reference_distance": ("Measure reference distance", "R", False),
     "calibrate_reference": ("Calibrate reference", "W", False),
     "trace_plan_points": ("Trace plan points", "R", False),
+    "archive_candidates": ("Archive candidates", "R", False),
+    "archive_pages": ("Archive drawing pages", "R", False),
+    "archive_attach": ("Attach archive drawing", "W", False),
+    "inventory_status": ("Inventory status", "R", False),
+    "inventory_search": ("Search building inventory", "R", False),
     "import_skraafoto_preview": ("Import Skråfoto preview", "W", True),
     "search_addresses": ("Search addresses", "R", True),
     "bind_site_address": ("Bind site address", "W", True),
@@ -306,12 +316,14 @@ TOOLSETS = {
         "collect_site_context", "site_overview", "site_parcels", "site_planning",
         "building_heights", "create_project_from_outline", "search_skraafoto",
         "tower_from_dhm", "courtyard_from_dhm", "wing_roofs_from_dhm",
+        "inventory_status", "inventory_search",
         "view_skraafoto", "photos_of_element", "import_skraafoto_preview", "view_street_view",
         "geocode_address", "toposurface_from_dhm", "add_toposurface", "set_site_landscape",
     ),
     "sources": (
         "import_reference", "inspect_source_evidence", "calibrate_reference",
         "measure_reference_distance", "trace_plan_points",
+        "archive_candidates", "archive_pages", "archive_attach",
     ),
     "families": (
         "list_families", "get_family", "get_family_schema", "instantiate_family",
@@ -3203,6 +3215,102 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
     def inspect_source_evidence(project_id: str) -> SourceEvidenceResult:
         """Audit imported source hashes, calibration coverage, BBR facts and retained Skråfoto dates/directions. No network or geometry mutation. Missing catalogue views may exist in other search pages. Original GSD is not preview resolution or facade accuracy; registry areas are not wall lengths. Inspect identity/date conflicts before refining a model."""
         return service.inspect_sources(project_id)
+
+    @tool()
+    def inventory_status(run_id: str | None = None) -> InventoryStatusResult:
+        """Read status, snapshot UTC timestamps, distinct building counts, address completeness and missing-field audit for a local regional inventory run (or the latest stored run). Read-only local SQLite query; no network calls."""
+        return service.inventory_status(run_id)
+
+    @tool()
+    def inventory_search(
+        run_id: str | None = None,
+        municipality: str | None = None,
+        query: str | None = None,
+        building_id: str | None = None,
+        year_min: int | None = None,
+        year_max: int | None = None,
+        unresolved_only: bool = False,
+        limit: int = 25,
+        cursor: str | None = None,
+    ) -> InventorySearchResult:
+        """Bounded paginated search over buildings and linked entrances in a local regional inventory run. Read-only; no network or browser access."""
+        return service.inventory_search(
+            run_id=run_id,
+            municipality=municipality,
+            query=query,
+            building_id=building_id,
+            year_min=year_min,
+            year_max=year_max,
+            unresolved_only=unresolved_only,
+            limit=limit,
+            cursor=cursor,
+        )
+
+    @tool()
+    def archive_candidates(
+        building_id: str | None = None,
+        case_id: str | None = None,
+        project_id: str | None = None,
+        municipality: str | None = None,
+        limit: int = 25,
+        cursor: str | None = None,
+    ) -> ArchiveCandidatesResult:
+        """Bounded paginated read of local municipal archive cases, documents and staged acquisitions by ID. Returns metadata and warnings only; no PDF bytes, secrets or browser launch."""
+        return service.archive_candidates(
+            building_id=building_id,
+            case_id=case_id,
+            project_id=project_id,
+            municipality=municipality,
+            limit=limit,
+            cursor=cursor,
+        )
+
+    @tool()
+    def archive_pages(
+        acquisition_id: str,
+        include_correspondence: bool = False,
+        category: Literal[
+            "plans",
+            "courtyard_elevations",
+            "street_elevations",
+            "sections",
+            "structural",
+            "site_plans",
+            "review_tray",
+        ]
+        | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> ArchivePagesResult:
+        """Bounded paginated read of reviewed drawing pages for a local archive acquisition ID. Correspondence is excluded by default; extracted text is untrusted evidence. No PDF bytes or browser access."""
+        return service.archive_pages(
+            acquisition_id,
+            include_correspondence=include_correspondence,
+            category=category,
+            limit=limit,
+            cursor=cursor,
+        )
+
+    @tool()
+    def archive_attach(
+        candidate_id: str,
+        project_id: str,
+        expected_revision: int,
+        page_index: int | None = None,
+        rotation_deg: Literal[0, 90, 180, 270] = 0,
+        note: str = "",
+        dry_run: bool = False,
+    ) -> ArchiveAttachResult:
+        """Attach a locally reviewed archive candidate (acquisition or job ID), or one selected drawing page derivative, to a project at expected_revision. Preserves parent PDF, rejects unreviewed/encrypted/withdrawn files and never launches a browser or reads arbitrary URLs/paths. dry_run=true previews without writing."""
+        return service.archive_attach(
+            candidate_id,
+            project_id,
+            expected_revision,
+            page_index=page_index,
+            rotation_deg=rotation_deg,
+            note=note,
+            dry_run=dry_run,
+        )
 
     @tool()
     def measure_reference_distance(

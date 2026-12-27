@@ -89,6 +89,13 @@ def inspect_sources(workspace, project):
         "byg032YdervaeggensMateriale": ("exterior_material_code", "BBR code"),
         "byg033Tagdaekningsmateriale": ("roof_material_code", "BBR code"),
     }
+    catalogue = None
+    catalogue_db = workspace.root / "archives" / "catalogue.sqlite3"
+    if catalogue_db.is_file():
+        from tetragon.archives.catalogue import ArchiveCatalogue
+
+        catalogue = ArchiveCatalogue(workspace.root)
+
     for ref in project.references:
         entry = {
             "id": ref.id,
@@ -102,6 +109,40 @@ def inspect_sources(workspace, project):
         try:
             _, path = verified_reference(workspace, project, ref.id)
             entry.update(integrity="verified", bytes=path.stat().st_size)
+            if catalogue is not None:
+                lineage = catalogue.lineage_for_reference(project.id, ref.id, ref.sha256)
+                if lineage["acquisitions"] or lineage["derivatives"]:
+                    entry["archive_lineage"] = lineage
+                    for acq in lineage["acquisitions"]:
+                        if acq.get("retention_status") in ("withdrawn", "retention_expired"):
+                            issues.append(
+                                {
+                                    "reference_id": ref.id,
+                                    "issue": (
+                                        f"Archive acquisition {acq['acquisition_id']} is "
+                                        f"{acq['retention_status']}; review reuse before proceeding"
+                                    ),
+                                }
+                            )
+                    for deriv in lineage["derivatives"]:
+                        if (
+                            deriv.get("reference_id") == ref.id
+                            and deriv.get("parent_reference_id")
+                            and any(
+                                r.id == deriv["parent_reference_id"]
+                                and r.sha256 != deriv["parent_sha256"]
+                                for r in project.references
+                            )
+                        ):
+                            issues.append(
+                                {
+                                    "reference_id": ref.id,
+                                    "issue": (
+                                        f"Derivative {deriv['derivative_id']} parent hash mismatch; "
+                                        "regenerate and recalibrate from current parent PDF"
+                                    ),
+                                }
+                            )
             if ref.kind == "api" and path.suffix == ".json":
                 _, data = reference_json(workspace, project, ref.id)
                 provenance = data.get("provenance", {})

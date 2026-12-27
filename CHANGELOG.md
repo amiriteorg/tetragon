@@ -6,6 +6,29 @@ versions.
 
 ## Unreleased
 
+### Municipal drawings and regional building inventory
+
+- **Regional BBR/DAR building inventory (`tetragon.inventory`).** Added the versioned
+  `greater-copenhagen-1850-1970` preset (17 whole Greater Copenhagen municipalities), pinned
+  UTC snapshot reads on `DanishData._graphql`, raw-code filtering before display translation
+  (`byg021BygningensAnvendelse = 140`, `1850 <= byg026Opfoerelsesaar <= 1970`,
+  `byg054AntalEtager >= 3`, verified status allowlist failing closed on unrecognised codes),
+  distinct building counting before entrance joins with disagreement flags, workspace-local
+  resumable SQLite storage, and UTF-8 CSV + stdlib OOXML XLSX exports with frozen headers,
+  auto-filters, text-formatted identifiers and formula escaping (`tetragon inventory sync|status|export`).
+- **Local municipal archive catalogue, intake, page review and calibration (`tetragon.archives`).**
+  Added trusted local municipal access policy (`0101` København, `0147` Frederiksberg,
+  `0185` Tårnby, `0155` Dragør and manual fallback for all other municipalities), SQLite
+  property/case/document/acquisition/building-link provenance preserving multiple case links
+  for identical hashes, constrained secret-free network-disabled PDF validation and Danish
+  drawing page classification, traceable page derivatives with parent-hash invalidation and
+  two-span scale residual checks, synthetic-tested FilArkiv and WebLager adapters, and an
+  authorised durable batch queue (`tetragon archive plan|open|intake|review|pages|attach|coverage`).
+- **MCP and Studio integration.** Added bounded local read/write MCP tools (`inventory_status`,
+  `inventory_search`, `archive_candidates`, `archive_pages`, `archive_attach`) with output
+  schemas and no browser launch or arbitrary URL/path inputs, plus Site and Sources Studio panels
+  backed by background CLI jobs (`docs/municipal-archives.md`).
+
 ### Modelling
 
 - **The Frederiksberg railing's street detail.** `upper_flat_mm` puts a second flat, of the

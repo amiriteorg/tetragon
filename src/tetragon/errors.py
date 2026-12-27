@@ -115,6 +115,9 @@ def describe(exc: BaseException, roots=()) -> dict:
     elif isinstance(exc, ProviderError):
         code = "provider_error"
     elif isinstance(exc, ValueError):
+        intake_code = getattr(exc, "code", None)
+        if isinstance(intake_code, str) and intake_code:
+            details["intake_code"] = intake_code
         code = "invalid_request"
     else:
         code = "error"

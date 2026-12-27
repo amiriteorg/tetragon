@@ -287,3 +287,50 @@ async def test_the_reference_and_stair_proposal_tools_pass_their_schemas(server,
         ref.id
     ]
     assert flight["elements"] and flight["status"].startswith("proposal")
+
+
+async def test_inventory_and_archive_tools_pass_their_schemas(server, tmp_path):
+    """inventory_status, inventory_search, archive_candidates, archive_pages and archive_attach
+    advertise outputSchema and return structuredContent identical to their text."""
+    from test_archive_intake import make_synthetic_pdf
+
+    src = tmp_path / "src"
+    src.mkdir()
+    pdf = src / "plan.pdf"
+    pdf.write_bytes(make_synthetic_pdf([{"text": "Etageplan 1:100"}]))
+    server.tetragon.workspace.source_roots = server.tetragon.workspace.source_roots + (
+        src.resolve(),
+    )
+    server.tetragon.create("p_arc", "Archive Schema")
+    staged = server.tetragon.archive_intake_manual(pdf, "bldg-schema", "0101")
+    acq_id = staged["acquisition"]["acquisition_id"]
+    server.tetragon.archive_review(acq_id, render_previews=False)
+
+    async with create_connected_server_and_client_session(server._mcp_server) as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        for name in (
+            "inventory_status",
+            "inventory_search",
+            "archive_candidates",
+            "archive_pages",
+            "archive_attach",
+        ):
+            assert tools[name].outputSchema["type"] == "object", name
+        st = same_as_text(await client.call_tool("inventory_status", {}))
+        srch = same_as_text(await client.call_tool("inventory_search", {}))
+        cands = same_as_text(await client.call_tool("archive_candidates", {}))
+        pages = same_as_text(await client.call_tool("archive_pages", {"acquisition_id": acq_id}))
+        att = same_as_text(
+            await client.call_tool(
+                "archive_attach",
+                {
+                    "candidate_id": acq_id,
+                    "project_id": "p_arc",
+                    "expected_revision": 0,
+                    "dry_run": True,
+                },
+            )
+        )
+    assert st["state"] == "empty" and srch["total"] == 0
+    assert cands["total"] == 1 and pages["total"] == 1
+    assert att["dry_run"] is True and att["valid"] is True
