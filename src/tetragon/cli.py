@@ -576,6 +576,71 @@ def parser():
     )
     c.add_argument("provider", choices=["datafordeler", "dataforsyningen", "google_maps"])
     c.add_argument("--from-file", type=Path)
+    c = sub.add_parser("inventory", help="Regional Danish building inventory (BBR + DAR)")
+    inv_sub = c.add_subparsers(dest="inventory_command", required=True)
+    ic = inv_sub.add_parser("sync", help="Run or resume a snapshot-pinned regional inventory")
+    ic.add_argument("--preset", default="greater-copenhagen-1850-1970")
+    ic.add_argument("--run-id")
+    ic.add_argument("--snapshot-utc")
+    ic.add_argument("--municipalities", help="Comma-separated 4-digit municipality codes")
+    ic.add_argument("--extract-dir", type=Path, help="Offline BBR/DAR bulk extract directory")
+    ic.add_argument("--page-size", type=int, default=100)
+    ic = inv_sub.add_parser("status", help="Inspect counts, audit and partition status of a run")
+    ic.add_argument("run_id", nargs="?")
+    ic = inv_sub.add_parser("export", help="Export inventory tables as CSV + run.json or XLSX")
+    ic.add_argument("run_id")
+    ic.add_argument("--format", choices=["csv", "xlsx"], default="csv")
+    ic.add_argument("--output", type=Path)
+
+    c = sub.add_parser("archive", help="Municipal building drawing archives and page review")
+    arc_sub = c.add_subparsers(dest="archive_command", required=True)
+    ac = arc_sub.add_parser("plan", help="Resolve municipal archive route, entrances and status")
+    ac.add_argument("--building-id", required=True)
+    ac.add_argument("--municipality")
+    ac.add_argument("--address")
+    ac.add_argument("--parcel-id")
+    ac = arc_sub.add_parser(
+        "open", help="Show verified search instructions and optionally open official portal locally"
+    )
+    ac.add_argument("--building-id", required=True)
+    ac.add_argument("--municipality")
+    ac.add_argument("--address")
+    ac.add_argument("--no-browser", action="store_true")
+    ac = arc_sub.add_parser(
+        "intake", help="Stage a locally downloaded municipal PDF under an allowed source root"
+    )
+    ac.add_argument("file", type=Path)
+    ac.add_argument("--building-id", required=True)
+    ac.add_argument("--municipality", required=True)
+    ac.add_argument("--case-id", default="")
+    ac.add_argument("--case-title", default="")
+    ac.add_argument("--document-title", default="")
+    ac.add_argument("--document-date")
+    ac.add_argument("--landing-url")
+    ac.add_argument("--cadastral-id")
+    ac.add_argument("--address", default="")
+    ac.add_argument("--dry-run", action="store_true")
+    ac = arc_sub.add_parser("review", help="Classify pages of a staged archive job or acquisition")
+    ac.add_argument("job_id")
+    ac.add_argument("--file", type=Path)
+    ac.add_argument("--no-previews", action="store_true")
+    ac.add_argument("--ocr", action="store_true")
+    ac = arc_sub.add_parser("pages", help="List reviewed drawing pages for an acquisition")
+    ac.add_argument("acquisition_id")
+    ac.add_argument("--category")
+    ac.add_argument("--include-correspondence", action="store_true")
+    ac = arc_sub.add_parser("attach", help="Attach a reviewed archive job/acquisition or page")
+    ac.add_argument("job_id")
+    ac.add_argument("--project", required=True)
+    ac.add_argument("--expected-revision", type=int, required=True)
+    ac.add_argument("--page", type=int)
+    ac.add_argument("--rotation", type=int, choices=[0, 90, 180, 270], default=0)
+    ac.add_argument("--note", default="")
+    ac.add_argument("--dry-run", action="store_true")
+    arc_sub.add_parser(
+        "coverage", help="Print the municipal manual/assisted/batch permission matrix"
+    )
+
     c = sub.add_parser("mcp-config", help="Print a client configuration without keys")
     c = sub.add_parser("tools", help="The MCP tools by toolset; run any of them with call")
     c.add_argument("--toolset", help="Only this toolset's tools")
@@ -1318,6 +1383,81 @@ def main():
             finally:
                 Path(path).unlink(missing_ok=True)
             result = {"provider": args.provider, "configured": True, "permissions": "0600"}
+        elif command == "inventory":
+            ic = args.inventory_command
+            if ic == "sync":
+                munis = (
+                    [m.strip() for m in args.municipalities.split(",") if m.strip()]
+                    if args.municipalities
+                    else None
+                )
+                result = service.inventory_sync(
+                    args.preset,
+                    run_id=args.run_id,
+                    snapshot_utc=args.snapshot_utc,
+                    municipalities=munis,
+                    extract_dir=args.extract_dir,
+                    page_size=args.page_size,
+                )
+            elif ic == "status":
+                result = service.inventory_status(args.run_id)
+            elif ic == "export":
+                result = service.inventory_export(args.run_id, args.format, args.output)
+        elif command == "archive":
+            ac = args.archive_command
+            if ac == "plan":
+                result = service.archive_plan(
+                    args.building_id,
+                    municipality=args.municipality,
+                    address=args.address,
+                    parcel_id=args.parcel_id,
+                )
+            elif ac == "open":
+                result = service.archive_open(
+                    args.building_id,
+                    municipality=args.municipality,
+                    address=args.address,
+                    launch_browser=not args.no_browser,
+                )
+            elif ac == "intake":
+                result = service.archive_intake_manual(
+                    args.file,
+                    args.building_id,
+                    args.municipality,
+                    case_title=args.case_title,
+                    external_case_id=args.case_id,
+                    document_title=args.document_title,
+                    document_date=args.document_date,
+                    landing_url=args.landing_url,
+                    cadastral_id=args.cadastral_id,
+                    address_summary=args.address,
+                    dry_run=args.dry_run,
+                )
+            elif ac == "review":
+                result = service.archive_review(
+                    args.job_id,
+                    source_path=args.file,
+                    render_previews=not args.no_previews,
+                    allow_ocr=args.ocr,
+                )
+            elif ac == "pages":
+                result = service.archive_pages(
+                    args.acquisition_id,
+                    include_correspondence=args.include_correspondence,
+                    category=args.category,
+                )
+            elif ac == "attach":
+                result = service.archive_attach(
+                    args.job_id,
+                    args.project,
+                    args.expected_revision,
+                    page_index=args.page,
+                    rotation_deg=args.rotation,
+                    note=args.note,
+                    dry_run=args.dry_run,
+                )
+            elif ac == "coverage":
+                result = service.archive_coverage()
         elif command == "mcp-config":
             env = {"TETRAGON_WORKSPACE": str(settings.workspace.resolve())}
             if settings.find_freecad():

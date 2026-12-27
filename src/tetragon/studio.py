@@ -2254,3 +2254,211 @@ def edit_values(fields, element):
 def edited_element(element, values):
     """The element with edited values; identity, host, family and evidence are kept."""
     return {**element, **{k: v for k, v in values.items() if k not in INSTANCE_KEYS}}
+
+
+# ------------------------------------------------- regional inventory & municipal archive UI logic
+
+_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+
+def _safe_token(value, label="ID") -> str:
+    text = str(value or "").strip()
+    if not _SAFE_TOKEN_RE.fullmatch(text):
+        raise ValueError(f"Invalid {label}")
+    return text
+
+
+def inventory_sync_args(preset="greater-copenhagen-1850-1970", run_id=None) -> list[str]:
+    args = ["inventory", "sync", "--preset", _safe_token(preset, "inventory preset")]
+    if run_id is not None:
+        args += ["--run-id", _safe_token(run_id, "inventory run ID")]
+    return args
+
+
+def inventory_status_args(run_id=None) -> list[str]:
+    args = ["inventory", "status"]
+    if run_id is not None:
+        args.append(_safe_token(run_id, "inventory run ID"))
+    return args
+
+
+def inventory_export_args(run_id, fmt="csv") -> list[str]:
+    if fmt not in ("csv", "xlsx"):
+        raise ValueError("Export format must be 'csv' or 'xlsx'")
+    return ["inventory", "export", _safe_token(run_id, "inventory run ID"), "--format", fmt]
+
+
+def archive_plan_args(building_id, municipality=None, address=None) -> list[str]:
+    args = ["archive", "plan", "--building-id", _safe_token(building_id, "BBR building ID")]
+    if municipality:
+        args += ["--municipality", _safe_token(municipality, "municipality code")]
+    if address:
+        args += ["--address", str(address).strip()]
+    return args
+
+
+def archive_open_args(building_id, municipality=None, address=None, no_browser=False) -> list[str]:
+    args = ["archive", "open", "--building-id", _safe_token(building_id, "BBR building ID")]
+    if municipality:
+        args += ["--municipality", _safe_token(municipality, "municipality code")]
+    if address:
+        args += ["--address", str(address).strip()]
+    if no_browser:
+        args.append("--no-browser")
+    return args
+
+
+def archive_review_args(job_id) -> list[str]:
+    return ["archive", "review", _safe_token(job_id, "archive job ID")]
+
+
+def archive_pages_args(acquisition_id, category=None, include_correspondence=False) -> list[str]:
+    args = ["archive", "pages", _safe_token(acquisition_id, "acquisition ID")]
+    if category and category != "all":
+        args += ["--category", _safe_token(category, "page category")]
+    if include_correspondence:
+        args.append("--include-correspondence")
+    return args
+
+
+def archive_attach_args(job_id, project_id, revision, page=None, dry_run=False) -> list[str]:
+    args = [
+        "archive",
+        "attach",
+        _safe_token(job_id, "archive job ID"),
+        "--project",
+        _project_id(project_id),
+        "--expected-revision",
+        _revision(revision),
+    ]
+    if page is not None:
+        page_i = int(page)
+        if page_i < 1:
+            raise ValueError("Page number must be >= 1")
+        args += ["--page", str(page_i)]
+    if dry_run:
+        args.append("--dry-run")
+    return args
+
+
+ARCHIVE_PAGE_FILTERS = (
+    ("all", "All drawings"),
+    ("plans", "Plans"),
+    ("courtyard_elevations", "Courtyard"),
+    ("street_elevations", "Street"),
+    ("sections", "Sections"),
+    ("structural", "Structural"),
+    ("review_tray", "Review tray"),
+)
+
+
+def site_archive_summary(plan: dict | None) -> dict:
+    """Summarize a building's inventory & municipal archive state for Studio's Site tab."""
+    if not plan:
+        return {
+            "scope": "greater-copenhagen-1850-1970",
+            "snapshot": "Not synced",
+            "count": 0,
+            "unmatched_entrances": 0,
+            "portal": "Manual import",
+            "access_mode": "manual",
+            "primary_action": "Add downloaded PDF",
+            "entrances": [],
+            "state": "empty",
+        }
+    inv = plan.get("inventory") or {}
+    provider = plan.get("provider") or "manual"
+    portal = (
+        f"{provider.title()} ({plan.get('municipality_name') or plan.get('municipality')})"
+        if provider != "manual"
+        else f"Manual import ({plan.get('municipality_name') or plan.get('municipality')})"
+    )
+    jobs = plan.get("jobs") or []
+    if any(j.get("state") == "login_required" for j in jobs):
+        action = "Resume after login"
+        state = "login_required"
+    elif int(plan.get("candidates_total") or 0) > 0:
+        action = "Review matches"
+        state = "ready"
+    elif plan.get("landing_url") and not plan.get("provider_disabled"):
+        action = "Open archive"
+        state = "ready"
+    else:
+        action = "Add downloaded PDF"
+        state = "manual_only"
+
+    if inv.get("run_id") and not inv.get("complete"):
+        state = "incomplete"
+
+    entrances = [
+        {
+            "address": e.get("address_text") or "",
+            "husnummer_id": e.get("husnummer_id") or "",
+            "is_primary": bool(e.get("is_primary")),
+            "conflict": bool(e.get("relationship_conflict")),
+        }
+        for e in (plan.get("entrances") or [])
+    ]
+    return {
+        "scope": inv.get("scope") or "greater-copenhagen-1850-1970",
+        "snapshot": inv.get("snapshot_utc") or "Not synced",
+        "count": int(inv.get("total_unique_buildings") or 0),
+        "unmatched_entrances": int(inv.get("unmatched_entrances") or 0),
+        "portal": portal,
+        "access_mode": plan.get("access_mode") or "manual",
+        "primary_action": action,
+        "entrances": entrances,
+        "state": state,
+        "complete": bool(inv.get("complete")),
+    }
+
+
+def filter_archive_pages(
+    pages: list[dict], category: str = "all", *, include_correspondence: bool = False
+) -> list[dict]:
+    """Filter classified archive pages for Studio's Sources tab (correspondence hidden by default)."""
+    out = []
+    for page in pages or []:
+        if not include_correspondence and page.get("is_correspondence"):
+            continue
+        if category == "all":
+            out.append(page)
+        elif category == "review_tray":
+            if page.get("review_tray"):
+                out.append(page)
+        elif category in (page.get("categories") or []):
+            out.append(page)
+    return out
+
+
+def sources_archive_banner(state: str, detail: str = "") -> tuple[str, str]:
+    """Map archive/page states to explicit (banner_level, user_message) for Studio's Sources tab."""
+    messages = {
+        "no_results": ("info", "No matching archive drawings found for this building."),
+        "locked": (
+            "warn",
+            "Archive document is locked by the municipality and remains unavailable; do not retry.",
+        ),
+        "offline": (
+            "warn",
+            "Portal unreachable offline. Select a locally downloaded PDF to continue modelling.",
+        ),
+        "cancelled": (
+            "info",
+            "Archive retrieval was cancelled; local project sources are unchanged.",
+        ),
+        "stale": (
+            "warn",
+            "Project revision changed while reviewing sources. Refresh before attaching.",
+        ),
+        "incomplete": (
+            "warn",
+            "Inventory or page review is incomplete; inspect missing items before relying on totals.",
+        ),
+        "login_required": (
+            "warn",
+            "Portal session expired. Sign in locally and revalidate before resuming.",
+        ),
+    }
+    level, base = messages.get(state, ("info", "Archive state updated."))
+    return (level, f"{base} {detail}".strip() if detail else base)

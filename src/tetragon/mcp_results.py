@@ -564,3 +564,65 @@ class DhmWingRoofs(Result):
     wings: list[dict[str, Any]]
     provenance: dict[str, Any]
     attribution: Any
+
+
+class InventoryStatusResult(Result):
+    """inventory_status: regional run status, snapshot timestamps, counts and missing-field audit."""
+
+    run_id: str | None
+    preset_id: str
+    state: str
+    complete: bool
+    status_banner: str
+    total_unique_buildings: int
+    address_complete_buildings: int
+    unresolved_buildings: int
+
+
+class InventorySearchResult(Result):
+    """inventory_search: bounded paginated building rows with linked entrances and warnings."""
+
+    run_id: str | None
+    complete: bool
+    total: int
+    buildings: list[dict[str, Any]]
+    next_cursor: str | None
+    warnings: list[Any]
+
+
+class ArchiveCandidatesResult(Result):
+    """archive_candidates: bounded paginated local archive candidates without PDF bytes or secrets."""
+
+    total: int
+    candidates: list[dict[str, Any]]
+    next_cursor: str | None
+    warnings: list[Any]
+
+
+class ArchivePagesResult(Result):
+    """archive_pages: bounded paginated reviewed drawing pages (correspondence hidden by default)."""
+
+    acquisition_id: str
+    sha256: str
+    review_status: str
+    total: int
+    pages: list[dict[str, Any]]
+    next_cursor: str | None
+    warnings: list[Any]
+
+
+class ArchiveAttachResult(Result):
+    """archive_attach: reviewed archive PDF or selected drawing page attached to a project."""
+
+    dry_run: bool
+    valid: bool
+    candidate_id: str
+    acquisition_id: str
+    project_id: str
+    revision: int
+    reference_id: str | None
+    sha256: str | None
+    page_index: int | None
+    derivative_id: str | None
+    duplicate: bool
+    warnings: list[Any]

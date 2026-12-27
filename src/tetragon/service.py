@@ -7,6 +7,7 @@ import os
 import re
 import statistics
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -28,7 +29,7 @@ from tetragon.models import (
     Wall,
     validate_polygon,
 )
-from tetragon.providers import DanishData, ProviderError
+from tetragon.providers import DanishData, ProviderError, redact_payload
 from tetragon.storage import ConflictError, Workspace, atomic_json, contained, safe_build_id
 
 ATTRIBUTION = "Indeholder data fra Styrelsen for Dataforsyning og Infrastruktur / Datafordeler"
@@ -3726,7 +3727,12 @@ class Tetragon:
                     "clash_count": audit["clash_count"],
                 },
                 "sources": [
-                    {"name": r.name, "kind": r.kind, "sha256": r.sha256, "note": r.note}
+                    {
+                        "name": r.name,
+                        "kind": r.kind,
+                        "sha256": r.sha256,
+                        "note": redact_payload(r.note, ""),
+                    }
                     for r in project.references
                 ],
                 "attribution": [ATTRIBUTION] if danish else [],
@@ -5376,3 +5382,540 @@ class Tetragon:
         if project.id != project_id:
             raise ValueError("History project ID mismatch")
         return self._saved(project_id, project.model_dump(mode="json"), expected_revision, dry_run)
+
+    # ------------------------------------------------- regional inventory & municipal archives
+
+    def _inventory_store(self):
+        from tetragon.inventory.store import InventoryStore
+
+        return InventoryStore(self.workspace.root)
+
+    def _archive_catalogue(self):
+        from tetragon.archives.catalogue import ArchiveCatalogue
+
+        return ArchiveCatalogue(self.workspace.root)
+
+    def _archive_policy(self):
+        from tetragon.archives.policy import ArchivePolicy
+
+        return ArchivePolicy.load(self.workspace.root)
+
+    def inventory_sync(
+        self,
+        preset: str = "greater-copenhagen-1850-1970",
+        *,
+        run_id: str | None = None,
+        snapshot_utc: str | None = None,
+        municipalities: list[str] | None = None,
+        extract_dir: Path | None = None,
+        page_size: int = 100,
+    ) -> dict:
+        """Run or resume a snapshot-pinned regional building inventory (online GraphQL or extracts)."""
+        from tetragon.inventory.preset import get_preset
+        from tetragon.inventory.registry import sync_from_extracts, sync_inventory
+
+        resolved = get_preset(preset)
+        if municipalities:
+            resolved = resolved.with_municipalities(municipalities)
+        rid = run_id or f"inv-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+        store = self._inventory_store()
+        if extract_dir is not None:
+            edir = Path(extract_dir).expanduser().resolve()
+            if not any(edir.is_relative_to(root) for root in self.workspace.source_roots):
+                raise ValueError(
+                    "Extract directory is outside configured source roots; add --source-root"
+                )
+            b_file = edir / "bygning.json"
+            if not b_file.is_file():
+                b_file = edir / "bygning.ndjson"
+            if not b_file.is_file():
+                raise ValueError(f"Expected bygning.json or bygning.ndjson in {edir.name}")
+            op_file = next(
+                (p for p in (edir / "opgang.json", edir / "opgang.ndjson") if p.is_file()), None
+            )
+            hn_file = next(
+                (p for p in (edir / "husnummer.json", edir / "husnummer.ndjson") if p.is_file()),
+                None,
+            )
+            return sync_from_extracts(
+                store=store,
+                preset=resolved,
+                run_id=rid,
+                buildings_path=b_file,
+                opgang_path=op_file,
+                husnummer_path=hn_file,
+                snapshot_utc=snapshot_utc,
+            )
+        return sync_inventory(
+            store=store,
+            data=self.data,
+            preset=resolved,
+            run_id=rid,
+            snapshot_utc=snapshot_utc,
+            page_size=page_size,
+        )
+
+    def inventory_status(self, run_id: str | None = None) -> dict:
+        """Return status, counts and missing-field audit for one run or the latest run."""
+        store = self._inventory_store()
+        if run_id is not None:
+            return store.run_status(run_id)
+        runs = store.list_runs(limit=20)
+        if not runs:
+            return {
+                "run_id": None,
+                "preset_id": "greater-copenhagen-1850-1970",
+                "state": "empty",
+                "complete": False,
+                "status_banner": "NO INVENTORY RUNS STORED",
+                "total_unique_buildings": 0,
+                "address_complete_buildings": 0,
+                "unresolved_buildings": 0,
+                "runs": [],
+            }
+        latest = store.run_status(runs[0]["run_id"])
+        return {**latest, "runs": runs}
+
+    def inventory_search(
+        self,
+        *,
+        run_id: str | None = None,
+        municipality: str | None = None,
+        query: str | None = None,
+        building_id: str | None = None,
+        year_min: int | None = None,
+        year_max: int | None = None,
+        unresolved_only: bool = False,
+        limit: int = 25,
+        cursor: str | None = None,
+    ) -> dict:
+        """Bounded paginated search over stored inventory buildings and entrances."""
+        return self._inventory_store().search_buildings(
+            run_id=run_id,
+            municipality=municipality,
+            query=query,
+            building_id=building_id,
+            year_min=year_min,
+            year_max=year_max,
+            unresolved_only=unresolved_only,
+            limit=limit,
+            cursor=cursor,
+        )
+
+    def inventory_export(self, run_id: str, fmt: str = "csv", output: Path | None = None) -> dict:
+        """Export one inventory run as UTF-8 CSV tables + run.json or an OOXML XLSX workbook."""
+        from tetragon.inventory.export import export_inventory_csv, export_inventory_xlsx
+
+        store = self._inventory_store()
+        if fmt == "csv":
+            return export_inventory_csv(store, run_id, output_dir=output)
+        if fmt == "xlsx":
+            return export_inventory_xlsx(store, run_id, output_path=output)
+        raise ValueError("Export format must be 'csv' or 'xlsx'")
+
+    def archive_plan(
+        self,
+        building_id: str,
+        *,
+        municipality: str | None = None,
+        address: str | None = None,
+        parcel_id: str | None = None,
+        previous_names: list[str] | None = None,
+    ) -> dict:
+        """Plan municipal archive retrieval for a building using local inventory, catalogue and policy."""
+        from tetragon.archives.jobs import ArchiveBatchQueue
+
+        inv = self._inventory_store()
+        cat = self._archive_catalogue()
+        policy = self._archive_policy()
+        building = inv.get_building(building_id)
+        muni = municipality or (building.get("municipality") if building else None)
+        route = policy.route_for(muni)
+        entrances = list((building or {}).get("entrances") or [])
+        if address and not any(e.get("address_text") == address for e in entrances):
+            entrances.insert(
+                0,
+                {
+                    "husnummer_id": "",
+                    "address_text": address,
+                    "parcel_id": parcel_id,
+                    "is_primary": True,
+                },
+            )
+        candidates = cat.list_candidates(building_id=building_id, limit=25)
+        jobs = ArchiveBatchQueue(cat, policy).list_jobs(building_id=building_id, limit=25)
+        inv_status = self.inventory_status()
+
+        if any(j["state"] == "login_required" for j in jobs):
+            primary_action = "Resume after login"
+        elif candidates["total"] > 0:
+            primary_action = "Review matches"
+        elif route.landing_url and route.provider not in policy.disabled_providers:
+            primary_action = "Open archive"
+        else:
+            primary_action = "Add downloaded PDF"
+
+        return {
+            "building_id": building_id,
+            "municipality": route.municipality,
+            "municipality_name": route.municipality_name,
+            "provider": route.provider,
+            "landing_url": route.landing_url,
+            "verified_date": route.verified_date,
+            "access_mode": route.permitted_mode,
+            "provider_disabled": route.provider in policy.disabled_providers,
+            "primary_action": primary_action,
+            "manual_intake_available": True,
+            "building": building,
+            "entrances": entrances,
+            "previous_names": list(previous_names or ()),
+            "inventory": {
+                "run_id": inv_status.get("run_id"),
+                "scope": inv_status.get("preset_id"),
+                "snapshot_utc": inv_status.get("snapshot_utc"),
+                "complete": inv_status.get("complete", False),
+                "total_unique_buildings": inv_status.get("total_unique_buildings", 0),
+                "unmatched_entrances": inv_status.get("unresolved_buildings", 0),
+            },
+            "candidates_total": candidates["total"],
+            "candidates": candidates["candidates"],
+            "jobs": jobs,
+        }
+
+    def archive_open(
+        self,
+        building_id: str,
+        *,
+        municipality: str | None = None,
+        address: str | None = None,
+        previous_names: list[str] | None = None,
+        launch_browser: bool = False,
+    ) -> dict:
+        """Return verified municipal search instructions and optionally open local browser."""
+        from tetragon.archives.adapters import adapter_for_municipality
+
+        plan = self.archive_plan(
+            building_id,
+            municipality=municipality,
+            address=address,
+            previous_names=previous_names,
+        )
+        policy = self._archive_policy()
+        cat = self._archive_catalogue()
+        adapter = adapter_for_municipality(plan["municipality"], policy, cat)
+        if adapter is None:
+            return {
+                "provider": "manual",
+                "municipality": plan["municipality"],
+                "municipality_name": plan["municipality_name"],
+                "mode": "manual",
+                "browser_opened": False,
+                "landing_url": None,
+                "search_addresses": [
+                    e["address_text"] for e in plan["entrances"] if e.get("address_text")
+                ],
+                "instructions": (
+                    "No verified connector for this municipality yet; obtain drawings manually "
+                    "and import the local PDF."
+                ),
+            }
+        building_payload = plan["building"] or {
+            "building_id": building_id,
+            "municipality": plan["municipality"],
+            "primary_address": address or "",
+        }
+        target = adapter.resolve_target(
+            building_payload,
+            plan["entrances"],
+            previous_names=previous_names,
+        )
+        return adapter.open_case_search(target, launch_browser=launch_browser)
+
+    def archive_intake_manual(
+        self,
+        source_path: Path,
+        building_id: str,
+        municipality: str,
+        *,
+        case_title: str = "",
+        external_case_id: str = "",
+        document_title: str = "",
+        external_document_id: str = "",
+        document_date: str | None = None,
+        landing_url: str | None = None,
+        cadastral_id: str | None = None,
+        address_summary: str = "",
+        dry_run: bool = False,
+    ) -> dict:
+        """Stage a locally downloaded municipal PDF with bounded validation and provenance."""
+        from tetragon.archives.intake import stage_manual_pdf
+
+        return stage_manual_pdf(
+            workspace=self.workspace,
+            catalogue=self._archive_catalogue(),
+            policy=self._archive_policy(),
+            source_path=source_path,
+            building_id=building_id,
+            municipality=municipality,
+            case_title=case_title,
+            external_case_id=external_case_id,
+            document_title=document_title,
+            external_document_id=external_document_id,
+            document_date=document_date,
+            landing_url=landing_url,
+            cadastral_id=cadastral_id,
+            address_summary=address_summary,
+            dry_run=dry_run,
+        )
+
+    def _resolve_candidate_acquisition_id(self, candidate_id: str) -> str:
+        from tetragon.archives.jobs import ArchiveBatchQueue
+
+        cat = self._archive_catalogue()
+        if candidate_id.startswith("ajob_"):
+            job = ArchiveBatchQueue(cat, self._archive_policy()).get_job(candidate_id)
+            if not job.get("acquisition_id"):
+                raise ValueError(
+                    f"Archive job {candidate_id} has no staged acquisition yet (state={job['state']})"
+                )
+            return job["acquisition_id"]
+        cat.get_acquisition(candidate_id)
+        return candidate_id
+
+    def archive_review(
+        self,
+        job_or_acquisition_id: str,
+        *,
+        source_path: Path | None = None,
+        render_previews: bool = True,
+        allow_ocr: bool = False,
+    ) -> dict:
+        """Inspect and classify every page of a staged archive PDF (by job_id or acquisition_id)."""
+        from tetragon.archives.intake import stage_manual_pdf
+        from tetragon.archives.jobs import ArchiveBatchQueue
+        from tetragon.archives.pages import review_acquisition_pages
+
+        cat = self._archive_catalogue()
+        policy = self._archive_policy()
+        if job_or_acquisition_id.startswith("ajob_"):
+            queue = ArchiveBatchQueue(cat, policy)
+            job = queue.get_job(job_or_acquisition_id)
+            acq_id = job.get("acquisition_id")
+            if not acq_id:
+                if source_path is None:
+                    raise ValueError(
+                        f"Archive job {job_or_acquisition_id} has no staged PDF; pass --file PATH to stage manually"
+                    )
+                staged = stage_manual_pdf(
+                    workspace=self.workspace,
+                    catalogue=cat,
+                    policy=policy,
+                    source_path=source_path,
+                    building_id=job["building_id"],
+                    municipality=job["municipality"],
+                    external_case_id=job["case_id"],
+                    external_document_id=job["document_id"],
+                )
+                acq_id = staged["acquisition"]["acquisition_id"]
+                queue._set_state(
+                    job["job_id"],
+                    "staged",
+                    reason="Manually staged PDF attached to job",
+                    acquisition_id=acq_id,
+                    sha256=staged["acquisition"]["sha256"],
+                )
+            review = review_acquisition_pages(
+                catalogue=cat,
+                acquisition_id=acq_id,
+                render_previews=render_previews,
+                allow_ocr=allow_ocr,
+            )
+            queue._set_state(job["job_id"], "reviewed", reason="Pages reviewed")
+            return {**review, "job_id": job["job_id"]}
+
+        return review_acquisition_pages(
+            catalogue=cat,
+            acquisition_id=job_or_acquisition_id,
+            render_previews=render_previews,
+            allow_ocr=allow_ocr,
+        )
+
+    def archive_candidates(
+        self,
+        *,
+        building_id: str | None = None,
+        case_id: str | None = None,
+        project_id: str | None = None,
+        municipality: str | None = None,
+        limit: int = 25,
+        cursor: str | None = None,
+    ) -> dict:
+        """Bounded paginated read of local archive candidates (no PDF bytes, no secrets)."""
+        cat = self._archive_catalogue()
+        res = cat.list_candidates(
+            building_id=building_id,
+            case_id=case_id,
+            project_id=project_id,
+            municipality=municipality,
+            limit=limit,
+            cursor=cursor,
+        )
+        return {**res, "warnings": []}
+
+    def archive_pages(
+        self,
+        acquisition_id: str,
+        *,
+        include_correspondence: bool = False,
+        category: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict:
+        """Bounded paginated read of reviewed drawing pages for one acquisition."""
+        from tetragon.archives.pages import list_reviewed_pages
+
+        acq_id = self._resolve_candidate_acquisition_id(acquisition_id)
+        res = list_reviewed_pages(
+            self._archive_catalogue(),
+            acq_id,
+            include_correspondence=include_correspondence,
+            category=category,
+            limit=limit,
+            cursor=cursor,
+        )
+        return {**res, "warnings": []}
+
+    def archive_attach(
+        self,
+        candidate_id: str,
+        project_id: str,
+        expected_revision: int,
+        *,
+        page_index: int | None = None,
+        crop_norm: list[float] | None = None,
+        rotation_deg: int = 0,
+        note: str = "",
+        dry_run: bool = False,
+    ) -> dict:
+        """Attach a reviewed local archive PDF or selected drawing page derivative to a project."""
+        from tetragon.archives.intake import attach_acquisition
+        from tetragon.archives.jobs import ArchiveBatchQueue
+        from tetragon.archives.pages import create_page_derivative
+
+        cat = self._archive_catalogue()
+        acq_id = self._resolve_candidate_acquisition_id(candidate_id)
+        if page_index is not None:
+            res = create_page_derivative(
+                workspace=self.workspace,
+                catalogue=cat,
+                acquisition_id=acq_id,
+                page_index=page_index,
+                project_id=project_id,
+                expected_revision=expected_revision,
+                crop_norm=crop_norm,
+                rotation_deg=rotation_deg,
+                attach_to_project=True,
+                dry_run=dry_run,
+            )
+            if not dry_run and candidate_id.startswith("ajob_"):
+                ArchiveBatchQueue(cat, self._archive_policy())._set_state(
+                    candidate_id,
+                    "attached",
+                    reason=f"Attached page {page_index} derivative {res['derivative_id']}",
+                )
+            return {
+                "dry_run": bool(dry_run),
+                "valid": bool(res["valid"]),
+                "candidate_id": candidate_id,
+                "acquisition_id": acq_id,
+                "project_id": project_id,
+                "revision": (
+                    expected_revision if dry_run else res.get("project_revision", expected_revision)
+                ),
+                "reference_id": (
+                    (res.get("attach_preview") or {}).get("reference", {}).get("id")
+                    if dry_run
+                    else res.get("reference_id")
+                ),
+                "sha256": res.get("derivative_sha256") or res.get("parent_sha256"),
+                "page_index": page_index,
+                "derivative_id": res.get("derivative_id"),
+                "duplicate": bool(
+                    (res.get("attach_preview") or {}).get("duplicate", False) if dry_run else False
+                ),
+                "warnings": [],
+            }
+
+        res = attach_acquisition(
+            workspace=self.workspace,
+            catalogue=cat,
+            acquisition_id=acq_id,
+            project_id=project_id,
+            expected_revision=expected_revision,
+            note=note,
+            dry_run=dry_run,
+        )
+        if not dry_run and candidate_id.startswith("ajob_"):
+            ArchiveBatchQueue(cat, self._archive_policy())._set_state(
+                candidate_id,
+                "attached",
+                reason=f"Attached reference {res['reference_id']}",
+            )
+        ref_id = res["reference"]["id"] if dry_run else res["reference_id"]
+        sha = res["reference"]["sha256"] if dry_run else res["sha256"]
+        return {
+            "dry_run": bool(dry_run),
+            "valid": bool(res["valid"]),
+            "candidate_id": candidate_id,
+            "acquisition_id": acq_id,
+            "project_id": project_id,
+            "revision": res["revision"],
+            "reference_id": ref_id,
+            "sha256": sha,
+            "page_index": None,
+            "derivative_id": None,
+            "duplicate": bool(res.get("duplicate", False)),
+            "warnings": [],
+        }
+
+    def archive_calibrate_page(
+        self,
+        derivative_id: str,
+        start: tuple[float, float],
+        end: tuple[float, float],
+        distance_mm: float,
+        *,
+        check_start: tuple[float, float] | None = None,
+        check_end: tuple[float, float] | None = None,
+        check_distance_mm: float | None = None,
+        expected_revision: int | None = None,
+        unit: str | None = None,
+        note: str = "",
+        dry_run: bool = False,
+    ) -> dict:
+        """Calibrate a selected archive page derivative with optional orthogonal check span."""
+        from tetragon.archives.pages import calibrate_page_derivative
+
+        return calibrate_page_derivative(
+            workspace=self.workspace,
+            catalogue=self._archive_catalogue(),
+            derivative_id=derivative_id,
+            start=start,
+            end=end,
+            distance_mm=distance_mm,
+            unit=unit,
+            check_start=check_start,
+            check_end=check_end,
+            check_distance_mm=check_distance_mm,
+            expected_revision=expected_revision,
+            note=note,
+            dry_run=dry_run,
+        )
+
+    def archive_coverage(self) -> dict:
+        """Return the per-municipality manual, assisted and batch permission matrix."""
+        policy = self._archive_policy()
+        return {
+            "disabled_providers": sorted(policy.disabled_providers),
+            "municipalities": policy.coverage_matrix(),
+        }

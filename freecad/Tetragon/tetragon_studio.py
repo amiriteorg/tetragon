@@ -1681,6 +1681,34 @@ class SitePage(Page):
         facts.addLayout(self.facts)
         layout.addWidget(self.facts_card)
 
+        self.archive_card, archive = card(spacing=6)
+        self.archive_mode_chip = chip("Manual", "neutral")
+        archive.addLayout(
+            hbox(label("Municipal archive", "heading"), None, self.archive_mode_chip)
+        )
+        self.archive_summary = label(
+            "Select a building to inspect its entrances, inventory status and municipal archive route.",
+            "small",
+            wrap=True,
+        )
+        archive.addWidget(self.archive_summary)
+        self.archive_entrances = label("", "small", wrap=True)
+        self.archive_entrances.hide()
+        archive.addWidget(self.archive_entrances)
+        self.inventory_button = button("Inventory", small=True, slot=self.check_inventory)
+        self.archive_action_button = button(
+            "Add downloaded PDF", "upload", small=True, slot=self.run_archive_action
+        )
+        self.inventory_button.setSizePolicy(
+            QtGui.QSizePolicy.Expanding, QtGui.QSizePolicy.Fixed
+        )
+        self.archive_action_button.setSizePolicy(
+            QtGui.QSizePolicy.Expanding, QtGui.QSizePolicy.Fixed
+        )
+        archive.addLayout(hbox(self.inventory_button, self.archive_action_button))
+        self.archive_plan_data = None
+        layout.addWidget(self.archive_card)
+
         self.create_button = button(
             "Create project from outline", "plus", "primary", slot=self.create_project
         )
@@ -1839,7 +1867,102 @@ class SitePage(Page):
             self.facts.addWidget(label(name, "small"), row, 0)
             self.facts.addWidget(label(value, "value", wrap=True, selectable=True), row, 1)
         self.update_selection()
+        self.load_archive_plan(address)
         self.stack.setCurrentWidget(self.content)
+
+    def load_archive_plan(self, address):
+        bbr_id = address.get("bbr_id")
+        if not bbr_id:
+            self._apply_archive_plan(None)
+            return
+        self.archive_summary.setText("Checking local inventory and municipal archive route…")
+
+        def done(code, out, err):
+            ok, data = logic.parse_cli_result(code, out, err)
+            if not ok:
+                self._apply_archive_plan(None)
+                return
+            self._apply_archive_plan(data)
+
+        self.cli(
+            logic.archive_plan_args(bbr_id, address=address.get("text")),
+            done,
+            key="archive-plan",
+        )
+
+    def _apply_archive_plan(self, plan):
+        self.archive_plan_data = plan
+        summary = logic.site_archive_summary(plan)
+        self.archive_mode_chip.setText(summary["access_mode"].title())
+        self.archive_action_button.setText(summary["primary_action"])
+        meta = [
+            f"Scope: {summary['scope']}",
+            f"Snapshot: {summary['snapshot']}",
+            f"Count: {summary['count']}",
+            f"Unmatched entrances: {summary['unmatched_entrances']}",
+            f"Portal: {summary['portal']}",
+        ]
+        self.archive_summary.setText(" · ".join(meta))
+        entrances = summary["entrances"]
+        if entrances:
+            lines = [
+                f"{e['address']}{' (primary)' if e['is_primary'] else ''}{' [check]' if e['conflict'] else ''}"
+                for e in entrances
+            ]
+            self.archive_entrances.setText("Entrances: " + " · ".join(lines))
+            self.archive_entrances.show()
+        else:
+            self.archive_entrances.hide()
+
+    def check_inventory(self):
+        self.banner.show_message("loading", "Reading local regional inventory status…")
+
+        def done(code, out, err):
+            ok, data = logic.parse_cli_result(code, out, err)
+            if not ok:
+                self.banner.show_message("error", data)
+                return
+            banner = data.get("status_banner") or "Inventory status loaded"
+            total = data.get("total_unique_buildings", 0)
+            unresolved = data.get("unresolved_buildings", 0)
+            level = "success" if data.get("complete") else "warn"
+            self.banner.show_message(
+                level, f"{banner} · {total} buildings ({unresolved} unresolved entrances)."
+            )
+
+        self.cli(logic.inventory_status_args(), done, key="inventory-status")
+
+    def run_archive_action(self):
+        action = self.archive_action_button.text()
+        plan = self.archive_plan_data or {}
+        address = (self.studio.site or {}).get("address") or {}
+        bbr_id = address.get("bbr_id")
+        if action in ("Review matches", "Add downloaded PDF"):
+            self.studio.go("sources")
+            return
+        if not bbr_id:
+            self.studio.go("sources")
+            return
+        self.banner.show_message("loading", "Opening verified municipal archive route…")
+
+        def done(code, out, err):
+            ok, data = logic.parse_cli_result(code, out, err)
+            if not ok:
+                self.banner.show_message("error", data)
+                return
+            self.banner.show_message(
+                "info", data.get("instructions") or "Archive route prepared."
+            )
+
+        self.cli(
+            logic.archive_open_args(
+                bbr_id,
+                municipality=plan.get("municipality"),
+                address=address.get("text"),
+            ),
+            done,
+            key="archive-open",
+        )
 
     def set_layer(self, key):
         self.layer = key
@@ -2679,6 +2802,34 @@ class SourcesPage(Page):
         self.body.addWidget(self.pending_card)
         self.banner = Banner()
         self.body.addWidget(self.banner)
+
+        self.pages_card, pages = card(spacing=6)
+        self.pages_origin_chip = chip("Local evidence", "neutral")
+        pages.addLayout(
+            hbox(label("Archive drawing pages", "heading"), None, self.pages_origin_chip)
+        )
+        self.page_filter = "all"
+        self.page_filter_buttons = {}
+        filter_row = QtGui.QHBoxLayout()
+        filter_row.setSpacing(4)
+        for key, text in logic.ARCHIVE_PAGE_FILTERS:
+            btn = button(text, small=True)
+            btn.setCheckable(True)
+            btn.setChecked(key == "all")
+            btn.clicked.connect(lambda _=False, key=key: self.set_page_filter(key))
+            filter_row.addWidget(btn)
+            self.page_filter_buttons[key] = btn
+        pages.addLayout(filter_row)
+        self.pages_banner = Banner()
+        pages.addWidget(self.pages_banner)
+        self.pages_list = QtGui.QVBoxLayout()
+        self.pages_list.setSpacing(4)
+        pages.addLayout(self.pages_list)
+        self.pages_card.hide()
+        self.body.addWidget(self.pages_card)
+        self.archive_pages_data = []
+        self.archive_acquisition_id = None
+
         self.list = QtGui.QVBoxLayout()
         self.list.setSpacing(6)
         self.body.addLayout(self.list)
@@ -2785,6 +2936,126 @@ class SourcesPage(Page):
             if path:
                 self.rows[str(path)] = row
         self._layout_state()
+        self.refresh_archive_pages()
+
+    def set_page_filter(self, category):
+        self.page_filter = category
+        for key, btn in self.page_filter_buttons.items():
+            btn.setChecked(key == category)
+        self._render_archive_pages()
+
+    def refresh_archive_pages(self):
+        project = self.studio.project
+        if not project:
+            self.pages_card.hide()
+            return
+        args = ["call", "archive_candidates", json.dumps({"project_id": project["id"], "limit": 10})]
+
+        def done(code, out, err):
+            ok, data = logic.parse_cli_result(code, out, err)
+            if not ok:
+                level, msg = logic.sources_archive_banner("offline", str(data))
+                self.pages_banner.show_message(level, msg)
+                return
+            candidates = data.get("candidates") or []
+            if not candidates:
+                self.pages_card.hide()
+                return
+            acq = candidates[0]
+            self.archive_acquisition_id = acq.get("acquisition_id")
+            self.pages_origin_chip.setText(
+                f"{acq.get('provider', 'manual')} · {acq.get('review_status', 'staged')}"
+            )
+            self.pages_card.show()
+            if acq.get("locked"):
+                level, msg = logic.sources_archive_banner("locked")
+                self.pages_banner.show_message(level, msg)
+            else:
+                self.pages_banner.hide()
+            self._load_pages_for(self.archive_acquisition_id)
+
+        self.cli(args, done, key="archive-candidates")
+
+    def _load_pages_for(self, acquisition_id):
+        if not acquisition_id:
+            return
+
+        def done(code, out, err):
+            ok, data = logic.parse_cli_result(code, out, err)
+            if not ok:
+                level, msg = logic.sources_archive_banner("incomplete", str(data))
+                self.pages_banner.show_message(level, msg)
+                return
+            self.archive_pages_data = data.get("pages") or []
+            self._render_archive_pages()
+
+        self.cli(
+            logic.archive_pages_args(acquisition_id, include_correspondence=True),
+            done,
+            key="archive-pages",
+        )
+
+    def _render_archive_pages(self):
+        while self.pages_list.count():
+            item = self.pages_list.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        visible = logic.filter_archive_pages(self.archive_pages_data, self.page_filter)
+        if not visible:
+            level, msg = logic.sources_archive_banner("no_results")
+            self.pages_banner.show_message(level, msg)
+            return
+        self.pages_banner.hide()
+        for page in visible:
+            row = QtGui.QFrame()
+            row.setProperty("row", "pending")
+            rl = QtGui.QHBoxLayout(row)
+            rl.setContentsMargins(8, 4, 6, 4)
+            rl.setSpacing(6)
+            desc = f"p.{page.get('page_number')} · {', '.join(page.get('labels') or ['unknown'])}"
+            if page.get("scale_text"):
+                desc += f" · {page['scale_text']}"
+            if page.get("preferred"):
+                desc += " ★"
+            rl.addWidget(ElidedLabel(desc, Qt.ElideRight), 1)
+            page_num = page.get("page_number")
+            use_btn = button(
+                "Use page",
+                small=True,
+                slot=lambda _=False, pnum=page_num: self._attach_page(pnum),
+            )
+            rl.addWidget(use_btn)
+            self.pages_list.addWidget(row)
+
+    def _attach_page(self, page_number):
+        project = self.studio.project
+        if not project or not self.archive_acquisition_id:
+            return
+        self.pages_banner.show_message("loading", f"Attaching drawing page {page_number}…")
+
+        def done(code, out, err):
+            ok, data = logic.parse_cli_result(code, out, err)
+            if not ok:
+                state = "stale" if "revision" in str(data).lower() else "incomplete"
+                level, msg = logic.sources_archive_banner(state, str(data))
+                self.pages_banner.show_message(level, msg)
+                return
+            self.pages_banner.show_message(
+                "success",
+                f"Attached page {page_number} as reference {data.get('reference_id')} (parent PDF preserved).",
+            )
+            self.studio.refresh_projects(select=project["id"])
+
+        self.cli(
+            logic.archive_attach_args(
+                self.archive_acquisition_id,
+                project["id"],
+                project["revision"],
+                page=page_number,
+            ),
+            done,
+            key="archive-attach",
+        )
 
     def _thumbnail(self, path, image):
         row = self.rows.get(path)
