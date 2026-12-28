@@ -341,7 +341,7 @@ kbd {
 
 /* Roadmap: now, next, then, later; the history folded under it. */
 .roadmap .head { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: clamp(2rem, 5vw, 5rem); align-items: end; margin-bottom: clamp(3rem, 6vw, 5rem); }
-.board { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; }
+.board { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; }
 .board > li { padding: 1.5rem 1.5rem 1.75rem; background: var(--glass); border-radius: var(--radius); box-shadow: var(--glass-rim); }
 .board .stage { font-size: 0.85rem; font-weight: 640; font-stretch: 112%; color: var(--steel); }
 .board h3 { margin-top: 1rem; font-size: clamp(2rem, 3vw, 2.6rem); font-weight: 780; letter-spacing: -0.035em; }

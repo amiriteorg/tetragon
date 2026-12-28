@@ -18,4 +18,5 @@ output/
 .agents/evidence/
 .eng-evidence/
 .worktrees/
+native/*/target/
 .agents/**/__pycache__/

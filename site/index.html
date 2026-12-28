@@ -35,12 +35,13 @@
     <a href="#archviz">Archviz</a>
     <a href="#workbench">Workbench</a>
     <a href="#drawings">Drawings</a>
-    <a href="#address">From an address</a>
+    <a href="#address">Address</a>
+    <a href="#fasanvej" aria-label="Frederiksberg case studies">Cases</a>
     <a href="#features">Features</a>
     <a href="#roadmap">Roadmap</a>
     <a href="#install">Install</a>
   </nav>
-  <a class="button small" href="#install">Install 0.8.0</a>
+  <a class="button small" href="#install">Install 0.9.0</a>
 </header>
 
 <main id="main">
@@ -71,7 +72,7 @@
     <div class="top">
       <h2 class="statement" id="intro-title">One model in FreeCAD gives you the plans, sections, elevations, schedules, sheets and renders, and keeps them in step as you edit.</h2>
       <dl class="facts">
-        <div><dt>Latest</dt><dd>0.8.0, 12 December 2026</dd></div>
+        <div><dt>Latest</dt><dd>0.9.0, 28 December 2026</dd></div>
         <div><dt>Runs on</dt><dd>macOS, FreeCAD 26.3</dd></div>
         <div><dt>Renders in</dt><dd>Blender 5.2, Cycles</dd></div>
         <div><dt>License</dt><dd>MIT</dd></div>
@@ -305,32 +306,58 @@
   </div>
 </section>
 
+<section id="fasanvej" class="one-model blue" aria-labelledby="fasanvej-title">
+  <div class="wrap">
+    <div>
+      <h2 class="statement" id="fasanvej-title">Nordre Fasanvej 39</h2>
+      <p class="lede">Two entrances share a long brick facade in Frederiksberg. See how municipal maps and aerial imagery informed our reconstruction of this 1932 street wing.</p>
+      <p class="actions"><a class="button" href="https://tetragon.sh/fasanvej/index.html">Explore the case study</a></p>
+    </div>
+    <figure class="shot">
+      <a class="finder" href="https://tetragon.sh/fasanvej/index.html"><img src="https://tetragon.sh/fasanvej/hero.webp" width="1600" height="900" loading="lazy" alt="View the reconstruction of Nordre Fasanvej 39 in Frederiksberg"></a>
+    </figure>
+  </div>
+</section>
+
+<section id="orstedsvej" class="one-model" aria-labelledby="orstedsvej-title">
+  <div class="wrap">
+    <div>
+      <h2 class="statement" id="orstedsvej-title">H. C. Ørsteds Vej 63A</h2>
+      <p class="lede">Narrow windows change sides above a shop and passage. Explore the five-storey street wing through eight architectural drawings and see how we checked the plan reader against the map.</p>
+      <p class="actions"><a class="button" href="https://tetragon.sh/orstedsvej/index.html">Explore 63A</a></p>
+    </div>
+    <figure class="shot">
+      <a class="finder" href="https://tetragon.sh/orstedsvej/index.html"><img src="https://tetragon.sh/orstedsvej/hero.webp" width="1920" height="1080" loading="lazy" alt="The reconstructed street facade of H. C. Ørsteds Vej 63A in Frederiksberg"></a>
+    </figure>
+  </div>
+</section>
+
 <section id="features" class="features" aria-labelledby="features-title">
   <div class="wrap">
     <div class="head">
-      <h2 id="features-title">Everything in 0.8.0</h2>
+      <h2 id="features-title">Everything in 0.9.0</h2>
       <a class="button" href="https://github.com/amiriteorg/tetragon/blob/main/CHANGELOG.md">Read the changelog</a>
     </div>
     <div class="feature-groups" data-features>
       <details open>
         <summary><img src="/icons/ribbon-wall.svg" alt="" width="32" height="32"><h3>Model</h3><span class="count">12</span></summary>
         <ul>
-          <li>Walls with layers, joined butt or mitred; curved walls; wall openings and reveals</li>
+          <li>Walls with layers, joined butt or mitred; stacked and curved walls; wall openings and reveals</li>
           <li>Doors and windows in their walls: arched heads, glazing bars, cased openings</li>
-          <li>Curtain walls and curtain systems, with door, solid and empty panels</li>
+          <li>Curtain walls and curtain systems, with corner mullions and door, solid and empty panels</li>
           <li>Floors with openings, slopes and falls to drains; ceilings and columns</li>
           <li>Gable, hip, mono, flat, outline and extruded roofs; roofs by face; roof openings</li>
           <li>Dormers that cut their roof</li>
           <li>Stairs by run or by sketch: landings, winders, spirals, several storeys</li>
-          <li>Railings by path or on a stair; ramps, curved too; shafts</li>
+          <li>Railings by path or on a stair, turning at its landings; ramps, curved too; shafts</li>
           <li>Balconies of any shape</li>
           <li>Wall sweeps, cornices, gutters and downpipes; Join Geometry</li>
-          <li>Model In-Place and families: extrusions, blends, revolves and voids</li>
+          <li>Model In-Place and families: extrusions, blends, revolves and voids that follow their dimensions</li>
           <li>Rooms, levels, grids, model groups and a family library</li>
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-sheet.svg" alt="" width="32" height="32"><h3>Document</h3><span class="count">10</span></summary>
+        <summary><img src="/icons/ribbon-sheet.svg" alt="" width="32" height="32"><h3>Document</h3><span class="count">11</span></summary>
         <ul>
           <li>Floor plans, sections, elevations, ceiling plans, callouts, area plans</li>
           <li>Sections and elevations at an angle; view range and underlay</li>
@@ -342,10 +369,11 @@
           <li>Legends, room color fill and planting plans</li>
           <li>Sheets of several views, ISO 7200 title blocks, the sheet list</li>
           <li>Graphical door and window schedules</li>
+          <li>Checks for labels that print over each other</li>
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-3d.svg" alt="" width="32" height="32"><h3>Render</h3><span class="count">10</span></summary>
+        <summary><img src="/icons/ribbon-3d.svg" alt="" width="32" height="32"><h3>Render</h3><span class="count">11</span></summary>
         <ul>
           <li>Cycles in Blender, from the model's own geometry</li>
           <li>Named looks with a solved sun, checked against photographs</li>
@@ -355,6 +383,7 @@
           <li>Modelled people with faces, cars, vans, buses and city bikes</li>
           <li>Trees grown branch by branch, grass and leafy hedges</li>
           <li>Scanned materials, weathering, patina and standing seams</li>
+          <li>Rooms from inside, lit through their windows</li>
           <li>Series and timelapses from one scene</li>
           <li>Tilt-shift framing, metered exposure, AgX tone mapping</li>
         </ul>
@@ -380,18 +409,19 @@
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-open.svg" alt="" width="32" height="32"><h3>Exchange</h3><span class="count">4</span></summary>
+        <summary><img src="/icons/ribbon-open.svg" alt="" width="32" height="32"><h3>Exchange</h3><span class="count">5</span></summary>
         <ul>
           <li>IFC4 with stable IDs and storeys</li>
           <li>DXF on AIA layers, at full size</li>
           <li>Vector PDF and SVG sheets, FCStd, STEP</li>
           <li>Proposal packages with a hashed manifest</li>
+          <li>Dropbox, Google Drive, S3 and Nextcloud</li>
         </ul>
       </details>
       <details open>
         <summary><img src="/icons/ribbon-keys.svg" alt="" width="32" height="32"><h3>Automate</h3><span class="count">6</span></summary>
         <ul>
-          <li>MCP tools for AI agents, in toolsets, with prompts and typed results</li>
+          <li>MCP tools for AI agents, in toolsets, with previews, prompts and typed results</li>
           <li>Every tool from the command line, as <code>tetragon call</code></li>
           <li>Long jobs in the background, reporting their progress</li>
           <li>One command from an address to a finished package</li>
@@ -400,13 +430,16 @@
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-plan.svg" alt="" width="32" height="32"><h3>Start from an address</h3><span class="count">5</span></summary>
+        <summary><img src="/icons/ribbon-plan.svg" alt="" width="32" height="32"><h3>Start from an address</h3><span class="count">8</span></summary>
         <ul>
           <li>Outlines, storeys, eaves and roofs from Danish registers</li>
+          <li>Flats and shops per floor from BBR, with provisional party lines</li>
           <li>Towers, courtyards and roof wings from the laser scan</li>
           <li>Straight-skeleton roofs over any outline, each side at its own pitch</li>
           <li>Squared to the building's own walls</li>
           <li>Scored against the national laser scan</li>
+          <li>Drawings from municipal archives, sorted by page and calibrated</li>
+          <li>An inventory of older apartment buildings in Greater Copenhagen</li>
         </ul>
       </details>
     </div>
@@ -422,41 +455,26 @@
     <ol class="board">
       <li class="now">
         <p class="stage">Now</p>
-        <h3>0.8.0</h3>
-        <p class="when">Released 12 December 2026</p>
+        <h3>0.9.0</h3>
+        <p class="when">Released 28 December 2026</p>
         <ul>
-          <li>Model In-Place and families; walls, floors and roofs by face</li>
-          <li>Curtain walls and systems, ramps, shafts and model groups</li>
-          <li>Keynotes, legends, matchlines, scope boxes and view templates</li>
-          <li>Renders matched to aerial photographs, measured in metres</li>
-          <li>Named looks, checked against photographs</li>
-          <li>One command from an address to a package</li>
-          <li>Graphite and glass, for the app and tetragon.sh</li>
+          <li>Stacked walls, Attach Base and Structure › Edit…</li>
+          <li>Curtain-wall corners, grid lines placed by hand, and curtain systems round a drum</li>
+          <li>Families whose sketches follow their dimensions; railings that turn at landings</li>
+          <li>Rooms rendered from inside; clear glass railings, metal and plaster</li>
+          <li>Flats and shops per floor from BBR, and drawings from municipal archives</li>
+          <li>Dropbox, Google Drive, S3 and Nextcloud</li>
+          <li>Agents can preview a change before it is saved</li>
         </ul>
       </li>
       <li class="next">
         <p class="stage">Next</p>
-        <h3>0.9</h3>
-        <p class="when">In progress</p>
-        <ul>
-          <li class="done">Stacked walls, Structure › Edit… and Attach Base</li>
-          <li class="done">Curtain-wall corners on Quad, L, Trapezoid and V mullions; railings that turn at landings</li>
-          <li class="done">Agents add curtain walls, floors, ceilings and rooms, with dry-run previews and typed site reads</li>
-          <li class="done">Elevations 4–5× faster with back-face culling, profile lines and clear sheet labels</li>
-          <li class="done">Concrete Frederiksberg balcony family; icons in tetragon.sh's glacier</li>
-          <li class="done">Clear glass railings and canopies, distinct metal and plaster finishes</li>
-          <li class="done">Print-size checks for overlapping labels and dimensions, legible roof pitches on dark fills</li>
-          <li>A render server: previews in seconds</li>
-          <li>Families whose sketches follow their parameters</li>
-          <li>Hands and hair that hold up close</li>
-          <li>Carved ornament from scans</li>
-        </ul>
-      </li>
-      <li class="then">
-        <p class="stage">Then</p>
         <h3>0.10</h3>
         <p class="when">Planned</p>
         <ul>
+          <li>A render server: previews in seconds</li>
+          <li>Hands and hair that hold up close</li>
+          <li>Carved ornament from scans</li>
           <li>IFC import and round trip</li>
           <li>Structural framing: beams, foundations, braces</li>
           <li>Faster elevations: their meshing and wall fuse</li>
@@ -476,6 +494,7 @@
     <details class="history">
       <summary>Earlier releases</summary>
       <dl>
+        <div><dt>0.8.0<span>12 December 2026</span></dt><dd>Model In-Place and families, walls, floors and roofs by face, curtain walls and systems, ramps, shafts and model groups; keynotes, legends, matchlines, scope boxes and view templates; renders matched to aerial photographs and named looks; one command from an address to a package.</dd></div>
         <div><dt>0.7.0<span>8 December 2026</span></dt><dd>Blue hour with floodlit facades and towers, passers-by and traffic, trees with real leaves, sheet tags that keep clear, marks shared by sheets, browser and schedules, and the one-line installer.</dd></div>
         <div><dt>0.6.0<span>8 December 2026</span></dt><dd>Columns, railings and ceilings; reflected ceiling plans, callouts, area plans and annotated sections; DXF export; render scenes built several times faster, with neighbours' roofs coloured from the orthophoto.</dd></div>
         <div><dt>0.5.0<span>7 December 2026</span></dt><dd>Design options, revisions and clouds, dimension strings, room color fill, gross areas, the sheet list and the material takeoff.</dd></div>
@@ -517,7 +536,7 @@
     <p class="foot-mark" aria-hidden="true">tetragon</p>
     <div class="foot-cols">
       <p>Open source under the MIT license. <a href="https://github.com/amiriteorg/tetragon">GitHub</a>, <a href="https://github.com/amiriteorg/tetragon/blob/main/CHANGELOG.md">changelog</a>, <a href="https://github.com/amiriteorg/tetragon/issues">issues</a>.</p>
-      <p>The apartment block shown is fictional, modelled and drawn with Tetragon and rendered by it in Blender's Cycles. Københavns Rådhus is an architectural study from public data, not a survey. Sky and materials: Poly Haven and ambientCG, CC0. Danish register data, laser scan, orthophoto and Skråfoto: Klimadatastyrelsen and Datafordeler. Type: Archivo, SIL Open Font License.</p>
+      <p>The apartment block in the workbench and drawing examples is fictional, modelled and drawn with Tetragon and rendered by it in Blender's Cycles. Københavns Rådhus is an architectural study from public data, not a survey. Sky and materials: Poly Haven and ambientCG, CC0. Danish register data, laser scan, orthophoto and Skråfoto: Klimadatastyrelsen and Datafordeler. Type: Archivo, SIL Open Font License.</p>
       <p>Tetragon is not affiliated with Autodesk; Revit is its trademark.</p>
     </div>
   </div>
