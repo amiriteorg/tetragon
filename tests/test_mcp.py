@@ -212,7 +212,7 @@ async def test_studio_site_tools_mirror_the_cli_without_key_arguments(tmp_path):
             },
             "create_project_from_outline": {
                 "dar_id", "project_id", "name", "storeys", "storey_height_mm", "wall_mm",
-                "heights", "grid_axes",
+                "heights", "grid_axes", "party_lines",
             },
             "building_heights": {"dar_id", "easting", "northing"},
             "site_parcels": {"dar_id", "project_id", "radius_m"},

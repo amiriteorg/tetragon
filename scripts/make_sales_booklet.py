@@ -658,6 +658,59 @@ def drawing_frame(c, args, view, destination, page_number, fonts, level=None):
     footer(c, fonts, caption, right)
 
 
+def plan_label_clearance(page, destination):
+    """Check selectable labels at final scale, including rotated dimension strings.
+
+    Use the separating axes of the two text boxes. A gap of 0.6 mm leaves space for
+    two 0.3 mm halos. Outlined lettering has no searchable line and needs visual review.
+    """
+    from tetragon.label_collisions import overlap
+
+    gap = 0.6 * MM
+    lines = []
+    # Otherwise consecutive dimensions on a shared baseline can become one number.
+    flags = (pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES) | pymupdf.TEXT_PRESERVE_SPANS
+    for block in page.get_text("dict", clip=destination, flags=flags)["blocks"]:
+        for line in block.get("lines", []):
+            value = "".join(span["text"] for span in line["spans"]).strip()
+            if value:
+                quad = pymupdf.recover_line_quad(line)
+                corners = [tuple(p) for p in (quad.ul, quad.ur, quad.lr, quad.ll)]
+                lines.append((quad.rect, value, corners))
+    lines.sort(key=lambda item: item[0].x0)
+    # ISO dimension ticks are isolated 2 x 2 mm diagonal strokes. Allow for
+    # visual-only shrinkage, excluding longer leaders and filled hatching.
+    ticks = []
+    for path in page.get_drawings():
+        if path["type"] != "s" or len(path["items"]) != 1 or path["items"][0][0] != "l":
+            continue
+        _, start, end = path["items"][0]
+        dx, dy = abs(start.x - end.x), abs(start.y - end.y)
+        if 1.6 * MM <= dx <= 2.25 * MM and abs(dx - dy) < 0.1:
+            ticks.append((path["rect"], [tuple(start), tuple(end)], path["width"] / 2))
+    hits = []
+    for i, (rect, value, corners) in enumerate(lines):
+        for bounds, segment, radius in ticks:
+            margin = 0.3 * MM + radius
+            if not rect.intersects(bounds + (-margin, -margin, margin, margin)):
+                continue
+            clearance = -overlap(corners, segment) - radius
+            if clearance < 0.3 * MM:
+                hits.append(
+                    dict(a=value, b="dimension tick", clearance_mm=round(clearance / MM, 2))
+                )
+        for j in range(i + 1, len(lines)):
+            other, label, points = lines[j]
+            if other.x0 >= rect.x1 + gap:
+                break
+            if other.y0 >= rect.y1 + gap or rect.y0 >= other.y1 + gap:
+                continue
+            depth = overlap(corners, points)
+            if depth > -gap:
+                hits.append(dict(a=value, b=label, clearance_mm=round(-depth / MM, 2)))
+    return hits
+
+
 def main():
     global WIDTH, HEIGHT, JPEG_QUALITY
     parser = argparse.ArgumentParser(description=__doc__)
@@ -665,6 +718,11 @@ def main():
     parser.add_argument("view_pack", type=Path)
     parser.add_argument("render_reports", nargs="+", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--strict-plan-labels",
+        action="store_true",
+        help="Stop before writing if selectable plan labels have less than 0.6 mm clearance",
+    )
     parser.add_argument(
         "--profile",
         type=Path,
@@ -879,6 +937,11 @@ def main():
                 source_sha256=view["sha256"],
             )
         )
+        if view["kind"] == "plan":
+            hits = plan_label_clearance(page, dest)
+            placements[-1]["label_clearance"] = dict(count=len(hits), findings=hits[:20])
+            if hits and args.strict_plan_labels:
+                raise ValueError(f"{view['id']} plan label clearance: {hits[0]}")
     document.set_metadata(
         dict(
             title=TEXT["document_title"].format(title=args.title),

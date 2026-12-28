@@ -6,6 +6,22 @@ versions.
 
 ## Unreleased
 
+### Cloud storage
+
+- **Dropbox, Google Drive, S3 and Nextcloud** as places to fetch references from and send work to
+  (`tetragon cloud add|test|ls|pull|push`, the MCP tools `cloud_list_remotes`, `cloud_browse`,
+  `cloud_pull_reference` and `cloud_push_project`, and Studio's *Cloud storage…*).
+- **A push sends finished work only:** the build the project points to, or its newest finished
+  package. `revision` in the result is the revision of what was sent, and `warnings` says when the
+  model has moved on since.
+- **Large files and long folders.** Google Drive files over 5 MB and Dropbox files over 4 MB go in
+  an upload session, with an expired token renewed on the way. Listings give a cursor for the files
+  past the limit, and Studio has *Show more*.
+- **AWS S3 needs its region** (`--region eu-north-1`); it can be left out with `--endpoint`, as for
+  Cloudflare R2.
+- **Clear failures.** A dropped connection is reported as a cloud error, and a saved remote that
+  can't be used is listed with its `problem`.
+
 ### Municipal drawings and regional building inventory
 
 - **Regional BBR/DAR building inventory (`tetragon.inventory`).** Added the versioned
@@ -16,6 +32,9 @@ versions.
   distinct building counting before entrance joins with disagreement flags, workspace-local
   resumable SQLite storage, and UTF-8 CSV + stdlib OOXML XLSX exports with frozen headers,
   auto-filters, text-formatted identifiers and formula escaping (`tetragon inventory sync|status|export`).
+  An interrupted run is resumed with `--run-id` alone. A run is only complete when every
+  municipality had buildings, and search and status read the newest complete run of the largest
+  area.
 - **Local municipal archive catalogue, intake, page review and calibration (`tetragon.archives`).**
   Added trusted local municipal access policy (`0101` København, `0147` Frederiksberg,
   `0185` Tårnby, `0155` Dragør and manual fallback for all other municipalities), SQLite
@@ -24,10 +43,52 @@ versions.
   drawing page classification, traceable page derivatives with parent-hash invalidation and
   two-span scale residual checks, synthetic-tested FilArkiv and WebLager adapters, and an
   authorised durable batch queue (`tetragon archive plan|open|intake|review|pages|attach|coverage`).
+- **Archive PDFs as they really come.** PDF 1.5 files with compressed objects are accepted, text
+  and page sizes come from poppler when it is installed, and "ikke godkendt" no longer counts as
+  approved or "Revideret" as a revision.
+- **A review that finishes.** Page classes are saved before any preview is drawn, large sheets are
+  drawn at a resolution that fits, and one page that can't be drawn costs only its own preview.
+  24 scanned A1 sheets take about 10 seconds.
+- **Withdrawn means withdrawn.** A withdrawn or expired document can't be attached by page or
+  calibrated either, and the local policy's `retention` and `derivative_processing` are followed.
+  A crop of a rotated page maps back to the right place on the sheet.
+- **A download queue that keeps going.** A dropped connection or a stopped process no longer
+  blocks a portal, resumed jobs get new attempts, `min_delay_s` is kept, and two documents that
+  share a version number are both downloaded.
 - **MCP and Studio integration.** Added bounded local read/write MCP tools (`inventory_status`,
   `inventory_search`, `archive_candidates`, `archive_pages`, `archive_attach`) with output
   schemas and no browser launch or arbitrary URL/path inputs, plus Site and Sources Studio panels
   backed by background CLI jobs (`docs/municipal-archives.md`).
+
+### Registered units and party lines from BBR
+
+- **The units BBR has now (`tetragon.bbr_units`).** `site` and `outline-project` read the
+  building's dwellings and shops, floors, stairwells and doors, and keep them with the project
+  (`bbr-units.json`). `to_check` compares each stairwell floor by floor and names likely
+  mergers, subdivisions and shops, to hold against older drawings; Studio's Site page lists
+  them. `inspect` warns where the model's interior party walls and BBR's units disagree.
+- **Provisional party lines.** `outline-project --party-lines` (`party_lines` over MCP) walls in
+  party lines by the units' registered areas, square to the entrance facade, for a building
+  with one plain wing. Corner blocks, floors whose areas don't add up or that miss a
+  stairwell's flat, stairwells behind one door and doors without a side get none, and
+  `party_lines_left_out` says why. Off by default.
+- **Party walls on the standard plans.** Interior party walls get their red dash-dot line on
+  `standard-views` plans, labelled along the wall, only while the wall stands in that phase.
+
+### Reliability with real addresses
+
+- A rejected Dataforsyningen key no longer stops `site` or `outline-project`: the map and
+  aerial photos are left out with a warning. Studio's Site page shows it above the map, and
+  shows the orthophoto when only that arrives.
+- Street View accepts businesses' panorama IDs, which hold a full stop.
+- "Generated layout failed its check" now names the elements and what is wrong with them.
+
+### Architectural presentation
+
+- Keep glass guards and canopies clear of simulated rooms. Preserve satin aluminium,
+  stainless steel and plaster finishes on architectural details.
+- Respect grouped and rotated notes during label checks. Sales booklets report plan
+  text and dimension tick conflicts at print scale. Use `--strict-plan-labels` to stop export.
 
 ### Modelling
 
@@ -312,6 +373,9 @@ versions.
 
 ### Workbench
 
+- Studio's Project page fits a narrow dock again: its buttons stand in two rows, and the folder
+  button has a name. At the usual 400 px width the Drawings button and the revision badges were
+  cut off. The Profiles page no longer runs 12 px past its edge.
 - **Structure › Edit… in Type Properties.** A wall's layers and a stacked wall's parts, read
   only there before, open Studio's editor in a dialog (Edit Assembly, Edit Stacked Wall) from
   an Edit… button that counts them; OK saves them on every wall of the type, as Revit does.

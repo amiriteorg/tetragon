@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
+import math
 import os
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
+import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +45,14 @@ ACTIVE_CONTENT_MARKERS = {
 }
 
 MAX_STREAM_DECOMPRESSED_BYTES = 16_000_000
+MAX_OBJECT_STREAM_BYTES = 64_000_000
 MAX_PAGE_TEXT_CHARS = 50_000
+MAX_TOOL_OUTPUT_BYTES = 64_000_000
+RENDER_WORKERS = min(4, os.cpu_count() or 1)
+A4_PT = [0.0, 0.0, 595.0, 842.0]
+
+# A move to the right inside a TJ array, in thousandths of the font size, that reads as a space.
+TJ_SPACE = -200.0
 
 
 def _decode_pdf_literal(raw: bytes) -> str:
@@ -85,169 +98,228 @@ def _decode_pdf_literal(raw: bytes) -> str:
         return data.decode("latin-1", errors="replace")
 
 
+_TEXT_BLOCK = re.compile(rb"(?<![A-Za-z0-9])BT(?![A-Za-z0-9])")
+_TEXT_TOKEN = re.compile(
+    rb"[(<\[\]]|['\"]|(?<![A-Za-z0-9*])(?:TJ|Tj|ET)(?![A-Za-z0-9*])|[-+]?(?:\d+\.?\d*|\.\d+)"
+)
+# A font without a readable encoding shows glyph numbers, which come out as control characters.
+_GLYPH_CODES = re.compile(r"[\x00-\x08\x0e-\x1f]")
+_BRACKET = re.compile(rb"\\.|[()]", flags=re.DOTALL)
+
+
+def _literal_end(data: bytes, start: int) -> int:
+    """Where the literal string opened just before `start` closes (its bracket's index)."""
+    depth = 1
+    for match in _BRACKET.finditer(data, start):
+        token = match.group()
+        if token == b"(":
+            depth += 1
+        elif token == b")":
+            depth -= 1
+            if not depth:
+                return match.start()
+    return len(data)
+
+
+def _hex_text(digits: bytes) -> str:
+    digits = re.sub(rb"\s+", b"", digits)
+    if not re.fullmatch(rb"[0-9A-Fa-f]{1,4096}", digits):
+        return ""
+    raw = bytes.fromhex((digits + b"0" * (len(digits) % 2)).decode("ascii"))
+    if raw.startswith(b"\xfe\xff"):
+        return raw[2:].decode("utf-16-be", errors="replace")
+    return raw.decode("latin-1", errors="replace")
+
+
 def _extract_text_from_stream(stream_bytes: bytes) -> str:
-    """Extract literal and hex text operators (Tj, TJ, ', \") from one PDF content stream."""
+    """The strings one content stream shows (Tj, TJ, ', \"), without those that are glyph codes."""
     chunks: list[str] = []
-    # Match (text) Tj or [(a) -20 (b)] TJ or <hex> Tj
-    i = 0
-    n = len(stream_bytes)
-    while i < n:
-        b = stream_bytes[i]
-        if b == ord("("):
-            depth = 1
-            j = i + 1
-            escaped = False
-            while j < n and depth > 0:
-                c = stream_bytes[j]
-                if escaped:
-                    escaped = False
-                elif c == 92:
-                    escaped = True
-                elif c == ord("("):
-                    depth += 1
-                elif c == ord(")"):
-                    depth -= 1
-                j += 1
-            literal = stream_bytes[i + 1 : j - 1]
-            # Confirm followed soon by Tj / ' / " / ] TJ
-            lookahead = stream_bytes[j : min(n, j + 160)]
-            if re.search(rb"\b(Tj|TJ)\b|['\"]", lookahead):
-                decoded = _decode_pdf_literal(literal)
-                if decoded:
-                    chunks.append(decoded)
-            i = j
-            continue
-        if b == ord("<") and i + 1 < n and stream_bytes[i + 1] != ord("<"):
-            j = stream_bytes.find(b">", i + 1)
-            if j != -1:
-                hex_part = re.sub(rb"\s+", b"", stream_bytes[i + 1 : j])
-                lookahead = stream_bytes[j + 1 : min(n, j + 120)]
-                if (
-                    hex_part
-                    and len(hex_part) <= 4096
-                    and re.fullmatch(rb"[0-9A-Fa-f]+", hex_part)
-                    and re.search(rb"\b(Tj|TJ)\b", lookahead)
-                ):
-                    if len(hex_part) % 2 == 1:
-                        hex_part += b"0"
-                    raw = bytes.fromhex(hex_part.decode("ascii"))
-                    if raw.startswith(b"\xfe\xff"):
-                        chunks.append(raw[2:].decode("utf-16-be", errors="replace"))
-                    else:
-                        chunks.append(raw.decode("latin-1", errors="replace"))
-                i = j + 1
-                continue
-        i += 1
-    text = " ".join(c.strip() for c in chunks if c.strip())
+    pos = 0
+    while block := _TEXT_BLOCK.search(stream_bytes, pos):
+        pos = block.end()
+        shown: list[str] = []
+        in_array = False
+        while token := _TEXT_TOKEN.search(stream_bytes, pos):
+            pos = token.end()
+            kind = token.group()
+            if kind == b"(":
+                end = _literal_end(stream_bytes, pos)
+                shown.append(_decode_pdf_literal(stream_bytes[pos:end]))
+                pos = end + 1
+            elif kind == b"<":
+                if stream_bytes[pos : pos + 1] == b"<":  # a dictionary, not a string
+                    pos += 1
+                    continue
+                end = stream_bytes.find(b">", pos)
+                if end < 0:
+                    break
+                shown.append(_hex_text(stream_bytes[pos:end]))
+                pos = end + 1
+            elif kind == b"[":
+                shown, in_array = [], True
+            elif kind == b"]":
+                in_array = False
+            elif kind in (b"Tj", b"TJ", b"'", b'"'):
+                chunks.append("".join(shown))
+                shown = []
+            elif kind == b"ET":
+                break
+            elif in_array and float(kind) <= TJ_SPACE:
+                shown.append(" ")
+    text = " ".join(c.strip() for c in chunks if c.strip() and not _GLYPH_CODES.search(c))
     return re.sub(r"\s+", " ", text)[:MAX_PAGE_TEXT_CHARS]
 
 
-def _parse_pdf_objects(raw: bytes) -> dict[int, bytes]:
-    """Parse numbered indirect PDF objects (N G obj ... endobj)."""
+def _parse_pdf_objects(raw: bytes) -> tuple[dict[int, bytes], list[bytes]]:
+    """The PDF's numbered objects, those packed in object streams (PDF 1.5) included, and what
+    those streams hold.
+
+    Read in file order, so a later revision of an object replaces an earlier one."""
     objs: dict[int, bytes] = {}
-    for match in re.finditer(rb"(\d+)\s+\d+\s+obj\b(.*?)\bendobj\b", raw, flags=re.DOTALL):
-        obj_num = int(match.group(1))
-        objs[obj_num] = match.group(2)
-    return objs
+    streams: list[bytes] = []
+    budget = MAX_OBJECT_STREAM_BYTES
+    for match in re.finditer(rb"(\d+)\s+\d+\s+obj\b(.*?)endobj\b", raw, flags=re.DOTALL):
+        body = match.group(2)
+        objs[int(match.group(1))] = body
+        head = body[: body.find(b"stream")] if b"stream" in body else b""
+        if re.search(rb"/Type\s*/ObjStm\b", head):
+            packed = _decode_stream_object(body)
+            budget -= len(packed)
+            if budget < 0:
+                raise ValueError("PDF object streams exceed the safe decompressed byte limit")
+            streams.append(packed)
+            objs.update(_unpack_object_stream(head, packed))
+    return objs, streams
+
+
+def _unpack_object_stream(head: bytes, packed: bytes) -> dict[int, bytes]:
+    count = re.search(rb"/N\s+(\d+)", head)
+    first = re.search(rb"/First\s+(\d+)", head)
+    if not count or not first:
+        return {}
+    base = int(first.group(1))
+    numbers = [int(x) for x in re.findall(rb"\d+", packed[:base])][: 2 * int(count.group(1))]
+    pairs = list(zip(numbers[::2], numbers[1::2], strict=False))
+    ends = [offset for _, offset in pairs[1:]] + [len(packed) - base]
+    return {
+        num: b" " + packed[base + offset : base + end] + b" "
+        for (num, offset), end in zip(pairs, ends, strict=True)
+    }
+
+
+def _inflate(data: bytes) -> bytes:
+    out = zlib.decompressobj().decompress(data, MAX_STREAM_DECOMPRESSED_BYTES + 1)
+    if len(out) > MAX_STREAM_DECOMPRESSED_BYTES:
+        raise ValueError("PDF stream exceeds safe decompressed byte limit")
+    return out
+
+
+def _ascii85(data: bytes) -> bytes:
+    data = re.sub(rb"\s+", b"", data).removeprefix(b"<~")
+    return base64.a85decode(data.split(b"~>")[0])
+
+
+def _ascii_hex(data: bytes) -> bytes:
+    digits = re.sub(rb"\s+", b"", data.split(b">")[0])
+    return bytes.fromhex((digits + b"0" * (len(digits) % 2)).decode("ascii"))
+
+
+_FILTERS = {
+    b"FlateDecode": _inflate,
+    b"ASCII85Decode": _ascii85,
+    b"ASCIIHexDecode": _ascii_hex,
+}
 
 
 def _decode_stream_object(body: bytes) -> bytes:
-    sm = re.search(rb"stream\r?\n(.*?)\r?\nendstream", body, flags=re.DOTALL)
+    """A stream's decoded bytes; b"" when it is damaged or uses a filter this parser lacks."""
+    sm = re.search(rb"stream\r?\n(.*?)(?:\r\n|\n|\r)?endstream", body, flags=re.DOTALL)
     if not sm:
         return b""
     data = sm.group(1)
     header = body[: sm.start()]
-    if b"/FlateDecode" in header:
-        decomp = zlib.decompressobj()
-        out = decomp.decompress(data, MAX_STREAM_DECOMPRESSED_BYTES + 1)
-        if len(out) > MAX_STREAM_DECOMPRESSED_BYTES:
-            raise ValueError("PDF stream exceeds safe decompressed byte limit")
-        return out
     if len(data) > MAX_STREAM_DECOMPRESSED_BYTES:
         raise ValueError("PDF stream exceeds safe byte limit")
+    named = re.search(rb"/Filter\s*(?:\[(.*?)\]|/(\w+))", header, flags=re.DOTALL)
+    names = [named.group(2)] if named and named.group(2) else []
+    if named and named.group(1):
+        names = re.findall(rb"/(\w+)", named.group(1))
+    if (
+        (b"/Filter" in header and not named)
+        or any(name not in _FILTERS for name in names)
+        or re.search(rb"/Predictor\s+(?:[2-9]|1\d)", header)
+    ):
+        return b""
+    try:
+        for name in names:
+            data = _FILTERS[name](data)
+    except (zlib.error, binascii.Error):
+        return b""
     return data
 
 
-def _extract_page_refs_in_order(objs: dict[int, bytes]) -> list[int]:
-    """Resolve page object numbers in document order from the /Pages tree (fallback: /Type /Page)."""
-    pages_nodes: dict[int, list[int]] = {}
-    page_leaves: list[int] = []
-    root_pages: int | None = None
+def _page_box(body: bytes) -> list[float] | None:
+    number = rb"([-+]?(?:\d+\.?\d*|\.\d+))"
+    box = re.search(rb"/MediaBox\s*\[\s*" + rb"\s+".join([number] * 4) + rb"\s*\]", body)
+    return [float(box.group(i)) for i in range(1, 5)] if box else None
 
+
+def _page_turn(body: bytes) -> int | None:
+    turn = re.search(rb"/Rotate\s+(-?\d+)", body)
+    return int(turn.group(1)) % 360 if turn else None
+
+
+def _pages_in_order(objs: dict[int, bytes]) -> list[tuple[int, list[float], int]]:
+    """Each page's object number, page box and rotation in document order.
+
+    The box and the rotation come down the /Pages tree when a page doesn't set its own."""
+    kids_of: dict[int, list[int]] = {}
+    loose: list[int] = []
+    root: int | None = None
     for num, body in objs.items():
         if re.search(rb"/Type\s*/Catalog\b", body):
             m = re.search(rb"/Pages\s+(\d+)\s+\d+\s+R", body)
             if m:
-                root_pages = int(m.group(1))
+                root = int(m.group(1))
         if re.search(rb"/Type\s*/Pages\b", body):
             km = re.search(rb"/Kids\s*\[(.*?)\]", body, flags=re.DOTALL)
-            kids = [int(x) for x in re.findall(rb"(\d+)\s+\d+\s+R", km.group(1))] if km else []
-            pages_nodes[num] = kids
+            kids_of[num] = (
+                [int(x) for x in re.findall(rb"(\d+)\s+\d+\s+R", km.group(1))] if km else []
+            )
         elif re.search(rb"/Type\s*/Page\b", body):
-            page_leaves.append(num)
+            loose.append(num)
 
-    ordered: list[int] = []
-    visited: set[int] = set()
+    pages: list[tuple[int, list[float], int]] = []
+    seen: set[int] = set()
+    todo = [(root, A4_PT, 0)] if root in kids_of else []
+    while todo:
+        num, box, turn = todo.pop()
+        if num in seen or num not in objs:
+            continue
+        seen.add(num)
+        own_turn = _page_turn(objs[num])
+        box, turn = _page_box(objs[num]) or box, turn if own_turn is None else own_turn
+        if num in kids_of:
+            todo += [(kid, box, turn) for kid in reversed(kids_of[num])]
+        else:
+            pages.append((num, box, turn))
+    return pages or [
+        (num, _page_box(objs[num]) or A4_PT, _page_turn(objs[num]) or 0) for num in sorted(loose)
+    ]
 
-    def walk(node_id: int) -> None:
-        if node_id in visited:
-            return
-        visited.add(node_id)
-        if node_id in pages_nodes:
-            for kid in pages_nodes[node_id]:
-                walk(kid)
-        elif node_id in objs:
-            ordered.append(node_id)
 
-    if root_pages is not None and root_pages in pages_nodes:
-        walk(root_pages)
-    if not ordered:
-        ordered = sorted(page_leaves)
-    return ordered
-
-
-def _parse_page_info(page_num: int, obj_num: int, objs: dict[int, bytes]) -> dict[str, Any]:
+def _page_text(obj_num: int, objs: dict[int, bytes]) -> str:
     body = objs.get(obj_num, b"")
-    rotate = 0
-    rm = re.search(rb"/Rotate\s+(-?\d+)", body)
-    if rm:
-        rotate = int(rm.group(1)) % 360
-
-    mediabox = [0.0, 0.0, 595.0, 842.0]
-    mb = re.search(
-        rb"/MediaBox\s*\[\s*([-+\d.]+)\s+([-+\d.]+)\s+([-+\d.]+)\s+([-+\d.]+)\s*\]",
-        body,
-    )
-    if mb:
-        mediabox = [float(mb.group(i)) for i in range(1, 5)]
-
-    content_ids: list[int] = []
-    cm_arr = re.search(rb"/Contents\s*\[(.*?)\]", body, flags=re.DOTALL)
-    if cm_arr:
-        content_ids = [int(x) for x in re.findall(rb"(\d+)\s+\d+\s+R", cm_arr.group(1))]
-    else:
-        cm_one = re.search(rb"/Contents\s+(\d+)\s+\d+\s+R", body)
-        if cm_one:
-            content_ids = [int(cm_one.group(1))]
-
+    listed = re.search(rb"/Contents\s*\[(.*?)\]", body, flags=re.DOTALL)
+    one = re.search(rb"/Contents\s+(\d+\s+\d+\s+R)", body)
+    refs = listed.group(1) if listed else one.group(1) if one else b""
     texts: list[str] = []
-    for cid in content_ids:
-        cbody = objs.get(cid, b"")
-        stream = _decode_stream_object(cbody)
-        if stream:
-            extracted = _extract_text_from_stream(stream)
-            if extracted:
-                texts.append(extracted)
-    page_text = " ".join(texts).strip()
-    return {
-        "page_number": page_num,
-        "rotation_deg": rotate,
-        "mediabox_pt": mediabox,
-        "width_pt": abs(mediabox[2] - mediabox[0]),
-        "height_pt": abs(mediabox[3] - mediabox[1]),
-        "text": page_text,
-        "untrusted_evidence": True,
-    }
+    for ref in re.findall(rb"(\d+)\s+\d+\s+R", refs):
+        try:
+            texts.append(_extract_text_from_stream(_decode_stream_object(objs.get(int(ref), b""))))
+        except ValueError:  # too large to read safely; the page still counts
+            continue
+    return " ".join(t for t in texts if t).strip()
 
 
 def _clean_subprocess_env() -> dict[str, str]:
@@ -262,78 +334,131 @@ def _clean_subprocess_env() -> dict[str, str]:
     return env
 
 
+def _run_tool(cmd: list[str], *, timeout_s: float) -> str | None:
+    """A local tool's output, None when it is missing, fails or takes too long."""
+    tool = shutil.which(cmd[0])
+    if not tool or timeout_s <= 0:
+        return None
+    with tempfile.TemporaryFile() as out:  # on disk, so a hostile file can't fill the memory
+        try:
+            proc = subprocess.run(
+                [tool, *cmd[1:]],
+                stdout=out,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout_s,
+                env=_clean_subprocess_env(),
+            )
+        except subprocess.TimeoutExpired:
+            return None
+        if proc.returncode != 0:
+            return None
+        out.seek(0)
+        return out.read(MAX_TOOL_OUTPUT_BYTES).decode("utf-8", errors="replace")
+
+
+def _poppler_pages(
+    pdf_path: Path, *, max_pages: int, timeout_s: float
+) -> list[tuple[list[float], int]] | None:
+    """Each page's box and rotation from `pdfinfo`; None when it isn't there or can't tell."""
+    out = _run_tool(
+        ["pdfinfo", "-box", "-f", "1", "-l", str(max_pages + 1), str(pdf_path)],
+        timeout_s=timeout_s,
+    )
+    if out is None:
+        return None
+    turns = {int(n): int(t) for n, t in re.findall(r"^Page\s+(\d+) rot:\s+(-?\d+)", out, re.M)}
+    boxes = {
+        int(n): [float(v) for v in box.split()]
+        for n, box in re.findall(r"^Page\s+(\d+) MediaBox:((?:\s+-?[\d.]+){4})\s*$", out, re.M)
+    }
+    pages = [(boxes[n], turns.get(n, 0) % 360) for n in sorted(boxes)]
+    return pages if sorted(boxes) == list(range(1, len(boxes) + 1)) and pages else None
+
+
+def _poppler_texts(pdf_path: Path, *, pages: int, timeout_s: float) -> list[str] | None:
+    """Each page's text from `pdftotext`, which knows the fonts' encodings."""
+    out = _run_tool(
+        ["pdftotext", "-q", "-enc", "UTF-8", "-f", "1", "-l", str(pages), str(pdf_path), "-"],
+        timeout_s=timeout_s,
+    )
+    if out is None:
+        return None
+    texts = [re.sub(r"\s+", " ", t).strip()[:MAX_PAGE_TEXT_CHARS] for t in out.split("\f")]
+    return (texts + [""] * pages)[:pages]
+
+
 def _render_page_png(
     pdf_path: Path,
-    page_number: int,
+    page: dict[str, Any],
     out_png: Path,
     *,
     dpi: int,
     max_pixels: int,
-    timeout_s: int,
+    timeout_s: float,
     rotation_deg: int = 0,
     crop_norm: list[float] | None = None,
 ) -> dict[str, Any]:
+    """One page, or the part of it `crop_norm` names, as a PNG of at most `max_pixels`.
+
+    The resolution comes down for a page too large to fit, before anything is drawn."""
+
+    def failed(reason: str) -> dict[str, Any]:
+        return {"rendered": False, "renderer_version": "pdftoppm", "reason": reason}
+
     pdftoppm = shutil.which("pdftoppm")
     if not pdftoppm:
         return {"rendered": False, "renderer_version": "none", "reason": "pdftoppm_not_installed"}
+    if timeout_s <= 0:
+        return failed("render_timeout")
 
-    out_png.parent.mkdir(parents=True, exist_ok=True)
-    prefix = out_png.with_suffix("")
-    proc = subprocess.run(
-        [
-            pdftoppm,
-            "-png",
-            "-r",
-            str(dpi),
-            "-f",
-            str(page_number),
-            "-l",
-            str(page_number),
-            "-singlefile",
-            str(pdf_path),
-            str(prefix),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        env=_clean_subprocess_env(),
-    )
-    if proc.returncode != 0 or not out_png.is_file():
-        return {
-            "rendered": False,
-            "renderer_version": "pdftoppm",
-            "reason": "pdftoppm_failed",
-        }
+    x0, y0, x1, y1 = crop_norm or (0.0, 0.0, 1.0, 1.0)
+    shown = (page["width_pt"], page["height_pt"])
+    if page["rotation_deg"] in (90, 270):
+        shown = shown[::-1]
+    area_in2 = shown[0] * (x1 - x0) / 72 * shown[1] * (y1 - y0) / 72
+    if area_in2 <= 0:
+        return failed("empty_page")
+    dpi = min(dpi, int((max_pixels / area_in2) ** 0.5))
+    if dpi < 1:
+        return failed("page_too_large")
+    # Raw pixels, compressed below: pdftoppm's own PNGs take ten times as long to write.
+    cmd = [pdftoppm, "-r", str(dpi), "-f", str(page["page_number"])]
+    cmd += ["-l", str(page["page_number"]), "-singlefile"]
+    if crop_norm is not None:
+        wide, high = (max(1, math.ceil(side * dpi / 72)) for side in shown)
+        left, top = min(wide - 1, round(x0 * wide)), min(high - 1, round(y0 * high))
+        cmd += ["-x", str(left), "-y", str(top)]
+        cmd += ["-W", str(max(1, round(x1 * wide) - left))]
+        cmd += ["-H", str(max(1, round(y1 * high) - top))]
 
     from PIL import Image
 
     Image.MAX_IMAGE_PIXELS = max_pixels * 2
-    with Image.open(out_png) as img:
-        img = img.convert("RGB")
-        orig_w, orig_h = img.size
-        if crop_norm is not None:
-            x0, y0, x1, y1 = crop_norm
-            box = (
-                max(0, min(orig_w - 1, round(x0 * orig_w))),
-                max(0, min(orig_h - 1, round(y0 * orig_h))),
-                max(1, min(orig_w, round(x1 * orig_w))),
-                max(1, min(orig_h, round(y1 * orig_h))),
-            )
-            if box[2] <= box[0] or box[3] <= box[1]:
-                raise ValueError("Invalid crop rectangle")
-            img = img.crop(box)
-        if rotation_deg % 360:
-            # PIL rotates counter-clockwise; negate for clockwise architectural rotation.
-            img = img.rotate(-(rotation_deg % 360), expand=True)
-        w, h = img.size
-        if w * h > max_pixels:
-            scale = (max_pixels / (w * h)) ** 0.5
-            img = img.resize(
-                (max(1, round(w * scale)), max(1, round(h * scale))),
-                Image.Resampling.LANCZOS,
-            )
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    pixels = out_png.with_suffix(".ppm")
+    try:
+        proc = subprocess.run(
+            [*cmd, str(pdf_path), str(out_png.with_suffix(""))],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout_s,
+            env=_clean_subprocess_env(),
+        )
+        if proc.returncode != 0 or not pixels.is_file():
+            return failed("pdftoppm_failed")
+        with Image.open(pixels) as img:
+            if rotation_deg % 360:
+                # PIL rotates counter-clockwise; negate for clockwise architectural rotation.
+                img = img.rotate(-(rotation_deg % 360), expand=True)
             w, h = img.size
-        img.save(out_png, "PNG", optimize=True)
+            img.save(out_png, "PNG")
+    except subprocess.TimeoutExpired:
+        return failed("render_timeout")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        out_png.unlink(missing_ok=True)
+        return failed("unreadable_render")
+    finally:
+        pixels.unlink(missing_ok=True)
     return {
         "rendered": True,
         "renderer_version": f"pdftoppm@dpi{dpi}",
@@ -343,20 +468,9 @@ def _render_page_png(
     }
 
 
-def _ocr_png_local_danish(png_path: Path, *, timeout_s: int) -> str | None:
-    tesseract = shutil.which("tesseract")
-    if not tesseract or not png_path.is_file():
-        return None
-    proc = subprocess.run(
-        [tesseract, str(png_path), "stdout", "-l", "dan"],
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        env=_clean_subprocess_env(),
-    )
-    if proc.returncode != 0:
-        return None
-    return re.sub(r"\s+", " ", proc.stdout).strip()[:MAX_PAGE_TEXT_CHARS]
+def _ocr_png_local_danish(png_path: Path, *, timeout_s: float) -> str | None:
+    text = _run_tool(["tesseract", str(png_path), "stdout", "-l", "dan"], timeout_s=timeout_s)
+    return re.sub(r"\s+", " ", text).strip()[:MAX_PAGE_TEXT_CHARS] if text else None
 
 
 def inspect_pdf_file(
@@ -373,7 +487,18 @@ def inspect_pdf_file(
     crop_norm: list[float] | None = None,
     extra_rotation_deg: int = 0,
     single_output_png: Path | None = None,
+    read_text: bool = True,
+    time_limit_s: float | None = None,
 ) -> dict[str, Any]:
+    """Check one PDF and describe its pages; `render_pages` are drawn as PNGs too.
+
+    Poppler's tools read the pages when they are installed, this file's own parser otherwise.
+    Everything started here ends within `time_limit_s`; what there was no time for says so."""
+    deadline = time.monotonic() + time_limit_s if time_limit_s else math.inf
+
+    def time_for(limit: float) -> float:
+        return min(limit, deadline - time.monotonic())
+
     if not pdf_path.is_file():
         return {"valid": False, "error_code": "missing_file", "error": "PDF file not found"}
     size = pdf_path.stat().st_size
@@ -406,12 +531,17 @@ def inspect_pdf_file(
             "error": "PDF appears truncated (missing %%EOF trailer)",
         }
 
+    tools = {
+        "renderer_available": bool(shutil.which("pdftoppm")),
+        "ocr_available": bool(shutil.which("tesseract")),
+    }
+    encrypted = bool(re.search(rb"/Encrypt\b", raw))
+    objs, streams = ({}, []) if encrypted else _parse_pdf_objects(raw)
     warnings: list[str] = []
     for marker, code in ACTIVE_CONTENT_MARKERS.items():
-        if marker in raw and code not in warnings:
+        if code not in warnings and any(marker in part for part in (raw, *streams)):
             warnings.append(code)
 
-    encrypted = bool(re.search(rb"/Encrypt\b", raw))
     if encrypted:
         return {
             "valid": True,
@@ -420,54 +550,71 @@ def inspect_pdf_file(
             "page_count": 0,
             "pages": [],
             "security_warnings": warnings,
-            "renderer_available": bool(shutil.which("pdftoppm")),
-            "ocr_available": bool(shutil.which("tesseract")),
+            **tools,
         }
 
-    objs = _parse_pdf_objects(raw)
-    page_refs = _extract_page_refs_in_order(objs)
-    if not page_refs:
+    own_pages = _pages_in_order(objs)
+    found = _poppler_pages(pdf_path, max_pages=max_pages, timeout_s=time_for(10))
+    found = found or [(box, turn) for _, box, turn in own_pages]
+    if not found:
         return {
             "valid": False,
             "error_code": "broken_pdf",
             "error": "PDF contains no readable page objects",
         }
-    if len(page_refs) > max_pages:
+    if len(found) > max_pages:
         return {
             "valid": False,
             "error_code": "page_limit_exceeded",
-            "error": f"PDF has {len(page_refs)} pages, exceeding limit of {max_pages}",
+            "error": f"PDF has more than {max_pages} pages, the limit",
         }
 
-    pages: list[dict[str, Any]] = []
-    wanted_render = set(render_pages) if render_pages is not None else set()
-    for idx, obj_num in enumerate(page_refs, start=1):
-        pinfo = _parse_page_info(idx, obj_num, objs)
-        pinfo["ocr_used"] = False
-        pinfo["preview"] = None
-        if idx in wanted_render and (preview_dir is not None or single_output_png is not None):
-            out_png = (
-                single_output_png
-                if single_output_png is not None
-                else preview_dir / f"page-{idx:04d}.png"
-            )
-            rendered = _render_page_png(
-                pdf_path,
-                idx,
-                out_png,
-                dpi=dpi,
-                max_pixels=max_pixels,
-                timeout_s=render_timeout_s,
-                rotation_deg=extra_rotation_deg,
-                crop_norm=crop_norm,
-            )
-            pinfo["preview"] = rendered
-            if allow_ocr and not pinfo["text"] and rendered.get("rendered"):
-                ocr_text = _ocr_png_local_danish(out_png, timeout_s=render_timeout_s)
-                if ocr_text:
-                    pinfo["text"] = ocr_text
-                    pinfo["ocr_used"] = True
-        pages.append(pinfo)
+    texts = [""] * len(found)
+    if read_text:
+        limit = 0.7 * time_for(math.inf)  # leaves this file's parser some
+        texts = _poppler_texts(pdf_path, pages=len(found), timeout_s=limit) or texts
+        if len(own_pages) == len(found):
+            for i, (obj_num, _, _) in enumerate(own_pages):
+                if not texts[i] and time_for(1) > 0:
+                    texts[i] = _page_text(obj_num, objs)
+    text_complete = time_for(1) > 0
+    pages: list[dict[str, Any]] = [
+        {
+            "page_number": number,
+            "rotation_deg": turn,
+            "mediabox_pt": box,
+            "width_pt": abs(box[2] - box[0]),
+            "height_pt": abs(box[3] - box[1]),
+            "text": text,
+            "untrusted_evidence": True,
+            "ocr_used": False,
+            "preview": None,
+        }
+        for number, ((box, turn), text) in enumerate(zip(found, texts, strict=True), start=1)
+    ]
+
+    def draw(page: dict[str, Any]) -> None:
+        out_png = single_output_png or preview_dir / f"page-{page['page_number']:04d}.png"
+        page["preview"] = _render_page_png(
+            pdf_path,
+            page,
+            out_png,
+            dpi=dpi,
+            max_pixels=max_pixels,
+            timeout_s=time_for(render_timeout_s),
+            rotation_deg=extra_rotation_deg,
+            crop_norm=crop_norm,
+        )
+        if allow_ocr and not page["text"] and page["preview"]["rendered"]:
+            text = _ocr_png_local_danish(out_png, timeout_s=time_for(render_timeout_s))
+            if text:
+                page["text"] = text
+                page["ocr_used"] = True
+
+    if preview_dir is not None or single_output_png is not None:
+        wanted = set(render_pages or ())
+        with ThreadPoolExecutor(RENDER_WORKERS) as pool:
+            list(pool.map(draw, [p for p in pages if p["page_number"] in wanted]))
 
     return {
         "valid": True,
@@ -475,9 +622,9 @@ def inspect_pdf_file(
         "byte_count": size,
         "page_count": len(pages),
         "pages": pages,
+        "text_complete": text_complete,
         "security_warnings": warnings,
-        "renderer_available": bool(shutil.which("pdftoppm")),
-        "ocr_available": bool(shutil.which("tesseract")),
+        **tools,
     }
 
 
@@ -495,6 +642,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--render-timeout-s", type=int, default=20)
     parser.add_argument("--crop", default="")
     parser.add_argument("--rotation-deg", type=int, default=0)
+    parser.add_argument("--no-text", action="store_true")
+    parser.add_argument("--time-limit-s", type=float)
     args = parser.parse_args(argv)
 
     render_pages = (
@@ -515,6 +664,8 @@ def main(argv: list[str] | None = None) -> int:
             crop_norm=crop_norm,
             extra_rotation_deg=args.rotation_deg,
             single_output_png=args.single_output_png,
+            read_text=not args.no_text,
+            time_limit_s=args.time_limit_s,
         )
     except Exception as exc:
         result = {"valid": False, "error_code": "worker_error", "error": str(exc)}

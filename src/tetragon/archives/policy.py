@@ -96,6 +96,14 @@ def sanitize_landing_url(url: str | None) -> str | None:
     return f"https://{parts.netloc}{parts.path}"
 
 
+def municipality_key(value: str) -> str:
+    """A municipality as it is stored: "101" becomes "0101"; what isn't a code stays as it is."""
+    try:
+        return normalize_municipality_code(value)
+    except ValueError:
+        return value
+
+
 def _parse_iso_date(value: str) -> date:
     text = value.strip()
     if "T" in text:
@@ -387,16 +395,7 @@ class ArchivePolicy:
                 "mode": "manual",
                 "reason": "Manual local PDF intake is always permitted.",
             }
-        if route.provider in self.disabled_providers:
-            return {
-                "allowed": False,
-                "action": action,
-                "municipality": route.municipality,
-                "provider": route.provider,
-                "mode": "manual",
-                "code": "provider_disabled",
-                "reason": f"Provider {route.provider!r} is disabled by local policy off-switch; use manual intake.",
-            }
+        # What may be done with a copy already here doesn't depend on the portal's off-switch.
         if action == "retention":
             return {
                 "allowed": route.allow_retention,
@@ -405,7 +404,7 @@ class ArchivePolicy:
                 "provider": route.provider,
                 "reason": "Retention permitted"
                 if route.allow_retention
-                else "Retention disabled by policy",
+                else "Local policy doesn't allow keeping this municipality's documents",
             }
         if action == "derivative_processing":
             return {
@@ -416,7 +415,7 @@ class ArchivePolicy:
                 "reason": (
                     "Derivative processing permitted"
                     if route.allow_derivative_processing
-                    else "Derivative processing disabled by policy"
+                    else "Local policy doesn't allow working on this municipality's documents"
                 ),
             }
         if action == "redistribution":
@@ -431,7 +430,16 @@ class ArchivePolicy:
                     else "Original archive redistribution requires separate review and approval"
                 ),
             }
-
+        if route.provider in self.disabled_providers:
+            return {
+                "allowed": False,
+                "action": action,
+                "municipality": route.municipality,
+                "provider": route.provider,
+                "mode": "manual",
+                "code": "provider_disabled",
+                "reason": f"Provider {route.provider!r} is disabled by local policy off-switch; use manual intake.",
+            }
         if route.provider == "manual" or not route.landing_url or not route.verified_date:
             return {
                 "allowed": False,
@@ -485,6 +493,13 @@ class ArchivePolicy:
             }
 
         if action in ("download", "batch_download"):
+            if not route.allow_retention:
+                return {
+                    **self.check_action(municipality, "retention"),
+                    "action": action,
+                    "mode": "manual",
+                    "code": "policy_blocked",
+                }
             if not route.allow_download:
                 return {
                     "allowed": False,

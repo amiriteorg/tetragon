@@ -66,3 +66,16 @@ Authoring checks: `uv run --with reportlab --with pymupdf pytest -q scripts/test
 
 Interior-door swing symbols are hidden in the sales plans. Exterior-door swing symbols remain;
 door openings, frames and model geometry are retained. Technical plans keep their swing symbols.
+
+### Plan clearance at print scale
+
+Add `--strict-plan-labels` to the booklet command to stop before saving a plan
+with a clearance finding. By default each plan in the JSON sidecar records a
+`label_clearance` count and the first 20 findings. Allow 0.6 mm between selectable
+text lines and 0.3 mm between text and a dimension tick. White text backgrounds
+can hide nearby ticks even when the words look legible.
+
+Review the final PDF at print size. The check estimates text extents from PDF
+font metrics and identifies isolated diagonal strokes around 2 × 2 mm. Similar
+linework can trigger a warning. Outlined and rasterised text needs visual review.
+Move the note or adjust dimension placement in the drawing source and regenerate.

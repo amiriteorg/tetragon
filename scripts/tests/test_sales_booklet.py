@@ -1153,3 +1153,54 @@ def test_a_font_directory_needs_one_family_or_the_profiles_name_for_it(tmp_path)
     with pytest.raises(ValueError, match="2 families"):
         sales.register_fonts(tmp_path)
     assert sales.register_fonts(tmp_path, "Two Words")[1] == "SalesTwoWordsBold"
+
+
+def test_plan_clearance_uses_printed_text_and_turns(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((100, 150), "Existing guard", fontsize=9)
+    page.insert_text((150, 155), "1000", fontsize=9, rotate=90)
+    page.insert_text((300, 155), "2000", fontsize=9, rotate=90)
+    hits = sales.plan_label_clearance(page, page.rect)
+    assert len(hits) == 1
+    assert {hits[0]["a"], hits[0]["b"]} == {"Existing guard", "1000"}
+    assert sales.plan_label_clearance(page, pymupdf.Rect(200, 0, 400, 200)) == []
+
+
+def test_diagonal_tick_through_note_blocks_strict_publication(inputs, tmp_path, monkeypatch):
+    _, _, pack, _, directory = inputs
+    plan = directory / "plan.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((100, 150), "Existing guard", fontsize=9)
+    page.draw_line((146, 148), (152, 142))
+    doc.save(plan)
+    pack["views"][0]["sha256"] = sales.digest(plan)
+    monkeypatch.setattr(sys, "argv", booklet_argv(inputs, tmp_path, "--strict-plan-labels"))
+    with pytest.raises(ValueError, match="plan label clearance"):
+        sales.main()
+    assert not (tmp_path / "deck.pdf").exists()
+
+
+def test_adjacent_dimensions_on_one_baseline_remain_separate():
+    source = pymupdf.open()
+    sheet = source.new_page()
+    sheet.insert_text((100, 100), "1000", fontsize=9)
+    x = 101 + pymupdf.get_text_length("1000", fontsize=9)
+    sheet.insert_text((x, 100), "2000", fontsize=9)
+    booklet = pymupdf.open()
+    page = booklet.new_page()
+    page.show_pdf_page(page.rect, source, 0)
+    assert sales.plan_label_clearance(page, page.rect) == [
+        dict(a="1000", b="2000", clearance_mm=0.35)
+    ]
+
+
+def test_unframing_keeps_pitch_backing_on_dark_roofs():
+    svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 297">
+      <rect width="420" height="297" fill="white"/>
+      <rect x="12" y="13" width="8" height="3.3" fill="white" stroke="none"/>
+      <text class="slope-label" x="16" y="15">40°</text>
+    </svg>"""
+    root = ET.fromstring(views.unframe(svg))
+    assert [e.get("width") for e in root if e.tag.endswith("rect")] == ["8"]

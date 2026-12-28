@@ -539,6 +539,12 @@ def parser():
         help="Keep the local axes on the map grid; by default they run square to the main "
         "walls (Revit's Project North), so plans stand square and elevations face the facades",
     )
+    c.add_argument(
+        "--party-lines",
+        action="store_true",
+        help="Wall in provisional party lines (lejlighedsskel) by the units' areas in BBR, for a "
+        "building with one wing; estimates, to replace from a floor plan",
+    )
     c = sub.add_parser(
         "parcels", help="Cadastral parcels (matrikel) around an address or a project's site"
     )
@@ -585,7 +591,9 @@ def parser():
     ic.add_argument("--snapshot-utc")
     ic.add_argument("--municipalities", help="Comma-separated 4-digit municipality codes")
     ic.add_argument("--extract-dir", type=Path, help="Offline BBR/DAR bulk extract directory")
-    ic.add_argument("--page-size", type=int, default=100)
+    ic.add_argument(
+        "--page-size", type=int, default=1000, help="Rows per request, 1-1000 (default: 1000)"
+    )
     ic = inv_sub.add_parser("status", help="Inspect counts, audit and partition status of a run")
     ic.add_argument("run_id", nargs="?")
     ic = inv_sub.add_parser("export", help="Export inventory tables as CSV + run.json or XLSX")
@@ -641,6 +649,69 @@ def parser():
     arc_sub.add_parser(
         "coverage", help="Print the municipal manual/assisted/batch permission matrix"
     )
+
+    c = sub.add_parser("cloud", help="Cloud storage remotes (Dropbox, Google Drive, S3, Nextcloud)")
+    cld_sub = c.add_subparsers(dest="cloud_command", required=True)
+    cld_sub.add_parser("providers", help="List supported cloud providers and their config fields")
+    cld_sub.add_parser("list", help="List configured cloud remotes (non-secret)")
+    cc = cld_sub.add_parser(
+        "add", help="Configure a Dropbox, Google Drive, S3 or Nextcloud remote (0600 credentials)"
+    )
+    cc.add_argument("name", help="Remote name (lowercase letters, digits, _ or -)")
+    cc.add_argument("--provider", required=True, choices=["dropbox", "gdrive", "s3", "nextcloud"])
+    cc.add_argument("--root-path", help="Dropbox or Nextcloud base folder")
+    cc.add_argument("--folder-id", help="Google Drive root folder ID (default: root)")
+    cc.add_argument("--drive-id", help="Google Drive Shared Drive ID (optional)")
+    cc.add_argument("--bucket", help="S3 bucket name")
+    cc.add_argument(
+        "--region",
+        default=None,
+        help="S3 region, e.g. eu-north-1 (needed for AWS; left out with --endpoint)",
+    )
+    cc.add_argument("--endpoint", help="Custom HTTPS S3 endpoint (R2, MinIO, B2, Hetzner, Wasabi)")
+    cc.add_argument("--prefix", help="S3 key prefix")
+    cc.add_argument("--path-style", action="store_true", help="Force path-style S3 URLs")
+    cc.add_argument("--url", help="Nextcloud HTTPS server URL")
+    cc.add_argument(
+        "--secret-file",
+        type=Path,
+        help="Private 0600 JSON file containing provider credentials",
+    )
+    cc.add_argument(
+        "--secret-stdin",
+        action="store_true",
+        help="Read credential JSON from stdin (never pass secrets in argv)",
+    )
+    cc = cld_sub.add_parser("remove", help="Remove a configured cloud remote and its credentials")
+    cc.add_argument("name")
+    cc = cld_sub.add_parser("test", help="Test connectivity and auth for a cloud remote")
+    cc.add_argument("name")
+    cc = cld_sub.add_parser("ls", help="List folders and files in a cloud remote")
+    cc.add_argument("remote")
+    cc.add_argument("path", nargs="?", default="")
+    cc.add_argument("--limit", type=int, default=100)
+    cc.add_argument("--cursor")
+    cc = cld_sub.add_parser(
+        "pull", help="Download a cloud file into a project reference or workspace folder"
+    )
+    cc.add_argument("remote")
+    cc.add_argument("remote_path")
+    cc.add_argument("--project", help="Attach directly as a hashed project reference")
+    cc.add_argument("--expected-revision", type=int)
+    cc.add_argument(
+        "--kind", choices=["auto", "plan", "image", "regulation", "survey"], default="auto"
+    )
+    cc.add_argument("--note", default="")
+    cc.add_argument("--to", type=Path, help="Workspace directory to save the file into")
+    cc.add_argument("--dry-run", action="store_true")
+    cc = cld_sub.add_parser(
+        "push", help="Upload a project file, latest build, or proposal package to a cloud remote"
+    )
+    cc.add_argument("project_id")
+    cc.add_argument("remote")
+    cc.add_argument("--prefix", default="")
+    cc.add_argument("--include", choices=["project", "latest-build", "package"], default="package")
+    cc.add_argument("--dry-run", action="store_true")
 
     c = sub.add_parser("mcp-config", help="Print a client configuration without keys")
     c = sub.add_parser("tools", help="The MCP tools by toolset; run any of them with call")
@@ -725,6 +796,43 @@ def design_choice(options):
             raise ValueError(f"--option takes SET=OPTION, not {text!r}")
         design[set_id] = option_id
     return design or None
+
+
+def _prompt_cloud_secrets(provider: str) -> dict[str, str]:
+    """Prompt interactively with getpass so cloud credentials never appear in shell history."""
+    if provider == "dropbox":
+        token = getpass.getpass("Dropbox access token (leave blank to use refresh token): ").strip()
+        if token:
+            return {"access_token": token}
+        return {
+            "refresh_token": getpass.getpass("Dropbox refresh token: ").strip(),
+            "app_key": getpass.getpass("Dropbox app key: ").strip(),
+            "app_secret": getpass.getpass("Dropbox app secret: ").strip(),
+        }
+    if provider == "gdrive":
+        token = getpass.getpass(
+            "Google Drive access token (leave blank to use OAuth refresh token): "
+        ).strip()
+        if token:
+            return {"access_token": token}
+        return {
+            "refresh_token": getpass.getpass("Google Drive refresh token: ").strip(),
+            "client_id": getpass.getpass("Google OAuth client ID: ").strip(),
+            "client_secret": getpass.getpass("Google OAuth client secret: ").strip(),
+        }
+    if provider == "s3":
+        key_id = getpass.getpass("S3 access key ID: ").strip()
+        secret = getpass.getpass("S3 secret access key: ").strip()
+        session = getpass.getpass("S3 session token (optional): ").strip()
+        data = {"access_key_id": key_id, "secret_access_key": secret}
+        if session:
+            data["session_token"] = session
+        return data
+    if provider == "nextcloud":
+        user = input("Nextcloud username: ").strip()
+        pwd = getpass.getpass("Nextcloud App Password: ").strip()
+        return {"username": user, "password": pwd}
+    raise ValueError(f"Unsupported cloud provider: {provider}")
 
 
 def apply_batch(service, project_id, revision, batch):
@@ -1327,6 +1435,7 @@ def main():
                 args.wall_mm,
                 args.heights,
                 args.grid_axes,
+                args.party_lines,
             )
         elif command == "parcels":
             result = service.parcels(args.dar_id, args.project, args.radius)
@@ -1459,6 +1568,86 @@ def main():
                 )
             elif ac == "coverage":
                 result = service.archive_coverage()
+        elif command == "cloud":
+            cc = args.cloud_command
+            if cc in ("providers", "list"):
+                info = service.cloud_list_remotes()
+                result = info["providers"] if cc == "providers" else info
+            elif cc == "add":
+                cfg: dict = {}
+                if args.provider == "dropbox" and args.root_path:
+                    cfg["root_path"] = args.root_path
+                elif args.provider == "gdrive":
+                    if args.folder_id:
+                        cfg["root_folder_id"] = args.folder_id
+                    if args.drive_id:
+                        cfg["drive_id"] = args.drive_id
+                elif args.provider == "s3":
+                    if args.bucket:
+                        cfg["bucket"] = args.bucket
+                    if args.region:
+                        cfg["region"] = args.region
+                    if args.endpoint:
+                        cfg["endpoint"] = args.endpoint
+                    if args.prefix:
+                        cfg["prefix"] = args.prefix
+                    if args.path_style:
+                        cfg["path_style"] = True
+                elif args.provider == "nextcloud":
+                    if args.url:
+                        cfg["url"] = args.url
+                    if args.root_path:
+                        cfg["root_path"] = args.root_path
+                sec_data: dict | None = None
+                if args.secret_file:
+                    sf = args.secret_file.expanduser()
+                    if (
+                        sf.is_symlink()
+                        or not sf.is_file()
+                        or (stat.S_IMODE(sf.stat().st_mode) & 0o077)
+                    ):
+                        raise ValueError("Secret file must be a private regular file (mode 0600)")
+                    sec_data = json.loads(sf.read_text(encoding="utf-8"))
+                elif args.secret_stdin:
+                    sec_data = json.loads(sys.stdin.read())
+                else:
+                    sec_data = _prompt_cloud_secrets(args.provider)
+                result = service.cloud_configure_remote(
+                    args.name, args.provider, config=cfg, secrets=sec_data
+                )
+            elif cc == "remove":
+                result = service.cloud_remove_remote(args.name)
+            elif cc == "test":
+                result = service.cloud_test_remote(args.name)
+            elif cc == "ls":
+                result = service.cloud_browse(
+                    args.remote, args.path, limit=args.limit, cursor=args.cursor
+                )
+            elif cc == "pull":
+                if args.project:
+                    if args.expected_revision is None:
+                        raise ValueError("--expected-revision is required with --project")
+                    result = service.cloud_pull_reference(
+                        args.project,
+                        args.remote,
+                        args.remote_path,
+                        expected_revision=args.expected_revision,
+                        kind=args.kind,
+                        note=args.note,
+                        dry_run=args.dry_run,
+                    )
+                elif args.to:
+                    result = service.cloud_pull_file(args.remote, args.remote_path, args.to)
+                else:
+                    raise ValueError("Specify --project <id> or --to <workspace_dir>")
+            elif cc == "push":
+                result = service.cloud_push_project(
+                    args.project_id,
+                    args.remote,
+                    remote_prefix=args.prefix,
+                    include=args.include,
+                    dry_run=args.dry_run,
+                )
         elif command == "mcp-config":
             env = {"TETRAGON_WORKSPACE": str(settings.workspace.resolve())}
             if settings.find_freecad():

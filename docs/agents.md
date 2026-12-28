@@ -40,6 +40,12 @@ result honest.
      its registered boundary. `site_parcels` gives the plot and its neighbours in the project's
      own millimetres.
    - `site_overview` and `collect_site_context` give BBR, the map and neighbouring outlines.
+   - `result.bbr_units` for a new project (`result.units` in `site_overview`) gives the
+     registered units per floor and stairwell. Hold `bbr_units.to_check` against older drawings
+     before you trace them: a flat merged or split since then shows there. It is something to
+     check, not proof of a wall. `party_lines=true` walls in provisional party lines by area
+     where the building is simple enough, and says which floors got none; replace them from a
+     floor plan.
    - `site_planning` gives the local plan and municipal plan area at the address (Plandata.dk:
      plot ratio, max storeys and height, and the plan's PDF); the project keeps them and the
      package names them. Check a proposal against the plan's own text.
@@ -240,7 +246,11 @@ buildings against the photos first.
   them in the same batch. Other codes: unknown_project, unknown_id, freecad_missing,
   blender_missing, provider_error and timeout.
 - **Keys.** Never ask for a key in chat or put one in a tool argument. The user stores it with
-  `tetragon configure-key datafordeler|dataforsyningen|google_maps`.
+  `tetragon configure-key datafordeler|dataforsyningen|google_maps`, or configures Dropbox, Google
+  Drive, S3/R2/MinIO/B2, and Nextcloud remotes with `tetragon cloud add` (then agents use
+  `cloud_list_remotes`, `cloud_browse`, `cloud_pull_reference`, and `cloud_push_project`).
+  `cloud_push_project` sends the last finished build or package as it is: when `warnings` says it
+  is older than the model, build or package again and push once more.
 - **Google imagery is reference only.** Read windows, colours and plinths from it. Never render
   it, deliver it or trace geometry from it.
 - **Units.** Millimetres, Z up, in the project's local frame; GIS in EPSG:25832 metres; heights

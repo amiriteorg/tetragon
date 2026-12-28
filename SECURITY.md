@@ -14,3 +14,14 @@ What counts:
 
 Tetragon has no arbitrary code execution tool and no network control port. The FreeCAD and
 Blender workers run as separate processes without the API keys in their environment.
+
+## Accepted dependency warnings
+
+| Warning | Package | Why it is accepted | Until |
+|---|---|---|---|
+| CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) | Pillow 13.0.0 and older | `ImageMath` can crash on integer division. No fixed version exists, and Tetragon doesn't use `ImageMath`. | A fixed Pillow, or 31 March 2027, when `osv-scanner` reports it again |
+
+The repository's owner accepted it for `pip-audit` and `osv-scanner` in December 2026. `tests/test_security_audit.py` fails if Tetragon starts to use
+`ImageMath`, if Pillow changes version, or if `osv-scanner.toml` accepts anything else. To
+remove it, delete `osv-scanner.toml`, that test, this section, and `--ignore-vuln` in
+`.agents/engineering.json`, `.github/workflows/tests.yml` and `README.md`.

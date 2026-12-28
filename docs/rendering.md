@@ -769,3 +769,15 @@ geolocated to the project. The local review uses CC0 Poly Haven lighting and sca
 downloaded assets are private workspace data, not distributed with the Python package.
 `render-packs/` records each pack's sources and hashes, and `scripts/fetch_render_assets.py`
 rebuilds the packs (see New device).
+
+### Architectural details
+
+Re-export the render mesh after upgrading. Glass assigned to a balcony, railing,
+sweep or freeform solid skips simulated room interiors. Window glass keeps its
+interior treatment. This distinction leaves the selected glass shader intact.
+Previously exported meshes retain the old default.
+
+Use explicit material descriptions such as `stainless steel`, `aluminium` or
+`powder-coated aluminium`. Bare alloys have satin finishes even when the steel
+finish is galvanised. Use `stucco`, `render` or `kalkpuds` for plaster details.
+Check colours and reflectance against an approved sample under matching light.

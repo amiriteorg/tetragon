@@ -151,6 +151,10 @@ class Router:
                     }
                 ]
                 entity = "DAR_Adressepunkt"
+            elif entity := next(
+                (e for e in ("BBR_Enhed", "BBR_Etage", "BBR_Opgang") if e in query), None
+            ):
+                nodes = []  # No registered units (test_bbr_units has a building with them).
             else:
                 nodes = [
                     {
@@ -1558,3 +1562,28 @@ def test_the_dhm_part_reads_pass_their_schemas(settings):
     assert court["area_m2"] == pytest.approx(100, abs=0.5)
     (wing,) = wings["wings"]
     assert wing["name"] == "west" and wing["ground_z"] == GROUND
+
+
+def test_site_and_outline_project_degrade_cleanly_when_dataforsyningen_rejects_token(settings):
+    """Expired or rejected Dataforsyningen WMS/Skråfoto tokens must warn rather than abort
+    Datafordeler DAR/BBR/GeoDanmark site reads or outline_project creation."""
+    router = Router()
+    original = router.__call__
+
+    def handler(request):
+        if request.url.host.endswith("dataforsyningen.dk"):
+            return httpx.Response(401, text="credential rejected")
+        return original(request)
+
+    service = service_with(settings, handler)
+    site = service.site(DAR_ID, radius_m=40)
+    assert site["address"]["dar_id"] == DAR_ID
+    assert site["bbr"] and site["outlines"]
+    assert "basis" not in site["maps"]
+    assert site["skraafoto"] == []
+    assert len(site["warnings"]) == 2
+
+    created = service.outline_project(DAR_ID, "resilient-case", "Resilient Case")
+    assert created["project_id"] == "resilient-case"
+    assert created["storeys"] == 3
+    assert any("Dataforsyningen site map unavailable" in w for w in created.get("warnings", []))

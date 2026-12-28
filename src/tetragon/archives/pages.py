@@ -6,13 +6,21 @@ import hashlib
 import json
 import math
 import re
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from tetragon.archives.catalogue import ArchiveCatalogue, safe_entity_id
-from tetragon.archives.intake import DEFAULT_PDF_WORKER_TIMEOUT_S, IntakeError, run_pdf_worker
+from tetragon.archives.intake import (
+    DEFAULT_PDF_WORKER_TIMEOUT_S,
+    PAGE_RENDER_TIMEOUT_S,
+    IntakeError,
+    refuse_unusable,
+    run_pdf_worker,
+)
+from tetragon.archives.policy import ArchivePolicy
 from tetragon.models import Calibration
 from tetragon.storage import ConflictError, Workspace, contained
 
@@ -71,12 +79,42 @@ DRAWING_NO_RE = re.compile(
     r"\b(?:tegn(?:ing)?\.?\s*nr\.?|blad\s*nr\.?)\s*[:#]?\s*([A-Za-z0-9._/-]{1,24})",
     re.IGNORECASE,
 )
-REVISION_RE = re.compile(r"\b(?:rev(?:ision)?\.?)\s*[:#]?\s*([A-Za-z0-9._-]{1,12})", re.IGNORECASE)
+# "Rev. B", "Revision: 2", "Rev.nr. P01", but neither "Revideret" nor "Rev. dato".
+REVISION_RE = re.compile(
+    r"\brev(?:ision)?(?:\s*[.:#]\s*|\s+)(?:nr\b\.?\s*[:#]?\s*)?"
+    r"(?=[A-Z]{1,2}\b|[A-Z._-]*\d)([A-Z0-9][A-Z0-9._-]{0,11})",
+    re.IGNORECASE,
+)
 DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b")
+NOT_A_REVISION = {"af", "d", "nr", "no", "og", "er"}
+NEGATED_RE = re.compile(r"\b(?:ikke|ej)(?:\s+\w+){0,2}\s+$", re.IGNORECASE)
+
+PREVIEW_DPI = 96
+PREVIEW_BATCH = 8  # pages drawn by one worker, and saved before the next eight
+PREVIEW_BUDGET_S = 600  # after this the remaining pages wait for the next review
+DERIVATIVE_TIMEOUT_S = 90
 
 
 def _now_utc() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _revision(text: str) -> str | None:
+    for match in REVISION_RE.finditer(text):
+        value = match.group(1).rstrip("._-")
+        if value.lower() not in NOT_A_REVISION and not DATE_RE.match(value):
+            return value
+    return None
+
+
+def _status(text: str) -> tuple[str, str]:
+    """The drawing's status and the words that say so; "ikke godkendt" doesn't say approved."""
+    for status, patterns in STATUS_RULES:
+        for pattern in patterns:
+            for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+                if not NEGATED_RE.search(text[: match.start()]):
+                    return status, match.group(0)
+    return "unverified", ""
 
 
 def classify_page_text(text: str) -> dict[str, Any]:
@@ -107,22 +145,11 @@ def classify_page_text(text: str) -> dict[str, Any]:
     scale_text = re.sub(r"\s+", "", scale_match.group(1)) if scale_match else None
     dn_match = DRAWING_NO_RE.search(clean)
     drawing_number = dn_match.group(1) if dn_match else None
-    rev_match = REVISION_RE.search(clean)
-    revision = rev_match.group(1) if rev_match else None
+    revision = _revision(clean)
     date_match = DATE_RE.search(clean)
     drawing_date = date_match.group(1) if date_match else None
 
-    status_value = "unverified"
-    status_evidence = ""
-    for status, patterns in STATUS_RULES:
-        for pat in patterns:
-            m = re.search(pat, clean, flags=re.IGNORECASE)
-            if m:
-                status_value = status
-                status_evidence = m.group(0)
-                break
-        if status_value != "unverified":
-            break
+    status_value, status_evidence = _status(clean)
 
     is_correspondence = bool(correspondence_hits and not labels)
     if not labels:
@@ -171,18 +198,149 @@ def classify_page_text(text: str) -> dict[str, Any]:
     }
 
 
+def _page_columns(page: dict[str, Any]) -> dict[str, Any]:
+    """What `page_reviews` stores of one reviewed page, besides its identity."""
+    return {
+        "labels_json": json.dumps(page["labels"]),
+        "primary_label": page["primary_label"],
+        "is_correspondence": int(page["is_correspondence"]),
+        "review_tray": int(page["review_tray"]),
+        "drawing_number": page["drawing_number"],
+        "revision": page["revision"],
+        "drawing_date": page["drawing_date"],
+        "scale_text": page["scale_text"],
+        "matching_phrases_json": json.dumps(page["matching_phrases"]),
+        "confidence": page["confidence"],
+        "status_value": page["status_value"],
+        "status_evidence": page["status_evidence"],
+        "text_excerpt": page["text_excerpt"],
+        "ocr_used": int(page["ocr_used"]),
+        "preview_relpath": page["preview_relpath"],
+        "width_px": page["width_px"],
+        "height_px": page["height_px"],
+    }
+
+
+def _store_pages(catalogue: ArchiveCatalogue, pages: list[dict[str, Any]]) -> None:
+    """Save reviewed pages; a page reviewed before keeps its ID and whether it is preferred."""
+    now = _now_utc()
+    with catalogue.write_transaction() as conn:
+        for page in pages:
+            columns = _page_columns(page)
+            row = {
+                "review_id": f"pg_{uuid.uuid4().hex[:12]}",
+                "acquisition_id": page["acquisition_id"],
+                "page_number": page["page_number"],
+                "created_at": now,
+                **columns,
+            }
+            conn.execute(
+                f"""
+                INSERT INTO page_reviews ({", ".join(row)})
+                VALUES ({", ".join("?" * len(row))})
+                ON CONFLICT (acquisition_id, page_number) DO UPDATE SET
+                {", ".join(f"{c} = excluded.{c}" for c in ("created_at", *columns))}
+                """,
+                list(row.values()),
+            )
+            saved = conn.execute(
+                "SELECT review_id, preferred FROM page_reviews WHERE acquisition_id = ? AND page_number = ?",
+                (page["acquisition_id"], page["page_number"]),
+            ).fetchone()
+            page["review_id"] = saved["review_id"]
+            page["preferred"] = bool(saved["preferred"])
+
+
+def _draw_previews(
+    catalogue: ArchiveCatalogue,
+    pdf_path: Path,
+    pages: list[dict[str, Any]],
+    *,
+    allow_ocr: bool,
+    dpi: int,
+    max_pages: int,
+    max_pixels: int,
+) -> dict[int, str]:
+    """Draw and save the pages' previews a few at a time; returns why any page has none."""
+    missing: dict[int, str] = {}
+    stop_at = time.monotonic() + PREVIEW_BUDGET_S
+    # Pages to read by OCR go apart from the others: the worker reads every page it draws.
+    to_read = [p for p in pages if allow_ocr and not p["text_excerpt"]]
+    to_draw = [p for p in pages if p not in to_read]
+    for group, ocr in ((to_draw, False), (to_read, True)):
+        for i in range(0, len(group), PREVIEW_BATCH):
+            batch = group[i : i + PREVIEW_BATCH]
+            numbers = [p["page_number"] for p in batch]
+            if time.monotonic() > stop_at:
+                missing |= dict.fromkeys(numbers, "time_limit")
+                continue
+            try:
+                drawn = run_pdf_worker(
+                    pdf_path,
+                    max_pages=max_pages,
+                    timeout_s=DEFAULT_PDF_WORKER_TIMEOUT_S
+                    + PAGE_RENDER_TIMEOUT_S * len(batch) * (2 if ocr else 1),
+                    preview_dir=contained(
+                        catalogue.directory, catalogue.previews_dir / batch[0]["acquisition_id"]
+                    ),
+                    render_pages=numbers,
+                    dpi=dpi,
+                    max_pixels=max_pixels,
+                    allow_ocr=ocr,
+                    read_text=False,
+                )
+            except IntakeError as exc:
+                missing |= dict.fromkeys(numbers, exc.code)
+                continue
+            by_number = {p["page_number"]: p for p in drawn.get("pages") or []}
+            for page in batch:
+                result = by_number.get(page["page_number"]) or {}
+                preview = result.get("preview") or {}
+                if not preview.get("rendered"):
+                    missing[page["page_number"]] = preview.get("reason") or "not_drawn"
+                    continue
+                if result.get("ocr_used"):
+                    page.update(classify_page_text(result["text"]), ocr_used=True)
+                path = Path(preview["path"]).resolve()
+                page["preview_relpath"] = str(path.relative_to(catalogue.directory.resolve()))
+                page["width_px"] = preview.get("width_px")
+                page["height_px"] = preview.get("height_px")
+            _store_pages(catalogue, batch)
+    return missing
+
+
+def _keep_previews(catalogue: ArchiveCatalogue, pages: list[dict[str, Any]]) -> None:
+    """Previews an earlier review drew of the same file, so a second one only draws the rest."""
+    with catalogue.read_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT page_number, preview_relpath, width_px, height_px FROM page_reviews
+            WHERE acquisition_id = ? AND preview_relpath IS NOT NULL
+            """,
+            (pages[0]["acquisition_id"],),
+        ).fetchall()
+    drawn = {r["page_number"]: r for r in rows}
+    for page in pages:
+        row = drawn.get(page["page_number"])
+        if row and (catalogue.directory / row["preview_relpath"]).is_file():
+            page.update({k: row[k] for k in ("preview_relpath", "width_px", "height_px")})
+
+
 def review_acquisition_pages(
     *,
     catalogue: ArchiveCatalogue,
     acquisition_id: str,
     render_previews: bool = True,
     allow_ocr: bool = False,
-    dpi: int = 96,
+    dpi: int = PREVIEW_DPI,
     max_pages: int = 250,
     max_pixels: int = 12_000_000,
     timeout_s: int = DEFAULT_PDF_WORKER_TIMEOUT_S,
 ) -> dict[str, Any]:
-    """Inspect all pages of a staged PDF, classify independently and store bounded review metadata."""
+    """Classify every page of a staged PDF by its text, then draw previews.
+
+    The classification is saved before anything is drawn, and the previews a few at a time, so a
+    page that is slow or impossible to draw costs its own preview and nothing else."""
     acq = catalogue.get_acquisition(acquisition_id)
     if acq["encrypted"]:
         raise IntakeError(
@@ -193,141 +351,87 @@ def review_acquisition_pages(
     if not pdf_path.is_file():
         raise IntakeError("missing_staged_file", f"Staged PDF missing for {acquisition_id}")
 
-    # Pass 1: read embedded PDF text first without rendering unnecessarily.
-    first_pass = run_pdf_worker(
-        pdf_path,
-        max_pages=max_pages,
-        timeout_s=timeout_s,
+    read = run_pdf_worker(
+        pdf_path, max_pages=max_pages, timeout_s=timeout_s + int(acq["page_count"] or 0)
     )
-    if not first_pass.get("valid"):
+    if not read.get("valid"):
         raise IntakeError(
-            first_pass.get("error_code") or "invalid_pdf",
-            first_pass.get("error") or "Invalid PDF during page review",
+            read.get("error_code") or "invalid_pdf",
+            read.get("error") or "Invalid PDF during page review",
         )
-    raw_pages = first_pass.get("pages") or []
-    preview_dir = contained(catalogue.directory, catalogue.previews_dir / acquisition_id)
-
-    # Pass 2: render bounded previews for requested pages (or scanned/ambiguous pages needing OCR).
-    pages_to_render: list[int] = []
-    if render_previews:
-        pages_to_render = [p["page_number"] for p in raw_pages]
-    elif allow_ocr:
-        pages_to_render = [p["page_number"] for p in raw_pages if not (p.get("text") or "").strip()]
-
-    rendered_by_num: dict[int, dict[str, Any]] = {}
-    if pages_to_render:
-        second_pass = run_pdf_worker(
-            pdf_path,
-            max_pages=max_pages,
-            timeout_s=timeout_s,
-            preview_dir=preview_dir,
-            render_pages=pages_to_render,
-            dpi=dpi,
-            max_pixels=max_pixels,
-            allow_ocr=allow_ocr,
-        )
-        if second_pass.get("valid"):
-            for p in second_pass.get("pages") or []:
-                rendered_by_num[p["page_number"]] = p
-
-    now = _now_utc()
-    reviewed_pages: list[dict[str, Any]] = []
+    pages: list[dict[str, Any]] = [
+        {
+            "acquisition_id": acquisition_id,
+            "page_number": int(p["page_number"]),
+            "rotation_deg": int(p.get("rotation_deg", 0)),
+            "width_pt": p.get("width_pt"),
+            "height_pt": p.get("height_pt"),
+            **classify_page_text(p.get("text") or ""),
+            "ocr_used": False,
+            "preview_relpath": None,
+            "width_px": None,
+            "height_px": None,
+        }
+        for p in read.get("pages") or []
+    ]
+    if dpi == PREVIEW_DPI:
+        _keep_previews(catalogue, pages)
+    _store_pages(catalogue, pages)
     with catalogue.write_transaction() as conn:
-        for p in raw_pages:
-            pnum = int(p["page_number"])
-            merged = rendered_by_num.get(pnum, p)
-            text = merged.get("text") or p.get("text") or ""
-            classified = classify_page_text(text)
-            preview = merged.get("preview") or {}
-            preview_relpath = None
-            width_px = None
-            height_px = None
-            if preview.get("rendered") and preview.get("path"):
-                rel = Path(preview["path"]).resolve().relative_to(catalogue.directory.resolve())
-                preview_relpath = str(rel)
-                width_px = preview.get("width_px")
-                height_px = preview.get("height_px")
-
-            review_id = f"pg_{uuid.uuid4().hex[:12]}"
-            existing = conn.execute(
-                "SELECT review_id, preferred FROM page_reviews WHERE acquisition_id = ? AND page_number = ?",
-                (acquisition_id, pnum),
-            ).fetchone()
-            preferred = int(existing["preferred"]) if existing else 0
-            if existing:
-                review_id = existing["review_id"]
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO page_reviews (
-                    review_id, acquisition_id, page_number, labels_json, primary_label,
-                    is_correspondence, review_tray, drawing_number, revision, drawing_date,
-                    scale_text, matching_phrases_json, confidence, status_value, status_evidence,
-                    text_excerpt, ocr_used, preview_relpath, width_px, height_px, preferred, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    review_id,
-                    acquisition_id,
-                    pnum,
-                    json.dumps(classified["labels"]),
-                    classified["primary_label"],
-                    1 if classified["is_correspondence"] else 0,
-                    1 if classified["review_tray"] else 0,
-                    classified["drawing_number"],
-                    classified["revision"],
-                    classified["drawing_date"],
-                    classified["scale_text"],
-                    json.dumps(classified["matching_phrases"]),
-                    classified["confidence"],
-                    classified["status_value"],
-                    classified["status_evidence"],
-                    classified["text_excerpt"],
-                    1 if merged.get("ocr_used") else 0,
-                    preview_relpath,
-                    width_px,
-                    height_px,
-                    preferred,
-                    now,
-                ),
-            )
-            reviewed_pages.append(
-                {
-                    "review_id": review_id,
-                    "acquisition_id": acquisition_id,
-                    "page_number": pnum,
-                    "rotation_deg": int(p.get("rotation_deg", 0)),
-                    "width_pt": p.get("width_pt"),
-                    "height_pt": p.get("height_pt"),
-                    **classified,
-                    "ocr_used": bool(merged.get("ocr_used")),
-                    "preview_relpath": preview_relpath,
-                    "width_px": width_px,
-                    "height_px": height_px,
-                    "preferred": bool(preferred),
-                }
-            )
         conn.execute(
-            "UPDATE acquisitions SET page_count = ?, review_status = CASE WHEN review_status IN ('staged', 'verified') THEN 'reviewed' ELSE review_status END WHERE acquisition_id = ?",
-            (len(reviewed_pages), acquisition_id),
+            """
+            UPDATE acquisitions
+            SET page_count = ?,
+                review_status = CASE WHEN review_status IN ('staged', 'verified')
+                                THEN 'reviewed' ELSE review_status END
+            WHERE acquisition_id = ?
+            """,
+            (len(pages), acquisition_id),
         )
+
+    warnings: list[str] = []
+    if not read.get("text_complete", True):
+        warnings.append(
+            "Reading the PDF's text took too long, so some pages are unclassified; look at them "
+            "in the review tray."
+        )
+    if not read.get("renderer_available"):
+        warnings.append(
+            "PDF raster renderer unavailable: there are no previews, and many PDFs' text can't be "
+            "read. Install poppler (`brew install poppler`) and review the document again."
+        )
+    else:
+        wanted = [
+            p
+            for p in pages
+            if (render_previews and not p["preview_relpath"])
+            or (allow_ocr and not p["text_excerpt"])
+        ]
+        missing = _draw_previews(
+            catalogue,
+            pdf_path,
+            wanted,
+            allow_ocr=allow_ocr,
+            dpi=dpi,
+            max_pages=max_pages,
+            max_pixels=max_pixels,
+        )
+        for reason in sorted(set(missing.values())):
+            numbers = ", ".join(str(n) for n in sorted(missing) if missing[n] == reason)
+            again = "; review the document again to try them" if "time" in reason else ""
+            warnings.append(f"No preview of page {numbers} ({reason}){again}.")
 
     return {
         "acquisition_id": acquisition_id,
         "sha256": acq["sha256"],
-        "page_count": len(reviewed_pages),
-        "renderer_available": bool(first_pass.get("renderer_available")),
-        "ocr_available": bool(first_pass.get("ocr_available")),
-        "drawing_pages": [p for p in reviewed_pages if not p["is_correspondence"]],
-        "correspondence_pages": [p for p in reviewed_pages if p["is_correspondence"]],
-        "review_tray_pages": [p for p in reviewed_pages if p["review_tray"]],
-        "pages": reviewed_pages,
-        "warnings": (
-            []
-            if first_pass.get("renderer_available")
-            else [
-                "PDF raster renderer unavailable; file reference and text classification remain usable."
-            ]
-        ),
+        "page_count": len(pages),
+        "renderer_available": bool(read.get("renderer_available")),
+        "ocr_available": bool(read.get("ocr_available")),
+        "drawing_pages": [p for p in pages if not p["is_correspondence"]],
+        "correspondence_pages": [p for p in pages if p["is_correspondence"]],
+        "review_tray_pages": [p for p in pages if p["review_tray"]],
+        "pages": pages,
+        "warnings": warnings,
     }
 
 
@@ -464,6 +568,18 @@ def derivative_to_parent_page_point(
     return [round(px, 4), round(py, 4)]
 
 
+def _unturned_crop(crop_norm: list[float] | None, turn: int) -> list[float] | None:
+    """A crop chosen on the page as it shows, as a crop of the page before its own /Rotate."""
+    if crop_norm is None:
+        return None
+    x0, y0, x1, y1 = crop_norm
+    return {
+        90: [y0, 1.0 - x1, y1, 1.0 - x0],
+        180: [1.0 - x1, 1.0 - y1, 1.0 - x0, 1.0 - y0],
+        270: [1.0 - y1, x0, 1.0 - y0, x1],
+    }.get(turn % 360, crop_norm)
+
+
 def create_page_derivative(
     *,
     workspace: Workspace,
@@ -476,10 +592,12 @@ def create_page_derivative(
     rotation_deg: int = 0,
     dpi: int = 150,
     max_pixels: int = 16_000_000,
-    timeout_s: int = DEFAULT_PDF_WORKER_TIMEOUT_S,
+    timeout_s: int = DERIVATIVE_TIMEOUT_S,
     attach_to_project: bool = False,
     preferred: bool = True,
     dry_run: bool = False,
+    policy: ArchivePolicy | None = None,
+    note: str = "",
 ) -> dict[str, Any]:
     """Extract/render one selected page as a traceable derivative without overwriting the parent PDF."""
     if page_index < 1:
@@ -498,6 +616,12 @@ def create_page_derivative(
     acq = catalogue.get_acquisition(acquisition_id)
     if acq["encrypted"]:
         raise IntakeError("encrypted_review_required", "Encrypted PDF cannot produce derivatives")
+    refuse_unusable(acq, policy, derivative=True)
+    if attach_to_project:  # before drawing, which takes seconds
+        if not project_id or expected_revision is None:
+            raise ValueError("project_id and expected_revision are required to attach")
+        if workspace.load(project_id).revision != expected_revision:
+            raise ConflictError("Revision conflict; reload the project before attaching derivative")
     pdf_path = contained(catalogue.directory, catalogue.directory / acq["staged_relpath"])
     if not pdf_path.is_file():
         raise IntakeError("missing_staged_file", f"Staged PDF missing for {acquisition_id}")
@@ -517,6 +641,8 @@ def create_page_derivative(
         max_pixels=max_pixels,
         crop_norm=crop_norm,
         rotation_deg=rotation_deg % 360,
+        read_text=False,
+        page_timeout_s=timeout_s,
     )
     if not info.get("valid"):
         raise IntakeError(
@@ -529,11 +655,19 @@ def create_page_derivative(
             f"Page {page_index} does not exist in PDF (pages={info.get('page_count')})"
         )
 
-    total_rot = (int(page_info.get("rotation_deg", 0)) + rotation_deg) % 360
+    own_rot = int(page_info.get("rotation_deg", 0))
+    total_rot = (own_rot + rotation_deg) % 360
     width_pt = float(page_info.get("width_pt") or 595.0)
     height_pt = float(page_info.get("height_pt") or 842.0)
 
     preview = page_info.get("preview") or {}
+    warnings: list[str] = []
+    if not dry_run and not preview.get("rendered") and info.get("renderer_available"):
+        raise IntakeError(
+            "render_failed",
+            f"Page {page_index} could not be drawn ({preview.get('reason') or 'not_drawn'}); "
+            "nothing was attached",
+        )
     if not dry_run and preview.get("rendered") and out_png.is_file():
         deriv_path = out_png
         deriv_relpath = str(out_png.resolve().relative_to(catalogue.directory.resolve()))
@@ -552,13 +686,18 @@ def create_page_derivative(
         pixel_h = round(height_pt)
         renderer_version = "pdf_point_vector_passthrough"
         unit = "pdf_point"
+        if not info.get("renderer_available"):
+            warnings.append(
+                f"The whole PDF stands in for page {page_index}, which needs poppler "
+                "(`brew install poppler`) to be taken out."
+            )
 
     transform = _page_transform_matrix(
         width_pt=width_pt,
         height_pt=height_pt,
         pixel_width=pixel_w,
         pixel_height=pixel_h,
-        crop_norm=crop_norm,
+        crop_norm=_unturned_crop(crop_norm, own_rot),
         rotation_deg=total_rot,
         unit=unit,
     )
@@ -566,13 +705,11 @@ def create_page_derivative(
     if dry_run:
         preview_attach = None
         if attach_to_project:
-            if not project_id or expected_revision is None:
-                raise ValueError("project_id and expected_revision are required to attach")
             preview_attach = workspace.import_reference(
                 project_id,
                 deriv_path,
                 "plan",
-                note=f"Selected page {page_index} from {acquisition_id}",
+                note=note or f"Selected page {page_index} from {acquisition_id}",
                 expected_revision=expected_revision,
                 dry_run=True,
             )
@@ -588,28 +725,28 @@ def create_page_derivative(
             "pixel_size": [pixel_w, pixel_h],
             "transform": transform,
             "attach_preview": preview_attach,
+            "warnings": warnings,
         }
 
     ref_id = None
     project_revision = None
     if attach_to_project:
-        if not project_id or expected_revision is None:
-            raise ValueError("project_id and expected_revision are required to attach")
-        project = workspace.load(project_id)
-        if project.revision != expected_revision:
-            raise ConflictError("Revision conflict; reload the project before attaching derivative")
-        attach_note = (
+        attach_note = note or (
             f"Archive page derivative {derivative_id} (acquisition={acquisition_id}, "
             f"parent_sha256={parent_sha[:12]}, page={page_index}, rot={total_rot}deg)"
         )
-        updated = workspace.import_reference(
-            project_id,
-            deriv_path,
-            "plan",
-            note=attach_note,
-            expected_revision=expected_revision,
-            dry_run=False,
-        )
+        try:
+            updated = workspace.import_reference(
+                project_id,
+                deriv_path,
+                "plan",
+                note=attach_note,
+                expected_revision=expected_revision,
+                dry_run=False,
+            )
+        except BaseException:
+            out_png.unlink(missing_ok=True)  # not recorded anywhere yet
+            raise
         ref = next(r for r in updated.references if r.sha256 == deriv_sha)
         ref_id = ref.id
         project_revision = updated.revision
@@ -681,6 +818,7 @@ def create_page_derivative(
         "project_revision": project_revision,
         "reference_id": ref_id,
         "preferred": preferred,
+        "warnings": warnings,
     }
 
 
@@ -764,8 +902,11 @@ def calibrate_page_derivative(
     expected_revision: int | None = None,
     note: str = "",
     dry_run: bool = False,
+    policy: ArchivePolicy | None = None,
 ) -> dict[str, Any]:
     """Calibrate one page derivative with optional orthogonal check span and residual gating."""
+    parent = catalogue.get_acquisition(get_derivative(catalogue, derivative_id)["acquisition_id"])
+    refuse_unusable(parent, policy, derivative=True)
     verification = verify_derivative(catalogue, derivative_id)
     if not verification["valid"]:
         raise IntakeError(

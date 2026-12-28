@@ -995,22 +995,15 @@ class ProjectPage(Page):
             "Live", "link", tip="Open the model live: it follows every saved change to the project"
         )
         self.pdf_button = button("Drawings", "pdf", tip="Open the latest drawing-set PDF")
-        self.folder_button = button(icon="folder", tip="Show the project folder")
+        self.folder_button = button("Folder", "folder", tip="Show the project folder")
         self.build_button.clicked.connect(self.build)
         self.model_button.clicked.connect(self.open_model)
         self.live_button.clicked.connect(self.go_live)
         self.pdf_button.clicked.connect(self.open_drawings)
         self.folder_button.clicked.connect(self.open_folder)
-        layout.addLayout(
-            hbox(
-                self.build_button,
-                self.model_button,
-                self.live_button,
-                self.pdf_button,
-                None,
-                self.folder_button,
-            )
-        )
+        # Two rows: in one they need 468 px, and the dock goes down to 340.
+        layout.addLayout(hbox(self.build_button, self.model_button, self.live_button, None))
+        layout.addLayout(hbox(self.pdf_button, self.folder_button, None))
         self.progress = QtGui.QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
@@ -1340,6 +1333,12 @@ class ProjectDialog(QtGui.QDialog):
             form.addRow("", self.use_bbr)
             form.addRow(label("Storey height", "caption"), self.height)
             form.addRow(label("Exterior wall", "caption"), self.wall)
+            self.party_lines = QtGui.QCheckBox("Provisional party lines from BBR")
+            self.party_lines.setToolTip(
+                "Divides each floor by its flats' registered areas, for a building with one "
+                "plain wing. Estimates: replace them from a floor plan."
+            )
+            form.addRow("", self.party_lines)
         layout.addLayout(form)
         self.hint = label("", "small", wrap=True)
         layout.addWidget(self.hint)
@@ -1387,6 +1386,7 @@ class ProjectDialog(QtGui.QDialog):
                 storeys=None if self.use_bbr.isChecked() else self.storeys.value(),
                 storey_height_mm=self.height.value(),
                 wall_mm=self.wall.value(),
+                party_lines=self.party_lines.isChecked(),
             )
         return values
 
@@ -1650,6 +1650,8 @@ class SitePage(Page):
         header.addWidget(self.address_title)
         header.addWidget(self.address_meta)
         layout.addLayout(header)
+        self.site_warnings = Banner()  # What of the site couldn't be fetched, above the map.
+        layout.addWidget(self.site_warnings)
         self.layer_buttons = {}
         layers = QtGui.QHBoxLayout()
         layers.setSpacing(0)
@@ -1683,9 +1685,7 @@ class SitePage(Page):
 
         self.archive_card, archive = card(spacing=6)
         self.archive_mode_chip = chip("Manual", "neutral")
-        archive.addLayout(
-            hbox(label("Municipal archive", "heading"), None, self.archive_mode_chip)
-        )
+        archive.addLayout(hbox(label("Municipal archive", "heading"), None, self.archive_mode_chip))
         self.archive_summary = label(
             "Select a building to inspect its entrances, inventory status and municipal archive route.",
             "small",
@@ -1699,9 +1699,7 @@ class SitePage(Page):
         self.archive_action_button = button(
             "Add downloaded PDF", "upload", small=True, slot=self.run_archive_action
         )
-        self.inventory_button.setSizePolicy(
-            QtGui.QSizePolicy.Expanding, QtGui.QSizePolicy.Fixed
-        )
+        self.inventory_button.setSizePolicy(QtGui.QSizePolicy.Expanding, QtGui.QSizePolicy.Fixed)
         self.archive_action_button.setSizePolicy(
             QtGui.QSizePolicy.Expanding, QtGui.QSizePolicy.Fixed
         )
@@ -1825,7 +1823,7 @@ class SitePage(Page):
         self.address_meta.setText(" · ".join(meta) + " · EPSG:25832")
         maps = site.get("maps") or {}
         if self.layer not in maps:
-            self.layer = "basis"
+            self.layer = "ortho" if "ortho" in maps and "basis" not in maps else "basis"
         for key, choice in self.layer_buttons.items():
             choice.setVisible(len(maps) > 1)
             choice.setEnabled(key in maps)
@@ -1847,8 +1845,12 @@ class SitePage(Page):
             if count
             else "No GeoDanmark outlines here"
         )
+        warnings = list(site.get("warnings") or [])
         if pixmap.isNull():
-            self.banner.show_message("warn", "The map image is missing; outlines are still shown.")
+            warnings.insert(0, "The map image is missing; outlines are still shown.")
+        self.site_warnings.hide()
+        if warnings:
+            self.site_warnings.show_message("warn", "\n".join(warnings))
         self.attribution.setText(site.get("attribution") or logic.ATTRIBUTION)
         while self.facts.count():
             item = self.facts.takeAt(0)
@@ -1863,6 +1865,7 @@ class SitePage(Page):
                 1,
                 2,
             )
+        facts += logic.unit_facts(site.get("units"))
         for row, (name, value) in enumerate(facts):
             self.facts.addWidget(label(name, "small"), row, 0)
             self.facts.addWidget(label(value, "value", wrap=True, selectable=True), row, 1)
@@ -1950,9 +1953,7 @@ class SitePage(Page):
             if not ok:
                 self.banner.show_message("error", data)
                 return
-            self.banner.show_message(
-                "info", data.get("instructions") or "Archive route prepared."
-            )
+            self.banner.show_message("info", data.get("instructions") or "Archive route prepared.")
 
         self.cli(
             logic.archive_open_args(
@@ -2052,6 +2053,7 @@ class SitePage(Page):
             values["storeys"],
             values["storey_height_mm"],
             values["wall_mm"],
+            values.get("party_lines", False),
         )
         self.banner.show_message("loading", f"Creating {values['id']} from the outline…")
         self.create_button.setEnabled(False)
@@ -2062,10 +2064,17 @@ class SitePage(Page):
             if not ok:
                 self.banner.show_message("error", data)
                 return
+            party = ""
+            if values.get("party_lines"):
+                placed = (data.get("bbr_units") or {}).get("party_walls_placed", 0)
+                left_out = (data.get("bbr_units") or {}).get("party_lines_left_out") or []
+                party = f" {placed} provisional party walls" + (
+                    f"; none on some floors: {left_out[0]['reason']}." if left_out else "."
+                )
             self.banner.show_message(
                 "success",
                 f"Created {data.get('project_id')} with {data.get('storeys')} storeys and "
-                f"{data.get('walls')} walls. All geometry is estimated.",
+                f"{data.get('walls')} walls.{party} All geometry is estimated.",
                 "Open project",
                 lambda: self.studio.go("project"),
             )
@@ -2847,6 +2856,474 @@ class FilArkivDialog(QtGui.QDialog):
             self.accept()
 
 
+class CloudStorageDialog(QtGui.QDialog):
+    """Browse, import from, publish to, and configure Dropbox, Google Drive, S3 and Nextcloud."""
+
+    def __init__(self, studio):
+        super().__init__(studio)
+        self.studio = studio
+        self.setWindowTitle("Cloud storage · Dropbox, Google Drive, S3, Nextcloud")
+        self.setMinimumWidth(560)
+        self.setMinimumHeight(460)
+        self.remotes = []
+        self.current_path = ""
+        self.entries = []
+        self.next_cursor = None
+        self.imported_count = 0
+
+        layout = QtGui.QVBoxLayout(self)
+        project = studio.project
+        heading = f"Cloud storage · Project {project['id']}" if project else "Cloud storage"
+        layout.addWidget(label(heading, "heading"))
+
+        self.tabs = QtGui.QTabWidget()
+        layout.addWidget(self.tabs, 1)
+
+        # ---- Tab 1: Browse & Import ----
+        browse_tab = QtGui.QWidget()
+        bl = QtGui.QVBoxLayout(browse_tab)
+        top = QtGui.QHBoxLayout()
+        self.remote_combo = QtGui.QComboBox()
+        self.refresh_btn = button("Refresh", small=True, slot=self.browse_current)
+        self.up_btn = button("Up", small=True, slot=self.go_up)
+        top.addWidget(label("Remote", "small"))
+        top.addWidget(self.remote_combo, 1)
+        top.addWidget(self.up_btn)
+        top.addWidget(self.refresh_btn)
+        bl.addLayout(top)
+
+        self.path_label = label("/", "small")
+        bl.addWidget(self.path_label)
+
+        self.file_list = QtGui.QListWidget()
+        self.file_list.setSelectionMode(QtGui.QAbstractItemView.SingleSelection)
+        self.file_list.itemDoubleClicked.connect(self._open_item)
+        self.file_list.currentRowChanged.connect(self._selection_changed)
+        bl.addWidget(self.file_list, 1)
+
+        self.browse_status = label("", "small", wrap=True)
+        bl.addWidget(self.browse_status)
+
+        self.import_btn = button(
+            "Import selected into project", variant="primary", slot=self.pull_selected
+        )
+        self.import_btn.setEnabled(False)
+        self.more_btn = button("Show more", small=True, slot=self.show_more)
+        self.more_btn.setVisible(False)
+        bl.addLayout(hbox(self.more_btn, None, self.import_btn))
+        self.tabs.addTab(browse_tab, "Browse & Import")
+
+        # ---- Tab 2: Publish Project / Package ----
+        pub_tab = QtGui.QWidget()
+        pl = QtGui.QVBoxLayout(pub_tab)
+        self.pub_remote = QtGui.QComboBox()
+        self.pub_include = QtGui.QComboBox()
+        self.pub_include.addItem("Proposal package (.zip)", "package")
+        self.pub_include.addItem("Project model (.tetragon)", "project")
+        self.pub_include.addItem("Latest build exports", "latest-build")
+        self.pub_prefix = QtGui.QLineEdit()
+        self.pub_prefix.setPlaceholderText(
+            f"Destination folder (default: {project['id']})" if project else "Destination folder"
+        )
+        pl.addWidget(label("Target remote", "small"))
+        pl.addWidget(self.pub_remote)
+        pl.addWidget(label("What to publish", "small"))
+        pl.addWidget(self.pub_include)
+        pl.addWidget(label("Remote folder / prefix", "small"))
+        pl.addWidget(self.pub_prefix)
+        self.pub_status = label(
+            "Uploads are hashed with SHA-256 and never include credentials.", "small", wrap=True
+        )
+        pl.addWidget(self.pub_status)
+        self.push_btn = button("Publish to cloud", variant="primary", slot=self.push_project)
+        self.push_btn.setEnabled(bool(project))
+        pl.addLayout(hbox(None, self.push_btn))
+        pl.addStretch(1)
+        self.tabs.addTab(pub_tab, "Publish")
+
+        # ---- Tab 3: Remotes & Setup ----
+        setup_tab = QtGui.QWidget()
+        sl = QtGui.QVBoxLayout(setup_tab)
+        self.remotes_list = QtGui.QListWidget()
+        self.remotes_list.setMaximumHeight(110)
+        sl.addWidget(self.remotes_list)
+        rem_actions = QtGui.QHBoxLayout()
+        self.test_btn = button("Test selected", small=True, slot=self.test_selected_remote)
+        self.remove_btn = button("Remove selected", small=True, slot=self.remove_selected_remote)
+        rem_actions.addWidget(self.test_btn)
+        rem_actions.addWidget(self.remove_btn)
+        rem_actions.addStretch(1)
+        sl.addLayout(rem_actions)
+
+        form = QtGui.QFormLayout()
+        self.add_name = QtGui.QLineEdit()
+        self.add_name.setPlaceholderText("e.g. studio-dropbox, client-gdrive, r2-archive, nc")
+        self.add_provider = QtGui.QComboBox()
+        for pid in logic.CLOUD_PROVIDERS:
+            self.add_provider.addItem(logic.CLOUD_PROVIDER_LABELS[pid], pid)
+        self.add_target = QtGui.QLineEdit()
+        self.add_region_or_root = QtGui.QLineEdit()
+        self.add_endpoint = QtGui.QLineEdit()
+        self.add_secret_a = QtGui.QLineEdit()
+        self.add_secret_a.setEchoMode(QtGui.QLineEdit.Password)
+        self.add_secret_b = QtGui.QLineEdit()
+        self.add_secret_b.setEchoMode(QtGui.QLineEdit.Password)
+
+        form.addRow("Remote name", self.add_name)
+        form.addRow("Provider", self.add_provider)
+        self.lbl_target = QtGui.QLabel("Root path")
+        self.lbl_extra = QtGui.QLabel("Extra")
+        self.lbl_endpoint = QtGui.QLabel("Endpoint URL")
+        self.lbl_sec_a = QtGui.QLabel("Access token")
+        self.lbl_sec_b = QtGui.QLabel("Secret / password")
+        form.addRow(self.lbl_target, self.add_target)
+        form.addRow(self.lbl_extra, self.add_region_or_root)
+        form.addRow(self.lbl_endpoint, self.add_endpoint)
+        form.addRow(self.lbl_sec_a, self.add_secret_a)
+        form.addRow(self.lbl_sec_b, self.add_secret_b)
+        sl.addLayout(form)
+
+        self.setup_status = label(
+            "Credentials are stored privately outside projects (~/.config/tetragon/cloud/, mode 0600).",
+            "small",
+            wrap=True,
+        )
+        sl.addWidget(self.setup_status)
+        self.save_remote_btn = button("Save remote", variant="primary", slot=self.save_remote)
+        sl.addLayout(hbox(None, self.save_remote_btn))
+        self.tabs.addTab(setup_tab, "Remotes & Setup")
+
+        layout.addLayout(hbox(None, button("Close", slot=self.accept)))
+
+        self.remote_combo.currentIndexChanged.connect(self._remote_changed)
+        self.add_provider.currentIndexChanged.connect(self._update_provider_fields)
+        self._update_provider_fields()
+        self.load_remotes()
+
+    def _run(self, args, callback, key="cloud"):
+        self.studio.cli(args, callback, key=key)
+
+    def _update_provider_fields(self, *_):
+        pid = self.add_provider.currentData()
+        self.add_target.clear()
+        self.add_region_or_root.clear()
+        self.add_endpoint.clear()
+        self.add_secret_a.clear()
+        self.add_secret_b.clear()
+        if pid == "dropbox":
+            self.lbl_target.setText("Root folder (optional)")
+            self.add_target.setPlaceholderText("e.g. Tetragon Cases")
+            self.lbl_extra.setVisible(False)
+            self.add_region_or_root.setVisible(False)
+            self.lbl_endpoint.setVisible(False)
+            self.add_endpoint.setVisible(False)
+            self.lbl_sec_a.setText("Access token")
+            self.add_secret_a.setPlaceholderText("Dropbox OAuth2 access token")
+            self.lbl_sec_b.setVisible(False)
+            self.add_secret_b.setVisible(False)
+        elif pid == "gdrive":
+            self.lbl_target.setText("Root folder ID")
+            self.add_target.setPlaceholderText("root (or Drive folder ID)")
+            self.lbl_extra.setVisible(True)
+            self.add_region_or_root.setVisible(True)
+            self.lbl_extra.setText("Shared Drive ID (opt)")
+            self.add_region_or_root.setPlaceholderText("Optional Shared Drive ID")
+            self.lbl_endpoint.setVisible(False)
+            self.add_endpoint.setVisible(False)
+            self.lbl_sec_a.setText("Access token")
+            self.add_secret_a.setPlaceholderText("Google OAuth2 access token")
+            self.lbl_sec_b.setVisible(False)
+            self.add_secret_b.setVisible(False)
+        elif pid == "s3":
+            self.lbl_target.setText("Bucket name")
+            self.add_target.setPlaceholderText("my-architecture-bucket")
+            self.lbl_extra.setVisible(True)
+            self.add_region_or_root.setVisible(True)
+            self.lbl_extra.setText("Region / prefix")
+            self.add_region_or_root.setPlaceholderText("eu-north-1 (empty with an endpoint)")
+            self.lbl_endpoint.setVisible(True)
+            self.add_endpoint.setVisible(True)
+            self.lbl_endpoint.setText("HTTPS endpoint (opt)")
+            self.add_endpoint.setPlaceholderText("https://<account>.r2.cloudflarestorage.com")
+            self.lbl_sec_a.setText("Access key ID")
+            self.add_secret_a.setPlaceholderText("AKIA... or R2 key ID")
+            self.lbl_sec_b.setVisible(True)
+            self.add_secret_b.setVisible(True)
+            self.lbl_sec_b.setText("Secret access key")
+            self.add_secret_b.setPlaceholderText("S3 secret access key")
+        elif pid == "nextcloud":
+            self.lbl_target.setText("Nextcloud HTTPS URL")
+            self.add_target.setPlaceholderText("https://cloud.example.dk")
+            self.lbl_extra.setVisible(True)
+            self.add_region_or_root.setVisible(True)
+            self.lbl_extra.setText("Root folder (opt)")
+            self.add_region_or_root.setPlaceholderText("e.g. Projects")
+            self.lbl_endpoint.setVisible(False)
+            self.add_endpoint.setVisible(False)
+            self.lbl_sec_a.setText("Username")
+            self.add_secret_a.setEchoMode(QtGui.QLineEdit.Normal)
+            self.add_secret_a.setPlaceholderText("Nextcloud username")
+            self.lbl_sec_b.setVisible(True)
+            self.add_secret_b.setVisible(True)
+            self.lbl_sec_b.setText("App Password")
+            self.add_secret_b.setPlaceholderText("Nextcloud App Password")
+        if pid != "nextcloud":
+            self.add_secret_a.setEchoMode(QtGui.QLineEdit.Password)
+
+    def load_remotes(self):
+        self.browse_status.setText("Loading cloud remotes…")
+
+        def done(code, out, err):
+            ok, data = logic.parse_cli_result(code, out, err)
+            if not ok:
+                self.browse_status.setText(str(data))
+                return
+            self.remotes = data.get("remotes") or []
+            self.remote_combo.blockSignals(True)
+            self.remote_combo.clear()
+            self.pub_remote.clear()
+            self.remotes_list.clear()
+            for r in self.remotes:
+                title = f"{r['name']} ({r.get('provider_label', r['provider'])})"
+                if r.get("configured"):
+                    self.remote_combo.addItem(title, r["name"])
+                    self.pub_remote.addItem(title, r["name"])
+                state = "configured" if r.get("configured") else "missing credentials"
+                state = r.get("problem") or state
+                self.remotes_list.addItem(f"{title} · {state}")
+            self.remote_combo.blockSignals(False)
+            has_remotes = self.remote_combo.count() > 0
+            self.refresh_btn.setEnabled(has_remotes)
+            self.up_btn.setEnabled(False)
+            self.push_btn.setEnabled(has_remotes and bool(self.studio.project))
+            if has_remotes:
+                self.current_path = ""
+                self.browse_current()
+            else:
+                self.file_list.clear()
+                self.browse_status.setText(
+                    "No cloud remotes configured yet. Open 'Remotes & Setup' to connect "
+                    "Dropbox, Google Drive, S3, or Nextcloud."
+                )
+
+        self._run(logic.cloud_list_args(), done, key="cloud-list")
+
+    def _remote_changed(self, *_):
+        self.current_path = ""
+        if self.remote_combo.currentData():
+            self.browse_current()
+
+    def browse_current(self):
+        self.entries = []
+        self.next_cursor = None
+        self.file_list.clear()
+        self.import_btn.setEnabled(False)
+        self.show_more()
+
+    def show_more(self):
+        """The folder's next files, after those already listed."""
+        name = self.remote_combo.currentData()
+        if not name:
+            return
+        self.browse_status.setText(f"Listing {name}:/{self.current_path}…")
+        self.more_btn.setVisible(False)
+
+        def done(code, out, err):
+            ok, data = logic.parse_cli_result(code, out, err)
+            if not ok:
+                self.browse_status.setText(str(data))
+                return
+            entries = data.get("entries") or []
+            self.entries += entries
+            self.next_cursor = data.get("next_cursor")
+            self.more_btn.setVisible(bool(self.next_cursor))
+            self.path_label.setText(f"{name}:/{self.current_path}")
+            self.up_btn.setEnabled(bool(self.current_path))
+            for item in entries:
+                prefix = "[DIR] " if item.get("is_dir") else ""
+                size = f" ({item['size']} B)" if item.get("size") is not None else ""
+                self.file_list.addItem(f"{prefix}{item['name']}{size}")
+            more = "; the folder has more" if self.next_cursor else ""
+            self.browse_status.setText(f"{len(self.entries)} items{more}")
+
+        args = logic.cloud_ls_args(name, self.current_path, cursor=self.next_cursor)
+        self._run(args, done, key="cloud-ls")
+
+    def go_up(self):
+        if "/" in self.current_path:
+            self.current_path = self.current_path.rsplit("/", 1)[0]
+        else:
+            self.current_path = ""
+        self.browse_current()
+
+    def _open_item(self, _item):
+        row = self.file_list.currentRow()
+        if 0 <= row < len(self.entries) and self.entries[row].get("is_dir"):
+            self.current_path = self.entries[row]["path"]
+            self.browse_current()
+
+    def _selection_changed(self, row):
+        ok = (
+            bool(self.studio.project)
+            and 0 <= row < len(self.entries)
+            and not self.entries[row].get("is_dir")
+        )
+        self.import_btn.setEnabled(ok)
+
+    def pull_selected(self):
+        row = self.file_list.currentRow()
+        project = self.studio.project
+        name = self.remote_combo.currentData()
+        if not (project and name and 0 <= row < len(self.entries)):
+            return
+        entry = self.entries[row]
+        if entry.get("is_dir"):
+            return
+        self.import_btn.setEnabled(False)
+        self.browse_status.setText(f"Downloading and hashing {entry['name']}…")
+
+        def done(code, out, err):
+            self.import_btn.setEnabled(True)
+            ok, data = logic.parse_cli_result(code, out, err)
+            if not ok:
+                self.browse_status.setText(str(data))
+                return
+            self.imported_count += 1
+            if self.studio.project:
+                self.studio.project["revision"] = data.get("revision", project["revision"])
+            sha = (data.get("sha256") or "")[:12]
+            self.browse_status.setText(
+                f"Imported {entry['name']} (SHA-256 {sha}…, rev {data.get('revision')})."
+            )
+
+        self._run(
+            logic.cloud_pull_reference_args(
+                name, entry["path"], project["id"], project["revision"]
+            ),
+            done,
+            key="cloud-pull",
+        )
+
+    def push_project(self):
+        project = self.studio.project
+        name = self.pub_remote.currentData()
+        if not (project and name):
+            return
+        self.push_btn.setEnabled(False)
+        include = self.pub_include.currentData()
+        prefix = self.pub_prefix.text().strip()
+        self.pub_status.setText(f"Uploading {include} to {name}…")
+
+        def done(code, out, err):
+            self.push_btn.setEnabled(True)
+            ok, data = logic.parse_cli_result(code, out, err)
+            if not ok:
+                self.pub_status.setText(str(data))
+                return
+            uploads = data.get("uploads") or []
+            said = "Published."
+            if uploads:
+                first = uploads[0]
+                said = (
+                    f"Published {len(uploads)} file(s) to {name}:/{first['path']} "
+                    f"(SHA-256 {first['sha256'][:12]}…)."
+                )
+            self.pub_status.setText("\n".join([said, *data.get("warnings", [])]))
+
+        self._run(
+            logic.cloud_push_args(project["id"], name, prefix=prefix, include=include),
+            done,
+            key="cloud-push",
+        )
+
+    def save_remote(self):
+        name = self.add_name.text().strip().lower()
+        pid = self.add_provider.currentData()
+        if not name:
+            self.setup_status.setText("Enter a remote name (e.g. studio-dropbox).")
+            return
+        cfg = {}
+        sec = {}
+        if pid == "dropbox":
+            if self.add_target.text().strip():
+                cfg["root_path"] = self.add_target.text().strip()
+            sec["access_token"] = self.add_secret_a.text().strip()
+        elif pid == "gdrive":
+            cfg["root_folder_id"] = self.add_target.text().strip() or "root"
+            if self.add_region_or_root.text().strip():
+                cfg["drive_id"] = self.add_region_or_root.text().strip()
+            sec["access_token"] = self.add_secret_a.text().strip()
+        elif pid == "s3":
+            cfg["bucket"] = self.add_target.text().strip()
+            if self.add_region_or_root.text().strip():
+                cfg["region"] = self.add_region_or_root.text().strip()
+            if self.add_endpoint.text().strip():
+                cfg["endpoint"] = self.add_endpoint.text().strip()
+            sec["access_key_id"] = self.add_secret_a.text().strip()
+            sec["secret_access_key"] = self.add_secret_b.text().strip()
+        elif pid == "nextcloud":
+            cfg["url"] = self.add_target.text().strip()
+            if self.add_region_or_root.text().strip():
+                cfg["root_path"] = self.add_region_or_root.text().strip()
+            sec["username"] = self.add_secret_a.text().strip()
+            sec["password"] = self.add_secret_b.text().strip()
+        try:
+            secret_path, temp_dir = logic.write_cloud_secret_temp(sec)
+        except OSError as exc:
+            self.setup_status.setText(f"Could not stage private credentials: {exc}")
+            return
+        self.save_remote_btn.setEnabled(False)
+        self.setup_status.setText(f"Saving {name}…")
+
+        def done(code, out, err):
+            logic._remove_key_file(secret_path, temp_dir)
+            self.save_remote_btn.setEnabled(True)
+            ok, data = logic.parse_cli_result(code, out, err)
+            if not ok:
+                self.setup_status.setText(str(data))
+                return
+            self.add_secret_a.clear()
+            self.add_secret_b.clear()
+            self.setup_status.setText(f"Saved remote '{name}' ({pid}).")
+            self.load_remotes()
+
+        self._run(
+            logic.cloud_add_args(name, pid, config=cfg, secret_file=secret_path),
+            done,
+            key="cloud-add",
+        )
+
+    def test_selected_remote(self):
+        row = self.remotes_list.currentRow()
+        if not (0 <= row < len(self.remotes)):
+            return
+        name = self.remotes[row]["name"]
+        self.setup_status.setText(f"Testing {name}…")
+
+        def done(code, out, err):
+            ok, data = logic.parse_cli_result(code, out, err)
+            if ok:
+                acct = data.get("account") or data.get("bucket") or "connected"
+                self.setup_status.setText(f"Connection OK: {name} ({acct}).")
+            else:
+                self.setup_status.setText(f"Test failed: {data}")
+
+        self._run(logic.cloud_test_args(name), done, key="cloud-test")
+
+    def remove_selected_remote(self):
+        row = self.remotes_list.currentRow()
+        if not (0 <= row < len(self.remotes)):
+            return
+        name = self.remotes[row]["name"]
+
+        def done(code, out, err):
+            ok, data = logic.parse_cli_result(code, out, err)
+            self.setup_status.setText(f"Removed '{name}'." if ok else str(data))
+            self.load_remotes()
+
+        self._run(logic.cloud_remove_args(name), done, key="cloud-remove")
+
+
 class SourcesPage(Page):
     def __init__(self, studio):
         super().__init__(studio)
@@ -2859,7 +3336,8 @@ class SourcesPage(Page):
         self.subtitle = ElidedLabel("", role="small")
         self.body.addWidget(self.subtitle)
         self.case_button = button("Import FilArkiv case…", slot=self.import_case)
-        self.body.addWidget(self.case_button)
+        self.cloud_button = button("Cloud storage…", slot=self.open_cloud_storage)
+        self.body.addLayout(hbox(self.case_button, self.cloud_button, None, spacing=6))
 
         self.drop, drop = card("drop", margins=14, spacing=4)
         self.drop.setAcceptDrops(True)
@@ -2980,6 +3458,7 @@ class SourcesPage(Page):
         self.drop.setVisible(bool(project))
         self.add_button.setEnabled(bool(project))
         self.case_button.setVisible(bool(project))
+        self.cloud_button.setVisible(bool(project))
         # The drop zone already invites the first file; a second empty message only repeats it.
         self.empty.setVisible(False)
         self.subtitle.setText(
@@ -3041,7 +3520,11 @@ class SourcesPage(Page):
         if not project:
             self.pages_card.hide()
             return
-        args = ["call", "archive_candidates", json.dumps({"project_id": project["id"], "limit": 10})]
+        args = [
+            "call",
+            "archive_candidates",
+            json.dumps({"project_id": project["id"], "limit": 10}),
+        ]
 
         def done(code, out, err):
             ok, data = logic.parse_cli_result(code, out, err)
@@ -3180,6 +3663,14 @@ class SourcesPage(Page):
                 self.banner.show_message("error", message + " Check Sources before retrying.")
 
         self.studio.add_sources(dialog.files, done, note=dialog.note)
+
+    def open_cloud_storage(self):
+        if not self.studio.project:
+            return
+        dialog = CloudStorageDialog(self.studio)
+        dialog.exec()
+        if dialog.imported_count:
+            self.refresh()
 
     def choose(self):
         paths, _ = QtGui.QFileDialog.getOpenFileNames(
@@ -4877,13 +5368,12 @@ class ProfileEditor(QtGui.QWidget):
         self.table.itemChanged.connect(self.table_edited)
         self.table.itemSelectionChanged.connect(self.table_selected)
         ring_layout.addWidget(self.table)
-        ring_layout.addLayout(
-            hbox(
-                label("Click an edge on the canvas to add a vertex.", "faint"),
-                None,
-                button("Delete vertex", variant="ghost", small=True, slot=self.delete_vertex),
-            )
+        vertex_row = hbox(
+            label("Click an edge on the canvas to add a vertex.", "faint", wrap=True),
+            button("Delete vertex", variant="ghost", small=True, slot=self.delete_vertex),
         )
+        vertex_row.setStretch(0, 1)
+        ring_layout.addLayout(vertex_row)
         layout.addWidget(rings)
 
         generators, gen_layout = card(spacing=6)

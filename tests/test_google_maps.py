@@ -298,3 +298,26 @@ def test_the_google_tools_pass_their_schemas(settings):
     assert found.structuredContent["results"][0]["easting"] == 724351.93
     assert view.structuredContent["source"] == "Google Street View"
     assert KEY not in json.dumps(view.structuredContent)
+
+
+def test_streetview_accepts_dotted_business_pano_id_and_rejects_traversal(settings):
+    google = Google()
+    original = google.__call__
+
+    def handler(request):
+        response = original(request)
+        if request.url.path.endswith("/metadata"):
+            data = response.json()
+            data["pano_id"] = "CAoSFkNJSE0wb2dLRUlDQWdJRDRvdlRBVVE."
+            data["copyright"] = "© Business View Denmark"
+            return httpx.Response(200, json=data)
+        return response
+
+    maps = GoogleMaps(settings, httpx.MockTransport(handler))
+    service = Tetragon(settings)
+    service.maps = maps
+    view = service.street_view(*TARGET)
+    assert view["pano_id"] == "CAoSFkNJSE0wb2dLRUlDQWdJRDRvdlRBVVE."
+    for bad in ("..secret", ".leading", "a/b", "id&key=x", ""):
+        with pytest.raises(ValueError, match="Invalid panorama ID"):
+            maps.streetview_image(bad, 0.0)

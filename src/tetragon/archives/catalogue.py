@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from tetragon.archives.policy import sanitize_landing_url
+from tetragon.archives.policy import municipality_key, sanitize_landing_url
 from tetragon.storage import contained
 
 SCHEMA_VERSION = 1
@@ -369,6 +369,9 @@ class ArchiveCatalogue:
             res = check.execute("PRAGMA integrity_check").fetchone()
             if not res or res[0] != "ok":
                 raise ValueError("Catalogue backup failed SQLite integrity check")
+            tables = {r[0] for r in check.execute("SELECT name FROM sqlite_master")}
+            if not {"schema_migrations", "archive_cases", "acquisitions"} <= tables:
+                raise ValueError(f"{source.name} is not an archive catalogue backup")
         finally:
             check.close()
         with self._write_lock():
@@ -772,8 +775,10 @@ class ArchiveCatalogue:
             clauses.append("a.project_id = ?")
             params.append(project_id)
         if municipality:
-            clauses.append("a.municipality = ?")
-            params.append(municipality)
+            # Rows from before codes were normalised hold "101" for "0101".
+            code = municipality_key(municipality)
+            clauses.append("a.municipality IN (?, ?)")
+            params += [code, code.lstrip("0")]
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self.read_connection() as conn:
             total = conn.execute(

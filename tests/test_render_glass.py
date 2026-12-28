@@ -346,10 +346,15 @@ def test_plain_interiors_are_unfurnished_in_blender(tmp_path):
     common = dict(width=320, height=240, samples=8, device="cpu", context="courtyard",
                   photoreal=True)  # fmt: skip
     cases = {"furnished": RenderOptions(**common),
-             "plain": RenderOptions(**common, plain_interior_ids=panes)}  # fmt: skip
+             "plain": RenderOptions(**common, plain_interior_ids=panes),
+             "guard": RenderOptions(**common, plain_interior_ids=panes)}  # fmt: skip
     for name, options in cases.items():
         directory = tmp_path / name
         (directory / "assets").mkdir(parents=True)
+        if name == "guard":
+            for entry in meshes:
+                if entry["element_id"] in panes[:4]:
+                    entry["room_backing"] = False
         (directory / "mesh.json").write_text(json.dumps(mesh))
         request = {**options.model_dump(mode="json"), "assets": None, "balcony_layout": []}
         (directory / "request.json").write_text(json.dumps(request))
@@ -364,7 +369,7 @@ w = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(w)
 root = Path({str(tmp_path)!r})
 out = {{}}
-for case in ("furnished", "plain"):
+for case in ("furnished", "plain", "guard"):
     w.main(root / case)
     room = bpy.data.objects.get("Illustrative 3D window interiors")
     plants = [o.name for o in bpy.data.objects if o.name.startswith("Illustrative windowsill")]
@@ -379,3 +384,4 @@ print("RESULT" + json.dumps(out))
     out = _blender_probe(blender, probe)
     assert out["plain"]["faces"] == 9 * len(panes) and out["plain"]["plants"] == 0, out
     assert out["furnished"]["faces"] > out["plain"]["faces"]
+    assert out["guard"]["faces"] == 9 * (len(panes) - 4), out

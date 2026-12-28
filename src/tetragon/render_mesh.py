@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 
 from tetragon.wall_arcs import host_for
 
@@ -489,6 +490,22 @@ def coated_metal(spec, role):
     return role == "metal" and any(word in material for word in COATINGS)
 
 
+def _alloy(material):
+    if "aluminium" in material or "aluminum" in material:
+        return "aluminium"
+    if "stainless steel" in material or "rustfrit stål" in material:
+        return "stainless"
+    return None
+
+
+def _metal_finish(spec, role):
+    if role != "metal":
+        return None
+    if coated_metal(spec, role):
+        return "coated"
+    return _alloy(spec.get("material", "").lower())
+
+
 def material_role(spec, index, count, host=None):
     """A solid's render material. `host`: a curtain system's form, which its parts follow."""
     kind = spec["kind"]
@@ -503,6 +520,14 @@ def material_role(spec, index, count, host=None):
         if "zinc" in material:
             return "zinc"
         return "plaster"
+    if kind in ("sweep", "form", "cornice", "wall", "railing") and not spec.get("curtain"):
+        material = spec.get("material", "").lower()
+        if re.search(r"\b(render|stucco|kalkpuds|puds)\b", material):
+            return "plaster"
+        if kind in ("sweep", "form", "railing") and (
+            "glass clamp" in material or (_alloy(material) and "glass" not in material)
+        ):
+            return "metal"
     if kind == "form":  # Model In-Place: by its material
         material = spec.get("material", "").lower()
         for word, role in (("brick", "brick"), ("timber", "deck"), ("wood", "deck"),
@@ -682,9 +707,9 @@ def export_mesh(objects, project, path):
             )
             # A brick head arch is its own mesh, with UVs for its radial joints (stik_mesh).
             stik = index == arch and role == "brick"
-            coated = coated_metal(own, role)
+            finish = _metal_finish(own, role)
             group = groups.setdefault(
-                (role, color, stik, coated), {"vertices": [], "triangles": []}
+                (role, color, stik, finish), {"vertices": [], "triangles": []}
             )
             if stik:
                 vertices, faces, uv = stik_mesh(
@@ -699,13 +724,15 @@ def export_mesh(objects, project, path):
             triangles += len(faces)
             if triangles > 5_000_000:
                 raise ValueError("Render mesh exceeds five million triangles")
-        for (role, color, stik, coated), geometry in groups.items():
+        for (role, color, stik, finish), geometry in groups.items():
             entry = {"element_id": spec["id"], "role": role, **geometry}
             if color:
                 entry["display_color"] = color
-            if coated:
-                # Painted steel: the worker keeps it painted under a galvanised metal_finish.
-                entry["finish"] = "coated"
+            if finish:
+                entry["finish"] = finish
+            # A glass guard, canopy or custom solid is not evidence of a room behind it.
+            if role == "glass" and spec["kind"] in ("balcony", "railing", "sweep", "form"):
+                entry["room_backing"] = False
             if stik:
                 # The worker's stik texture: joints across u at whole multiples of this.
                 entry["joint_pitch_m"] = STIK_PITCH_MM / 1000
