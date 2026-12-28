@@ -36,6 +36,19 @@ def unframe(svg, label_backing=True):
     namespace = "http://www.w3.org/2000/svg"
     ET.register_namespace("", namespace)
     root = ET.fromstring(svg)
+    # The paper starts at the viewBox origin. Positioned white rectangles also
+    # occur at the root for roof pitches and must survive on dark fills.
+    frame = (root.get("viewBox") or "").split()
+
+    def paper(rect):
+        if len(frame) != 4:
+            return rect.get("x") is None and rect.get("y") is None
+        bounds = [rect.get(key, "0") for key in ("x", "y", "width", "height")]
+        try:
+            return all(float(a) == float(b) for a, b in zip(bounds, frame, strict=True))
+        except ValueError:
+            return bounds == ["0", "0", "100%", "100%"]
+
     for parent in root.iter():
         for child in list(parent):
             if child.get("class") == "annotation-street":
@@ -50,6 +63,7 @@ def unframe(svg, label_backing=True):
                     parent is root
                     and child.tag == "{" + namespace + "}rect"
                     and child.get("fill") == "white"
+                    and paper(child)
                 )
             ):
                 parent.remove(child)

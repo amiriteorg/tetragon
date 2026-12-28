@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tetragon import studio
+from tetragon.bbr_units import summarize_building_units
 
 FIXTURES = Path(__file__).parent / "fixtures" / "studio"
 SESSION = "9ff4a035-cb9c-44b0-adbd-60a870641cc2"
@@ -148,6 +149,7 @@ def test_backend_argument_builders_validate_inputs():
         "360",
     ]
     assert "--storeys" in studio.outline_project_args(dar, "jm-4", "J.M. 4", storeys=3)
+    assert "--party-lines" in studio.outline_project_args(dar, "jm-4", "J.M. 4", party_lines=True)
     assert studio.skraafoto_view_args(
         "skraafotos2025", "2025_00_00_2_0000_00000001_100mm", 681990, 6153303, height=21.4
     ) == [
@@ -601,6 +603,22 @@ def test_bbr_facts_are_formatted_and_codes_stay_visible():
     assert dict(studio.bbr_facts({"wall_material": "Mursten", "storeys": None})) == {
         "Walls": "Mursten"
     }
+
+
+def test_registered_units_are_rows_beside_the_bbr_facts():
+    pair = [{"enh026EnhedensSamledeAreal": a, "enh020EnhedensAnvendelse": "140"} for a in (80, 90)]
+    units = summarize_building_units(
+        [{**u, "id_lokalId": f"{f}{i}", "etage": f, "opgang": "s"}
+         for f in ("1", "2", "3") for i, u in enumerate(pair[: 1 if f == "3" else 2])],
+        [{"id_lokalId": f, "eta006BygningensEtagebetegnelse": f"0{f}"} for f in ("1", "2", "3")],
+        [{"id_lokalId": "s"}],
+        [],
+    )  # fmt: skip
+    facts = dict(studio.unit_facts(units))
+    assert facts["Units"] == "5 units, 1 stairwell"
+    assert facts["By floor"].splitlines()[-1] == "3: 1 unit (80 m²)"
+    assert "Floor 3: BBR has 1 unit (80 m²); floors 1, 2 have 2 each." in facts["To check"]
+    assert studio.unit_facts(None) == studio.unit_facts({"total_units": 0}) == []
 
 
 def test_photo_dates_and_year_labels_stay_distinct():

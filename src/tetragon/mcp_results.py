@@ -481,8 +481,8 @@ class SkraafotoView(Result):
 
 
 class SiteOverview(Result):
-    """site_overview: bbr is null where the address has no BBR building; maps.ortho is left
-    out where the orthophoto can't be fetched."""
+    """site_overview: bbr is null where the address has no BBR building; maps.basis and
+    maps.ortho are left out where they can't be fetched, and units where BBR has none."""
 
     address: dict[str, Any]
     bbr: dict[str, Any] | None
@@ -626,3 +626,49 @@ class ArchiveAttachResult(Result):
     derivative_id: str | None
     duplicate: bool
     warnings: list[Any]
+
+
+class CloudRemotesResult(Result):
+    """cloud_list_remotes: configured Dropbox, Google Drive, S3 and Nextcloud remotes (no secrets)."""
+
+    providers: list[dict[str, Any]]
+    remotes: list[dict[str, Any]]
+
+
+class CloudBrowseResult(Result):
+    """cloud_browse: one bounded folder listing from a configured cloud remote."""
+
+    remote: str
+    provider: str
+    path: str
+    entries: list[dict[str, Any]]
+    next_cursor: str | None
+
+
+class CloudPullResult(Result):
+    """cloud_pull_reference: cloud file downloaded, SHA-256 verified and attached as a reference."""
+
+    dry_run: bool
+    valid: bool
+    project_id: str
+    revision: int
+    remote: str
+    provider: str
+    remote_path: str
+    reference_id: str | None
+    sha256: str
+    size: int
+    note: str
+    duplicate: bool
+
+
+class CloudPushResult(Result):
+    """cloud_push_project: project JSON, latest build or proposal package uploaded to cloud storage."""
+
+    dry_run: bool
+    project_id: str
+    revision: int
+    remote: str
+    include: str
+    warnings: list[str]
+    uploads: list[dict[str, Any]]

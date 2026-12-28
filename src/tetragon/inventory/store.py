@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from tetragon.inventory.preset import InventoryPreset
+from tetragon.inventory.preset import InventoryPreset, normalize_municipality_code
 from tetragon.storage import contained
 
 SCHEMA_VERSION = 1
@@ -296,6 +296,42 @@ class InventoryStore:
                     (version, name, _now_utc()),
                 )
 
+    @contextmanager
+    def syncing(self, run_id: str):
+        """Hold a run while it is synced. A second process that fetched the same pages would
+        count them twice."""
+        path = contained(self.workspace_root, self.directory / f".sync-{safe_run_id(run_id)}.lock")
+        with path.open("a") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError(f"Inventory run {run_id!r} is already being synced") from None
+            yield
+
+    def pinned_instant(self, run_id: str) -> str | None:
+        """The instant an existing run reads the registers at."""
+        with self.read_connection() as conn:
+            row = conn.execute(
+                "SELECT effective_utc FROM inventory_runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            return row["effective_utc"] if row else None
+
+    def latest_run_id(self) -> str | None:
+        """The run to read when none is named: the newest complete one of the largest area, so
+        that an outage or a pilot doesn't hide it, or else the newest that holds a building."""
+        with self.read_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT run_id FROM inventory_runs
+                ORDER BY complete DESC,
+                         complete * json_array_length(expected_municipalities_json) DESC,
+                         total_unique_buildings > 0 DESC,
+                         created_at DESC, run_id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            return row["run_id"] if row else None
+
     def schema_version(self) -> int:
         with self.read_connection() as conn:
             row = conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()
@@ -329,6 +365,9 @@ class InventoryStore:
             res = check.execute("PRAGMA integrity_check").fetchone()
             if not res or res[0] != "ok":
                 raise ValueError("Inventory backup failed SQLite integrity check")
+            tables = {r[0] for r in check.execute("SELECT name FROM sqlite_master")}
+            if not {"schema_migrations", "inventory_runs"} <= tables:
+                raise ValueError(f"{source.name} is not an inventory backup")
         finally:
             check.close()
         with self._write_lock():
@@ -374,8 +413,16 @@ class InventoryStore:
                         f"Cannot resume run {run_id!r}: snapshot timestamp mismatch "
                         f"(existing {existing['effective_utc']}, requested {eff_utc})"
                     )
+                if json.loads(existing["source_checksums_json"]) != (source_checksums or {}):
+                    raise ValueError(
+                        f"Cannot resume run {run_id!r}: it was made from other source files; "
+                        "use a new run ID"
+                    )
                 conn.execute(
-                    "UPDATE inventory_runs SET state = 'running', updated_at = ? WHERE run_id = ?",
+                    """
+                    UPDATE inventory_runs SET state = 'running', complete = 0, updated_at = ?
+                    WHERE run_id = ?
+                    """,
                     (now, run_id),
                 )
             else:
@@ -572,33 +619,51 @@ class InventoryStore:
             conn.execute("UPDATE inventory_runs SET updated_at = ? WHERE run_id = ?", (now, run_id))
         return inserted
 
-    def restart_partition_cursor(self, run_id: str, municipality: str, entity: str) -> None:
-        """Reset only the cursor on an expired-cursor partition while retaining stored rows."""
-        now = _now_utc()
+    def clear_partition(self, run_id: str, municipality: str) -> None:
+        """Take out a municipality's buildings, entrances, counts and exceptions, to read it
+        again from the start."""
         with self.write_transaction() as conn:
+            self._clear_partition(conn, run_id, municipality)
+
+    def _clear_partition(self, conn: sqlite3.Connection, run_id: str, municipality: str) -> None:
+        of_partition = (run_id, municipality)
+        for table in ("inventory_buildings", "inventory_exceptions", "inventory_audit"):
+            conn.execute(f"DELETE FROM {table} WHERE run_id = ? AND municipality = ?", of_partition)
+        conn.execute(
+            "INSERT INTO inventory_audit (run_id, municipality) VALUES (?, ?)", of_partition
+        )
+        conn.execute(
+            """
+            UPDATE inventory_partitions
+            SET status = 'pending', last_cursor = NULL, pages_fetched = 0, rows_seen = 0,
+                rows_kept = 0, error_message = '', updated_at = ?
+            WHERE run_id = ? AND municipality = ?
+            """,
+            (_now_utc(), *of_partition),
+        )
+
+    def start_partition_over(self, run_id: str, municipality: str) -> None:
+        """Clear a municipality whose cursor was refused, and note that its reading started over."""
+        with self.write_transaction() as conn:
+            self._clear_partition(conn, run_id, municipality)
             conn.execute(
                 """
-                UPDATE inventory_partitions
-                SET last_cursor = NULL,
-                    status = 'in_progress',
-                    restarts = restarts + 1,
-                    updated_at = ?
-                WHERE run_id = ? AND municipality = ? AND entity = ?
+                UPDATE inventory_partitions SET restarts = restarts + 1
+                WHERE run_id = ? AND municipality = ? AND entity = 'BBR_Bygning'
                 """,
-                (now, run_id, municipality, entity),
+                (run_id, municipality),
             )
             conn.execute(
                 """
                 INSERT INTO inventory_exceptions (
-                    run_id, municipality, building_id, husnummer_id,
-                    code, severity, detail, created_at
-                ) VALUES (?, ?, '', '', 'cursor_restarted', 'info', ?, ?)
+                    run_id, municipality, code, severity, detail, created_at
+                ) VALUES (?, ?, 'cursor_restarted', 'info', ?, ?)
                 """,
                 (
                     run_id,
                     municipality,
-                    f"Restarted {entity} pagination at pinned snapshot instant after cursor expiry",
-                    now,
+                    "Read again from the first page, at the same instant: the cursor was refused",
+                    _now_utc(),
                 ),
             )
 
@@ -844,12 +909,16 @@ class InventoryStore:
             incomplete_b = [
                 m for m in expected_munis if (b_parts.get(m) or {}).get("status") != "completed"
             ]
-            failed_dar = [
-                m for m in expected_munis if (dar_parts.get(m) or {}).get("status") == "failed"
-            ]
-            incomplete_dar = [
-                m for m in expected_munis if (dar_parts.get(m) or {}).get("status") != "completed"
-            ]
+            joins = {(dar_parts.get(m) or {}).get("status") for m in expected_munis} | {
+                r["status"]
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT status FROM inventory_partitions
+                    WHERE run_id = ? AND entity = 'BBR_Opgang'
+                    """,
+                    (run_id,),
+                )
+            }
 
             reasons = []
             if incomplete_b:
@@ -860,9 +929,9 @@ class InventoryStore:
                 )
 
             complete = not reasons
-            if failed_dar:
+            if "failed" in joins:
                 dar_status = "failed"
-            elif incomplete_dar:
+            elif joins != {"completed"}:
                 dar_status = "partial"
             else:
                 dar_status = "complete"
@@ -1081,10 +1150,8 @@ class InventoryStore:
             offset = int(cursor)
         with self.read_connection() as conn:
             if run_id is None:
-                latest = conn.execute(
-                    "SELECT run_id FROM inventory_runs ORDER BY created_at DESC, run_id DESC LIMIT 1"
-                ).fetchone()
-                if latest is None:
+                run_id = self.latest_run_id()
+                if run_id is None:
                     return {
                         "run_id": None,
                         "complete": False,
@@ -1093,7 +1160,6 @@ class InventoryStore:
                         "next_cursor": None,
                         "warnings": ["No inventory runs stored in this workspace yet."],
                     }
-                run_id = latest["run_id"]
             else:
                 safe_run_id(run_id)
                 if not conn.execute(
@@ -1109,7 +1175,7 @@ class InventoryStore:
             params: list[Any] = [run_id]
             if municipality:
                 clauses.append("b.municipality = ?")
-                params.append(municipality)
+                params.append(normalize_municipality_code(municipality))
             if building_id:
                 clauses.append("b.building_id = ?")
                 params.append(building_id)
@@ -1122,23 +1188,26 @@ class InventoryStore:
             if unresolved_only:
                 clauses.append("b.entrance_count = 0")
             if query:
-                like = f"%{query.strip()}%"
+                # SQLite's own LIKE only knows A-Z: østerbrogade would not find Østerbrogade.
+                sought = query.strip().casefold()
+                conn.create_function(
+                    "has", 1, lambda text: sought in (text or "").casefold(), deterministic=True
+                )
                 clauses.append(
                     """
                     (
-                        b.building_id LIKE ?
-                        OR b.primary_address LIKE ?
-                        OR b.street_name LIKE ?
+                        has(b.building_id)
+                        OR has(b.primary_address)
+                        OR has(b.street_name)
                         OR EXISTS (
                             SELECT 1 FROM inventory_entrances e
                             WHERE e.run_id = b.run_id
                               AND e.building_id = b.building_id
-                              AND e.address_text LIKE ?
+                              AND has(e.address_text)
                         )
                     )
                     """
                 )
-                params.extend([like, like, like, like])
             where_sql = " AND ".join(clauses)
             rows = [
                 dict(r)

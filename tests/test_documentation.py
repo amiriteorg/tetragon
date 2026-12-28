@@ -756,3 +756,17 @@ def test_dimension_label_longer_than_its_line_goes_past_the_outer_end():
     x, y = dimension_label_point((0, 0), (3, 4), "Ca. 500")
     d = (half_500 := label_width("Ca. 500", 2.5) / 2) + 1.5
     assert (x, y) == pytest.approx((3 + 0.6 * d, 4 + 0.8 * d)) and half_500 > 2.5
+
+
+@pytest.mark.parametrize("scale", [50, 100, 200])
+def test_a_party_line_label_clears_the_wall_at_every_scale(scale):
+    from tetragon.documentation import _party_line
+    from tetragon.models import Wall
+
+    wall = Wall(
+        id="p", storey="s", start=(0, 0), end=(0, 9000), height_mm=2800, thickness_mm=200,
+        role="interior", party_wall=True,
+    )  # fmt: skip
+    across, along = _party_line(wall, 1200, scale)["offset_mm"]
+    assert abs(across) == pytest.approx(200 / 2 / scale + 1)
+    assert abs(along) == 5

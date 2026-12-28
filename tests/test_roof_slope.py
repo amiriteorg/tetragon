@@ -34,3 +34,14 @@ def test_a_plane_split_by_a_dormer_gets_one_mark_on_its_largest_piece():
     (mark,) = marks([small, big])
     assert mark[0] == (4000, 0)
     assert label(39.8) == "40°" and label(22.5) == "22.5°"
+
+
+def test_neighbouring_pitches_clear_each_other_and_their_arrows():
+    from tetragon.architectural_drawings import roof_pitch_boxes
+
+    arrows = [((10, 4), (10, 16), "54.5°"), ((15, 4), (15, 16), "54.5°")]
+    a, b = roof_pitch_boxes(arrows)
+    assert a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]
+    for left, top, right, bottom in (a, b):
+        assert right - left >= 7 and bottom - top >= 3
+        assert all(x < left or x > right for x in (10, 15))

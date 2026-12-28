@@ -3,6 +3,8 @@
 import json
 import os
 import subprocess
+import tomllib
+from datetime import date
 from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import patch
@@ -234,7 +236,7 @@ def test_config_handles_empty_timeout_and_bad_credential_dir_or_file(tmp_path, m
 
 
 def test_the_pillow_exception_still_holds():
-    """CI's pip-audit ignores CVE-2026-137940: ImageMath in Pillow 13.0.0 and older can crash.
+    """pip-audit and osv-scanner ignore CVE-2026-137940: ImageMath in Pillow 13.0.0 and older can crash.
 
     No fixed version exists yet. The exception is safe while Tetragon doesn't use ImageMath, and has to go with the
     first newer Pillow.
@@ -250,3 +252,7 @@ def test_the_pillow_exception_still_holds():
     assert version("pillow") == "13.0.0", (
         "Remove the CVE-2026-137940 exception if this Pillow has the fix"
     )
+    accepted = tomllib.loads((root / "osv-scanner.toml").read_text(encoding="utf-8"))
+    assert list(accepted) == ["IgnoredVulns"]
+    assert [v["id"] for v in accepted["IgnoredVulns"]] == ["GHSA-rr9w-vmjp-9cg9"]
+    assert accepted["IgnoredVulns"][0]["ignoreUntil"] <= date(2027, 3, 31)

@@ -45,6 +45,44 @@ def label_width(text, size):
     return len(text) * size * 0.65 + 1.2
 
 
+def roof_pitch_boxes(arrows):
+    """Place horizontal pitch labels close to their own arrows, in paper mm."""
+    from tetragon.label_collisions import overlap
+
+    boxes = []
+    shafts = [[a, b] for a, b, _ in arrows]
+    for (x, y), (u, v), value in arrows:
+        length = math.hypot(u - x, v - y)
+        dx, dy = (u - x) / length, (v - y) / length
+        w, h = label_width(value, 2.2) / 2, 1.65
+        # Project the half extents onto the normal so even a vertical shaft clears the text.
+        offset = abs(dy) * w + abs(dx) * h + 0.6
+        # Only shafts within reach of the two label rows can obscure the pitch.
+        nearby = [line for line in shafts if abs(line[0][0] - x) + abs(line[0][1] - y) < 60]
+        choices = []
+        for along in (0, -3, 3, -5, 5):
+            for side in (offset, -offset):
+                cx = (x + u) / 2 + dx * along + dy * side
+                cy = (y + v) / 2 + dy * along - dx * side
+                box = (cx - w, cy - h, cx + w, cy + h)
+                quad = [(cx - w, cy - h), (cx + w, cy - h), (cx + w, cy + h), (cx - w, cy + h)]
+                clashes = sum(overlap(quad, other) > -0.35 for other in nearby)
+                clashes += sum(
+                    not (
+                        r + 0.4 < box[0]
+                        or left > box[2] + 0.4
+                        or b + 0.4 < box[1]
+                        or t > box[3] + 0.4
+                    )
+                    for left, t, r, b in boxes
+                )
+                choices.append((clashes, box))
+            if min(choices)[0] == 0:
+                break
+        boxes.append(min(choices, key=lambda pair: pair[0])[1])
+    return boxes
+
+
 def approximate_mm(mm):
     """The value a Ca. dimension prints: from a metre up the nearest 100 mm, halves up (client request:
     balcony sizes read in whole hundreds); a detail under a metre, e.g. a 160 mm deck, the nearest 10."""
@@ -2259,6 +2297,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         from tetragon.roof_slope import label as pitch_label
         from tetragon.roof_slope import marks as slope_marks
 
+        pitches = []
+
         for id, obj in selected.items():
             # A Roof by Extrusion is built as a sweep (placing.extruded_roof): its planes too.
             extruded = specs[id]["kind"] == "sweep" and specs[id].get("name") == "Roof by Extrusion"
@@ -2274,12 +2314,17 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                            [head, (head[0] - dx * barb - dy * barb / 2, head[1] - dy * barb + dx * barb / 2)],
                            [head, (head[0] - dx * barb + dy * barb / 2, head[1] - dy * barb - dx * barb / 2)]]  # fmt: skip
                 d = " ".join(path([paper((x, y, pos)) for x, y in line]) for line in strokes)
+                annotations.append(f'<path d="{d}" fill="none" stroke="white" stroke-width=".55"/>')
                 annotations.append(f'<path class="slope-arrow roof-slope" data-element="{id}" '
                                    f'd="{d}" fill="none" stroke="#343c33" stroke-width=".18"/>')  # fmt: skip
-                # The pitch beside the arrow's middle, clear of its shaft.
-                x, y = paper((cx - dy * 3 * scale, cy + dx * 3 * scale, pos))
-                annotations.append(text(x, y, pitch_label(pitch), 2.2,
-                                        extra=f'class="slope-label" data-element="{id}"'))  # fmt: skip
+                pitches.append((id, (paper((*tail, pos)), paper((*head, pos)), pitch_label(pitch))))
+        boxes = roof_pitch_boxes([arrow for _, arrow in pitches])
+        for (id, (_, _, value)), (x0, y0, x1, y1) in zip(pitches, boxes, strict=True):
+            annotations.append(
+                f'<rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" fill="white" stroke="none"/>'
+            )
+            annotations.append(text((x0 + x1) / 2, y0 + 2.4, value, 2.2,
+                                    extra=f'class="slope-label" data-element="{id}"'))  # fmt: skip
     if ceiling_plan:  # each ceiling's height above its level, tagged in it as Revit's does
         for id in selected:
             spec = specs[id]
@@ -2772,8 +2817,8 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             )
 
     # Party lines after the rest, their labels kept off the dimension values drawn by then
-    # (a balcony's "Ca. 1300" beside the wall head where a party line starts) as off the room
-    # tags; their lines go in where the rest began, under it as before.
+    # (a balcony's "Ca. 1300" beside the wall head where a party line starts) as off notes and
+    # room tags; their lines go in where the rest began, under it as before.
     from tetragon.label_collisions import label_boxes
 
     items = drawing.get("annotations", [])
@@ -2792,7 +2837,7 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
     )
     annotations[begin:begin] = render_annotations(
         [a for a in items if a["kind"] == "party_line"], paper, text, dimension, path, width,
-        height, gaps, avoid=room_boxes + label_boxes(annotations, "dimension-label"),
+        height, gaps, avoid=room_boxes + label_boxes(annotations, "dimension-label", "annotation-note"),
     )  # fmt: skip
     # Revision clouds over the rest, each tagged with its revision's number.
     from tetragon.revisions import cloud_svg, current, on_sheet, schedule_svg

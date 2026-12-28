@@ -8,13 +8,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tetragon.archives.adapters import (
-    NON_RETRYABLE_FAILURES,
+    AcquireOutcome,
     ArchivePortalAdapter,
     PortalSelection,
     PortalTarget,
 )
 from tetragon.archives.catalogue import ArchiveCatalogue, safe_entity_id
-from tetragon.archives.policy import ArchivePolicy
+from tetragon.archives.policy import ArchivePolicy, municipality_key
 
 VALID_JOB_STATES = frozenset(
     {
@@ -40,6 +40,14 @@ VALID_JOB_STATES = frozenset(
         "cancelled",
     }
 )
+
+# A download still marked as running after this long belongs to a process that stopped.
+STALE_FETCH = timedelta(minutes=30)
+# States a run leaves alone: someone decided them, or the work is done.
+SETTLED_STATES = (
+    "cancelled", "paused", "locked", "withdrawn", "retention_expired",
+    "staged", "verified", "reviewed", "attached",
+)  # fmt: skip
 
 
 def _now_utc(now: datetime | None = None) -> datetime:
@@ -93,6 +101,7 @@ class ArchiveBatchQueue:
             raise ValueError("building_id, case_id and document_id are required")
 
         now = _now_utc(now_utc)
+        municipality = municipality_key(municipality)
         key = self.dedupe_key(provider, municipality, building_id, case_id, document_id)
         policy_check = self.policy.check_action(municipality, "batch_download", now_utc=now)
         initial_state = "queued" if policy_check["allowed"] else "policy_blocked"
@@ -228,7 +237,11 @@ class ArchiveBatchQueue:
         if job["state"] in ("withdrawn", "retention_expired", "cancelled", "locked"):
             return job
         return self._set_state(
-            job_id, "queued", reason="Resumed after policy re-check", next_action=""
+            job_id,
+            "queued",
+            reason="Resumed after policy re-check",
+            next_action="",
+            reset_attempts=True,
         )
 
     def mark_withdrawn_or_expired(
@@ -284,7 +297,7 @@ class ArchiveBatchQueue:
         retry_after_utc: str | None = None,
         acquisition_id: str | None = None,
         sha256: str | None = None,
-        increment_attempts: bool = False,
+        reset_attempts: bool = False,
         now_utc: datetime | None = None,
     ) -> dict[str, Any]:
         if state not in VALID_JOB_STATES:
@@ -300,7 +313,7 @@ class ArchiveBatchQueue:
                     retry_after_utc = COALESCE(?, retry_after_utc),
                     acquisition_id = COALESCE(?, acquisition_id),
                     sha256 = COALESCE(?, sha256),
-                    attempts = attempts + ?,
+                    attempts = CASE WHEN ? THEN 0 ELSE attempts END,
                     updated_at = ?
                 WHERE job_id = ?
                 """,
@@ -311,7 +324,7 @@ class ArchiveBatchQueue:
                     retry_after_utc,
                     acquisition_id,
                     sha256,
-                    1 if increment_attempts else 0,
+                    reset_attempts,
                     now,
                     job_id,
                 ),
@@ -319,6 +332,123 @@ class ArchiveBatchQueue:
             return self._hydrate(
                 conn.execute("SELECT * FROM archive_jobs WHERE job_id = ?", (job_id,)).fetchone()
             )
+
+    def _start_fetch(
+        self, job: dict[str, Any], check: dict[str, Any], now: datetime
+    ) -> dict[str, Any] | None:
+        """Take the provider's one transfer slot for a job; the job as it stands when it can't.
+
+        One transaction, so two processes never download the same job or crowd one portal."""
+        with self.catalogue.write_transaction() as conn:
+            conn.execute(
+                """
+                UPDATE archive_jobs
+                SET state = 'transient_error', reason = 'The download was interrupted',
+                    next_action = 'Run it again.', updated_at = ?
+                WHERE provider = ? AND state = 'fetching' AND updated_at < ?
+                """,
+                (now.isoformat(), job["provider"], (now - STALE_FETCH).isoformat()),
+            )
+            fresh = self._hydrate(
+                conn.execute(
+                    "SELECT * FROM archive_jobs WHERE job_id = ?", (job["job_id"],)
+                ).fetchone()
+            )
+            if fresh["state"] == "fetching" or fresh["state"] in SETTLED_STATES:
+                return fresh
+
+            state, reason, next_action, retry_at = "", "", "", None
+            running = conn.execute(
+                "SELECT COUNT(*) AS c FROM archive_jobs WHERE provider = ? AND state = 'fetching'",
+                (job["provider"],),
+            ).fetchone()["c"]
+            last = conn.execute(
+                """
+                SELECT MAX(json_extract(metadata_json, '$.last_fetch_utc')) AS at
+                FROM archive_jobs WHERE provider = ?
+                """,
+                (job["provider"],),
+            ).fetchone()["at"]
+            wait_until = (
+                datetime.fromisoformat(last) + timedelta(seconds=float(check["min_delay_s"]))
+                if last
+                else now
+            )
+            if running:
+                state = "queued"
+                reason = "Waiting for active transfer slot on provider (concurrency limit = 1)"
+            elif now < wait_until:
+                state = "queued"
+                reason = f"Waiting {check['min_delay_s']:g} s between downloads, as authorised"
+                retry_at = wait_until.isoformat()
+            elif fresh["attempts"] >= fresh["max_attempts"]:
+                state = "transient_error"
+                reason = f"Retry budget exhausted ({fresh['attempts']}/{fresh['max_attempts']})"
+                next_action = "Inspect failure and resume manually or import PDF locally."
+            conn.execute(
+                """
+                UPDATE archive_jobs
+                SET state = ?, reason = ?, next_action = ?, attempts = attempts + ?,
+                    retry_after_utc = COALESCE(?, retry_after_utc), metadata_json = ?, updated_at = ?
+                WHERE job_id = ?
+                """,
+                (
+                    state or "fetching",
+                    reason or "Fetching document",
+                    next_action,
+                    0 if state else 1,
+                    retry_at,
+                    json.dumps(
+                        fresh["metadata"]
+                        if state
+                        else {**fresh["metadata"], "last_fetch_utc": now.isoformat()},
+                        sort_keys=True,
+                    ),
+                    now.isoformat(),
+                    job["job_id"],
+                ),
+            )
+        return self.get_job(job["job_id"]) if state else None
+
+    def _finish_fetch(self, job_id: str, state: str, **changes: Any) -> dict[str, Any]:
+        """Record how a download ended, unless someone cancelled or paused the job meanwhile."""
+        job = self.get_job(job_id)
+        if job["state"] in SETTLED_STATES:
+            return self._set_state(
+                job_id,
+                job["state"],
+                reason=job["reason"],
+                next_action=job["next_action"],
+                acquisition_id=changes.get("acquisition_id"),
+                sha256=changes.get("sha256"),
+            )
+        return self._set_state(job_id, state, **changes)
+
+    def _fetched_before(self, job: dict[str, Any]) -> dict[str, Any] | None:
+        """The same version of the same document, when it was downloaded for another building."""
+        if not job.get("provider_version"):
+            return None
+        with self.catalogue.read_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT a.acquisition_id, a.case_id, a.document_id, a.sha256
+                FROM acquisitions a
+                JOIN archive_documents d ON d.document_id = a.document_id
+                JOIN archive_cases c ON c.case_id = a.case_id
+                WHERE a.provider = ? AND a.municipality = ? AND c.external_case_id = ?
+                  AND d.external_document_id = ? AND d.provider_version = ?
+                  AND a.retention_status = 'active'
+                LIMIT 1
+                """,
+                (
+                    job["provider"],
+                    job["municipality"],
+                    job["case_id"],
+                    job["document_id"],
+                    job["provider_version"],
+                ),
+            ).fetchone()
+        return dict(row) if row else None
 
     def execute_job(
         self,
@@ -332,14 +462,7 @@ class ArchiveBatchQueue:
         """Execute one queued retrieval task with strict policy, concurrency, dedupe and throttle checks."""
         now = _now_utc(now_utc)
         job = self.get_job(job_id)
-        if job["state"] in (
-            "cancelled",
-            "paused",
-            "locked",
-            "withdrawn",
-            "retention_expired",
-            "attached",
-        ):
+        if job["state"] in SETTLED_STATES:
             return job
 
         # Re-check policy at execution time!
@@ -359,71 +482,52 @@ class ArchiveBatchQueue:
             if now < retry_at:
                 return job
 
-        # Enforce max active transfers per provider (default 1, or stricter policy limit).
-        max_concurrent = min(1, int(check.get("max_concurrent", 1)))
-        with self.catalogue.read_connection() as conn:
-            active = conn.execute(
-                "SELECT COUNT(*) AS c FROM archive_jobs WHERE provider = ? AND state = 'fetching' AND job_id != ?",
-                (job["provider"], job_id),
-            ).fetchone()["c"]
-        if active >= max_concurrent:
+        # Don't download the same version of a document twice, but keep every building's link.
+        prior = self._fetched_before(job)
+        if prior is not None:
+            self.catalogue.link_building(
+                building_id=job["building_id"],
+                case_id=prior["case_id"],
+                document_id=prior["document_id"],
+                acquisition_id=prior["acquisition_id"],
+                match_reason="deduplicated_provider_version",
+                match_confidence="confirmed",
+                reviewer_decision="pending",
+            )
             return self._set_state(
                 job_id,
-                "queued",
-                reason="Waiting for active transfer slot on provider (concurrency limit = 1)",
+                "verified",
+                reason="Deduplicated against previously fetched document version; building link retained.",
+                acquisition_id=prior["acquisition_id"],
+                sha256=prior["sha256"],
                 now_utc=now,
             )
 
-        # Deduplicate retrieval by (provider, provider_version) if already verified in catalogue,
-        # while retaining every building link!
-        if job.get("provider_version"):
-            with self.catalogue.read_connection() as conn:
-                prior = conn.execute(
-                    """
-                    SELECT a.acquisition_id, a.case_id, a.document_id, a.sha256
-                    FROM acquisitions a
-                    JOIN archive_documents d ON d.document_id = a.document_id
-                    WHERE a.provider = ? AND d.provider_version = ? AND a.retention_status = 'active'
-                    LIMIT 1
-                    """,
-                    (job["provider"], job["provider_version"]),
-                ).fetchone()
-            if prior is not None:
-                self.catalogue.link_building(
-                    building_id=job["building_id"],
-                    case_id=prior["case_id"],
-                    document_id=prior["document_id"],
-                    acquisition_id=prior["acquisition_id"],
-                    match_reason="deduplicated_provider_version",
-                    match_confidence="confirmed",
-                    reviewer_decision="pending",
-                )
-                return self._set_state(
-                    job_id,
-                    "verified",
-                    reason="Deduplicated against previously fetched document version; building link retained.",
-                    acquisition_id=prior["acquisition_id"],
-                    sha256=prior["sha256"],
-                    now_utc=now,
-                )
-
-        if job["attempts"] >= job["max_attempts"]:
-            return self._set_state(
+        waiting = self._start_fetch(job, check, now)
+        if waiting is not None:
+            return waiting
+        try:
+            outcome = adapter.acquire(selection, now_utc=now)
+        except Exception as exc:
+            # The error's text can hold a signed link, so only its kind is kept.
+            outcome = AcquireOutcome(
+                ok=False,
+                state="transient_error",
+                message=f"The download failed ({type(exc).__name__})",
+            )
+        except BaseException:  # stopped by the user: give the slot back
+            self._finish_fetch(
                 job_id,
                 "transient_error",
-                reason=f"Retry budget exhausted ({job['attempts']}/{job['max_attempts']})",
-                next_action="Inspect failure and resume manually or import PDF locally.",
+                reason="The download was interrupted",
+                next_action="Run it again.",
                 now_utc=now,
             )
-
-        self._set_state(
-            job_id, "fetching", reason="Fetching document", increment_attempts=True, now_utc=now
-        )
-        outcome = adapter.acquire(selection, now_utc=now)
+            raise
 
         if outcome.ok and outcome.acquisition is not None:
             self._throttle_strikes[job["provider"]] = 0
-            return self._set_state(
+            return self._finish_fetch(
                 job_id,
                 "verified",
                 reason="Staged and verified PDF.",
@@ -447,7 +551,7 @@ class ArchiveBatchQueue:
                     provider=job["provider"],
                     reason=f"Stopped on repeated throttling ({strikes} consecutive throttle responses)",
                 )
-                return self._set_state(
+                return self._finish_fetch(
                     job_id,
                     "paused",
                     reason=f"Stopped on repeated throttling ({strikes} responses); queue paused.",
@@ -455,7 +559,7 @@ class ArchiveBatchQueue:
                     retry_after_utc=retry_at,
                     now_utc=now,
                 )
-            return self._set_state(
+            return self._finish_fetch(
                 job_id,
                 "transient_error",
                 reason=outcome.message or "Rate limited by portal",
@@ -467,7 +571,7 @@ class ArchiveBatchQueue:
         if code == "login_required":
             # Pause queued jobs on expiry until the user signs in and revalidates.
             self.pause_all(provider=job["provider"], reason="Session expired; re-login required")
-            return self._set_state(
+            return self._finish_fetch(
                 job_id,
                 "login_required",
                 reason=outcome.message,
@@ -476,7 +580,7 @@ class ArchiveBatchQueue:
             )
 
         if code in ("offline", "transient_error"):
-            return self._set_state(
+            return self._finish_fetch(
                 job_id,
                 code,
                 reason=outcome.message,
@@ -484,50 +588,50 @@ class ArchiveBatchQueue:
                 now_utc=now,
             )
 
-        # Map all non-retryable failures explicitly without retrying.
-        mapped = (
-            code
-            if code in VALID_JOB_STATES
-            else "policy_blocked"
-            if code in ("permission_expired", "provider_disabled", "denied", "challenge_required")
-            else "invalid_pdf"
-            if code in ("html_response", "viewer_only")
-            else "no_match"
-            if code == "wrong_property"
-            else "policy_blocked"
-        )
-        assert code in NON_RETRYABLE_FAILURES or mapped in VALID_JOB_STATES
-        return self._set_state(
+        # Everything else needs a person. A code of its own ("broken_pdf") goes by the state the
+        # adapter gave with it ("invalid_pdf").
+        named = {
+            "html_response": "invalid_pdf",
+            "viewer_only": "invalid_pdf",
+            "wrong_property": "no_match",
+        }
+        known = [named.get(c, c) for c in (code, outcome.state)]
+        return self._finish_fetch(
             job_id,
-            mapped,
+            next((c for c in known if c in VALID_JOB_STATES), "policy_blocked"),
             reason=outcome.message,
             next_action=outcome.next_action or "Inspect and resolve manually.",
             now_utc=now,
         )
 
     def sanitised_failure_report(self) -> dict[str, Any]:
-        """Export a sanitised failure summary suitable for rollback/incident diagnostics (no secrets)."""
-        jobs = self.list_jobs(limit=200)
-        by_state: dict[str, int] = {}
-        failures = []
-        for j in jobs:
-            by_state[j["state"]] = by_state.get(j["state"], 0) + 1
-            if j["state"] not in ("queued", "verified", "reviewed", "attached"):
-                failures.append(
-                    {
-                        "job_id": j["job_id"],
-                        "provider": j["provider"],
-                        "municipality": j["municipality"],
-                        "building_id": j["building_id"],
-                        "state": j["state"],
-                        "reason": j["reason"],
-                        "attempts": j["attempts"],
-                        "updated_at": j["updated_at"],
-                    }
+        """Export a sanitised failure summary suitable for rollback/incident diagnostics (no secrets).
+
+        The counts cover every job; `failures` lists the 200 most recent of `failures_total`."""
+        fine = ("queued", "verified", "reviewed", "attached")
+        with self.catalogue.read_connection() as conn:
+            by_state = {
+                r["state"]: r["c"]
+                for r in conn.execute(
+                    "SELECT state, COUNT(*) AS c FROM archive_jobs GROUP BY state ORDER BY state"
                 )
+            }
+            failures = [
+                dict(r)
+                for r in conn.execute(
+                    f"""
+                    SELECT job_id, provider, municipality, building_id, state, reason, attempts,
+                           updated_at
+                    FROM archive_jobs WHERE state NOT IN ({", ".join("?" * len(fine))})
+                    ORDER BY updated_at DESC LIMIT 200
+                    """,
+                    fine,
+                )
+            ]
         return {
             "generated_at": _now_utc().isoformat(),
             "disabled_providers": sorted(self.policy.disabled_providers),
             "counts_by_state": by_state,
+            "failures_total": sum(n for state, n in by_state.items() if state not in fine),
             "failures": failures,
         }

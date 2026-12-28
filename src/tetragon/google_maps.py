@@ -157,7 +157,13 @@ class GoogleMaps:
         size_px: int = 640,
     ) -> bytes:
         """One JPEG view out of a panorama; heading is from true north, clockwise."""
-        if not pano_id or not all(c.isalnum() or c in "-_" for c in pano_id) or len(pano_id) > 128:
+        if (
+            not pano_id
+            or len(pano_id) > 128
+            or pano_id.startswith(".")
+            or ".." in pano_id
+            or not all(c.isascii() and (c.isalnum() or c in "-_.") for c in pano_id)
+        ):
             raise ValueError("Invalid panorama ID")
         if not all(math.isfinite(v) for v in (heading_deg, pitch_deg, fov_deg)):
             raise ValueError("Heading, pitch and field of view must be finite")

@@ -30,25 +30,39 @@ GREATER_COPENHAGEN_MUNICIPALITIES: dict[str, str] = {
     "0187": "Vallensbæk",
 }
 
-# Explicit BBR Bygning lifecycle status code list. Unrecognised codes fail closed until mapped.
+# BBR's own code list for a record's status (https://teknik.bbr.dk/kodelister/0/1/0/Livscyklus,
+# read 2026-12-28). An unlisted code stops the run until it is mapped here.
 BBR_STATUS_CODES: dict[str, str] = {
-    "1": "Projekteret (planned; not yet constructed)",
-    "2": "Under opførelse (under construction)",
-    "3": "Delvist opført (partially constructed)",
-    "4": "Under nedrivning (under demolition)",
-    "5": "Nedrevet (demolished)",
-    "6": "Opført (current, physically existing permanent building)",
-    "7": "Midlertidigt opført (temporary building; excluded by default)",
-    "8": "Historisk / slettet (historical or deleted record)",
-    "9": "Fejlregistreret (erroneous registration)",
+    "1": "Start",
+    "2": "Projekteret (planned)",
+    "3": "Under Opførelse (under construction)",
+    "4": "Sagsgrund (ground of a case)",
+    "5": "Oprettet (created)",
+    "6": "Opført (built: the building stands)",
+    "7": "Gældende (in force)",
+    "8": "Godkendt (approved)",
+    "9": "Afsluttet (closed)",
+    "10": "Historisk (historical)",
+    "11": "Fejlregistreret (registered in error)",
+    "12": "Midlertidig Afsluttet (closed for now)",
+    "13": "Delvis Afsluttet (partly closed)",
+    "14": "Henlagt (shelved)",
+    "15": "Modtaget (received)",
+    "16": "UnderBehandling (being processed)",
+    "17": "Fejl (error)",
+    "18": "Udført (carried out)",
+    "19": "Foreløbig (preliminary)",
+    "20": "BomSagModtaget (BOM case received)",
+    "21": "BomSagUnderBehandling (BOM case being processed)",
+    "22": "BomSagFejl (BOM case error)",
+    "23": "BomSagUdført (BOM case carried out)",
 }
 
 DEFAULT_STATUS_ALLOWLIST: tuple[str, ...] = ("6",)
 DEFAULT_STATUS_RATIONALE: str = (
-    "Status 6 (Opført) selects current, physically existing permanent BBR Bygning records at the "
-    "recorded UTC snapshot instant. Temporary buildings (status 7), planned/under-construction "
-    "records (1-3), demolitions (4-5) and historical/erroneous records (8-9) are excluded; any "
-    "unrecognised status code fails the run until explicitly mapped."
+    "Status 6 (Opført) selects the BBR Bygning records of buildings that stand at the recorded UTC "
+    "snapshot instant. Buildings that are planned, under construction, closed, historical, shelved "
+    "or registered in error are excluded; an unlisted status code stops the run until it is mapped."
 )
 
 CODE_140_DEFINITION: str = (

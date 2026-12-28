@@ -23,6 +23,10 @@ from tetragon.mcp_results import (
     BuildingHeights,
     BuildingScheduleResult,
     BuildResult,
+    CloudBrowseResult,
+    CloudPullResult,
+    CloudPushResult,
+    CloudRemotesResult,
     CoordinatesResult,
     DetailFamiliesResult,
     DhmCourtyards,
@@ -263,6 +267,10 @@ TOOLS = {
     "archive_candidates": ("Archive candidates", "R", False),
     "archive_pages": ("Archive drawing pages", "R", False),
     "archive_attach": ("Attach archive drawing", "W", False),
+    "cloud_list_remotes": ("List cloud remotes", "R", False),
+    "cloud_browse": ("Browse cloud folder", "R", True),
+    "cloud_pull_reference": ("Pull cloud reference", "W", True),
+    "cloud_push_project": ("Push project to cloud", "W", True),
     "inventory_status": ("Inventory status", "R", False),
     "inventory_search": ("Search building inventory", "R", False),
     "import_skraafoto_preview": ("Import Skråfoto preview", "W", True),
@@ -324,6 +332,7 @@ TOOLSETS = {
         "import_reference", "inspect_source_evidence", "calibrate_reference",
         "measure_reference_distance", "trace_plan_points",
         "archive_candidates", "archive_pages", "archive_attach",
+        "cloud_list_remotes", "cloud_browse", "cloud_pull_reference", "cloud_push_project",
     ),
     "families": (
         "list_families", "get_family", "get_family_schema", "instantiate_family",
@@ -3218,7 +3227,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
 
     @tool()
     def inventory_status(run_id: str | None = None) -> InventoryStatusResult:
-        """Read status, snapshot UTC timestamps, distinct building counts, address completeness and missing-field audit for a local regional inventory run (or the latest stored run). Read-only local SQLite query; no network calls."""
+        """Read status, snapshot UTC timestamps, distinct building counts, address completeness and missing-field audit for a local regional inventory run (without run_id: the newest complete run of the largest area, else the newest). Read-only local SQLite query; no network calls."""
         return service.inventory_status(run_id)
 
     @tool()
@@ -3233,7 +3242,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         limit: int = 25,
         cursor: str | None = None,
     ) -> InventorySearchResult:
-        """Bounded paginated search over buildings and linked entrances in a local regional inventory run. Read-only; no network or browser access."""
+        """Bounded paginated search over buildings and linked entrances in a local regional inventory run (without run_id: the one inventory_status reads). Read-only; no network or browser access."""
         return service.inventory_search(
             run_id=run_id,
             municipality=municipality,
@@ -3301,7 +3310,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         note: str = "",
         dry_run: bool = False,
     ) -> ArchiveAttachResult:
-        """Attach a locally reviewed archive candidate (acquisition or job ID), or one selected drawing page derivative, to a project at expected_revision. Preserves parent PDF, rejects unreviewed/encrypted/withdrawn files and never launches a browser or reads arbitrary URLs/paths. dry_run=true previews without writing."""
+        """Attach a locally reviewed archive candidate (acquisition or job ID), or one selected drawing page derivative, to a project at expected_revision. Preserves parent PDF; refuses encrypted and withdrawn documents, those the local policy doesn't allow, and a whole PDF whose pages weren't reviewed (a single page may be picked without). Never launches a browser or reads arbitrary URLs/paths. dry_run=true previews without writing."""
         return service.archive_attach(
             candidate_id,
             project_id,
@@ -3309,6 +3318,59 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
             page_index=page_index,
             rotation_deg=rotation_deg,
             note=note,
+            dry_run=dry_run,
+        )
+
+    @tool()
+    def cloud_list_remotes() -> CloudRemotesResult:
+        """List configured Dropbox, Google Drive, S3 and Nextcloud remotes and supported providers. Never returns secrets; configure credentials outside MCP via `tetragon cloud add` or Studio."""
+        return service.cloud_list_remotes()
+
+    @tool()
+    def cloud_browse(
+        remote: str,
+        path: str = "",
+        limit: int = 100,
+        cursor: str | None = None,
+    ) -> CloudBrowseResult:
+        """Browse folders and files in a configured Dropbox, Google Drive, S3 or Nextcloud remote. Bounded page with optional pagination cursor; never accepts raw URLs or credentials."""
+        return service.cloud_browse(remote, path, limit=limit, cursor=cursor)
+
+    @tool()
+    def cloud_pull_reference(
+        project_id: str,
+        remote: str,
+        remote_path: str,
+        expected_revision: int,
+        kind: Literal["auto", "plan", "image", "regulation", "survey"] = "auto",
+        note: str = "",
+        dry_run: bool = False,
+    ) -> CloudPullResult:
+        """Download a bounded file from a configured Dropbox, Google Drive, S3 or Nextcloud remote, verify its SHA-256 and attach it as a project reference at expected_revision. dry_run=true previews without saving."""
+        return service.cloud_pull_reference(
+            project_id,
+            remote,
+            remote_path,
+            expected_revision=expected_revision,
+            kind=kind,
+            note=note,
+            dry_run=dry_run,
+        )
+
+    @tool()
+    def cloud_push_project(
+        project_id: str,
+        remote: str,
+        remote_prefix: str = "",
+        include: Literal["project", "latest-build", "package"] = "package",
+        dry_run: bool = False,
+    ) -> CloudPushResult:
+        """Upload a project file, latest build exports, or proposal package ZIP to a configured Dropbox, Google Drive, S3 or Nextcloud remote and return SHA-256 receipts. dry_run=true previews without uploading."""
+        return service.cloud_push_project(
+            project_id,
+            remote,
+            remote_prefix=remote_prefix,
+            include=include,
             dry_run=dry_run,
         )
 
@@ -3534,12 +3596,14 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         wall_mm: float = 360,
         heights: bool = False,
         grid_axes: bool = False,
+        party_lines: bool = False,
         ctx: Context = None,
     ) -> dict:
-        """Create a new project bound to a DAR address from its GeoDanmark building outline: origin at the outline's south-west corner, local axes square to the building's main walls (Revit's Project North; where they turn, result `north_angle_deg` is the turn from the map grid, so plans stand square and elevations face the facades; grid_axes=true keeps them on the grid), local vertical datum, storeys from BBR unless given (with heights=true, where BBR has none, counted from the measured eave at about 3 m a storey, with a warning), exterior wall centre lines offset inward by half the wall thickness (corners too sharp for mitred walls, at spikes, slits and wedge tips, are cut or filled in, with a warning) and one floor slab per storey. Attaches the outline, BBR, map and the address's Matriklen parcel as hashed references (no parcel, with a warning, where Matriklen can't give it). All geometry is estimated: the outline is the roof edge including eaves, not surveyed walls. heights=true also measures the building in Danmarks Højdemodel: the model's zero becomes the DVR90 ground level, the storey height becomes the eave height over the storey count (unless storey_height_mm is given; 2800 mm otherwise), and walls on outline edges shared with neighbouring buildings become party walls. It also roofs the outline from the DHM (result `roof`): one roof over the whole outline from its straight skeleton, party walls and measured high ends as gables; slopes that change on the way up become a `profile` (mansards, roofs cut flat at the ridge); a top storey BBR counts in the roof is enclosed by it (only its gable and party walls stand). A building that steps down (a lower wing, an annex) is cut along the step into parts, each with its own storeys and roof (`roof` {roof_type: 'parts', parts: [{storeys, area_m2, roof}]}, lowest first). Where no roof form fits the scan, the simple roof closest to it stands in, marked `approximate`: model the real roof from building_heights' profile and the photos. Where the eave was fitted to a low band round a taller core, too low for BBR's storeys, a flat roof at the scan's upper level stands in. `roof` is null only where the top storey would stand above the eave of every stand-in; read the warnings. On random addresses, see docs/benchmark.md for how often each happens and how close the model comes to the laser scan."""
+        """Create a new project bound to a DAR address from its GeoDanmark building outline: origin at the outline's south-west corner, local axes square to the building's main walls (Revit's Project North; where they turn, result `north_angle_deg` is the turn from the map grid, so plans stand square and elevations face the facades; grid_axes=true keeps them on the grid), local vertical datum, storeys from BBR unless given (with heights=true, where BBR has none, counted from the measured eave at about 3 m a storey, with a warning), exterior wall centre lines offset inward by half the wall thickness (corners too sharp for mitred walls, at spikes, slits and wedge tips, are cut or filled in, with a warning) and one floor slab per storey. Attaches the outline, BBR, its registered units per floor and stairwell (`bbr-units.json`; result `bbr_units`, whose `to_check` lists likely mergers, subdivisions and shops to compare with older drawings), map and the address's Matriklen parcel as hashed references (no parcel, with a warning, where Matriklen can't give it). party_lines=true also walls in provisional party lines (lejlighedsskel) by the units' registered areas, for a building with one wing and its entrances in one facade; BBR holds no walls, so they are estimates to replace from a floor plan, and `party_lines_left_out` says which floors got none and why. All geometry is estimated: the outline is the roof edge including eaves, not surveyed walls. heights=true also measures the building in Danmarks Højdemodel: the model's zero becomes the DVR90 ground level, the storey height becomes the eave height over the storey count (unless storey_height_mm is given; 2800 mm otherwise), and walls on outline edges shared with neighbouring buildings become party walls. It also roofs the outline from the DHM (result `roof`): one roof over the whole outline from its straight skeleton, party walls and measured high ends as gables; slopes that change on the way up become a `profile` (mansards, roofs cut flat at the ridge); a top storey BBR counts in the roof is enclosed by it (only its gable and party walls stand). A building that steps down (a lower wing, an annex) is cut along the step into parts, each with its own storeys and roof (`roof` {roof_type: 'parts', parts: [{storeys, area_m2, roof}]}, lowest first). Where no roof form fits the scan, the simple roof closest to it stands in, marked `approximate`: model the real roof from building_heights' profile and the photos. Where the eave was fitted to a low band round a taller core, too low for BBR's storeys, a flat roof at the scan's upper level stands in. `roof` is null only where the top storey would stand above the eave of every stand-in; read the warnings. On random addresses, see docs/benchmark.md for how often each happens and how close the model comes to the laser scan."""
         return await off_loop(
             ctx, "Fetching the outline, registers and heights", service.outline_project,
             dar_id, project_id, name, storeys, storey_height_mm, wall_mm, heights, grid_axes,
+            party_lines,
         )  # fmt: skip
 
     @tool()

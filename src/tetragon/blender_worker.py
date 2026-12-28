@@ -15151,19 +15151,24 @@ def main(directory):
             pl.new(p_rmap.outputs["Result"], pbsdf.inputs["Roughness"])
             pbsdf.inputs["Specular IOR Level"].default_value = 0.46
             mats["paving"] = scanned_paving
-    coated = None
+    finishes = {}
+    needed = {entry.get("finish") for entry in data["meshes"] if entry["role"] == "metal"}
+    if "aluminium" in needed:
+        finishes["aluminium"] = material("Satin aluminium", (0.82, 0.85, 0.88), 0.34, 1.0)
+    if "stainless" in needed:
+        finishes["stainless"] = material("Satin stainless steel", (0.56, 0.58, 0.60), 0.28, 1.0)
     if options.get("metal_finish") == "galvanised":
         # Painted steel (render_mesh.coated_metal: powder-coated, lacquered or painted) keeps its
         # paint; bare steel goes galvanised.
-        coated = mats["metal"]
+        finishes["coated"] = mats["metal"]
         mats["metal"] = galvanised("Hot-dip galvanised steel - illustrative")
     if options.get("zinc_finish") == "patinated":
         # The carbonate patina is a matte film over the metal: mostly diffuse, a little sheen.
         mats["zinc"] = material("Patinated zinc", (0.38, 0.41, 0.43), 0.7, 0.2)
     for role, mat in mats.items():
         mat["TetragonRole"] = role
-    if coated is not None:
-        coated["TetragonRole"] = "metal"
+    for finish_mat in finishes.values():
+        finish_mat["TetragonRole"] = "metal"
     detail = bool(options.get("surface_detail"))
     weathering = options.get("weathering") or 0
     if detail:
@@ -15196,8 +15201,8 @@ def main(directory):
     if assets:
         for role in ("joinery", "metal", "zinc", "stone"):
             edge_highlights(mats[role], samples=bevel_samples)
-        if coated is not None:
-            edge_highlights(coated, samples=bevel_samples)
+        for finish_mat in finishes.values():
+            edge_highlights(finish_mat, samples=bevel_samples)
     if options.get("edge_bevel_mm"):
         radius = options["edge_bevel_mm"] / 1000
         for role, mat in mats.items():
@@ -15205,8 +15210,8 @@ def main(directory):
                 # Bars, frames, sheet and handrails keep their section: at most 2 mm.
                 thin = role in ("joinery", "metal", "zinc", "deck")
                 round_edges(mat, min(radius, 0.002) if thin else radius, samples=bevel_samples)
-        if coated is not None:
-            round_edges(coated, min(radius, 0.002), samples=bevel_samples)
+        for finish_mat in finishes.values():
+            round_edges(finish_mat, min(radius, 0.002), samples=bevel_samples)
     if photoreal:
         for role in ("joinery", "soffit", "stone", "concrete", "zinc"):
             if role in mats:
@@ -15214,8 +15219,8 @@ def main(directory):
         if "metal" in mats:
             # Enhance base powder-coated metal; coloured gilded metals are enhanced per swatch below.
             enhance_photoreal_material(mats["metal"], "metal")
-        if coated is not None:
-            enhance_photoreal_material(coated, "metal")
+        for finish_mat in finishes.values():
+            enhance_photoreal_material(finish_mat, "metal")
     glass = mats["glass"].node_tree.nodes.get("Principled BSDF")
     glass.inputs["Transmission Weight"].default_value = 1
     glass.inputs["IOR"].default_value = 1.52
@@ -15227,12 +15232,12 @@ def main(directory):
     coloured_materials, stik_materials = {}, {}
     terracotta_mats = set()
     for entry in data["meshes"]:
-        painted = coated is not None and entry.get("finish") == "coated"
-        mat = coated if painted else mats[entry["role"]]
+        finish = entry.get("finish") if entry["role"] == "metal" else None
+        mat = finishes.get(finish, mats[entry["role"]])
         colour = entry.get("display_color")
         if colour:
             colour = options.get("display_color_map", {}).get(colour.lower(), colour)
-            key = (entry["role"], colour) + (("coated",) if painted else ())
+            key = (entry["role"], colour) + ((finish,) if finish in finishes else ())
             if key not in coloured_materials:
                 rgb = linear(key[1])
                 is_terracotta = entry["role"] == "tile" and rgb[0] > rgb[1] * 1.35 and rgb[0] > 0.12
@@ -15297,7 +15302,13 @@ def main(directory):
                     custom.name = "Illustrative " + " / ".join(key)
                     tint(custom, rgb, **keep)
                     if photoreal:
-                        if entry["role"] == "metal" and rgb[0] > rgb[2] * 1.8 and rgb[0] > 0.12:
+                        # Explicit coatings and alloys override the warm ornament heuristic.
+                        if (
+                            entry["role"] == "metal"
+                            and not finish
+                            and rgb[0] > rgb[2] * 1.8
+                            and rgb[0] > 0.12
+                        ):
                             custom["TetragonPhotorealEnhanced"] = False
                         enhance_photoreal_material(custom, entry["role"], rgb=rgb)
                         if is_terracotta:
@@ -15392,7 +15403,12 @@ def main(directory):
             room_brightness=options.get("room_brightness", 1),
             sun_elevation_deg=sun_el,
             plain_ids=set(options.get("plain_interior_ids") or ()),
-            open_ids=set(options.get("open_window_ids") or ()),
+            # Only actual open windows get portals. Guards also skip room boxes.
+            open_ids=set(options.get("open_window_ids") or ()).union(
+                entry["element_id"]
+                for entry in data["meshes"]
+                if entry.get("room_backing") is False
+            ),
         )
         add_roof_3d_details(cad, context, terracotta_mats, mats)
     balcony_summary = []

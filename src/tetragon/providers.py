@@ -84,6 +84,10 @@ class ProviderError(RuntimeError):
     pass
 
 
+class QueryRejected(ProviderError):
+    """The service answered, but refused the query: its fields, its filter or its cursor."""
+
+
 def _finite(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -364,7 +368,7 @@ class DanishData:
         endpoint = f"https://graphql.datafordeler.dk/{registry}/v3"
         result = self._request("datafordeler", endpoint, method="POST", body={"query": query})
         if result.get("errors"):
-            raise ProviderError(
+            raise QueryRejected(
                 f"Datafordeler {registry}: GraphQL query rejected; verify service schema and access"
             )
         try:
@@ -450,6 +454,103 @@ class DanishData:
         return self._graphql(
             "BBR", "BBR_Bygning", fields, f"id_lokalId:{{eq:{json.dumps(bbr_id)}}}"
         )
+
+    def _graphql_all(self, registry, entity, fields, where, pages=5):
+        """Every record of a query. More than `pages` hundred is an error, not a short answer."""
+        page = self._graphql(registry, entity, fields, where, first=100)
+        results = list(page["results"])
+        for _ in range(pages - 1):
+            if not page["has_more"]:
+                break
+            page = self._graphql(
+                registry, entity, fields, where, first=100, after=page["next_cursor"]
+            )
+            results += page["results"]
+        if page["has_more"]:
+            raise ProviderError(f"Datafordeler {registry}: over {pages * 100} {entity} records")
+        return {**page, "results": results}
+
+    def _by_ids(self, registry, entity, fields, ids, extra=""):
+        """The records with these UUIDs, asked for a hundred at a time."""
+        from uuid import UUID
+
+        clean = sorted({str(UUID(i)) for i in ids})
+        out = []
+        for i in range(0, len(clean), 100):
+            where = f"id_lokalId:{{in:{json.dumps(clean[i : i + 100])}}}{extra}"
+            out += self._graphql_all(registry, entity, fields, where)["results"]
+        return out
+
+    def _of_building(self, entity, fields, bbr_id):
+        from uuid import UUID
+
+        UUID(bbr_id)
+        where = f'bygning:{{eq:{json.dumps(bbr_id)}}},status:{{eq:"6"}}'
+        return self._graphql_all("BBR", entity, fields, where)
+
+    def building_units(self, bbr_id: str):
+        """A building's active dwellings and shops (BBR_Enhed)."""
+        return self._of_building(
+            "BBR_Enhed",
+            "id_lokalId status enh020EnhedensAnvendelse enh026EnhedensSamledeAreal "
+            "enh027ArealTilBeboelse enh028ArealTilErhverv enh031AntalVaerelser "
+            "adresseIdentificerer etage opgang",
+            bbr_id,
+        )
+
+    def building_floors(self, bbr_id: str):
+        """A building's active floors (BBR_Etage), basement and used attic included."""
+        return self._of_building(
+            "BBR_Etage",
+            "id_lokalId status eta006BygningensEtagebetegnelse eta020SamletArealAfEtage "
+            "eta021ArealAfUdnyttetDelAfTagetage eta022Kaelderareal eta025Etagetype",
+            bbr_id,
+        )
+
+    def building_stairwells(self, bbr_id: str):
+        """A building's active stairwells (BBR_Opgang) with the entrance each is reached by."""
+        return self._of_building(
+            "BBR_Opgang", "id_lokalId status opg020Elevator adgangFraHusnummer", bbr_id
+        )
+
+    def unit_addresses(self, address_ids: list[str]):
+        """Active DAR_Adresse records (floor and door) for units' address IDs."""
+        fields = "id_lokalId adressebetegnelse etagebetegnelse doerbetegnelse status"
+        return {
+            "results": self._by_ids("DAR", "DAR_Adresse", fields, address_ids, ',status:{eq:"3"}')
+        }
+
+    def access_points(self, dar_ids: list[str]) -> dict[str, dict[str, object]]:
+        """Address and EPSG:25832 entrance point for each active DAR_Husnummer ID."""
+        numbers = self._by_ids(
+            "DAR",
+            "DAR_Husnummer",
+            "id_lokalId adgangsadressebetegnelse adgangspunkt",
+            dar_ids,
+            ',status:{eq:"3"}',
+        )
+        points = {}
+        for p in self._by_ids(
+            "DAR",
+            "DAR_Adressepunkt",
+            "id_lokalId position { crs wkt }",
+            [n["adgangspunkt"] for n in numbers if n.get("adgangspunkt")],
+        ):
+            position = p.get("position") or {}
+            match = re.fullmatch(
+                r"POINT\s*\(\s*([-+\d.eE]+)\s+([-+\d.eE]+)\s*\)", str(position.get("wkt"))
+            )
+            if position.get("crs") == 25832 and match:
+                points[p["id_lokalId"]] = (float(match[1]), float(match[2]))
+        out = {}
+        for n in numbers:
+            easting, northing = points.get(n.get("adgangspunkt"), (None, None))
+            out[n["id_lokalId"]] = {
+                "address": n.get("adgangsadressebetegnelse"),
+                "easting_m": easting,
+                "northing_m": northing,
+            }
+        return out
 
     def skraafoto(self, bbox: list[float], limit: int = 20, collection: str | None = None):
         if len(bbox) != 4 or not all(isinstance(v, (int, float)) for v in bbox):

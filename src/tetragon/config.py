@@ -89,12 +89,17 @@ class Settings:
         executable = self.find_freecad()
         # What decides output quality on a new device beyond FreeCAD and the keys.
         from tetragon import client_profile
+        from tetragon.cloud import CloudStore
         from tetragon.render_assets import pack_status
         from tetragon.rendering import find_blender
 
         blender = find_blender()
         profile = client_profile.describe()
         packs = pack_status(self.workspace / "render-assets")
+        try:
+            cloud_remotes = CloudStore(self.credentials_dir).list_remotes()
+        except Exception:
+            cloud_remotes = []
         volume = self.workspace
         while not volume.exists() and volume != volume.parent:
             volume = volume.parent
@@ -131,6 +136,7 @@ class Settings:
             "freecad_python": str(executable) if executable else None,
             "providers": providers,
             "optional_providers": optional,
+            "cloud_remotes": cloud_remotes,
             "platforms": "macOS/Linux",
             "transport": "MCP stdio",
             "blender": str(blender) if blender else None,

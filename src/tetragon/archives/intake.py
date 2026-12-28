@@ -12,11 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from tetragon.archives.catalogue import ArchiveCatalogue
-from tetragon.archives.policy import ArchivePolicy, sanitize_landing_url
+from tetragon.archives.policy import ArchivePolicy, municipality_key, sanitize_landing_url
 from tetragon.storage import ConflictError, Workspace, contained
 
 MAX_IMPORT_BYTES = 250_000_000
 DEFAULT_PDF_WORKER_TIMEOUT_S = 30
+PAGE_RENDER_TIMEOUT_S = 30
 DEFAULT_MAX_PAGES = 250
 
 
@@ -55,8 +56,12 @@ def run_pdf_worker(
     allow_ocr: bool = False,
     crop_norm: list[float] | None = None,
     rotation_deg: int = 0,
+    read_text: bool = True,
+    page_timeout_s: int = PAGE_RENDER_TIMEOUT_S,
 ) -> dict[str, Any]:
-    """Run the isolated PDF worker subprocess with sanitized environment and timeout."""
+    """Run the isolated PDF worker subprocess with sanitized environment and timeout.
+
+    The worker stops its own tools a little before `timeout_s`, so none outlives it."""
     src_root = str(Path(__file__).resolve().parents[2])
     env = _sanitized_worker_env()
     env["PYTHONPATH"] = src_root
@@ -75,10 +80,14 @@ def run_pdf_worker(
         "--max-pixels",
         str(max_pixels),
         "--render-timeout-s",
-        str(max(5, min(timeout_s, 30))),
+        str(page_timeout_s),
         "--rotation-deg",
         str(rotation_deg),
+        "--time-limit-s",
+        str(max(0.5, 0.85 * timeout_s - 1)),
     ]
+    if not read_text:
+        cmd.append("--no-text")
     if preview_dir is not None:
         cmd.extend(["--preview-dir", str(preview_dir)])
     if single_output_png is not None:
@@ -93,7 +102,7 @@ def run_pdf_worker(
         proc = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=timeout_s,
             env=env,
         )
@@ -110,6 +119,23 @@ def run_pdf_worker(
         raise IntakeError(
             "worker_failed", "PDF inspection subprocess returned invalid JSON"
         ) from None
+
+
+def refuse_unusable(
+    acq: dict[str, Any], policy: ArchivePolicy | None, *, derivative: bool = False
+) -> None:
+    """Raise when a document may no longer, or not under the local policy, be used in a project.
+
+    Every way into a project asks here: the whole PDF, one page of it, and calibrating a page."""
+    if acq["retention_status"] in ("withdrawn", "retention_expired"):
+        raise IntakeError(
+            acq["retention_status"],
+            f"Cannot use acquisition {acq['acquisition_id']}: status is {acq['retention_status']}",
+        )
+    for action in ("retention", "derivative_processing") if derivative else ("retention",):
+        check = policy.check_action(acq["municipality"], action) if policy else {"allowed": True}
+        if not check["allowed"]:
+            raise IntakeError("policy_blocked", f"{check['reason']} ({check['municipality']}).")
 
 
 def evaluate_property_match(
@@ -232,6 +258,7 @@ def stage_manual_pdf(
 ) -> dict[str, Any]:
     """Validate and stage a locally downloaded PDF with full provenance and bounded limits."""
     resolved = _validate_source_path(workspace, source_path)
+    municipality = municipality_key(municipality)
     byte_limit = min(MAX_IMPORT_BYTES, max_bytes or policy.max_download_bytes)
     declared_size = resolved.stat().st_size
     if declared_size <= 0:
@@ -275,6 +302,7 @@ def stage_manual_pdf(
             max_bytes=byte_limit,
             max_pages=max_pages,
             timeout_s=timeout_s,
+            read_text=False,
         )
         if not inspection.get("valid"):
             raise IntakeError(
@@ -398,6 +426,7 @@ def stage_downloaded_bytes(
     byte_limit = min(MAX_IMPORT_BYTES, max_bytes or policy.max_download_bytes)
     if not data:
         raise IntakeError("empty_file", "Downloaded PDF is empty")
+    municipality = municipality_key(municipality)
     if len(data) > byte_limit:
         raise IntakeError(
             "file_too_large",
@@ -420,6 +449,7 @@ def stage_downloaded_bytes(
             max_bytes=byte_limit,
             max_pages=max_pages,
             timeout_s=timeout_s,
+            read_text=False,
         )
         if not inspection.get("valid"):
             raise IntakeError(
@@ -496,6 +526,7 @@ def attach_acquisition(
     note: str = "",
     require_reviewed: bool = True,
     dry_run: bool = False,
+    policy: ArchivePolicy | None = None,
 ) -> dict[str, Any]:
     """Attach a staged archive PDF to a project via Workspace.import_reference with crash reconciliation."""
     acq = catalogue.get_acquisition(acquisition_id)
@@ -504,11 +535,7 @@ def attach_acquisition(
             "encrypted_review_required",
             "Encrypted PDF must be reviewed before attaching to a project",
         )
-    if acq["retention_status"] in ("withdrawn", "retention_expired"):
-        raise IntakeError(
-            acq["retention_status"],
-            f"Cannot attach acquisition {acquisition_id}: status is {acq['retention_status']}",
-        )
+    refuse_unusable(acq, policy)
     if require_reviewed and kind == "plan" and acq["review_status"] not in ("reviewed", "attached"):
         raise IntakeError(
             "review_required",

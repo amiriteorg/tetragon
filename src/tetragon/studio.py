@@ -196,7 +196,7 @@ def skraafoto_view_args(
 
 
 def outline_project_args(
-    dar_id, project_id, name, storeys=None, storey_height_mm=2800, wall_mm=360
+    dar_id, project_id, name, storeys=None, storey_height_mm=2800, wall_mm=360, party_lines=False
 ) -> list[str]:
     if not isinstance(name, str) or not name.strip() or len(name) > 200:
         raise ValueError("Project name must be 1–200 characters")
@@ -211,6 +211,7 @@ def outline_project_args(
         _number(storey_height_mm),
         "--wall-mm",
         _number(wall_mm),
+        *(["--party-lines"] if party_lines else []),
     ]
 
 
@@ -1138,6 +1139,24 @@ def _grouped(value):
 def _coded(value, table):
     text = str(value)
     return f"{table[text]} (BBR {text})" if text in table else text
+
+
+def unit_facts(units):
+    """The Site page's rows for the building's registered units (tetragon.bbr_units)."""
+    if not units or not units.get("total_units"):
+        return []
+    from tetragon.bbr_units import compact_floor_lines
+
+    n, shops, stairs = units["total_units"], units["commercial_units"], units["stairwell_count"]
+    counts = f"{n} unit{'s' if n > 1 else ''}"
+    if shops:
+        counts += f", {shops} commercial"
+    if stairs:
+        counts += f", {stairs} stairwell{'s' if stairs > 1 else ''}"
+    facts = [("Units", counts), ("By floor", "\n".join(compact_floor_lines(units, max_lines=20)))]
+    if units["anomalies"]:
+        facts.append(("To check", "\n".join(units["anomalies"])))
+    return facts
 
 
 def bbr_facts(bbr):
@@ -2494,3 +2513,129 @@ def case_files(paths):
     if not selected:
         raise ValueError("Choose at least one PDF.")
     return selected
+
+
+# ---------------------------------------------------------------- cloud storage (stdlib only)
+
+CLOUD_PROVIDERS = ("dropbox", "gdrive", "s3", "nextcloud")
+CLOUD_PROVIDER_LABELS = {
+    "dropbox": "Dropbox",
+    "gdrive": "Google Drive",
+    "s3": "S3 / Object Storage",
+    "nextcloud": "Nextcloud",
+}
+CLOUD_PORTAL_URLS = {
+    "dropbox": "https://www.dropbox.com/home",
+    "gdrive": "https://drive.google.com/drive/my-drive",
+    "s3": "https://s3.console.aws.amazon.com/s3/home",
+    "nextcloud": "",
+}
+
+
+def cloud_list_args() -> list[str]:
+    return ["cloud", "list"]
+
+
+def cloud_test_args(remote: str) -> list[str]:
+    return ["cloud", "test", remote]
+
+
+def cloud_remove_args(remote: str) -> list[str]:
+    return ["cloud", "remove", remote]
+
+
+def cloud_ls_args(
+    remote: str, path: str = "", limit: int = 100, cursor: str | None = None
+) -> list[str]:
+    args = ["cloud", "ls", remote]
+    if path:
+        args.append(path)
+    args += ["--limit", str(limit)]
+    return args + (["--cursor", cursor] if cursor else [])
+
+
+def cloud_pull_reference_args(
+    remote: str,
+    remote_path: str,
+    project_id: str,
+    expected_revision: int,
+    *,
+    kind: str = "auto",
+    note: str = "",
+) -> list[str]:
+    args = [
+        "cloud",
+        "pull",
+        remote,
+        remote_path,
+        "--project",
+        project_id,
+        "--expected-revision",
+        str(expected_revision),
+        "--kind",
+        kind,
+    ]
+    if note:
+        args += ["--note", note]
+    return args
+
+
+def cloud_push_args(
+    project_id: str,
+    remote: str,
+    *,
+    prefix: str = "",
+    include: str = "package",
+) -> list[str]:
+    args = ["cloud", "push", project_id, remote, "--include", include]
+    if prefix:
+        args += ["--prefix", prefix]
+    return args
+
+
+def cloud_add_args(
+    name: str,
+    provider: str,
+    *,
+    config: dict | None = None,
+    secret_file: str | Path,
+) -> list[str]:
+    cfg = config or {}
+    args = ["cloud", "add", name, "--provider", provider, "--secret-file", str(secret_file)]
+    if cfg.get("root_path"):
+        args += ["--root-path", str(cfg["root_path"])]
+    if cfg.get("root_folder_id"):
+        args += ["--folder-id", str(cfg["root_folder_id"])]
+    if cfg.get("drive_id"):
+        args += ["--drive-id", str(cfg["drive_id"])]
+    if cfg.get("bucket"):
+        args += ["--bucket", str(cfg["bucket"])]
+    if cfg.get("region"):
+        args += ["--region", str(cfg["region"])]
+    if cfg.get("endpoint"):
+        args += ["--endpoint", str(cfg["endpoint"])]
+    if cfg.get("prefix"):
+        args += ["--prefix", str(cfg["prefix"])]
+    if cfg.get("path_style"):
+        args.append("--path-style")
+    if cfg.get("url"):
+        args += ["--url", str(cfg["url"])]
+    return args
+
+
+def write_cloud_secret_temp(secrets: dict) -> tuple[Path, Path]:
+    """Write a private 0600 temp JSON file for `tetragon cloud add --secret-file`."""
+    directory = Path(tempfile.mkdtemp(prefix="tetragon-cloud-key-"))
+    os.chmod(directory, 0o700)
+    path = directory / "secret.json"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(secrets, fh, ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except Exception:
+        path.unlink(missing_ok=True)
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    return path, directory

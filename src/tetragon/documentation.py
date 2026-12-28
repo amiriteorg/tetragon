@@ -1,5 +1,6 @@
 """Source-aware schedules and repeatable drawing definitions; no inferred survey accuracy."""
 
+import math
 from collections import Counter
 
 from tetragon.models import Opening, Project, Slab, Wall
@@ -219,6 +220,31 @@ def phase_views(views, prefix="A"):
     return out
 
 
+def _party_line(wall, z, scale):
+    """The red dash-dot along an interior party wall, labelled along its upper side from its
+    left end (its lower one, when it stands upright), clear of the exterior wall there."""
+    start, end = sorted((wall.start, wall.end), key=lambda p: (round(p[0], -2), p[1]))
+    angle = math.atan2(end[1] - start[1], end[0] - start[0])
+    cos, sin = math.cos(angle), math.sin(angle)
+    off = wall.thickness_mm / 2 / scale + 1  # A millimetre clear of the wall's face on paper.
+    return {
+        "id": f"party_line_{wall.id}",
+        "kind": "party_line",
+        "boundary_type": "party_wall",
+        "host_wall_id": wall.id,
+        "points": [[*start, z], [*end, z]],
+        # Its units where it came from BBR's areas (tetragon.bbr_units); else the sheet's own.
+        "text": wall.evidence.note.split(" — ")[0]
+        if wall.evidence.note.startswith("BBR: ")
+        else "",
+        # 5 mm along the line and `off` it on paper, whose y runs down.
+        "offset_mm": [round(5 * cos - off * sin, 2), round(-5 * sin - off * cos, 2)],
+        "rotation_deg": round(-math.degrees(angle), 2),
+        "font_mm": 2.2,
+        "evidence": wall.evidence.model_dump(mode="json"),
+    }
+
+
 def standard_views(
     project: Project, scale=100, paper="A1", prefix="A", presentation=None, parcel=None
 ) -> list[dict]:
@@ -272,20 +298,35 @@ def standard_views(
             }
         ]
     for i, s in enumerate(sorted(project.storeys, key=lambda s: s.elevation_mm)):
-        views.append(
-            {
-                **common,
-                "id": "plan_" + s.id,
-                "scale": plan_scale,
-                "title": s.name + " - plan",
-                "kind": "plan",
-                "axis": "z",
-                "position_mm": s.elevation_mm
-                + s.finished_floor_offset_mm
-                + min(1200, (s.clear_height_mm or s.height_mm) / 2),
-                "sheet_number": f"{prefix}-{101 + i}",
-            }
+        cut_z = (
+            s.elevation_mm
+            + s.finished_floor_offset_mm
+            + min(1200, (s.clear_height_mm or s.height_mm) / 2)
         )
+        plan_view = {
+            **common,
+            "id": "plan_" + s.id,
+            "scale": plan_scale,
+            "title": s.name + " - plan",
+            "kind": "plan",
+            "axis": "z",
+            "position_mm": cut_z,
+            "sheet_number": f"{prefix}-{101 + i}",
+        }
+        party_walls = [
+            e
+            for e in project.elements
+            if isinstance(e, Wall)
+            and e.storey == s.id
+            and e.role == "interior"
+            and e.party_wall
+            and not e.arc_mm
+            and e.phase_demolished == "none"
+            and e.design_option is None
+        ]
+        if party_walls:
+            plan_view["annotations"] = [_party_line(w, cut_z, plan_scale) for w in party_walls]
+        views.append(plan_view)
     for i, (axis, sign) in enumerate((("x", -1), ("x", 1), ("y", -1), ("y", 1))):
         views.append(
             {
@@ -313,7 +354,15 @@ def standard_views(
     from tetragon import phasing
 
     if phasing.phased(project.model_dump(mode="json")):
-        views += phase_views(views, prefix)
+        # A party wall still to be built has no line on the building as it stands.
+        planned = {e.id for e in project.elements if e.phase_created == "new"}
+        extra = phase_views(views, prefix)
+        for view in extra:
+            if view.get("phase") == "existing" and "annotations" in view:
+                view["annotations"] = [
+                    a for a in view["annotations"] if a.get("host_wall_id") not in planned
+                ]
+        views += extra
     if presentation is not None:
         for view in views:
             view.update(

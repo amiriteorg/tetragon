@@ -28,19 +28,23 @@ Versioned preset `greater-copenhagen-1850-1970` (v1.0.0) covers 17 whole municip
 ### Counting method and audit rules
 
 1. **Pinned snapshot:** both `virkningstid` and `registreringstid` are pinned to one UTC instant across every paginated GraphQL v3 read (or bulk extract snapshot). Snapshot drift, GraphQL partial errors, missing pages, repeated cursors and conflicting current versions fail closed.
-2. **Verified status allowlist:** default `["6"]` (*Opført*, physically existing permanent building). Temporary buildings (`"7"`), planned/under-construction (`"1"`–`"3"`), demolition (`"4"`–`"5"`) and historical/erroneous (`"8"`–`"9"`) records are excluded; unrecognised status codes fail the run until mapped.
+2. **Verified status allowlist:** default `["6"]` (*Opført*: the building stands). Every other code on [BBR's status list](https://teknik.bbr.dk/kodelister/0/1/0/Livscyklus) is excluded (planned, under construction, closed, historical, shelved, registered in error); a code that is not on the list stops the run until it is mapped.
 3. **Raw-code filters before display translation:** `byg021BygningensAnvendelse == "140"` (includes two-family and multifamily residential buildings; disclosed in every export), `1850 <= byg026Opfoerelsesaar <= 1970` (never substituting renovation year), and `byg054AntalEtager >= 3` (never substituting inferred height or unit count).
-4. **Distinct buildings before entrances:** distinct `BBR_Bygning.id_lokalId` rows are counted before joining `BBR_Opgang` and `DAR_Husnummer`, cross-checking `building.husnummer` and `DAR.adgangTilBygning`, flagging disagreements, preserving unresolved buildings, leaving ambiguous multi-entrance primary addresses blank and never exploding apartment units (`BBR_Enhed`).
-5. **Completeness indicator:** `complete = true` is published only when all expected municipal building partitions complete and the sum of municipal unique counts equals the regional unique count. Partial runs are marked visibly in `run.json`, CSVs and XLSX. Address completeness is reported separately so a DAR outage does not erase valid building counts.
+4. **Distinct buildings before entrances:** distinct `BBR_Bygning.id_lokalId` rows are counted before joining `BBR_Opgang` and `DAR_Husnummer`, cross-checking `building.husnummer` and `DAR.adgangTilBygning`, flagging disagreements, preserving unresolved buildings, leaving ambiguous multi-entrance primary addresses blank and never exploding apartment units (`BBR_Enhed`). Only stairwells that stand (status 6) and house numbers in force (status 3) are entrances.
+5. **Completeness indicator:** `complete = true` is published only when all expected municipal building partitions complete and the sum of municipal unique counts equals the regional unique count. Partial runs are marked visibly in `run.json`, CSVs and XLSX. Address completeness is reported separately so a DAR outage does not erase valid building counts. A municipality without a single building is a gap in the source, so the run stays partial; so do the addresses of an extract without its `opgang` or `husnummer` file.
 
 ### Inventory CLI
 
 ```sh
-tetragon inventory sync --preset greater-copenhagen-1850-1970
+tetragon inventory sync --preset greater-copenhagen-1850-1970 --run-id RUN_ID
 tetragon inventory status RUN_ID
 tetragon inventory export RUN_ID --format csv
 tetragon inventory export RUN_ID --format xlsx
 ```
+
+Repeat the `sync` command with the same run ID to resume an interrupted run: it goes on at the run's own instant, and a municipality whose cursor has expired is read again from its first page. Importing the same extract into a run again replaces what it held; another extract needs a run ID of its own. Without a run ID, `status` and the MCP tools read the newest complete run of the largest area, so an outage or a pilot does not hide it.
+
+Checked against the real registers on 2026-12-28: Frederiksberg and Tårnby (49,353 building records, 2,154 qualifying, all with an address) took 2 min 18 s.
 
 Exports write UTF-8 `buildings.csv`, `entrances.csv`, `municipalities.csv`, `exceptions.csv`, `run.json`, and an OOXML `inventory.xlsx` workbook with frozen headers, auto-filters, text-formatted IDs and spreadsheet formula escaping.
 
@@ -81,9 +85,14 @@ tetragon archive attach ACQ_OR_JOB_ID --project PROJECT_ID --expected-revision R
 ```
 
 1. **Constrained intake:** PDFs are streamed under configured `--source-root` directories with byte caps, path/symlink escape checks, HTML login page rejection, encryption routing (`encrypted_review`) and a secret-free, network-disabled parser subprocess (`tetragon.archives._pdf_worker`) that ignores `/JavaScript`, `/OpenAction`, `/AA`, `/Launch`, `/URI`, `/EmbeddedFiles` and `/RichMedia`.
-2. **Page review:** embedded PDF text is read first; bounded previews render locally when `pdftoppm` is installed (optional local Danish OCR via `tesseract -l dan` only when explicitly enabled; never external OCR). Correspondence is hidden from the default drawing view; uncertain pages go to the review tray. Extracted text is tagged `untrusted_evidence: true` and cannot execute actions or instruct agents.
-3. **Derivatives and two-span calibration:** selecting a page stores a derivative linking `parent_sha256`, 1-based `page_index`, crop, rotation, renderer version, pixel size, invertible transform and `derivative_sha256` without overwriting or rasterising the parent PDF. Calibrating a primary known dimension plus an independent second check span reports residuals and disables automatic tracing if scale is inconsistent; printed `1:100` labels are never treated as verified measurements, and mutating the parent hash invalidates derivatives.
-4. **Delivery hygiene:** `tetragon package` preserves source SHA-256 hashes in `manifest.json` while omitting private original archive PDFs from the delivery ZIP.
+2. **Page review:** embedded PDF text is read and the pages are classified and saved first; bounded previews are then drawn a few pages at a time (optional local Danish OCR via `tesseract -l dan` only when explicitly enabled; never external OCR). A page that is slow or impossible to draw costs only its own preview: `warnings` names it, and reviewing the document again draws the missing ones. Text, page sizes and previews come from poppler (`brew install poppler`); without it there are no previews, and the built-in parser reads the text of simple PDFs only. Correspondence is hidden from the default drawing view; uncertain pages go to the review tray. Extracted text is tagged `untrusted_evidence: true` and cannot execute actions or instruct agents.
+3. **Attaching:** a whole PDF must be reviewed first; one page can be picked with `--page` without a review. A withdrawn or expired document can't be attached, whole or by page, or calibrated. The same goes for a municipality whose local policy sets `retention` to false (nothing is downloaded or attached), or `derivative_processing` to false (no single pages or calibration). Switching a provider off stops its portal only; documents already here stay usable.
+4. **Derivatives and two-span calibration:** selecting a page stores a derivative linking `parent_sha256`, 1-based `page_index`, crop, rotation, renderer version, pixel size, invertible transform and `derivative_sha256` without overwriting or rasterising the parent PDF. Calibrating a primary known dimension plus an independent second check span reports residuals and disables automatic tracing if scale is inconsistent; printed `1:100` labels are never treated as verified measurements, and mutating the parent hash invalidates derivatives.
+5. **Delivery hygiene:** `tetragon package` preserves source SHA-256 hashes in `manifest.json` while omitting private original archive PDFs from the delivery ZIP.
+
+### Batch queue
+
+The queue downloads one document at a time per provider and leaves the authorisation's `min_delay_s` between downloads, also across processes. A dropped connection counts as one of the job's attempts and frees the provider at once; a download whose process stopped is given up after 30 minutes. Resuming a job gives it new attempts, and cancelling one while it downloads keeps it cancelled.
 
 ## Live pilot checklist (operator-run)
 

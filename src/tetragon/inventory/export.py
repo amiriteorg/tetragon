@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -15,13 +16,16 @@ from tetragon.inventory.store import InventoryStore, safe_run_id
 from tetragon.storage import atomic_json, contained
 
 FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+# One of these in an address makes the whole workbook unreadable: XML has no way to write them.
+NOT_IN_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 def escape_spreadsheet_cell(value: Any) -> str:
-    """Prevent spreadsheet formula injection in CSV and XLSX string cells."""
+    """Prevent spreadsheet formula injection in CSV and XLSX string cells, and drop the
+    characters a workbook can't hold."""
     if value is None:
         return ""
-    text = str(value)
+    text = NOT_IN_XML.sub("", str(value))
     if not text:
         return ""
     stripped = text.lstrip(" ")

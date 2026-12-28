@@ -406,7 +406,8 @@ print("RESULT" + json.dumps(out))
     assert out["scanned"]["level"] == pytest.approx(0.214, rel=0.01)
 
 
-def test_painted_steel_stays_painted_under_a_galvanised_finish_in_blender(tmp_path):
+@pytest.mark.parametrize("photoreal", [False, True])
+def test_painted_steel_stays_painted_under_a_galvanised_finish_in_blender(tmp_path, photoreal):
     """Runs the worker's main() on four steel bars with metal_finish galvanised: bare steel,
     with and without a colour, goes galvanised; steel the mesh marks coated (render_mesh
     .coated_metal) keeps the powder coat, with and without a colour, and never shares a
@@ -431,6 +432,27 @@ def test_painted_steel_stays_painted_under_a_galvanised_finish_in_blender(tmp_pa
         project_revision=1,
         balconies=[],
         meshes=[
+            dict(
+                element_id="alloy",
+                role="metal",
+                finish="aluminium",
+                display_color="#9ea3a6",
+                **bar(0.8),
+            ),
+            dict(
+                element_id="stainless",
+                role="metal",
+                finish="stainless",
+                display_color="#9ea3a6",
+                **bar(1.0),
+            ),
+            dict(
+                element_id="painted_ochre",
+                role="metal",
+                finish="coated",
+                display_color="#b45a30",
+                **bar(1.2),
+            ),
             dict(element_id="bare", role="metal", **bar(0)),
             dict(element_id="bare_grey", role="metal", display_color="#9ea3a6", **bar(0.2)),
             dict(element_id="painted", role="metal", finish="coated", **bar(0.4)),
@@ -445,7 +467,7 @@ def test_painted_steel_stays_painted_under_a_galvanised_finish_in_blender(tmp_pa
     )
     options = RenderOptions(
         width=320, height=240, samples=8, device="cpu", keep_scene=False, gates="off",
-        metal_finish="galvanised",
+        metal_finish="galvanised", photoreal=photoreal,
     )  # fmt: skip
     case = tmp_path / "case"
     (case / "assets").mkdir(parents=True)
@@ -468,7 +490,8 @@ for obj in bpy.data.objects:
     element = obj.get("TetragonElementId")
     if element:
         mat = obj.active_material
-        out[element] = dict(name=mat.name, role=mat.get("TetragonRole"))
+        metallic = mat.node_tree.nodes.get("Principled BSDF").inputs["Metallic"].default_value
+        out[element] = dict(name=mat.name, role=mat.get("TetragonRole"), metallic=metallic)
 print("RESULT" + json.dumps(out))
 """
     )
@@ -481,7 +504,10 @@ print("RESULT" + json.dumps(out))
     out = json.loads(
         next(line for line in run.stdout.splitlines() if line.startswith("RESULT"))[6:]
     )
+    assert out["painted_ochre"]["metallic"] == pytest.approx(out["painted_black"]["metallic"])
     assert "galvanised" in out["bare"]["name"].lower()
+    assert out["alloy"]["name"].endswith("aluminium")
+    assert out["stainless"]["name"].endswith("stainless")
     assert out["painted"]["name"] == "Powder coated balcony steel"
     # Coloured: each a copy of its own base, so the two never share a material.
     assert out["bare_grey"]["name"] != out["painted_black"]["name"]
@@ -1313,3 +1339,52 @@ print("RESULT" + json.dumps(out))
     assert out["transmission"] >= 0.5 and out["roughness"] >= 0.3
     assert min(out["base"]) > 0.7 and out["ior"] == pytest.approx(1.52, rel=1e-3)
     assert out["base"][2] - out["base"][0] >= 0.1  # tinted white/light blue (user, 2026-11-19)
+
+
+@pytest.mark.parametrize(
+    ("name", "role"),
+    [
+        ("White aluminium folding door frame", "metal"),
+        ("Brushed aluminum", "metal"),
+        ("Pulverlakeret aluminium", "metal"),
+        ("Existing courtyard render – joints", "plaster"),
+        ("Smooth stucco window surround", "plaster"),
+        ("Kalkpuds", "plaster"),
+        ("Stainless steel glass clamp", "metal"),
+        ("Frosted laminated glass", "frosted"),
+        ("Natural sandstone", "stone"),
+    ],
+)
+def test_architectural_detail_materials(name, role):
+    from tetragon.render_mesh import material_role
+
+    assert material_role(dict(kind="sweep", material=name), 0, 1) == role
+
+
+def test_mesh_marks_freestanding_glass_and_distinct_metal_finishes(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from tetragon.render_mesh import export_mesh
+
+    solid = SimpleNamespace(tessellate=lambda tolerance: ([], []))
+    materials = ["Clear glass balustrade", "White aluminium", "Stainless steel", "Galvanised steel"]
+    specs = [dict(kind="sweep", id=f"part{i}", material=m) for i, m in enumerate(materials)]
+    specs.append(dict(kind="window", id="window", material="White timber"))
+    objects = {
+        e["id"]: SimpleNamespace(
+            Shape=SimpleNamespace(Solids=[solid] * (2 if e["kind"] == "window" else 1))
+        )
+        for e in specs
+    }
+    path = tmp_path / "mesh.json"
+    export_mesh(objects, dict(id="sample", revision=1, elements=specs, storeys=[]), path)
+    entries = json.loads(path.read_text())["meshes"]
+    assert {
+        e["element_id"]: e.get("room_backing", True) for e in entries if e["role"] == "glass"
+    } == {"part0": False, "window": True}
+    assert [e.get("finish") for e in entries if e["role"] == "metal"] == [
+        "aluminium",
+        "stainless",
+        None,
+    ]

@@ -202,3 +202,29 @@ def test_a_party_lines_label_keeps_off_a_dimension_value_drawn_before_it():
     # "Party-wall line" from (100, 200) runs 14.6 mm right, into the value at x 113.2-115.4.
     assert placed(()) == [(100.0, 200.0)]
     assert placed(boxes) == [(100.0, 230.0)]
+
+
+def test_note_rotation_and_parent_translation_follow_printed_ink():
+    # The second line of a note turns about the first line's anchor on the sheet.
+    svg = """<svg xmlns="http://www.w3.org/2000/svg"><g transform="translate(30 20)">
+      <g class="annotation-note" transform="rotate(90 10 10)">
+        <text x="10" y="14" font-size="2">Note</text>
+      </g>
+    </g>
+    <text class="dimension-label" x="35" y="34" font-size="2">300</text>
+    <text class="dimension-label" x="41" y="34" font-size="2">800</text>
+    </svg>"""
+    assert [(h["a"], h["b"]) for h in collisions(svg)] == [("Note", "300")]
+
+
+def test_party_line_avoidance_includes_the_turned_lines_of_a_styled_note():
+    from tetragon.label_collisions import label_boxes
+
+    fragments = [
+        '<g class="annotation-note" transform="rotate(90 10 10)">'
+        '<text x="10" y="14" font-size="2">Note</text></g>',
+        '<text class="dimension-label" x="30" y="15">500</text>',
+    ]
+    boxes = label_boxes(fragments, "dimension-label", "annotation-note")
+    assert len(boxes) == 2
+    assert boxes[0] == pytest.approx((5.5, 10, 7.5, 15.2))

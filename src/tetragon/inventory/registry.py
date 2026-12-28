@@ -20,7 +20,7 @@ from tetragon.inventory.store import (
     natural_house_key,
     parse_street_and_number,
 )
-from tetragon.providers import ProviderError
+from tetragon.providers import ProviderError, QueryRejected
 
 
 class InventoryError(RuntimeError):
@@ -50,13 +50,18 @@ class CursorExpiredError(InventoryError):
 BUILDING_GQL_FIELDS = (
     "id_lokalId kommunekode status byg007Bygningsnummer "
     "byg021BygningensAnvendelse byg026Opfoerelsesaar byg027OmTilbygningsaar "
-    "byg054AntalEtager husnummer byg404Koordinat"
+    "byg054AntalEtager husnummer byg404Koordinat { wkt crs }"
 )
 OPGANG_GQL_FIELDS = "id_lokalId status bygning adgangFraHusnummer kommunekode"
 HUSNUMMER_GQL_FIELDS = (
     "id_lokalId adgangsadressebetegnelse husnummertekst status "
-    "kommunekode adgangTilBygning jordstykke geoDanmarkBygning"
+    "adgangTilBygning jordstykke geoDanmarkBygning"
 )
+
+# What stands now, as tetragon.providers asks for it: BBR's status 6 (Opført) for a stairwell and
+# DAR's 3 (Gældende) for a house number. An extract may leave the column out.
+STANDING_OPGANG = ("6", None)
+CURRENT_HUSNUMMER = ("3", None)
 
 UUID_OR_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
@@ -382,6 +387,8 @@ def _resolve_entrances_for_buildings(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], int, int]:
     """Resolve entrances for a set of distinct buildings with cross-check disagreement flags."""
     building_map = {b["building_id"]: b for b in buildings}
+    opgange = [o for o in opgange if o["status_code"] in STANDING_OPGANG]
+    husnumre = {k: h for k, h in husnumre.items() if h["status_code"] in CURRENT_HUSNUMMER}
     opgang_by_building: dict[str, set[str]] = {bid: set() for bid in building_map}
     for op in opgange:
         bid = op["building_id"]
@@ -479,7 +486,7 @@ def _resolve_entrances_for_buildings(
                         "husnummer_id": hid,
                         "code": "unresolved_entrance",
                         "severity": "warning",
-                        "detail": f"Husnummer {hid} (via {source_label}) missing from DAR snapshot",
+                        "detail": f"Husnummer {hid} (via {source_label}) is not in force in the DAR snapshot",
                     }
                 )
 
@@ -575,7 +582,7 @@ def smoke_query_schema(data, snapshot_utc: str | None = None) -> dict[str, Any]:
         "DAR",
         "DAR_Husnummer",
         HUSNUMMER_GQL_FIELDS,
-        'kommunekode:{eq:"0101"}',
+        'status:{eq:"3"}',
         first=1,
         virkningstid=snap,
         registreringstid=snap,
@@ -643,11 +650,23 @@ def _fetch_paginated_partition(
         cursor = next_cursor
 
 
-def _is_cursor_expired_error(exc: Exception) -> bool:
-    if isinstance(exc, CursorExpiredError):
-        return True
-    msg = str(exc).lower()
-    return "cursor" in msg and ("expired" in msg or "invalid" in msg or "410" in msg)
+def _is_cursor_refused(exc: Exception) -> bool:
+    """Whether a page asked for with a cursor failed in a way the cursor may explain. The client
+    keeps the service's own words out of its errors, so any refusal of the query counts."""
+    return isinstance(exc, (CursorExpiredError, QueryRejected)) or "HTTP 410" in str(exc)
+
+
+def _refuse_empty(store: InventoryStore, run_id: str, municipality: str) -> None:
+    """Every municipality has buildings: none at all is a gap in the source, not a count of 0."""
+    part = store.get_partition(run_id, municipality, "BBR_Bygning")
+    if part and part["status"] == "completed" and not part["rows_seen"]:
+        store.mark_partition_status(
+            run_id,
+            municipality,
+            "BBR_Bygning",
+            "failed",
+            error_message="The source has no buildings at all in this municipality",
+        )
 
 
 def _chunks(items: list[str], size: int) -> Iterable[list[str]]:
@@ -662,15 +681,42 @@ def sync_inventory(
     preset: InventoryPreset,
     run_id: str,
     snapshot_utc: str | None = None,
-    page_size: int = 100,
+    page_size: int = 1000,
     group_batch_size: int = 50,
     max_cursor_restarts: int = 2,
     continue_on_municipality_error: bool = True,
 ) -> dict[str, Any]:
-    """Run or resume a snapshot-pinned regional building inventory via Datafordeler GraphQL v3."""
+    """Run or resume a snapshot-pinned regional building inventory via Datafordeler GraphQL v3.
+
+    A run is resumed at its own instant, so its name is enough."""
     if not 1 <= page_size <= 1000:
         raise ValueError("page_size must be 1-1000")
-    snap = snapshot_utc or datetime.now(UTC).isoformat()
+    with store.syncing(run_id):
+        return _sync_inventory(
+            store=store,
+            data=data,
+            preset=preset,
+            run_id=run_id,
+            snap=snapshot_utc or store.pinned_instant(run_id) or datetime.now(UTC).isoformat(),
+            page_size=page_size,
+            group_batch_size=group_batch_size,
+            max_cursor_restarts=max_cursor_restarts,
+            continue_on_municipality_error=continue_on_municipality_error,
+        )
+
+
+def _sync_inventory(
+    *,
+    store: InventoryStore,
+    data,
+    preset: InventoryPreset,
+    run_id: str,
+    snap: str,
+    page_size: int,
+    group_batch_size: int,
+    max_cursor_restarts: int,
+    continue_on_municipality_error: bool,
+) -> dict[str, Any]:
     store.create_or_resume_run(
         run_id=run_id,
         preset=preset,
@@ -685,7 +731,8 @@ def sync_inventory(
         if b_part and b_part["status"] == "completed":
             pass
         else:
-            restarts = int(b_part["restarts"]) if b_part else 0
+            restarts = 0
+            starting_over = False
             cursor = b_part["last_cursor"] if b_part else None
             while True:
                 try:
@@ -711,6 +758,9 @@ def sync_inventory(
                             page_exceptions.extend(excs)
                             if ok:
                                 kept.append(norm)
+                        if starting_over:  # Only now is there something to put in its place.
+                            store.start_partition_over(run_id, muni)
+                            starting_over = False
                         store.commit_building_page(
                             run_id=run_id,
                             municipality=muni,
@@ -721,11 +771,14 @@ def sync_inventory(
                             finished=not has_more,
                             rows_seen=len(nodes),
                         )
+                    _refuse_empty(store, run_id, muni)
                     break
                 except Exception as exc:
-                    if _is_cursor_expired_error(exc) and restarts < max_cursor_restarts:
+                    part = store.get_partition(run_id, muni, "BBR_Bygning")
+                    with_cursor = part and part["last_cursor"] and not starting_over
+                    if with_cursor and _is_cursor_refused(exc) and restarts < max_cursor_restarts:
                         restarts += 1
-                        store.restart_partition_cursor(run_id, muni, "BBR_Bygning")
+                        starting_over = True
                         cursor = None
                         continue
                     store.mark_partition_status(
@@ -919,7 +972,10 @@ def sync_from_extracts(
     snapshot_utc: str | None = None,
     allow_mixed_snapshots: bool = False,
 ) -> dict[str, Any]:
-    """Stream full BBR/DAR extract files through the exact same normaliser and store."""
+    """Stream full BBR/DAR extract files through the exact same normaliser and store.
+
+    Importing the same files into a run again replaces what it held; other files need a run of
+    their own."""
     b_sha, b_eff, b_rows = _iter_extract_records(buildings_path)
     op_sha, op_eff, op_rows = (
         _iter_extract_records(opgang_path) if opgang_path is not None else (None, None, [])
@@ -934,7 +990,7 @@ def sync_from_extracts(
             f"Refusing to combine inconsistent extract snapshots without explicit qualification: "
             f"{sorted(eff_dates)}"
         )
-    snap = snapshot_utc or b_eff or datetime.now(UTC).isoformat()
+    snap = snapshot_utc or b_eff or store.pinned_instant(run_id) or datetime.now(UTC).isoformat()
     checksums = {
         "buildings": {"file": buildings_path.name, "sha256": b_sha, "effective_utc": b_eff},
         **(
@@ -955,69 +1011,80 @@ def sync_from_extracts(
         ),
         "mixed_snapshots_qualified": bool(len(eff_dates) > 1 and allow_mixed_snapshots),
     }
-    store.create_or_resume_run(
-        run_id=run_id,
-        preset=preset,
-        source_version="BBR/DAR bulk extract",
-        snapshot_utc=snap,
-        registration_utc=snap,
-        effective_utc=snap,
-        source_checksums=checksums,
-    )
-
-    by_muni: dict[str, list[dict[str, Any]]] = {m: [] for m in preset.municipalities}
-    for raw in b_rows:
-        norm = normalize_building_row(raw, snap)
-        if norm["municipality"] in by_muni:
-            by_muni[norm["municipality"]].append(norm)
-
-    norm_opgange = [o for o in (normalize_opgang_row(r) for r in op_rows) if o is not None]
-    norm_husnumre = {
-        h["husnummer_id"]: h for h in (normalize_husnummer_row(r) for r in hn_rows) if h is not None
-    }
-
-    for muni in preset.municipalities:
-        kept: list[dict[str, Any]] = []
-        audit_sum: dict[str, int] = {}
-        excs: list[dict[str, Any]] = []
-        muni_rows = by_muni[muni]
-        for norm in muni_rows:
-            ok, delta, row_excs = evaluate_building(norm, preset, muni)
-            for k, v in delta.items():
-                audit_sum[k] = audit_sum.get(k, 0) + v
-            excs.extend(row_excs)
-            if ok:
-                kept.append(norm)
-        store.commit_building_page(
+    with store.syncing(run_id):
+        store.create_or_resume_run(
             run_id=run_id,
-            municipality=muni,
-            buildings=kept,
-            audit_deltas=audit_sum,
-            exceptions=excs,
-            next_cursor=None,
-            finished=True,
-            rows_seen=len(muni_rows),
-        )
-        buildings = store.list_building_ids(run_id, muni)
-        entrances, updates, ent_excs, unresolved, disagreements = _resolve_entrances_for_buildings(
-            municipality=muni,
-            buildings=buildings,
-            opgange=norm_opgange,
-            husnumre=norm_husnumre,
-        )
-        store.commit_entrances_for_municipality(
-            run_id=run_id,
-            municipality=muni,
-            entrances=entrances,
-            building_updates=updates,
-            exceptions=ent_excs,
-            unresolved_count=unresolved,
-            disagreement_count=disagreements,
-            opgang_rows_seen=len(norm_opgange),
-            husnummer_rows_seen=len(norm_husnumre),
+            preset=preset,
+            source_version="BBR/DAR bulk extract",
+            snapshot_utc=snap,
+            registration_utc=snap,
+            effective_utc=snap,
+            source_checksums=checksums,
         )
 
-    return store.finalize_run(run_id)
+        by_muni: dict[str, list[dict[str, Any]]] = {m: [] for m in preset.municipalities}
+        for raw in b_rows:
+            norm = normalize_building_row(raw, snap)
+            if norm["municipality"] in by_muni:
+                by_muni[norm["municipality"]].append(norm)
+
+        norm_opgange = [o for o in (normalize_opgang_row(r) for r in op_rows) if o is not None]
+        norm_husnumre = {
+            h["husnummer_id"]: h
+            for h in (normalize_husnummer_row(r) for r in hn_rows)
+            if h is not None
+        }
+
+        for muni in preset.municipalities:
+            kept: list[dict[str, Any]] = []
+            audit_sum: dict[str, int] = {}
+            excs: list[dict[str, Any]] = []
+            muni_rows = by_muni[muni]
+            for norm in muni_rows:
+                ok, delta, row_excs = evaluate_building(norm, preset, muni)
+                for k, v in delta.items():
+                    audit_sum[k] = audit_sum.get(k, 0) + v
+                excs.extend(row_excs)
+                if ok:
+                    kept.append(norm)
+            store.clear_partition(run_id, muni)
+            store.commit_building_page(
+                run_id=run_id,
+                municipality=muni,
+                buildings=kept,
+                audit_deltas=audit_sum,
+                exceptions=excs,
+                next_cursor=None,
+                finished=True,
+                rows_seen=len(muni_rows),
+            )
+            _refuse_empty(store, run_id, muni)
+            if not norm_husnumre:
+                continue  # Without house numbers there is nothing to join: the addresses stay open.
+            buildings = store.list_building_ids(run_id, muni)
+            entrances, updates, ent_excs, unresolved, disagreements = (
+                _resolve_entrances_for_buildings(
+                    municipality=muni,
+                    buildings=buildings,
+                    opgange=norm_opgange,
+                    husnumre=norm_husnumre,
+                )
+            )
+            store.commit_entrances_for_municipality(
+                run_id=run_id,
+                municipality=muni,
+                entrances=entrances,
+                building_updates=updates,
+                exceptions=ent_excs,
+                unresolved_count=unresolved,
+                disagreement_count=disagreements,
+                opgang_rows_seen=len(norm_opgange),
+                husnummer_rows_seen=len(norm_husnumre),
+            )
+            if opgang_path is None:
+                store.mark_partition_status(run_id, muni, "BBR_Opgang", "pending")
+
+        return store.finalize_run(run_id)
 
 
 def recount_partition(
@@ -1028,7 +1095,7 @@ def recount_partition(
     preset: InventoryPreset,
     data=None,
     extract_path: Path | None = None,
-    page_size: int = 100,
+    page_size: int = 1000,
 ) -> dict[str, Any]:
     """Independently recount one municipality partition from a second query or extract."""
     muni = normalize_municipality_code(municipality)

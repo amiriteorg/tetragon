@@ -7,6 +7,7 @@ import os
 import re
 import statistics
 import tempfile
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -1996,6 +1997,18 @@ class Tetragon:
         )
         return first + rest
 
+    def _bbr_units(self, bbr_id: str | None):
+        """The building's registered units (tetragon.bbr_units) and a warning where a register
+        didn't answer; both None where it has none."""
+        from tetragon.bbr_units import fetch_building_units
+
+        if not bbr_id:
+            return None, None
+        try:
+            return fetch_building_units(self.data, bbr_id), None
+        except ProviderError as error:
+            return None, f"BBR's units could not be read ({error})"
+
     def site(self, dar_id: str, radius_m: float = 60):
         """Address, BBR facts, maps, GeoDanmark outlines and Skråfoto choices for the Studio."""
         if (
@@ -2013,18 +2026,32 @@ class Tetragon:
         outlines = self.data.building_outlines(bbox, limit=500)["features"]
         own = next((o for o in outlines if geodanmark_id and o["id"] == geodanmark_id), None)
         bbr = None
+        units = None
+        warnings: list[str] = []
         if site.get("bbr_id"):
             records = self.data.building(site["bbr_id"])["results"]
             bbr = _bbr_summary(records[0]) if records else None
+            units, units_warning = self._bbr_units(site["bbr_id"])
+            if units_warning:
+                warnings.append(units_warning)
         stem = f"site-{UUID(dar_id)}-{radius_m:g}m"
-        maps = {"basis": self._cache(stem + "-basis.png", self.data.map_image(bbox))}
+        maps = {}
+        try:
+            maps["basis"] = self._cache(stem + "-basis.png", self.data.map_image(bbox))
+        except ProviderError as error:
+            warnings.append(f"Dataforsyningen basis map unavailable ({error})")
         try:
             maps["ortho"] = self._cache(
                 stem + "-ortho.jpg", self.data.map_image(bbox, layer="ortho")
             )
         except ProviderError:
             pass  # The orthophoto is optional context; the basis map and outlines remain.
-        return {
+        try:
+            skraafoto = self._skraafoto_choices(easting, northing, _roof_height(own))
+        except ProviderError as error:
+            skraafoto = []
+            warnings.append(f"Dataforsyningen Skråfoto unavailable ({error})")
+        out = {
             "address": {
                 "text": site["address"],
                 "dar_id": site["dar_id"],
@@ -2046,9 +2073,14 @@ class Tetragon:
                 }
                 for o in outlines
             ],
-            "skraafoto": self._skraafoto_choices(easting, northing, _roof_height(own)),
+            "skraafoto": skraafoto,
             "attribution": ATTRIBUTION,
         }
+        if units is not None:
+            out["units"] = units["summary"]
+        if warnings:
+            out["warnings"] = warnings
+        return out
 
     def _height_at(self, easting, northing):
         """Mean GeoDanmark roof height of the building containing the point, else 10 m."""
@@ -2625,6 +2657,115 @@ class Tetragon:
                 "provenance": {m: grids[m]["provenance"] for m in grids},
                 "attribution": ATTRIBUTION}  # fmt: skip
 
+    def _place_units(self, project: Project, units: dict, place: bool) -> dict:
+        """Attach the building's registered units and, with `place`, wall in the party lines
+        they give (tetragon.bbr_units.plan_party_lines) where both ends meet a storey's exterior
+        walls. Returns the counts, what to check, and the floors left without a line and why."""
+        from tetragon.bbr_units import (
+            compact_floor_lines,
+            plan_party_lines,
+            storeys_above_ground,
+        )
+        from tetragon.coordinates import map_to_model
+        from tetragon.layout import point_distance
+
+        summary = units["summary"]
+        storeys = storeys_above_ground(project)
+        exterior = {
+            s.id: [
+                e
+                for e in project.elements
+                if isinstance(e, Wall) and e.role == "exterior" and e.storey == s.id
+            ]
+            for s in storeys
+        }
+        ground = exterior[storeys[0].id] if storeys else []
+        entrances = {
+            s["id"]: tuple(
+                map_to_model(
+                    project.site,
+                    (s["easting_m"], s["northing_m"], project.site.origin_elevation_m),
+                )[:2]
+            )
+            for s in summary["stairwells"]
+            if s["easting_m"] is not None
+        }
+        lines, skipped = plan_party_lines(
+            [w.start for w in ground], summary, entrances, [not w.party_wall for w in ground]
+        )
+        reference = self.workspace.attach_bytes(
+            project,
+            json.dumps(
+                {**units, "party_lines_local_mm": lines, "party_lines_left_out": skipped},
+                ensure_ascii=False,
+                indent=2,
+            ).encode(),
+            "bbr-units.json",
+            "api",
+            "BBR_Enhed, BBR_Etage, BBR_Opgang and DAR_Adresse; party lines placed by area are "
+            "estimates, not measured walls",
+        )
+        placed = Counter()
+        for line in lines if place else ():
+            index = line["floor_index"]
+            if index >= len(storeys):
+                skipped.append(
+                    {"floors": [line["floor"]], "reason": "the model has no storey for it"}
+                )
+                continue
+            storey = storeys[index]
+            ends = [tuple(line["start_mm"]), tuple(line["end_mm"])]
+            if not all(
+                any(
+                    point_distance(p, w.start, w.end) <= w.thickness_mm / 2 + 5
+                    for w in exterior[storey.id]
+                )
+                for p in ends
+            ):
+                skipped.append(
+                    {
+                        "floors": [line["floor"]],
+                        "reason": "its line doesn't meet exterior walls at both ends",
+                    }
+                )
+                continue
+            placed[storey.id] += 1
+            project.elements.append(
+                Wall(
+                    id=f"{storey.id}_party_{placed[storey.id]:02d}",
+                    storey=storey.id,
+                    start=ends[0],
+                    end=ends[1],
+                    height_mm=storey.height_mm - SLAB_MM,
+                    thickness_mm=200,
+                    role="interior",
+                    party_wall=True,
+                    # Square to its facade, which can stand off the model's grid.
+                    grid_angle_deg=math.degrees(
+                        math.atan2(ends[1][1] - ends[0][1], ends[1][0] - ends[0][0])
+                    ),
+                    cap_by=["roof"]
+                    if storey is storeys[-1] and any(e.id == "roof" for e in project.elements)
+                    else [],
+                    evidence=Evidence(
+                        status="estimated",
+                        source_ids=[reference.id],
+                        note=f"{line['label']} — {line['source']}",
+                    ),
+                )
+            )
+        return {
+            "total_units": summary["total_units"],
+            "residential_units": summary["residential_units"],
+            "commercial_units": summary["commercial_units"],
+            "stairwell_count": summary["stairwell_count"],
+            "floors_summary": compact_floor_lines(summary),
+            "to_check": summary["anomalies"],
+            "party_lines_found": len(lines),
+            "party_walls_placed": placed.total(),
+            "party_lines_left_out": skipped,
+        }
+
     def outline_project(
         self,
         dar_id: str,
@@ -2635,6 +2776,7 @@ class Tetragon:
         wall_mm: float = 360,
         heights: bool = False,
         grid_axes: bool = False,
+        party_lines: bool = False,
     ):
         """Create a new estimated project from the address building's GeoDanmark outline.
 
@@ -2971,6 +3113,7 @@ class Tetragon:
                     "Registry snapshot; storey count and areas are not survey dimensions",
                 ).id
             )
+        units, units_warning = self._bbr_units(site.get("bbr_id"))
         if measured:
             sources.append(
                 self.workspace.attach_bytes(
@@ -2985,13 +3128,23 @@ class Tetragon:
         half = max(max(x for x, _ in outer), max(y for _, y in outer)) / 2000 + 20
         mid_e, mid_n = e0 + max(x for x, _ in outer) / 2000, n0 + max(y for _, y in outer) / 2000
         map_bbox = [mid_e - half, mid_n - half, mid_e + half, mid_n + half]
-        self.workspace.attach_bytes(
-            project,
-            self.data.map_image(map_bbox),
-            "site-map.png",
-            "image",
-            f"Dataforsyningen WMS forvaltning2/basis_kort; EPSG:25832 bbox {map_bbox}; 1200×1200 px",
-        )
+        map_warning = None
+        try:
+            map_bytes = self.data.map_image(map_bbox)
+        except ProviderError as error:
+            map_bytes = None
+            map_warning = (
+                f"Dataforsyningen site map unavailable ({error}): project created without "
+                "background map"
+            )
+        if map_bytes is not None:
+            self.workspace.attach_bytes(
+                project,
+                map_bytes,
+                "site-map.png",
+                "image",
+                f"Dataforsyningen WMS forvaltning2/basis_kort; EPSG:25832 bbox {map_bbox}; 1200×1200 px",
+            )
         # The plans governing the address (Plandata.dk), for the package: kept where the open
         # service answers, else the project is made without them, with a warning.
         planning_warning = None
@@ -3210,6 +3363,7 @@ class Tetragon:
                     if not (
                         isinstance(e, Wall)
                         and e.storey == top.id
+                        and e.role == "exterior"
                         and int(e.id.rsplit("_", 1)[1]) - 1 not in gables
                     )
                 ]
@@ -3345,12 +3499,24 @@ class Tetragon:
                 "map grid (the site's north angle): plans stand square on the sheet and "
                 "elevations face the facades."
             )
+        units_result = None
+        if units is not None:
+            units_result = self._place_units(project, units, party_lines)
+        elif party_lines and not units_warning:
+            units_warning = "BBR has no units for this building, so no party lines were placed"
         project = Project.model_validate(project.model_dump())
         from tetragon.layout import check_layout
 
         layout = check_layout(project)
         if not layout["valid"]:
-            raise ValueError("Generated layout failed its check")
+            raise ValueError(
+                "Generated layout failed its check: "
+                + "; ".join(
+                    f"{i['element']}: {i['message']}"
+                    for i in layout["issues"]
+                    if i["severity"] == "error"
+                )[:500]
+            )
         saved = self.workspace.save(project)
         walls = sum(1 for e in saved.elements if isinstance(e, Wall))
         result = {
@@ -3359,6 +3525,8 @@ class Tetragon:
             "storeys": len(saved.storeys),
             "walls": walls,
         }
+        if units_result is not None:
+            result["bbr_units"] = units_result
         if turn:
             result["north_angle_deg"] = turn
         if measured is not None:
@@ -3394,11 +3562,31 @@ class Tetragon:
                 if plan
                 else _roof_summary(roof)
             )
-            notes = [n for n in (corners_note, parcel_warning, planning_warning) if n]
+            notes = [
+                n
+                for n in (
+                    corners_note,
+                    map_warning,
+                    parcel_warning,
+                    planning_warning,
+                    units_warning,
+                )
+                if n
+            ]
             if notes:
                 result["heights"]["warnings"] = [*notes, *result["heights"]["warnings"]]
-        elif corners_note or parcel_warning or planning_warning:
-            result["warnings"] = [n for n in (corners_note, parcel_warning, planning_warning) if n]
+        elif corners_note or map_warning or parcel_warning or planning_warning or units_warning:
+            result["warnings"] = [
+                n
+                for n in (
+                    corners_note,
+                    map_warning,
+                    parcel_warning,
+                    planning_warning,
+                    units_warning,
+                )
+                if n
+            ]
         return result
 
     def inspect(self, project_id: str, detail: str = "full"):
@@ -3412,6 +3600,18 @@ class Tetragon:
             "warnings": project.quality_notes(),
             "build": None,
         }
+        units_ref = next((r for r in project.references if r.name == "bbr-units.json"), None)
+        if units_ref is not None:
+            from tetragon.bbr_units import reconcile_project_units
+
+            try:
+                path = contained(self.workspace.root, directory / units_ref.relative_path)
+                summary = json.loads(path.read_text(encoding="utf-8"))["summary"]
+                result["warnings"] += reconcile_project_units(project, summary)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                result["warnings"].append(
+                    f"The saved BBR units ({units_ref.id}) can't be read: {error}"
+                )
         from tetragon.design_options import state
         from tetragon.layout import check_layout
 
@@ -3455,7 +3655,6 @@ class Tetragon:
 
     def inspect_summary(self, project_id, inspected):
         """inspect()'s answer in counts and ids, a few KB however large the project."""
-        from collections import Counter
 
         from tetragon.changes import counts
 
@@ -5408,7 +5607,7 @@ class Tetragon:
         snapshot_utc: str | None = None,
         municipalities: list[str] | None = None,
         extract_dir: Path | None = None,
-        page_size: int = 100,
+        page_size: int = 1000,
     ) -> dict:
         """Run or resume a snapshot-pinned regional building inventory (online GraphQL or extracts)."""
         from tetragon.inventory.preset import get_preset
@@ -5418,6 +5617,8 @@ class Tetragon:
         if municipalities:
             resolved = resolved.with_municipalities(municipalities)
         rid = run_id or f"inv-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+        if extract_dir is None:
+            self.settings.credential("datafordeler")  # Without it no municipality can be read.
         store = self._inventory_store()
         if extract_dir is not None:
             edir = Path(extract_dir).expanduser().resolve()
@@ -5456,7 +5657,8 @@ class Tetragon:
         )
 
     def inventory_status(self, run_id: str | None = None) -> dict:
-        """Return status, counts and missing-field audit for one run or the latest run."""
+        """Return status, counts and missing-field audit for one run, or without one for the newest
+        complete run of the largest area (else the newest)."""
         store = self._inventory_store()
         if run_id is not None:
             return store.run_status(run_id)
@@ -5473,7 +5675,7 @@ class Tetragon:
                 "unresolved_buildings": 0,
                 "runs": [],
             }
-        latest = store.run_status(runs[0]["run_id"])
+        latest = store.run_status(store.latest_run_id())
         return {**latest, "runs": runs}
 
     def inventory_search(
@@ -5730,7 +5932,10 @@ class Tetragon:
                 render_previews=render_previews,
                 allow_ocr=allow_ocr,
             )
-            queue._set_state(job["job_id"], "reviewed", reason="Pages reviewed")
+            # Reviewing again doesn't undo an attachment, or make a withdrawn document usable.
+            state = queue.get_job(job["job_id"])["state"]
+            if state not in ("attached", "withdrawn", "retention_expired"):
+                queue._set_state(job["job_id"], "reviewed", reason="Pages reviewed")
             return {**review, "job_id": job["job_id"]}
 
         return review_acquisition_pages(
@@ -5816,6 +6021,8 @@ class Tetragon:
                 rotation_deg=rotation_deg,
                 attach_to_project=True,
                 dry_run=dry_run,
+                policy=self._archive_policy(),
+                note=note,
             )
             if not dry_run and candidate_id.startswith("ajob_"):
                 ArchiveBatchQueue(cat, self._archive_policy())._set_state(
@@ -5843,7 +6050,7 @@ class Tetragon:
                 "duplicate": bool(
                     (res.get("attach_preview") or {}).get("duplicate", False) if dry_run else False
                 ),
-                "warnings": [],
+                "warnings": res["warnings"],
             }
 
         res = attach_acquisition(
@@ -5854,6 +6061,7 @@ class Tetragon:
             expected_revision=expected_revision,
             note=note,
             dry_run=dry_run,
+            policy=self._archive_policy(),
         )
         if not dry_run and candidate_id.startswith("ajob_"):
             ArchiveBatchQueue(cat, self._archive_policy())._set_state(
@@ -5910,6 +6118,7 @@ class Tetragon:
             expected_revision=expected_revision,
             note=note,
             dry_run=dry_run,
+            policy=self._archive_policy(),
         )
 
     def archive_coverage(self) -> dict:
@@ -5918,4 +6127,374 @@ class Tetragon:
         return {
             "disabled_providers": sorted(policy.disabled_providers),
             "municipalities": policy.coverage_matrix(),
+        }
+
+    # ------------------------------------------------------------------ cloud storage
+
+    def _cloud_store(self):
+        from tetragon.cloud import CloudStore
+
+        return CloudStore(self.settings.credentials_dir)
+
+    def _cloud_client(self, remote_name: str, *, transport=None, allow_private: bool = False):
+        from tetragon.cloud import client_for
+
+        store = self._cloud_store()
+        remote = store.get_remote(remote_name, allow_private=allow_private)
+        secrets = store.load_secrets(remote.name, remote.provider)
+        return client_for(remote, secrets, transport=transport, allow_private=allow_private)
+
+    def cloud_list_remotes(self) -> dict:
+        """List configured cloud remotes (non-secret metadata only) and supported providers."""
+        from tetragon.cloud import PROVIDER_META, PROVIDERS
+
+        store = self._cloud_store()
+        remotes = store.list_remotes()
+        return {
+            "providers": [
+                {
+                    "id": pid,
+                    "label": PROVIDER_META[pid]["label"],
+                    "summary": PROVIDER_META[pid]["summary"],
+                    "config_fields": list(PROVIDER_META[pid]["config_fields"]),
+                    "auth_fields": list(PROVIDER_META[pid]["auth_fields"]),
+                    "portal_url": PROVIDER_META[pid]["portal_url"],
+                }
+                for pid in PROVIDERS
+            ],
+            "remotes": remotes,
+        }
+
+    def cloud_configure_remote(
+        self,
+        name: str,
+        provider: str,
+        *,
+        config: dict | None = None,
+        secrets: dict | None = None,
+        allow_private: bool = False,
+    ) -> dict:
+        """Save one named cloud remote (metadata in remotes.json, secrets in mode-0600 cloud/<name>.json)."""
+        return self._cloud_store().save_remote(
+            name, provider, config=config, secrets=secrets, allow_private=allow_private
+        )
+
+    def cloud_remove_remote(self, name: str) -> dict:
+        """Remove a configured cloud remote and its private credential file."""
+        return self._cloud_store().remove_remote(name)
+
+    def cloud_test_remote(self, name: str, *, transport=None, allow_private: bool = False) -> dict:
+        """Verify credentials and folder access for one configured cloud remote."""
+        client = self._cloud_client(name, transport=transport, allow_private=allow_private)
+        try:
+            return client.test()
+        finally:
+            client.close()
+
+    def cloud_browse(
+        self,
+        remote: str,
+        path: str = "",
+        *,
+        limit: int = 100,
+        cursor: str | None = None,
+        transport=None,
+        allow_private: bool = False,
+    ) -> dict:
+        """Browse folders and files on a configured Dropbox, Google Drive, S3 or Nextcloud remote."""
+        client = self._cloud_client(remote, transport=transport, allow_private=allow_private)
+        try:
+            page = client.list(path, limit=limit, cursor=cursor)
+            return page.to_dict()
+        finally:
+            client.close()
+
+    def cloud_pull_file(
+        self,
+        remote: str,
+        remote_path: str,
+        dest_dir: Path | str,
+        *,
+        transport=None,
+        allow_private: bool = False,
+    ) -> dict:
+        """Download one bounded file from a cloud remote into a workspace-contained directory."""
+        from tetragon.cloud import normalize_remote_path
+
+        clean_path = normalize_remote_path(remote_path, allow_empty=False)
+        target_dir = contained(self.workspace.root, Path(dest_dir).expanduser())
+        target_dir.mkdir(parents=True, exist_ok=True)
+        client = self._cloud_client(remote, transport=transport, allow_private=allow_private)
+        try:
+            dl = client.download(clean_path)
+        finally:
+            client.close()
+        filename = Path(dl.name).name
+        if not filename or filename in (".", ".."):
+            raise ValueError("Invalid remote filename")
+        out_path = contained(target_dir, target_dir / filename)
+        fd, tmp_name = tempfile.mkstemp(prefix=".tetragon-pull-", dir=target_dir)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(dl.data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, out_path)
+        finally:
+            Path(tmp_name).unlink(missing_ok=True)
+        return {
+            "remote": dl.remote,
+            "provider": dl.provider,
+            "remote_path": dl.path,
+            "local_path": str(out_path),
+            "name": filename,
+            "size": len(dl.data),
+            "sha256": dl.sha256,
+        }
+
+    def cloud_pull_reference(
+        self,
+        project_id: str,
+        remote: str,
+        remote_path: str,
+        *,
+        expected_revision: int,
+        kind: str = "auto",
+        note: str = "",
+        dry_run: bool = False,
+        transport=None,
+        allow_private: bool = False,
+    ) -> dict:
+        """Download one file from Dropbox/GDrive/S3/Nextcloud and attach it as a hashed project reference."""
+        from tetragon.cloud import normalize_remote_path, provenance_note
+
+        clean_path = normalize_remote_path(remote_path, allow_empty=False)
+        project = self.workspace.load(project_id)
+        if project.revision != expected_revision:
+            raise ConflictError("Revision conflict; reload the project before importing a source")
+        client = self._cloud_client(remote, transport=transport, allow_private=allow_private)
+        try:
+            dl = client.download(clean_path)
+            remote_meta = client.remote
+        finally:
+            client.close()
+        filename = Path(dl.name).name
+        suffix = Path(filename).suffix.lower()
+        resolved_kind = kind
+        if resolved_kind == "auto":
+            if suffix == ".pdf":
+                resolved_kind = "plan"
+            elif suffix in {".png", ".jpg", ".jpeg", ".heic", ".tif", ".tiff"}:
+                resolved_kind = "image"
+            else:
+                resolved_kind = "survey"
+        source_note = (note or provenance_note(remote_meta, clean_path)).strip()[:120]
+        # A folder of its own for each pull, so two files of the same name never meet.
+        with tempfile.TemporaryDirectory(
+            prefix=".cloud-", dir=self.workspace.project_dir(project_id)
+        ) as staging:
+            staged = contained(Path(staging), Path(staging) / filename)
+            staged.write_bytes(dl.data)
+            res = self.workspace.import_reference(
+                project_id,
+                staged,
+                resolved_kind,
+                note=source_note,
+                expected_revision=expected_revision,
+                dry_run=dry_run,
+            )
+        if dry_run:
+            return {
+                "dry_run": True,
+                "valid": True,
+                "project_id": project_id,
+                "revision": res["revision"],
+                "remote": dl.remote,
+                "provider": dl.provider,
+                "remote_path": dl.path,
+                "reference_id": res["reference"]["id"],
+                "sha256": dl.sha256,
+                "size": len(dl.data),
+                "note": source_note,
+                "duplicate": bool(res["duplicate"]),
+            }
+        ref = next((r for r in res.references if r.sha256 == dl.sha256), None)
+        return {
+            "dry_run": False,
+            "valid": True,
+            "project_id": project_id,
+            "revision": res.revision,
+            "remote": dl.remote,
+            "provider": dl.provider,
+            "remote_path": dl.path,
+            "reference_id": ref.id if ref else None,
+            "sha256": dl.sha256,
+            "size": len(dl.data),
+            "note": ref.note if ref else source_note,
+            "duplicate": res.revision == expected_revision,
+        }
+
+    def _latest_build(self, project_id: str) -> tuple[Path, int] | None:
+        """The folder and model revision of the build the project points to, if it has one.
+        Only a finished build is ever pointed to."""
+        directory = self.workspace.project_dir(project_id)
+        pointer = contained(self.workspace.root, directory / "latest-build.json")
+        if not pointer.is_file():
+            return None
+        latest = json.loads(pointer.read_text(encoding="utf-8"))
+        builds = contained(self.workspace.root, directory / "builds")
+        folder = contained(builds, builds / safe_build_id(latest["build_id"]))
+        return (folder, int(latest["revision"])) if folder.is_dir() else None
+
+    def cloud_push_project(
+        self,
+        project_id: str,
+        remote: str,
+        *,
+        remote_prefix: str = "",
+        include: str = "project",
+        dry_run: bool = False,
+        transport=None,
+        allow_private: bool = False,
+    ) -> dict:
+        """Push project JSON, latest build exports, or proposal packages to a configured cloud remote.
+
+        `revision` is the model revision of what is sent, and `warnings` says when that is older
+        than the model now."""
+        import io
+        import zipfile
+
+        from tetragon.cloud import join_remote_path, normalize_remote_path
+
+        if include not in ("project", "latest-build", "package"):
+            raise ValueError("include must be 'project', 'latest-build', or 'package'")
+        project = self.workspace.load(project_id)
+        proj_dir = self.workspace.project_dir(project_id)
+        prefix = normalize_remote_path(remote_prefix or project.id, allow_empty=True)
+
+        files_to_push: list[tuple[str, bytes, str]] = []
+        warnings: list[str] = []
+        revision = project.revision
+
+        def older(what: str, made: int) -> None:
+            if made != project.revision:
+                warnings.append(
+                    f"{what} is of revision {made}; the model is now at revision {project.revision}"
+                )
+
+        proj_file = contained(proj_dir, proj_dir / "project.json")
+        if include == "project":
+            files_to_push.append(
+                (f"{project.id}.tetragon", proj_file.read_bytes(), "application/json")
+            )
+        elif include == "latest-build":
+            built = self._latest_build(project_id)
+            if built is None:
+                raise ValueError(f"Project {project_id} has no completed build to push")
+            latest, revision = built
+            older(f"Build {latest.name}", revision)
+            for path in sorted(latest.rglob("*")):
+                if not path.is_file() or path.is_symlink():
+                    continue
+                rel = path.relative_to(latest).as_posix()
+                suffix = path.suffix.lower()
+                if suffix not in {
+                    ".pdf",
+                    ".svg",
+                    ".dxf",
+                    ".ifc",
+                    ".fcstd",
+                    ".json",
+                    ".png",
+                    ".jpg",
+                }:
+                    continue
+                ctype = (
+                    "application/pdf"
+                    if suffix == ".pdf"
+                    else "application/json"
+                    if suffix == ".json"
+                    else "image/png"
+                    if suffix == ".png"
+                    else "image/jpeg"
+                    if suffix == ".jpg"
+                    else "application/octet-stream"
+                )
+                files_to_push.append((f"builds/{latest.name}/{rel}", path.read_bytes(), ctype))
+            if not files_to_push:
+                raise ValueError(f"Latest build {latest.name} contains no export files")
+        elif include == "package":
+            pkg_root = contained(proj_dir, proj_dir / "packages")
+            # The finished packages; one being written is in a folder of its own.
+            zips = sorted(pkg_root.glob("*.zip")) if pkg_root.is_dir() else []
+            if zips:
+                newest = max(zips, key=lambda p: p.stat().st_mtime)
+                try:
+                    with zipfile.ZipFile(newest) as bundle:
+                        manifest = json.loads(bundle.read(f"{newest.stem}/manifest.json"))
+                    revision = int(manifest["project"]["revision"])
+                except (zipfile.BadZipFile, KeyError, TypeError, ValueError) as error:
+                    raise ValueError(
+                        f"Package {newest.name} can't be read; make it again"
+                    ) from error
+                older(f"Package {newest.name}", revision)
+                files_to_push.append((newest.name, newest.read_bytes(), "application/zip"))
+            else:
+                # Assemble a clean ZIP of project.json + latest build artifacts in memory
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    zf.writestr("project.json", proj_file.read_bytes())
+                    built = self._latest_build(project_id)
+                    if built is None:
+                        warnings.append(
+                            "There is no completed build: only the project file is sent"
+                        )
+                    else:
+                        latest, made = built
+                        older(f"Build {latest.name}", made)
+                        for path in sorted(latest.rglob("*")):
+                            if path.is_file() and not path.is_symlink():
+                                zf.writestr(
+                                    f"builds/{latest.name}/{path.relative_to(latest).as_posix()}",
+                                    path.read_bytes(),
+                                )
+                files_to_push.append(
+                    (f"{project.id}-r{project.revision}.zip", buf.getvalue(), "application/zip")
+                )
+
+        if dry_run:
+            return {
+                "dry_run": True,
+                "project_id": project_id,
+                "revision": revision,
+                "remote": remote,
+                "include": include,
+                "warnings": warnings,
+                "uploads": [
+                    {
+                        "path": join_remote_path(prefix, rel, allow_empty=False),
+                        "size": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                    }
+                    for rel, data, _ in files_to_push
+                ],
+            }
+
+        client = self._cloud_client(remote, transport=transport, allow_private=allow_private)
+        receipts = []
+        try:
+            for rel, data, ctype in files_to_push:
+                dest = join_remote_path(prefix, rel, allow_empty=False)
+                receipts.append(client.upload(dest, data, content_type=ctype).to_dict())
+        finally:
+            client.close()
+        return {
+            "dry_run": False,
+            "project_id": project_id,
+            "revision": revision,
+            "remote": remote,
+            "provider": client.remote.provider,
+            "include": include,
+            "warnings": warnings,
+            "uploads": receipts,
         }
