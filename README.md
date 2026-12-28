@@ -4,7 +4,7 @@
 
 FreeCAD BIM modeling with an MCP server, command line and native workbench. Explicit building parameters and source evidence become editable solids, quantities and scaled drawings. Danish address services provide site context; original plans and photographs provide architectural evidence.
 
-**Version 0.8.0 is a working modeling toolkit.** An address alone does not supply reliable dimensions or produce a verified as-built model.
+**Version 0.9.0 is a working modeling toolkit.** An address alone does not supply reliable dimensions or produce a verified as-built model.
 
 ## Capabilities
 
@@ -562,6 +562,7 @@ References: [FreeCAD BIM](https://wiki.freecad.org/BIM_Workbench), [Datafordeler
 - [Address benchmark](docs/benchmark.md): how often an address becomes a sound model, and how close it comes to the laser scan.
 - [Modelling details](docs/modelling.md): opening heads, stairs, roof edges, gutters and downpipes, explicit junctions, and source review.
 - [Revit parity](docs/revit-parity.md): Revit's main functions against Tetragon's commands and MCP tools, what is partial, and the next gaps.
+- [Revit files](docs/revit-support.md): what a trial reading of a `.rvt` got right and wrong. Tetragon doesn't open them yet.
 - [Rendering](docs/rendering.md): Cycles renders, registered original plans, HDRI lighting and scanned materials.
 - [A4 sales presentations](docs/presentations.md) and [client profiles](docs/client-profiles.md).
 - [Danish joinery](docs/danish-joinery.md) and [verification evidence](docs/verification.md).

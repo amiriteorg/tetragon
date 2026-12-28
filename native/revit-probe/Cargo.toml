@@ -1,0 +1,16 @@
+# The RV-01 spike: reads one Revit file and prints what rvt-rs recovers, for scripts/revit_compare.py.
+# Not shipped and not used by Tetragon. docs/revit-support.md says what it showed.
+[package]
+name = "revit-probe"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.87"
+license = "MIT"
+publish = false
+
+[dependencies]
+# The commit reviewed in the docket of 28 December 2026.
+rvt = { git = "https://github.com/DrunkOnJava/rvt-rs", rev = "f913c2e30f57a0272e9f9cf53b5e350f51f12d1a" }
+serde_json = "1"
+
+[workspace]

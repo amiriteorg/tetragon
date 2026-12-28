@@ -30,6 +30,8 @@ the operation manual in `.agents/README.md`; this file overrides them where they
   skip unless `TETRAGON_FREECAD_PYTHON` and Blender are present.
 - `scripts/` — showcases, benchmarks, GUI QA macros (`verify_*.FCMacro`), sales scripts and
   their tests (`scripts/tests`).
+- `native/revit-probe/` — a Rust spike that reads one `.rvt` for `scripts/revit_compare.py`. Not
+  shipped and not used by the product (`docs/revit-support.md`).
 - `site/` — tetragon.sh, deployed as a Cloudflare Worker.
 - `docs/` — modelling, rendering, agents, benchmark, roadmap and goal status.
 - `.github/workflows/tests.yml` — CI: lint, tests without FreeCAD, sales scripts, pip-audit;

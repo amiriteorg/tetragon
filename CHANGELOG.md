@@ -4,7 +4,7 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
-## Unreleased
+## 0.9.0 (2026-12-28)
 
 ### Cloud storage
 
@@ -82,6 +82,19 @@ versions.
   shows the orthophoto when only that arrives.
 - Street View accepts businesses' panorama IDs, which hold a full stop.
 - "Generated layout failed its check" now names the elements and what is wrong with them.
+
+### Security, reliability and speed
+
+- **Files and keys stay where they belong.** Builds, renders and videos are only read and written
+  inside the workspace, the helper processes never see the API keys, and errors don't repeat a key
+  that was part of an address.
+- **A failed package keeps the last good one.** Proposal packages are put together beside the old
+  one and swapped in when they are complete.
+- **Faster Blender scenes.** Hedges, grass and leaves are laid 6-12 times faster, and the
+  automatic exposure needs a quarter fewer test renders.
+- **Drawing and model fixes.** Floors falling to several drains keep every drain, attached walls
+  get their height before they are checked, schedules measure curved walls along the curve, and IFC
+  files leave out voids and masses.
 
 ### Architectural presentation
 
@@ -271,7 +284,7 @@ versions.
   whenever the form is validated, so other dimensions reshape it: a type that extends the
   family, dimensions given at placement (merged with the type's), or an edit of an instance's
   `dimensions`. A placed instance keeps its `placement` (point and turn), so it is reshaped
-  where it stands. Blends and revolutions aren't parametric yet.
+  where it stands.
 
 ### Rendering
 
@@ -429,6 +442,8 @@ versions.
   and put the test's files in the worktree's index. The hook now unsets git's hook variables
   before the gate, and the tests start without them (`tests/conftest.py`).
 
+- **A trial reading of a Revit 2024 file** (`docs/revit-support.md`), held to Revit's own IFC export.
+  Tetragon doesn't open Revit files yet.
 
 ### MCP
 
