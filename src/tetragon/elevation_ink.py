@@ -104,7 +104,10 @@ def above_grade(segment, ground):
 
 def coursing(kind, material):
     """The coursing a face of this element shows in a technical elevation, or None: slate or
-    tile courses on a roof, standing seams on zinc, brick courses on masonry."""
+    tile courses on a roof, standing seams on zinc, brick courses on masonry, boards on
+    timber cladding."""
+    from tetragon.presentation import timber_clad
+
     if kind in ("roof", "dormer") and any(
         m in material for m in ("slate", "tile", "tegl", "skifer")
     ):
@@ -113,6 +116,8 @@ def coursing(kind, material):
         return "seam"
     if kind == "wall" and any(m in material for m in ("brick", "masonry", "mursten", "tegl")):
         return "masonry"
+    if kind == "wall" and timber_clad(material):
+        return "boards"
     return None
 
 
@@ -440,7 +445,7 @@ def visible_pattern(face, normal, mode, sample, scale):
     ((x, y), (x, y)). Courses closer than a millimetre on paper are thinned out."""
     import numpy as np
 
-    from tetragon.presentation import COURSES, clip_segment, surface_pattern
+    from tetragon.presentation import BOARD_MM, COURSES, clip_segment, surface_pattern
 
     nx, ny, nz = normal.x, normal.y, normal.z
     # u along the face and level (the view's y is up), v up its slope.
@@ -461,9 +466,10 @@ def visible_pattern(face, normal, mode, sample, scale):
     if not xs or not ys:
         return []
     segments = []
-    if mode == "seam":
-        for k in range(math.ceil(min(xs) / SEAM_MM), math.floor(max(xs) / SEAM_MM) + 1):
-            segments += clip_segment(rings, (k * SEAM_MM, min(ys) - 1), (k * SEAM_MM, max(ys) + 1))
+    if mode in ("seam", "boards"):
+        step = SEAM_MM if mode == "seam" else BOARD_MM * max(1, math.ceil(scale / BOARD_MM))
+        for k in range(math.ceil(min(xs) / step), math.floor(max(xs) / step) + 1):
+            segments += clip_segment(rings, (k * step, min(ys) - 1), (k * step, max(ys) + 1))
     else:
         course = COURSES[mode][0]
         factor = max(1, math.ceil(1.0 * scale / course))

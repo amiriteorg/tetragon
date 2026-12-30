@@ -4,6 +4,56 @@ Notable changes, newest first. Tetragon follows semantic versioning while it is 
 a minor version may change behaviour, and the project file format stays readable by later
 versions.
 
+## 0.10.0 (2026-12-30)
+
+### Drawings
+
+- **3D views have a sun.** Sunlit and shaded faces, cast shadows, and lines where surfaces fold or
+  end, so white railings and joinery show on white paper. Thin parts keep their own colour. The
+  view of the example apartment block takes 16 s instead of 38. A balcony drawn by itself has no
+  shadow on the ground, as it doesn't stand on it.
+- **`direction: -1` turns a 3D view round** to the building's other side. It was accepted and
+  ignored before, so a stored 3D view that has it is drawn from the other side now.
+- **A plan keeps every wall under a hipped or canted roof.** FreeCAD could drop walls from the cut
+  without an error, and the plan was drawn without them.
+- **Timber cladding is drawn as upright boards and render as a plain face.** Both used to be drawn
+  as brick unless the material said exactly "rendered".
+- **A section's overall dimensions measure what it shows.** They took in a wing or a ridge behind
+  the viewer and ended in the air.
+- **A section of a detail with no exterior wall shows no earth**, as it can't know where the ground
+  is. The band of earth stops above the title block.
+- The footer of a sheet without a date or a revision has no lone dot.
+
+### Small and cheap language models over MCP
+
+`scripts/benchmark_models.py` measures how well a model works the tools
+([docs/model-benchmark.md](docs/model-benchmark.md)); these came from reading its failed runs.
+
+- **Errors say how to do it right.** Below its message, a refused call's text lists what the
+  record's kind takes, the ids that do exist (the nearest first), the current revision, or how far
+  apart two walls' ends are. The structured `code`, `message`, `hint` and `details` are as before.
+- **`apply_building_changes` describes the common kinds in its own description**: what a wall,
+  window, door, slab and roof need, which way they are measured, and their defaults. Clients that
+  show their model tools but not resources never saw the schemas.
+- **"200 mm taller" and "in the middle".** `set_element_parameters` takes `change_by`, an amount
+  added to each element's own value. A window's or door's `offset_mm` may be `"center"`, there and
+  in `apply_building_changes`; the project stores the number.
+- **`add_room` without walls or an outline** takes the inside of the whole storey, where its walls
+  make one ring. `wall_ids` may be in any order. An outline that runs through walls comes back
+  with a `warning`.
+- **`add_room` and `add_roof_over_walls` are in the `core` toolset.** They work the corners out
+  from the walls, which small models got wrong by hand. Both are still in the full set.
+- **Counts in words.** `get_elements` ends with `found` ("10 windows, 1 door"), a storey in
+  `inspect_project`'s summary lists its elements by kind, and an edit's summary has `by_kind`.
+- **A dry run says it saved nothing**, in a `note` before the preview.
+- **Shorter tool list and results.** Schemas leave out the titles generated from names and define
+  the plan point once, and results are JSON on one line. Both mean the same as before.
+- **`bbr_units.to_check` names the floor to check twice**: "Floor 1: flats may be merged. BBR has 1
+  unit there, but 2 each on floors 2, 3. Check whether floor 1's dividing wall still stands". With
+  the other floors named last, most small models told the reader to check those.
+- **Two more quality notes:** walls drawn twice in the same place, and rooms whose outline runs
+  through walls.
+
 ## 0.9.0 (2026-12-28)
 
 ### Cloud storage

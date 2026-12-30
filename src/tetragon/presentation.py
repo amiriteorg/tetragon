@@ -8,6 +8,7 @@ cross; crossing curved surfaces and longer cycles need explicit detailing.
 import html
 import itertools
 import math
+from collections import Counter
 
 from tetragon.wall_arcs import host_for
 
@@ -18,7 +19,16 @@ FROSTED = "#d8e8f4"  # white with a light-blue tint (user, 2026-11-19)
 # Illustrative course height and unit length (mm), and the most cells a face is drawn with
 # before surface_pattern coarsens its courses.
 COURSES = {"masonry": (75, 240), "tile": (330, 210)}
+BOARD_MM = 145  # timber cladding's boards, upright
 PATTERN_CELLS = 12000
+
+
+def timber_clad(material):
+    """Whether a wall's material is timber boards: "Vertical timber cladding", "Træbeklædning"."""
+    material = material.lower()
+    return any(m in material for m in ("timber", "wood", "træ")) and any(
+        m in material for m in ("clad", "board", "beklæd", "brædde")
+    )
 
 
 def shade(color, factor):
@@ -64,11 +74,20 @@ def clip_segment(rings, a, b):
 
 
 def surface_pattern(rings, mode):
-    """Illustrative staggered brick/tile courses in a face's model-space coordinates."""
+    """Illustrative staggered brick/tile courses, or upright boards' joints, in a face's
+    model-space coordinates."""
     xmin = min(p[0] for ring in rings for p in ring)
     xmax = max(p[0] for ring in rings for p in ring)
     ymin = min(p[1] for ring in rings for p in ring)
     ymax = max(p[1] for ring in rings for p in ring)
+    if mode == "boards":
+        return [
+            segment
+            for col in range(math.ceil(xmin / BOARD_MM), math.floor(xmax / BOARD_MM) + 1)
+            for segment in clip_segment(
+                rings, (col * BOARD_MM, ymin - 1), (col * BOARD_MM, ymax + 1)
+            )
+        ]
     course, length = COURSES[mode]
     # Keep architectural overviews bounded; this is a graphic pattern, not model geometry.
     area = max(0, (xmax - xmin) * (ymax - ymin))
@@ -206,8 +225,10 @@ def solid_material(spec, index, count, style, host=None):
         color, pattern = style["roof_color"], "tile"
     elif "zinc" in material:
         color, pattern = ZINC, None
-    elif "rendered" in material or "plaster" in material:
+    elif "render" in material or "plaster" in material:
         pattern = None
+    elif pattern == "masonry" and timber_clad(material):
+        pattern = "boards"
     # A drawing may keep its own brick over the elements' colours (a render tint): element_wall_colors.
     own_brick = pattern == "masonry" and not style.get("element_wall_colors", True)
     if spec.get("display_color") and pattern != "glass" and not own_brick:
@@ -314,9 +335,9 @@ def splittable(face):
     cut would show, and a head arch's joints are placed from its face's own highest point.
     """
     _, _, rings, _, material, _, planar = face
-    if not planar or material not in (None, "masonry", "tile"):
+    if not planar or material not in (None, "boards", *COURSES):
         return False
-    if material is None:
+    if material not in COURSES:
         return True
     course, length = COURSES[material]
     points = [p for ring in rings for p in ring]
@@ -828,11 +849,11 @@ def coloured_faces(objects, specs, drawing, paper, path, styles=None, levels=Non
             )
         if (
             planar
-            and material in ("masonry", "tile")
+            and material in ("boards", *COURSES)
             and style["surface_patterns"]
             and abs(normal.z) < 0.98
         ):
-            # Horizontal wall courses and slope-aligned roof rows, anchored in model coordinates.
+            # Wall courses, upright boards and slope-aligned roof rows, anchored in the model.
             u = vector((-normal.y, normal.x, 0))
             u.normalize()
             v = normal.cross(u)
@@ -895,8 +916,86 @@ def triangle_pixels(points, width, height):
     return (slice(lo[1], hi[1] + 1), slice(lo[0], hi[0] + 1)), (wa, wb, wc), covered
 
 
+def draw_triangles(points, width, height, *, owners=False):
+    """The nearest of the triangles at each pixel's centre: a depth buffer and, asked for, the
+    triangles' indices (-1 where there is none). Each triangle is (x, y, depth) three times."""
+    import numpy as np
+
+    depth = np.full(width * height, -np.inf, dtype=np.float32)
+    owner = np.full(width * height, -1, dtype=np.int32) if owners else None
+    for index, triangle in enumerate(points):
+        a, b, c = triangle[:, :2]
+        det = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+        if abs(det) < 1e-8:
+            continue
+        rows = np.arange(
+            max(0, math.ceil(triangle[:, 1].min() - 0.5)),
+            min(height - 1, math.floor(triangle[:, 1].max() - 0.5)) + 1,
+        )
+        if not len(rows):
+            continue
+        # Each corner's weight is linear across the sheet: x * gx + y * gy + g0. A row's pixels
+        # lie where none of the three is negative. Walking them, not the triangle's box, keeps
+        # the long thin triangles of a wall round its windows cheap.
+        gx = np.array([b[1] - c[1], c[1] - a[1]]) / det
+        gy = np.array([c[0] - b[0], a[0] - c[0]]) / det
+        g0 = -gx * c[0] - gy * c[1]
+        gx, gy = np.append(gx, -gx.sum()), np.append(gy, -gy.sum())
+        g0 = np.append(g0, 1 - g0.sum())
+        y = rows + 0.5
+        first, last = np.zeros(len(rows)), np.full(len(rows), width - 1.0)
+        for x_, y_, o in zip(gx, gy, g0, strict=True):
+            rest = y_ * y + o + 1e-8
+            if abs(x_) < 1e-12:
+                last = np.where(rest < 0, -1, last)
+            elif x_ > 0:
+                first = np.maximum(first, np.ceil(-rest / x_ - 0.5))
+            else:
+                last = np.minimum(last, np.floor(-rest / x_ - 0.5))
+        lengths = np.maximum(last - first + 1, 0).astype(int)
+        total = lengths.sum()
+        if not total:
+            continue
+        ends = np.cumsum(lengths)
+        x = np.arange(total) + np.repeat(first.astype(int) - ends + lengths, lengths)
+        z = triangle[:, 2]
+        across, start = gx @ z, np.repeat((gy @ z) * y + g0 @ z, lengths)
+        z = ((x + 0.5) * across + start).astype(np.float32)
+        at = np.repeat(rows, lengths) * width + x
+        nearer = z > depth[at]
+        at = at[nearer]
+        depth[at] = z[nearer]
+        if owners:
+            owner[at] = index
+    depth = depth.reshape(height, width)
+    return (depth, owner.reshape(height, width)) if owners else depth
+
+
+# Faces narrower than this many pixels on a model view keep their colour clear of lines.
+THIN_PIXELS = 12
+
+
+def drawn_width(points, triangles):
+    """How wide a face looks on the sheet, by its triangles facing the viewer: a strip's or a
+    window frame's width, also where the face is folded round (a pipe)."""
+    edges, area = Counter(), 0
+    for i, j, k in triangles:
+        (ax, ay), (bx, by), (cx, cy) = points[i], points[j], points[k]
+        area += abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2
+        edges.update(map(frozenset, ((i, j), (j, k), (k, i))))
+    border = sum(math.dist(*(points[i] for i in edge)) for edge, n in edges.items() if n == 1)
+    xs, ys = zip(*(points[i] for corners in triangles for i in corners), strict=True)
+    across = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+    return min(2 * area / border if border else math.inf, area / across if across else 0)
+
+
+# Towards the sun of a model view: over the left shoulder, high enough to keep the shadow short.
+SUN = (-0.5, -0.7, 1.6)
+
+
 def raster_model(objects, specs, drawing, paper, levels=None):
-    """Depth-buffered orthographic model rendering using FreeCAD's bundled NumPy.
+    """Depth-buffered orthographic model rendering using FreeCAD's bundled NumPy: sunlit
+    faces, their cast shadows, and lines where the model's surfaces fold or end.
 
     Tessellation uses native model solids including window voids. Only this model-view
     image is raster; floor plans, facade material paths and sheet text remain vector.
@@ -906,12 +1005,20 @@ def raster_model(objects, specs, drawing, paper, levels=None):
     import zlib
 
     import numpy as np
+    import Part
 
     from tetragon.drawings import solid_parts
+    from tetragon.models import PAPER_MM
 
     style = drawing["presentation"]
-    triangles = []
-    corners = []
+    sign = drawing.get("direction", 1)
+    # A balcony by itself hangs on a wall. Its shadow would lay it on the ground.
+    grounded = any(specs[id]["kind"] != "balcony" for id in objects)
+    # One row per triangle: its corners, sheet corners, colour, normal, face and pattern.
+    worlds, sheet, base, normals, owners, group = [], [], [], [], [], []
+    patterns, widths = [], []
+    turn = np.array((sign, sign, 1))
+    toward = np.array([1, -1, 1]) * turn / math.sqrt(3)
     for id, obj in objects.items():
         parts, count = solid_parts(obj)  # a solid's index keeps its material, cropped or not
         for index, solid in parts:
@@ -928,71 +1035,177 @@ def raster_model(objects, specs, drawing, paper, levels=None):
                 u0, u1, v0, v1 = face.ParameterRange
                 n = face.normalAt((u0 + u1) / 2, (v0 + v1) / 2)
                 normal = np.array([n.x, n.y, n.z])
-                factor = 0.72 + 0.18 * max(0, n.z) + 0.14 * max(0, -n.y) + 0.06 * max(0, n.x)
-                stik = material == "stik" and stik_joints(
-                    specs[id], host_for(specs, specs[id]), vertices, normal
-                )
-                for indices3 in indices:
-                    world = vertices[list(indices3)]
-                    xy = np.array([paper(p) for p in world])
-                    corners.extend(xy)
-                    triangles.append((world, xy, rgb * factor, material, normal, stik))
-    if not corners:
+                pattern = -1
+                if style["surface_patterns"]:
+                    stik = material == "stik" and stik_joints(
+                        specs[id], host_for(specs, specs[id]), vertices, normal
+                    )
+                    courses = material in ("boards", *COURSES) and abs(n.z) < 0.98
+                    if stik or courses:
+                        pattern = len(patterns)
+                        patterns.append((material, normal, stik))
+                flat = isinstance(face.Surface, Part.Plane)
+                drawn, front = [paper(p) for p in vertices], []
+                for corners in indices:
+                    world = vertices[list(corners)]
+                    own = normal
+                    if not flat:  # a curved face is lit facet by facet
+                        cross = np.cross(world[1] - world[0], world[2] - world[0])
+                        if np.linalg.norm(cross) > 1e-9:
+                            own = cross / np.linalg.norm(cross)
+                    lit = 0.74 + 0.26 * max(0, own[2]) + 0.16 * max(0, -own[1] * sign)
+                    if own @ toward > 1e-6:
+                        front.append(corners)
+                    worlds.append(world)
+                    sheet.append([drawn[i] for i in corners])
+                    base.append(rgb * min(1, lit - 0.04 * max(0, own[0] * sign)))
+                    normals.append(own)
+                    owners.append(len(widths))
+                    group.append(pattern)
+                widths.append(drawn_width(drawn, front) if front else 0)
+    if not worlds:
         return ""
-    all_points = np.array(corners)
-    low, high = all_points.min(axis=0) - 0.5, all_points.max(axis=0) + 0.5
-    # About 200 dpi, bounded to avoid unbounded memory on large-format sheets.
-    density = min(8, 2400 / max(high - low))
-    width, height = np.ceil((high - low) * density).astype(int)
-    depth = np.full((height, width), -np.inf, dtype=np.float32)
+    worlds, sheet, base, normals = map(np.array, (worlds, sheet, base, normals))
+    owners, group = np.array(owners), np.array(group)
+    ground = worlds[..., 2].min()
+    sun = np.array(SUN) * turn / np.linalg.norm(SUN)
+    # Where the model's shadow ends on the ground. The sheet's margin cuts a tall one short.
+    cast = worlds - (worlds[..., 2:] - ground) / sun[2] * sun
+    ends = np.array([paper(p) for p in cast.reshape(-1, 3)])
+    page = np.array(PAPER_MM[drawing.get("paper", "A3")])
+    low, high = sheet.min(axis=(0, 1)) - 0.5, sheet.max(axis=(0, 1)) + 0.5
+    low = np.minimum(low, np.maximum(ends.min(axis=0) - 0.5, 16))
+    high = np.maximum(high, np.minimum(ends.max(axis=0) + 0.5, page - (16, 28)))
+    # About 200 dpi, bounded to avoid unbounded memory on large-format sheets, and drawn
+    # twice as fine for smooth edges.
+    density = 2 * min(8, 2400 / max(high - low))
+    width, height = 2 * np.ceil((high - low) * density / 2).astype(int)
+    depth, owner = draw_triangles(
+        np.dstack(((sheet - low) * density, worlds @ toward)), width, height, owners=True
+    )
+
+    # The sun's own depth buffer, to 12 mm.
+    across = np.cross((0, 0, 1), sun)
+    across /= np.linalg.norm(across)
+    seen = np.array([across, np.cross(sun, across)])
+    flat = worlds @ seen.T
+    start, end = flat.min(axis=(0, 1)), flat.max(axis=(0, 1))
+    fine = min(1 / 12, 4000 / max(end - start))
+    columns, rows = np.ceil((end - start) * fine).astype(int) + 1
+    facing = normals @ sun > 1e-6
+    sunlit = draw_triangles(np.dstack(((flat - start) * fine, worlds @ sun))[facing], columns, rows)
+
+    def shaded(points, margin):
+        """How much of each point something stands between it and the sun: 0 to 1."""
+        at, high = (points @ seen.T - start) * fine, points @ sun + margin
+        total = np.zeros(len(points))
+        for shift in ((-0.7, -0.3), (0.3, -0.7), (0.7, 0.3), (-0.3, 0.7)):
+            cell = np.floor(at + shift).astype(int)
+            inside = np.all((cell >= 0) & (cell < (columns, rows)), axis=-1)
+            cell = np.clip(cell, 0, (columns - 1, rows - 1))
+            total += inside & (sunlit[cell[:, 1], cell[:, 0]] > high)
+        return total / 4
+
+    def patterned(points, kinds):
+        """The bricks', tiles' and boards' joints and their shades, as factors of the colour."""
+        factor = np.ones(len(points))
+        order = np.argsort(kinds, kind="stable")
+        ends = np.flatnonzero(np.diff(kinds[order])) + 1
+        for at in np.split(order, ends):
+            if not len(at) or kinds[at[0]] < 0:
+                continue
+            material, normal, stik = patterns[kinds[at[0]]]
+            if stik:
+                # A head arch's front face: its radial joints, and a shade per brick.
+                (sx, sy, foot), (ux, uy, _), joints = stik
+                x = (points[at, 0] - sx) * ux + (points[at, 1] - sy) * uy
+                up = points[at, 2] - foot
+                row, col, mortar = 0, np.zeros(len(at)), np.zeros(len(at), bool)
+                # A 4 mm joint, but at least a pixel wide: thinner, it breaks into dots.
+                half = max(2, drawing["scale"] / density / 2)
+                for (x0, z0), (x1, z1) in joints:
+                    # Which side of the joint, in mm: bricks left of a pixel count its column.
+                    side = (x1 - x0) * (up - z0) - (z1 - z0) * (x - x0)
+                    side /= math.hypot(x1 - x0, z1 - z0)
+                    col += side < 0
+                    mortar |= np.abs(side) < half
+            else:
+                u = np.array([-normal[1], normal[0], 0.0])
+                u /= np.linalg.norm(u)
+                v = np.cross(normal, u)
+                if v[2] < 0:
+                    u, v = -u, -v
+                uu, vv = points[at] @ u, points[at] @ v
+                if material == "boards":
+                    row, col = 0, np.floor(uu / BOARD_MM)
+                    mortar = np.mod(uu, BOARD_MM) < max(8, drawing["scale"] / density)
+                else:
+                    course, length = COURSES[material]
+                    row = np.floor(vv / course)
+                    offset = (row % 2) * length / 2 if material == "masonry" else 0
+                    col = np.floor((uu + offset) / length)
+                    mortar = (np.mod(vv, course) < 4) | (np.mod(uu + offset, length) < 4)
+            factor[at] = (0.96 + ((row * 17 + col * 13) % 11) / 140) * np.where(mortar, 0.84, 1)
+        return factor
+
+    # paper() is affine: where each pixel's sight line meets the model, or the ground.
+    origin = np.array(paper((0, 0, 0)))
+    axes = np.array([np.array(paper(e)) - origin for e in np.eye(3)]).T
+    on_model = np.linalg.inv(np.vstack((axes, toward)))
+    on_ground = np.linalg.inv(np.vstack((axes, (0, 0, 1))))
     image = np.full((height, width, 3), 255, dtype=np.uint8)
-    toward = np.array([1, -1, 1]) / math.sqrt(3)
-    for world, xy, rgb, material, normal, stik in triangles:
-        projected = np.column_stack(((xy - low) * density, world @ toward))
-        coverage = triangle_pixels(projected, width, height)
-        if coverage is None:
-            continue
-        region, weights, covered = coverage
-        z = sum(w * p[2] for w, p in zip(weights, projected, strict=True))
-        visible = covered & (z > depth[region])
-        if not visible.any():
-            continue
-        colors = np.broadcast_to(rgb, (*visible.shape, 3)).copy()
-        if style["surface_patterns"] and material in ("masonry", "tile") and abs(normal[2]) < 0.98:
-            positions = sum(w[..., None] * p for w, p in zip(weights, world, strict=True))
-            u = np.array([-normal[1], normal[0], 0.0])
-            u /= np.linalg.norm(u)
-            v = np.cross(normal, u)
-            if v[2] < 0:
-                u, v = -u, -v
-            uu, vv = positions @ u, positions @ v
-            course, length = COURSES[material]
-            row = np.floor(vv / course)
-            offset = (row % 2) * length / 2 if material == "masonry" else 0
-            col = np.floor((uu + offset) / length)
-            variation = 0.96 + ((row * 17 + col * 13) % 11) / 140
-            mortar = (np.mod(vv, course) < 4) | (np.mod(uu + offset, length) < 4)
-            variation[mortar] *= 0.84
-            colors *= variation[..., None]
-        if style["surface_patterns"] and stik:
-            # A head arch's front face: its radial joints, and a shade per brick between them.
-            positions = sum(w[..., None] * p for w, p in zip(weights, world, strict=True))
-            (sx, sy, base), (ux, uy, _), joints = stik
-            x = (positions[..., 0] - sx) * ux + (positions[..., 1] - sy) * uy
-            up = positions[..., 2] - base
-            col, mortar = np.zeros(x.shape), np.zeros(x.shape, bool)
-            # A 4 mm joint, but at least a pixel wide: thinner, a steep joint breaks into dots.
-            half = max(2, drawing["scale"] / density / 2)
-            for (x0, z0), (x1, z1) in joints:
-                # Which side of the joint, in mm: bricks left of a pixel count up its column.
-                side = ((x1 - x0) * (up - z0) - (z1 - z0) * (x - x0)) / math.hypot(x1 - x0, z1 - z0)
-                col += side < 0
-                mortar |= np.abs(side) < half
-            variation = 0.96 + ((col * 13) % 11) / 140
-            variation[mortar] *= 0.84
-            colors *= variation[..., None]
-        depth[region][visible] = z[visible]
-        image[region][visible] = np.clip(colors[visible], 0, 255).astype(np.uint8)
+    position = np.zeros((height, width), dtype=np.float32)  # along each pixel's own normal
+    for y in range(0, height, 512):
+        band = slice(y, min(y + 512, height))
+        yy, xx = np.mgrid[band, 0:width] + 0.5
+        px, py = xx / density + low[0] - origin[0], yy / density + low[1] - origin[1]
+        hit = owner[band] >= 0
+        bare = ~hit
+        points = np.stack((px[bare], py[bare], np.full(bare.sum(), ground)), axis=-1) @ on_ground.T
+        image[band][bare] = np.rint(255 - 29 * grounded * shaded(points, 1))[:, None]
+        points = np.stack((px[hit], py[hit], depth[band][hit]), axis=-1) @ on_model.T
+        which = owner[band][hit]
+        own = normals[which]
+        # A face turned from the sun is dark already. The rest step off themselves first.
+        dark = (own @ sun > 0.02) * shaded(points + own * 30, 30)
+        factor = patterned(points, group[which]) * (1 - 0.3 * dark)
+        image[band][hit] = np.minimum(base[which] * factor[:, None], 255).astype(np.uint8)
+        position[band][hit] = np.einsum("ij,ij->i", points, own)
+
+    # Lines: the model's outline, and where one face ends against another at an angle or in
+    # front of it. Walls standing in one plane, storey on storey, have none between them, and a
+    # thin part (a baluster, a downpipe) has them beside it, not over it.
+    thin = np.array(widths)[owners] * density < THIN_PIXELS
+    ink = np.zeros((height, width), dtype=np.uint8)
+    for a, b in (
+        ((slice(None), slice(None, -1)), (slice(None), slice(1, None))),
+        ((slice(None, -1), slice(None)), (slice(1, None), slice(None))),
+    ):
+        one, two = owner[a], owner[b]
+        outline = (one < 0) != (two < 0)
+        both = (one >= 0) & (two >= 0)
+        both &= owners[one] != owners[two]
+        turned = np.einsum("...i,...i->...", normals[one], normals[two]) < 0.97
+        apart = np.abs(position[a] - position[b]) > 15
+        fold = both & (turned | apart)
+        slight = np.where(one < 0, thin[two], thin[one])
+        for side, own in ((a, one), (b, two)):
+            line = np.where(outline & ~slight, 2, outline | fold)
+            ink[side] = np.maximum(ink[side], np.where((own >= 0) & thin[own], 0, line))
+    heavy = ink == 2
+    for _ in range(2):  # the outline is drawn wider than the folds
+        grown = heavy.copy()
+        grown[1:] |= heavy[:-1]
+        grown[:-1] |= heavy[1:]
+        grown[:, 1:] |= heavy[:, :-1]
+        grown[:, :-1] |= heavy[:, 1:]
+        heavy = grown
+    fold = (ink == 1) & ~heavy
+    image[fold] = (image[fold] * 0.5).astype(np.uint8)
+    image[heavy] = (0x26, 0x2E, 0x34)
+    image = image.reshape(height // 2, 2, width // 2, 2, 3).mean(axis=(1, 3))
+    image = np.rint(image).astype(np.uint8)
+    height, width, density = height // 2, width // 2, density / 2
 
     def chunk(kind, payload):
         return (
@@ -1058,7 +1271,7 @@ def presentation_frame(drawing, project, width, height, text):
 {text(16, height - 18, drawing.get("status", "Study / verify dimensions"), 2.4, "start")}
 {text(16, height - 12, "Illustrative materials · geometry from model" if drawing["kind"] in ("elevation", "axonometric", "site") else "Dimensions in mm · source accuracy governs the model", 2.2, "start")}
 {text(width - 16, height - 18, number + " · " + scale, 2.8, "end")}
-{text(width - 16, height - 12, drawing.get("issue_date", "") + " · " + drawing.get("revision_label", ""), 2.4, "end")}
+{text(width - 16, height - 12, " · ".join(filter(None, (drawing.get("issue_date"), drawing.get("revision_label")))), 2.4, "end")}
 <rect x="0" y="{height - 2}" width="{width}" height="2" fill="{accent}"/>
 <rect x="0" y="{height - 2}" width="24" height="2" fill="{tint(accent, 0.65)}"/>
 </g>'''

@@ -617,7 +617,10 @@ def test_registered_units_are_rows_beside_the_bbr_facts():
     facts = dict(studio.unit_facts(units))
     assert facts["Units"] == "5 units, 1 stairwell"
     assert facts["By floor"].splitlines()[-1] == "3: 1 unit (80 m²)"
-    assert "Floor 3: BBR has 1 unit (80 m²); floors 1, 2 have 2 each." in facts["To check"]
+    assert (
+        "Floor 3: flats may be merged. BBR has 1 unit (80 m²) there, but 2 each on floors 1, 2."
+        in facts["To check"]
+    )
     assert studio.unit_facts(None) == studio.unit_facts({"total_units": 0}) == []
 
 

@@ -25,6 +25,8 @@ FIXED = {"id", "kind"}
 UNMEASURED = {"name", "pinned", "group", "design_option", "phase_created", "phase_demolished", "storey",
               "host", "family", "family_revision", "evidence", "parameter_evidence"}  # fmt: skip
 HEAD_HEIGHT = "head_height"
+# An opening's offset_mm said in a word: the middle of its wall.
+CENTRE = ("center", "centre")
 
 
 def _elements(project, ids, what="element"):
@@ -47,19 +49,42 @@ def _changed(project, records):
 # ---------------------------------------------------------------- parameters and types
 
 
-def parameters_set(project, ids, values, evidence=None):
+def centred_openings(records, elements):
+    """The records with "center" as a window's or door's offset_mm worked out: its middle at the
+    middle of its wall, which stands among the records or in the project's elements."""
+    from tetragon.wall_arcs import length
+
+    walls = {e["id"]: e for e in [*elements, *records] if e.get("kind") == "wall" and e.get("id")}
+    out = []
+    for record in records:
+        if record.get("offset_mm") in CENTRE and record.get("kind") in ("window", "door"):
+            wall, width = walls.get(record.get("host")), record.get("width_mm")
+            if wall is None or not isinstance(width, (int, float)):
+                raise ValueError(
+                    f'{record.get("id")}: offset_mm "center" needs a host wall and a width_mm'
+                )
+            record = {**record, "offset_mm": round((length(wall) - width) / 2, 3)}
+        out.append(record)
+    return out
+
+
+def parameters_set(project, ids, values, evidence=None, change_by=None):
     """The records of `ids` with `values` set, as Revit's Properties palette sets each value on
     every selected element (tetragon.properties.edited): "head_height" (Revit's Head Height,
     from the wall's base) moves a window's or door's sill, keeping its height; "phase_created"
     and "phase_demolished" phase what each element hosts too; "storey" takes a wall's doors
     and windows and a roof's dormers to the new level with it. With `evidence`, each value set
-    records it as that field's parameter evidence ("head_height"'s as the sill's). Returns the
-    records that change, hosted ones included."""
+    records it as that field's parameter evidence ("head_height"'s as the sill's). `change_by`
+    adds to each element's own value instead, after `values`. An opening's offset_mm "center"
+    puts it in the middle of its wall. Returns the records that change, hosted ones included."""
     from tetragon.properties import edited
 
-    if not values:
+    values, change_by = dict(values or {}), dict(change_by or {})
+    if not values and not change_by:
         raise ValueError("Give the values to set: {field: value}")
-    if fixed := sorted(FIXED & {k.split(".")[0] for k in values}):
+    if both := sorted(values.keys() & change_by.keys()):
+        raise ValueError(f"{', '.join(both)}: set the value or change it by an amount, not both")
+    if fixed := sorted(FIXED & {k.split(".")[0] for k in [*values, *change_by]}):
         raise ValueError(f"{', '.join(fixed)} name an element and can't be set; copy it instead")
     chosen = _elements(project, ids)
     current = {e["id"]: e for e in project["elements"]}
@@ -72,8 +97,23 @@ def parameters_set(project, ids, values, evidence=None):
             for element in every:
                 if element.get("host") in {e["id"] for e in chosen}:
                     current[element["id"]] = {**current[element["id"]], "storey": value}
+    for key, amount in change_by.items():
+        for element in chosen:
+            record = current[element["id"]]
+            own = record["sill_mm"] + record["height_mm"] if key == HEAD_HEIGHT else record
+            for part in key.split(".") if own is record else ():
+                own = own.get(part) if isinstance(own, dict) else None
+            numbers = (own, amount)
+            if any(isinstance(n, bool) or not isinstance(n, (int, float)) for n in numbers):
+                raise ValueError(f"{record['id']}: {key} has no number to change by {amount}")
+            (current[record["id"]],) = edited([record], key, own + amount)
+    if values.get("offset_mm") in CENTRE:
+        moved = [current[e["id"]] for e in chosen]
+        for record in centred_openings(moved, list(current.values())):
+            current[record["id"]] = record
     if evidence is not None:
-        fields = ["sill_mm" if k == HEAD_HEIGHT else k for k in values if k not in UNMEASURED]
+        named = [k for k in [*values, *change_by] if k not in UNMEASURED]
+        fields = ["sill_mm" if k == HEAD_HEIGHT else k for k in named]
         for element in chosen:
             record = current[element["id"]]
             proofs = dict(record.get("parameter_evidence") or {})

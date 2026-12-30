@@ -844,8 +844,9 @@ def merged_batch(
     ]:
         if incoming is not None:
             indexed = {row["id"]: row for row in data.get(name, [])}
-            if len({row["id"] for row in incoming}) != len(incoming):
-                raise ValueError(f"Duplicate {name} IDs in batch")
+            times = Counter(row["id"] for row in incoming)
+            if twice := [i for i, n in times.items() if n > 1]:
+                raise ValueError(f"Duplicate {name} IDs in batch: {', '.join(twice[:20])}")
             indexed.update({row["id"]: row for row in incoming})
             data[name] = list(indexed.values())
     if drawings:  # dependent views follow their parent, whichever way it is saved
@@ -1093,8 +1094,9 @@ class Tetragon:
         return {"project": saved.model_dump(mode="json"), **notes, **extras}
 
     def set_parameters(
-        self, project_id, expected_revision, ids, values, evidence=None, dry_run=False
-    ):
+        self, project_id, expected_revision, ids, values, evidence=None, dry_run=False,
+        change_by=None,
+    ):  # fmt: skip
         """Set named fields on elements without resending their records (tetragon.edits
         .parameters_set), as Revit's Properties palette sets them."""
         from tetragon.edits import parameters_set
@@ -1102,7 +1104,7 @@ class Tetragon:
         project = self._editing(project_id, expected_revision)
         if evidence is not None:
             evidence = Evidence.model_validate(evidence).model_dump(mode="json")
-        records = parameters_set(project.model_dump(mode="json"), ids, values, evidence)
+        records = parameters_set(project.model_dump(mode="json"), ids, values, evidence, change_by)
         return self._save_edit(project, expected_revision, records, dry_run=dry_run)
 
     def cut_shaft(self, project_id, expected_revision, outline, base_level, top_level,
@@ -3669,7 +3671,12 @@ class Tetragon:
             "site": data["site"],
             "counts": counts(data),
             "storeys": [
-                {k: s[k] for k in ("id", "name", "elevation_mm", "height_mm")}
+                {
+                    **{k: s[k] for k in ("id", "name", "elevation_mm", "height_mm")},
+                    "elements": dict(
+                        Counter(e["kind"] for e in elements if e["storey"] == s["id"])
+                    ),
+                }
                 for s in data["storeys"]
             ],
             "drawings": [{k: d.get(k) for k in ("id", "title", "kind")} for d in data["drawings"]],

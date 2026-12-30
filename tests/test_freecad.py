@@ -11,6 +11,7 @@ import pytest
 
 from tetragon.config import Settings
 from tetragon.engine import FreeCADError, build
+from tetragon.geometry2d import offset_ring
 from tetragon.models import Project
 from tetragon.storage import Workspace
 
@@ -1387,6 +1388,41 @@ def test_a_plan_cuts_every_wall_where_walls_of_two_bases_meet_end_to_end(setting
     street_mm = (math.dist((7474.92, 73.64), (10034.56, 21.79)) - 1150) * 450
     bay_mm = math.dist((6559.08, -782.83), (7474.92, 73.64)) * 300
     assert cut_mm == pytest.approx(street_mm + bay_mm, rel=0.03)
+
+
+def test_a_plan_keeps_the_walls_a_roof_cuts_at_a_canted_corner(settings):
+    """The two roof slopes over a canted corner cut its walls' tops with edges about 0.01 mm long.
+    OCC's fuzzy fuse at that tolerance is then empty and still valid, and the plan drew no walls."""
+    outline = [(1544, 0), (12000, 0), (12000, 9000), (0, 9000), (0, 2107)]
+    lines = offset_ring(outline, -150)
+    eaves = [(round(x, 1), round(y, 1)) for x, y in offset_ring(outline, 30)]
+    project = Project.model_validate(
+        {
+            "id": "corner", "name": "Corner",
+            "storeys": [{"id": "g", "name": "Ground", "elevation_mm": 0, "height_mm": 3000}],
+            "elements": [
+                *({"kind": "wall", "id": f"w{i}", "storey": "g", "start": a, "end": b,
+                   "thickness_mm": 300, "height_mm": 7900, "role": "exterior", "cap_by": ["roof"]}
+                  for i, (a, b) in enumerate(zip(lines, lines[1:] + lines[:1], strict=True))),
+                {"kind": "roof", "id": "roof", "storey": "g", "roof_type": "outline",
+                 "outline": eaves, "length_mm": 12060, "width_mm": 9060, "eaves_mm": 3200,
+                 "pitch_deg": 40, "thickness_mm": 180},
+            ],
+            "drawings": [{"id": "plan", "title": "Plan", "kind": "plan", "axis": "z",
+                          "position_mm": 1200, "scale": 100, "detail": "architectural"}],
+        }
+    )  # fmt: skip
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    assert result["valid"], result
+    # svg_cut_area adds each closed contour: the walls' outer face and the room's edge.
+    faces = sum(
+        abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(r, r[1:] + r[:1], strict=True))) / 2
+        for r in (outline, offset_ring(outline, -300))
+    )
+    cut = svg_cut_area(Path(result["directory"]) / "plan.svg", "joined-walls")
+    assert cut * 100**2 == pytest.approx(faces, rel=0.001)
 
 
 def test_views_export_as_dxf_at_full_size_in_model_coordinates(settings, project_data):
@@ -3079,7 +3115,95 @@ point=paper((5500,500,3200))
 x=int((point[0]-float(image.attrib['x']))/float(image.attrib['width'])*q.width())
 y=int((point[1]-float(image.attrib['y']))/float(image.attrib['height'])*q.height())
 pixel=q.pixelColor(x,y)
-assert abs(pixel.red()-167)<=1 and abs(pixel.green()-100)<=1 and abs(pixel.blue()-69)<=1,(pixel.red(),pixel.green(),pixel.blue())
+# The roof in full sun, in its own colour.
+assert abs(pixel.red()-186)<=1 and abs(pixel.green()-112)<=1 and abs(pixel.blue()-77)<=1,(pixel.red(),pixel.green(),pixel.blue())
+""",
+    )
+
+
+def test_a_model_view_has_a_sun_a_shadow_and_two_sides(settings):
+    """The house's shadow lies on the ground away from the sun, a balcony by itself throws
+    none, direction -1 shows the other side, and lines leave a railing its colour and gaps."""
+    from tetragon.models import Balcony
+
+    balcony = Balcony(id="b", storey="ground")
+    runtime_check(
+        settings,
+        """
+import json,math,base64,sys
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+from tetragon.freecad_native import bootstrap
+App=bootstrap()
+import Part
+from PySide import QtGui
+from tetragon.presentation import raster_model
+style=dict(wall_color='#d9c89e',roof_color='#ba704d',joinery_color='#51473b',glass_color='#c6d3d1',surface_patterns=False)
+box=lambda *a: SimpleNamespace(Shape=Part.makeBox(*a))
+def view(objects,kinds,sign=1,unit=50):
+ def paper(p):
+  x,y=sign*p[0],sign*p[1]
+  return 200+(x+y)/math.sqrt(2)/unit,150+(x-y-2*p[2])/math.sqrt(6)/unit
+ svg=raster_model(objects,kinds,dict(presentation=style,direction=sign,scale=unit),paper)
+ image=ET.fromstring(svg)
+ q=QtGui.QImage.fromData(base64.b64decode(image.attrib['{http://www.w3.org/1999/xlink}href'].split(',')[1]),'PNG')
+ def colour(*p):
+  at=paper(p)
+  x=int((at[0]-float(image.attrib['x']))/float(image.attrib['width'])*q.width())
+  y=int((at[1]-float(image.attrib['y']))/float(image.attrib['height'])*q.height())
+  c=q.pixelColor(x,y);return c.red(),c.green(),c.blue()
+ return colour
+house={'wall':box(4000,4000,2000)}
+for sign in (1,-1):
+ colour=view(house,{'wall':{'kind':'wall'}},sign)
+ # The sun stands over the viewer's left shoulder, so the shadow falls to the far right.
+ east=4000 if sign==1 else 0
+ lit,front=colour(2000,2000,2000),colour(2000,0 if sign==1 else 4000,1000)
+ assert lit==(217,200,158),lit
+ assert colour(east+sign*300,2000,0)!=(255,255,255),sign
+ assert max(colour(east+sign*300,2000,0))<240
+ assert front<lit and front>colour(east,2000,1000),(front,colour(east,2000,1000))
+colour=view({'b':box(4000,4000,2000)},{'b':json.loads(sys.argv[1])})
+assert colour(4300,2000,0)==(255,255,255),colour(4300,2000,0)
+bars={'b%d'%k:box(16,16,1000) for k in range(20)}
+for k in range(20): bars['b%d'%k].Shape.translate(App.Vector(100*k,0,0))
+colour=view(bars,{id:{**json.loads(sys.argv[1]),'display_color':'#a0a0a0'} for id in bars},unit=125)
+assert colour(950+8,0,500)==(255,255,255),colour(950+8,0,500)
+assert min(colour(900+8,0,500))>90,colour(900+8,0,500)
+""",
+        balcony.model_dump_json(),
+    )
+
+
+def test_triangles_are_drawn_like_their_boxes_were(settings):
+    """draw_triangles walks each triangle's rows. The nearest triangle at each pixel is the
+    one the box by box loop finds."""
+    runtime_check(
+        settings,
+        """
+from tetragon.freecad_native import bootstrap
+bootstrap()
+import numpy as np
+from tetragon.presentation import draw_triangles,triangle_pixels
+rng=np.random.default_rng(7)
+points=rng.uniform((-20,-20,0),(140,110,50),(300,3,3))
+points[:60,1:]=points[:60,:1]+rng.uniform(-3,3,(60,2,3))  # small ones
+points[60:90,2]=points[60:90,1]+(0.4,90,3)  # slivers
+points[90]=points[90,0]  # and one with no area
+width,height=120,90
+depth=np.full((height,width),-np.inf);owner=np.full((height,width),-1)
+for index,triangle in enumerate(points):
+ found=triangle_pixels(triangle,width,height)
+ if found is None: continue
+ region,weights,covered=found
+ z=sum(w*c for w,c in zip(weights,triangle[:,2]))
+ nearer=covered&(z>depth[region])
+ depth[region][nearer]=z[nearer];owner[region][nearer]=index
+got,who=draw_triangles(points,width,height,owners=True)
+same=who==owner
+assert same.mean()>0.999,same.mean()  # an edge through a pixel's very centre may go either way
+assert np.allclose(got[same&(who>=0)],depth[same&(who>=0)],atol=1e-3)
+assert np.array_equal(draw_triangles(points,width,height),got)
 """,
     )
 
@@ -10957,7 +11081,10 @@ def test_a_section_stands_on_earth_and_poches_its_cut_by_material(settings):
         "elements": [wall(f"{s}_{i}", s, ring[i], ring[(i + 1) % 4])
                      for s in ("ground", "first") for i in range(4)],
         "drawings": [{"id": "aa", "title": "A-A", "kind": "section", "axis": "x",
-                      "position_mm": 1000, "direction": -1, "detail": "architectural"}],
+                      "position_mm": 1000, "direction": -1, "detail": "architectural"},
+                     {"id": "floor", "title": "Floor", "kind": "section", "axis": "x",
+                      "position_mm": 1000, "detail": "architectural",
+                      "element_ids": ["first_floor"]}],
     }  # fmt: skip
     data["elements"] += [
         {"kind": "slab", "id": "ground_floor", "storey": "ground", "outline": ring,
@@ -11010,6 +11137,44 @@ def test_a_section_stands_on_earth_and_poches_its_cut_by_material(settings):
     pens = {round(float(g.get("stroke-width")) / scale, 2) for p in by_class("projection")
             for g in p.iter() if g.get("stroke-width")}  # fmt: skip
     assert {0.25, 0.13} <= pens, pens
+    # A detail with no exterior wall in it does not know where the ground is.
+    floor = ElementTree.parse(Path(result["directory"]) / "floor.svg").getroot()
+    assert not {n.get("class") for n in floor.iter()} & {"earth", "earth-hatch", "ground-line"}
+
+
+def test_a_sections_overall_dimensions_measure_what_it_shows(settings):
+    """An L-shaped house cut through its narrow wing. Looking back at the wide front the section
+    is as wide and high as the house; looking away from it, as the wing alone."""
+    ring = [[0, 0], [10000, 0], [10000, 4000], [4000, 4000], [4000, 9000], [0, 9000]]
+    data = {
+        "id": "ell", "name": "Ell",
+        "storeys": [{"id": "ground", "name": "Ground", "elevation_mm": 0, "height_mm": 3000}],
+        "elements": [
+            {"kind": "wall", "id": f"w{i}", "storey": "ground", "start": a, "end": b,
+             "height_mm": 3000, "thickness_mm": 300, "role": "exterior"}
+            for i, (a, b) in enumerate(zip(ring, ring[1:] + ring[:1], strict=True))
+        ] + [
+            {"kind": "slab", "id": "front", "storey": "ground", "base_mm": 3000,
+             "outline": ring[:3] + [[0, 4000]], "thickness_mm": 500},
+        ],
+        "drawings": [
+            {"id": id, "title": id, "kind": "section", "axis": "y", "position_mm": 6500,
+             "direction": direction, "detail": "architectural"}
+            for id, direction in (("back", 1), ("away", -1))
+        ],
+    }  # fmt: skip
+    project = Project.model_validate(data)
+    ws = Workspace(settings.workspace)
+    ws.save(project)
+    result = build(settings, ws, project, ["svg"])
+    assert result["valid"], result
+
+    def overall(name):
+        svg = (Path(result["directory"]) / f"{name}.svg").read_text()
+        return re.findall(r">(\d+) overall<", svg)
+
+    assert overall("back") == ["10300", "3500"]
+    assert overall("away") == ["4300", "3000"]
 
 
 def test_a_section_sees_a_door_through_an_opening_and_not_through_a_wall(settings):

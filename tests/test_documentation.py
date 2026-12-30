@@ -282,6 +282,44 @@ def test_surface_pattern_clipping_preserves_window_void():
     assert not clip_segment(rings, (4, 4), (6, 6))
 
 
+def test_a_faces_drawn_width_is_its_strips_width():
+    from tetragon.presentation import drawn_width
+
+    # A 1 x 40 bar, leaning; a square frame 1 wide; a pipe 2 across in four facets.
+    leaning = [(0, 0), (0.8, 0.6), (-23.2, 32.6), (-24, 32)]
+    assert drawn_width(leaning, [(0, 1, 2), (0, 2, 3)]) == pytest.approx(1, rel=0.05)
+    outer, inner = ([(a, a), (b, a), (b, b), (a, b)] for a, b in ((0, 20), (1, 19)))
+    ring = [t for i in range(4) for j in [(i + 1) % 4] for t in ((i, j, 4 + j), (i, 4 + j, 4 + i))]
+    assert drawn_width([*outer, *inner], ring) == pytest.approx(1)
+    pipe = [(x, y) for x in (0, 0.5, 1, 1.5, 2) for y in (0, 60)]
+    strips = [t for i in range(0, 8, 2) for t in ((i, i + 1, i + 3), (i, i + 3, i + 2))]
+    assert drawn_width(pipe, strips) == pytest.approx(2, rel=0.05)
+
+
+def test_timber_shows_boards_and_render_nothing():
+    from tetragon.presentation import BOARD_MM, solid_material, surface_pattern
+
+    # Upright joints a board apart, cut out round the window.
+    wall = [(0, 0), (1000, 0), (1000, 2500), (0, 2500)]
+    window = [(400, 900), (600, 900), (600, 2100), (400, 2100)]
+    joints = surface_pattern([wall, window], "boards")
+    assert {a[0] for a, _ in joints} == {k * BOARD_MM for k in range(7)}
+    through = [(a[1], b[1]) for a, b in joints if a[0] == 3 * BOARD_MM]
+    assert through == [(0, 900), (2100, 2500)]
+
+    style = dict(wall_color="#b96a4b", roof_color="#7a3b2e", surface_patterns=True)
+    style |= dict(joinery_color="#51473b", glass_color="#c6d3d1")
+    for material, pattern in [
+        ("Vertical timber cladding", "boards"),
+        ("Træbeklædning", "boards"),
+        ("Light render", None),
+        ("Plastered brick", None),
+        ("Yellow brick", "masonry"),
+    ]:
+        spec = {"kind": "wall", "material": material}
+        assert solid_material(spec, 0, 1, style)[1] == pattern, material
+
+
 @pytest.mark.parametrize("scale", [20, 50, 75, 100, 200, 500])
 def test_scale_bar_matches_physical_sheet_scale(scale):
     from xml.etree import ElementTree

@@ -11,7 +11,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
-from tetragon.edits import Operation
+from tetragon.edits import CENTRE, Operation, centred_openings
 from tetragon.facade_spec import FacadeSpec
 from tetragon.library import Family, FamilyLibrary
 from tetragon.mcp_results import (
@@ -99,6 +99,7 @@ from tetragon.models import (
     Storey,
 )
 from tetragon.service import Tetragon
+from tetragon.shapes import element_guide
 from tetragon.source_measurements import Measurement
 
 # Every tool's title and behaviour, as MCP tool annotations: R reads only, W adds a revision or
@@ -317,6 +318,8 @@ TOOLSETS = {
         "list_revisions", "diff_revisions", "build_project", "preview_image",
         "create_proposal_package", "start_job", "get_job", "list_jobs", "cancel_job",
         "run_address_to_package",
+        # Worked out from the walls, which small models get wrong by hand
+        "add_room", "add_roof_over_walls",
     ),
     "site": (
         # From an address, photos and imagery, and the ground
@@ -345,14 +348,14 @@ TOOLSETS = {
         "ungroup_model_group",
     ),
     "modelling": (
-        "add_roof_over_walls", "add_sweep_along_walls", "add_dormers", "attach_walls",
+        "add_sweep_along_walls", "add_dormers", "attach_walls",
         "set_wall_join", "add_roof_rainwater", "add_extruded_roof", "cut_roof_opening",
         "align_door_lines",
         "apply_facade_spec",
         "cut_shaft", "cut_wall_opening", "add_wall_reveal", "add_ramp", "add_stair",
         "stack_stair",
         "flip_elements", "add_model_text", "add_paint", "join_geometry", "add_in_place_form",
-        "add_floor", "add_ceiling", "add_room", "add_curtain_wall", "add_curtain_system", "set_curtain_panel",
+        "add_floor", "add_ceiling", "add_curtain_wall", "add_curtain_system", "set_curtain_panel",
         "add_by_face",
         "update_to_face",
         "set_phase", "demolish",
@@ -521,19 +524,57 @@ async def off_loop(ctx: Context | None, first_stage: str, call, *args, staged=Fa
     return result
 
 
+def _known(what: str, ids: list[str], near: bool = False) -> str:
+    """ "Storeys: ground, first." for an error that named one that isn't there."""
+    if not ids:
+        return f"There are no {what} yet."
+    more = f" and {len(ids) - 20} more" if len(ids) > 20 else ""
+    return f"{'Nearest ' + what if near else what.capitalize()}: {', '.join(ids[:20])}{more}."
+
+
 class TetragonMCP(FastMCP):
     """FastMCP whose failed tool calls carry {code, message, hint, details} as structured
-    content (tetragon.errors), beside the text "Error executing tool <name>: <message>"."""
+    content (tetragon.errors), beside the text "Error executing tool <name>: <message>" and,
+    below it, what to do about it: most clients show their model the text alone.
+
+    Its tool list and results are as short as they can be without saying less, since a model
+    reads the whole list again on every request."""
 
     def __init__(self, service: Tetragon, *args, **kwargs):
         self.tetragon = service
         super().__init__(*args, **kwargs)
 
+    async def list_tools(self):
+        from tetragon.shapes import compact_schema
+
+        tools = await super().list_tools()
+        for tool in tools:
+            tool.inputSchema = compact_schema(tool.inputSchema)
+            if tool.outputSchema:
+                tool.outputSchema = compact_schema(tool.outputSchema)
+        return tools
+
     async def call_tool(self, name, arguments):
         try:
-            return await super().call_tool(name, arguments)
+            result = await super().call_tool(name, arguments)
         except ToolError as error:
             return self.error_result(name, arguments or {}, error)
+        return self.unindented(result)
+
+    @staticmethod
+    def unindented(result):
+        """The result with its JSON text on one line: indents are two fifths of a project."""
+        import json
+
+        content = result[0] if isinstance(result, tuple) else result
+        for block in content if isinstance(content, list) else ():
+            if isinstance(block, TextContent) and block.text[:2] in ("{\n", "[\n"):
+                try:
+                    data = json.loads(block.text)
+                except ValueError:
+                    continue  # text that only begins as JSON does
+                block.text = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+        return result
 
     def error_result(self, name, arguments, error: ToolError) -> CallToolResult:
         from tetragon.errors import HINTS, describe
@@ -553,10 +594,49 @@ class TetragonMCP(FastMCP):
                         f" (expected revision {info['details'].get('expected_revision')}, "
                         f"current {info['details']['current_revision']})"
                     )
-            text = f"Error executing tool {name}: {info['message']}"
+            text = "\n".join(
+                [f"Error executing tool {name}: {info['message']}", *self.advice(info, arguments)]
+            )
         return CallToolResult(
             content=[TextContent(type="text", text=text)], structuredContent=info, isError=True
         )
+
+    def advice(self, info, arguments) -> list[str]:
+        """What a model needs to get it right the next time, for the error's text."""
+        from difflib import get_close_matches
+
+        from tetragon.shapes import KINDS, shape
+
+        lines, details = [], info["details"]
+        if info["code"] == "validation_error":
+            places = [e["loc"] for e in details["errors"] if e["loc"][:1] == ["elements"]]
+            kinds = dict.fromkeys(loc[2] for loc in places if len(loc) > 2 and loc[2] in KINDS)
+            lines += [shape(kind) for kind in [*kinds][:4]]
+        elif info["code"] == "unknown_project":
+            ids = [p["id"] for p in self.tetragon.workspace.list()]
+            lines.append(_known("projects", ids))
+        elif info["code"] == "unknown_id" and arguments.get("project_id"):
+            records = {"storey": "storeys", "element": "elements", "view": "drawings"}
+            field = records.get(details["kind"], details["kind"].replace(" ", "_") + "s")
+            try:
+                project = self.tetragon.workspace.load(arguments["project_id"])
+                ids = [record.id for record in getattr(project, field)]
+            except (AttributeError, ValueError, OSError):
+                ids = None  # not a record of the project
+            if ids is not None:
+                near = [n for i in details["ids"] for n in get_close_matches(i, ids, 4, 0.5)]
+                lines.append(_known(field, [*dict.fromkeys(near)] or ids, bool(near)))
+        elif info["code"] == "revision_conflict" and "current_revision" in details:
+            now, sent = details["current_revision"], details["expected_revision"]
+            # Behind means someone changed it since, so only its own changes may be skipped over.
+            ahead = isinstance(sent, int) and sent > now
+            lines.append(
+                f"{'S' if ahead else 'If you made the changes since, s'}end this again with "
+                f"expected_revision={now}."
+            )
+        if info["hint"]:
+            lines.append(info["hint"])
+        return lines
 
     def revisions(self, arguments) -> dict:
         """A conflict's expected revision and the project's (or family's) current one."""
@@ -696,7 +776,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         cursor: str | None = None,
         limit: int = 100,
     ) -> ElementsPage:
-        """Read element records without the rest of the project: those matching every filter given, in project order, limit (1-1000) at a time; pass next_cursor for the next page (a cursor from an older revision is refused). kinds: wall, window, door, slab, roof, sweep, cornice, gutter, balcony, stair, dormer, column, railing, ceiling, fixture. host: the openings and dormers it hosts. phase: existing, new (created in the new phase) or demolished. design_option: an option id, or "" for the main model. same_type_as: every element of that element's type (Revit's Select All Instances). within_bbox_mm [min_x, min_y, max_x, max_y]: elements whose plan extent (local mm) meets the box. fields: only these fields of each record (id and kind always), e.g. ["host", "offset_mm", "width_mm"]. Returns {project_id, revision, total, elements, next_cursor, missing (ids asked for that aren't in the project)}. Change records with apply_building_changes, sending each whole record."""
+        """Read element records without the rest of the project: those matching every filter given, in project order, limit (1-1000) at a time; pass next_cursor for the next page (a cursor from an older revision is refused). kinds: wall, window, door, slab, roof, sweep, cornice, gutter, balcony, stair, dormer, column, railing, ceiling, fixture. host: the openings and dormers it hosts. phase: existing, new (created in the new phase) or demolished. design_option: an option id, or "" for the main model. same_type_as: every element of that element's type (Revit's Select All Instances). within_bbox_mm [min_x, min_y, max_x, max_y]: elements whose plan extent (local mm) meets the box. fields: only these fields of each record (id and kind always), e.g. ["host", "offset_mm", "width_mm"]. Returns {project_id, revision, total, elements, next_cursor, missing (ids asked for that aren't in the project), found (the total in words, all pages, e.g. "10 windows, 1 door")}. Change records with apply_building_changes, sending each whole record."""
         from tetragon.query import elements
 
         return elements(
@@ -760,8 +840,10 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
             list[dict] | None,
             Field(
                 description=(
-                    "Whole element records, each with its id and kind; one kind's schema is at "
-                    "tetragon://schema/element/{kind} (a few KB). Validated as the project's."
+                    "Whole element records, each with its id and kind. "
+                    + element_guide()
+                    + " The error for a wrong record lists all its kind takes; its schema is at "
+                    "tetragon://schema/element/{kind}. Validated as the project's."
                 )
             ),
         ] = None,
@@ -800,13 +882,16 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Atomically upsert whole storey/element/drawing records by ID. Element kinds: wall, window, door, slab, roof, sweep, cornice, gutter, balcony, stair, dormer, column, railing, ceiling, fixture. Unknown fields and invalid hosts fail the entire batch. Wall coordinates are centre lines; opening offset runs from wall start, sill from wall base; all elevations are storey-relative except drawing cut planes, which are absolute. A dormer stands on a roof slope: host (the roof, same storey), edge (eave edge i runs from footprint point i to i + 1; a rectangular roof's 0 is the eave on its origin's side, 2 the opposite), offset_mm along the edge to its centre, setback_mm in from the edge to its front, width_mm, front_height_mm, roof_type gable/hip/shed/flat and an optional window centred in its front; it cuts its own opening in the roof, and the build refuses one that crosses a ridge, hip, valley or the eave. Deleting a host requires removing its openings and dormers in the same batch. remove_drawings deletes views (drawings) by ID and takes them off the sheets they sit on, as Revit does; remove_sheets deletes sheets of views, leaving their views. sheets, grids and room_separators upsert those records the same way; remove_grids, remove_room_separators and remove_rooms delete them. trees and plantings (hedges, lawns) upsert site planting by ID as set_site_landscape does, remove_trees and remove_plantings delete it. dry_run=true validates the batch and returns what it would change and every validation error, saving nothing (a stale expected_revision is still refused). Historical revisions remain restorable."""
+        """Add elements, or replace whole ones. To change an element that is there (a roof's pitch, a window's width, a material), use set_element_parameters with its id instead. Atomically upserts whole storey/element/drawing records by ID. Element kinds: wall, window, door, slab, roof, sweep, cornice, gutter, balcony, stair, dormer, column, railing, ceiling, fixture. Unknown fields and invalid hosts fail the entire batch. Wall coordinates are centre lines; opening offset runs from the wall's start to the opening's near edge, sill from wall base; all elevations are storey-relative except drawing cut planes, which are absolute. A dormer stands on a roof slope: host (the roof, same storey), edge (eave edge i runs from footprint point i to i + 1; a rectangular roof's 0 is the eave on its origin's side, 2 the opposite), offset_mm along the edge to its centre, setback_mm in from the edge to its front, width_mm, front_height_mm, roof_type gable/hip/shed/flat and an optional window centred in its front; it cuts its own opening in the roof, and the build refuses one that crosses a ridge, hip, valley or the eave. Deleting a host requires removing its openings and dormers in the same batch. remove_drawings deletes views (drawings) by ID and takes them off the sheets they sit on, as Revit does; remove_sheets deletes sheets of views, leaving their views. sheets, grids and room_separators upsert those records the same way; remove_grids, remove_room_separators and remove_rooms delete them. trees and plantings (hedges, lawns) upsert site planting by ID as set_site_landscape does, remove_trees and remove_plantings delete it. dry_run=true validates the batch and returns what it would change and every validation error, saving nothing (a stale expected_revision is still refused). Historical revisions remain restorable."""
 
         def rows(records):
             return [x.model_dump(mode="json") for x in records] if records is not None else None
 
         # Elements, drawings and sheets are advertised as plain objects, so the tool list
         # stays small (the owner's call, 2026-12-11), and validated here as the project's.
+        if any(isinstance(e, dict) and e.get("offset_mm") in CENTRE for e in elements or ()):
+            standing = service.workspace.load(project_id).model_dump(mode="json")["elements"]
+            elements = centred_openings(elements, standing)
         typed = BatchRecords.model_validate(
             {"elements": elements, "drawings": drawings, "sheets": sheets}
         )
@@ -838,26 +923,32 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
 
     def edited(result, dry_run, response, since):
         """An edit's result: a dry run's as it is, else written_with()'s."""
-        return result if dry_run else written_with(result, response, since)
+        return unsaved(result) if dry_run else written_with(result, response, since)
+
+    def unsaved(preview):
+        """A dry run's preview, saying so first: models took one for the change made."""
+        note = "Dry run: nothing was saved. Call again with dry_run=false to save it."
+        return {"note": note, **preview}
 
     def previewed(result, dry_run, response, since):
         """A saved project's result as written() gives it, or a dry run's preview as it is."""
-        return result if dry_run else written(result, response, since)
+        return unsaved(result) if dry_run else written(result, response, since)
 
     @tool()
     def set_element_parameters(
         project_id: str,
         expected_revision: int,
         ids: list[str],
-        values: dict,
+        values: dict | None = None,
+        change_by: dict[str, float] | None = None,
         evidence: Evidence | None = None,
         dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Change named fields of elements without resending their records, as Revit's Properties palette sets a value on every selected element: values {field: value}, e.g. {"width_mm": 1200, "sill_mm": 900}, applied in order; fields the records don't name keep their values. A dotted field sets one field of a nested record and keeps the rest, e.g. {"curtain.corner_mullion": "quad", "curtain.u_spacing_mm": 1200} on curtain walls (refused for an element without it). "head_height" (Revit's Head Height, from the wall's base) moves a window's or door's sill and keeps its height; "phase_created" and "phase_demolished" phase what each element hosts too; "storey" takes a wall's doors and windows (a roof's dormers) to the new level with it; a roof's gutters follow a changed roof. id and kind can't be set. evidence records each value's source as its parameter evidence. Pinned elements refuse moves. The whole result is validated or nothing is saved; dry_run=true says what would change and every validation error, saving nothing. A change to nothing saves nothing (unchanged: true)."""
+        """Change named fields of elements without resending their records, as Revit's Properties palette sets a value on every selected element: values {field: value}, e.g. {"width_mm": 1200, "sill_mm": 900}, applied in order; fields the records don't name keep their values. change_by adds to each element's own value instead: "200 mm taller" is {"height_mm": 200}, "100 mm narrower" {"width_mm": -100}. offset_mm "center" puts a window or door in the middle of its wall. A dotted field sets one field of a nested record and keeps the rest, e.g. {"curtain.corner_mullion": "quad", "curtain.u_spacing_mm": 1200} on curtain walls (refused for an element without it). "head_height" (Revit's Head Height, from the wall's base) moves a window's or door's sill and keeps its height; "phase_created" and "phase_demolished" phase what each element hosts too; "storey" takes a wall's doors and windows (a roof's dormers) to the new level with it; a roof's gutters follow a changed roof. id and kind can't be set. evidence records each value's source as its parameter evidence. Pinned elements refuse moves. The whole result is validated or nothing is saved; dry_run=true says what would change and every validation error, saving nothing. A change to nothing saves nothing (unchanged: true)."""
         result = service.set_parameters(
             project_id, expected_revision, ids, values,
-            evidence.model_dump(mode="json") if evidence is not None else None, dry_run,
+            evidence.model_dump(mode="json") if evidence is not None else None, dry_run, change_by,
         )  # fmt: skip
         return edited(result, dry_run, response, expected_revision)
 
@@ -2089,7 +2180,7 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Roof by Footprint with Pick Walls: a roof over the outer faces of walls that enclose it (any order), every edge sloping at pitch_deg except those over gable_wall_ids (gables, party walls), running overhang_mm past the faces with its underside on the walls' top. rafter_cut two_cut_plumb ends the eaves in a fascia_depth_mm plumb fascia and a level seat (Revit's Two Cut - Plumb), plumb cuts through the slab. attach_walls caps the walls by the roof and raises them to it, so gable walls become gables. dry_run=true says what would change, saving nothing."""
+        """A new roof (set_element_parameters changes one that is there). Revit's Roof by Footprint with Pick Walls: over the outer faces of walls that enclose it (any order), every edge sloping at pitch_deg except those over gable_wall_ids (gables, party walls), running overhang_mm past the faces with its underside on the walls' top. rafter_cut two_cut_plumb ends the eaves in a fascia_depth_mm plumb fascia and a level seat (Revit's Two Cut - Plumb), plumb cuts through the slab. attach_walls caps the walls by the roof and raises them to it, so gable walls become gables. dry_run=true says what would change, saving nothing."""
         return previewed(service.roof_over_walls(
             project_id, expected_revision, wall_ids, pitch_deg=pitch_deg,
             overhang_mm=overhang_mm, rafter_cut=rafter_cut, fascia_depth_mm=fascia_depth_mm,
@@ -2556,16 +2647,26 @@ def create_server(service: Tetragon | None = None, toolsets: str | None = None) 
         dry_run: bool = False,
         response: Response = "full",
     ) -> dict:
-        """Revit's Room on storey_id, named name with its Number: its boundary the inside faces of the walls around it (wall_ids in order: each wall's centre line moved half its thickness into the room, corners where neighbouring faces meet), or outline [[x, y], ...] (local mm, 3 or more corners). Give one of the two. Plans tag it with its name, number and area; schedules and colour fills read it; add_ceiling room_id puts a ceiling in it. Returns room_id and room beside the result; dry_run=true says what would change."""
+        """Revit's Room on storey_id, named name with its Number. Leave wall_ids and outline out for a room that takes the whole storey, to the inside faces of its walls (they must make one ring). For one room of several, give wall_ids, the walls around it in any order: its boundary is their inside faces, corners where neighbouring faces meet. outline [[x, y], ...] (local mm, 3 or more corners) is for a room no walls bound; the walls stay outside it. Plans tag it with its name, number and area; schedules and colour fills read it; add_ceiling room_id puts a ceiling in it. Returns room_id and room beside the result, with a warning where the outline runs through walls; dry_run=true says what would change."""
+        from tetragon.layout import rooms_through_walls
         from tetragon.placing import room_placed
 
-        data = service.workspace.load(project_id).model_dump(mode="json")
-        room = room_placed(data, storey_id, name, wall_ids, outline, number)
+        project = service.workspace.load(project_id)
+        room = room_placed(
+            project.model_dump(mode="json"), storey_id, name, wall_ids, outline, number
+        )
         extras = {"room_id": room["id"], "room": room}
-        if dry_run:
-            return {**service.preview_apply(project_id, expected_revision, rooms=[room]),
-                    **extras}  # fmt: skip
-        return saved_with(project_id, expected_revision, response, extras, rooms=[room])
+        result = saved_with(project_id, expected_revision, response, extras, dry_run=dry_run,
+                            rooms=[room])  # fmt: skip
+        walls = [e for e in project.elements if e.kind == "wall"]
+        if result.get("valid", True) and (
+            crossed := [w for _, w in rooms_through_walls([Room.model_validate(room)], walls)]
+        ):
+            result["warning"] = (
+                f"The outline runs through walls: {', '.join(crossed)}. Without wall_ids or an "
+                "outline the room is the inside of the storey's walls."
+            )
+        return result
 
     @tool()
     def create_view(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -3423,10 +3424,19 @@ class Project(Model):
                 from tetragon.wall_arcs import length as wall_length
 
                 # Along a curved wall's arc, not its chord.
-                if element.offset_mm + element.width_mm > wall_length(host.model_dump()) + 1e-6:
-                    raise ValueError(f"{element.id}: opening extends past wall end")
+                length = wall_length(host.model_dump())
+                if element.offset_mm + element.width_mm > length + 1e-6:
+                    raise ValueError(
+                        f"{element.id}: opening extends past wall end: offset_mm "
+                        f"{element.offset_mm:g} + width_mm {element.width_mm:g} is more than "
+                        f"{host.id}'s length, {length:g}"
+                    )
                 if element.sill_mm + element.height_mm > host.height_mm + 1e-6:
-                    raise ValueError(f"{element.id}: opening extends above wall")
+                    raise ValueError(
+                        f"{element.id}: opening extends above wall: sill_mm {element.sill_mm:g} + "
+                        f"height_mm {element.height_mm:g} is more than {host.id}'s height_mm, "
+                        f"{host.height_mm:g}"
+                    )
                 if element.wall_closure != "none" and len(host.layers) < 3:
                     raise ValueError(
                         f"{element.id}: a wall closure returns the outer layer through the "
@@ -3514,7 +3524,21 @@ class Project(Model):
         if self.site.vertical_datum == "unknown":
             notes.append("Vertical datum is unknown")
         if not self.elements:
-            notes.append("No building geometry yet")
+            notes.append("No building geometry yet: add it with apply_building_changes")
+        from tetragon.layout import doubled_walls, rooms_through_walls
+
+        walls = [e for e in self.elements if e.kind == "wall"]
+        if through := rooms_through_walls(self.rooms, walls):
+            crossed = defaultdict(list)
+            for room, wall in through:
+                crossed[room].append(wall)
+            shown = "; ".join(f"{r} through {', '.join(w[:5])}" for r, w in [*crossed.items()][:5])
+            more = f"; and {len(crossed) - 5} more rooms" if len(crossed) > 5 else ""
+            notes.append(f"Room outlines that run through walls: {shown}{more}")
+        if doubled := doubled_walls(walls):
+            shown = ", ".join(f"{b} on {a}" for a, b in doubled[:5])
+            more = f" and {len(doubled) - 5} more" if len(doubled) > 5 else ""
+            notes.append(f"Walls drawn twice in the same place: {shown}{more}. Remove one of each")
         if any(
             isinstance(e, Balcony) and e.mounting not in ("none", "cantilever")
             for e in self.elements

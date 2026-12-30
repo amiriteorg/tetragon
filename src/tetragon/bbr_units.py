@@ -357,13 +357,17 @@ def _anomalies(floors: list[dict[str, Any]], stairs: list[dict[str, Any]]) -> li
                 continue
             area = sum(u["area_m2"] or 0 for u in us)
             size = f" ({area} m²)" if area else ""
+            # The floor in question is named in both sentences: with the others named last, small
+            # models told the reader to check those instead.
+            where = f"{name}, floor {label}" if len(stairs) > 1 else f"Floor {label}"
+            merged = n < typical
             out.append(
-                f"{f'{name}, floor' if len(stairs) > 1 else 'Floor'} {label}: BBR has {n} "
-                f"unit{'s' if n > 1 else ''}{size}; {same} have {typical} each. "
+                f"{where}: {'flats may be merged' if merged else 'it may be subdivided'}. BBR has "
+                f"{n} unit{'s' if n > 1 else ''}{size} there, but {typical} each on {same}. "
                 + (
-                    "The flats may be merged: check whether the dividing wall still stands"
-                    if n < typical
-                    else "The floor may be subdivided: check for dividing walls older drawings lack"
+                    f"Check whether floor {label}'s dividing wall still stands"
+                    if merged
+                    else f"Check floor {label} for dividing walls older drawings lack"
                 )
             )
     for f in floors:

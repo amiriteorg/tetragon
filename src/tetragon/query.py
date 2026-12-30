@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections import Counter
 
 from tetragon.errors import UnknownIds
 from tetragon.live import CATEGORIES
@@ -197,6 +198,7 @@ def elements(
         keep = {"id", "kind", *fields}
         page = [{k: v for k, v in e.items() if k in keep} for e in page]
     end = start + len(page)
+    found = [f"{n} {kind}{'s' * (n > 1)}" for kind, n in Counter(e["kind"] for e in rows).items()]
     return {
         "project_id": project["id"],
         "revision": revision,
@@ -204,6 +206,8 @@ def elements(
         "elements": page,
         "next_cursor": _cursor(revision, end, key) if end < len(rows) else None,
         "missing": missing,
+        # In words and after the records: small models count those themselves, and miscount.
+        "found": ", ".join(found) or "no elements",
     }
 
 
