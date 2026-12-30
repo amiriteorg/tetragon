@@ -2020,20 +2020,24 @@ def ceiling_placed(
 
 def room_placed(project, storey_id, name, wall_ids=None, outline=None, number=""):
     """Revit's Room on storey_id named `name` (Number `number`), its outline one of: the inside
-    faces of the walls around it (`wall_ids` in order: each wall's centre line moved half its
+    faces of the walls around it (`wall_ids`: each wall's centre line moved half its
     thickness into the room, corners where neighbours' faces meet, as Revit's Room finds the
-    boundary its walls enclose) or `outline` ([[x, y], ...] local mm). Returns the new room
-    record."""
+    boundary its walls enclose) or `outline` ([[x, y], ...] local mm). With neither, the walls
+    are the level's own, where they make one ring. Returns the new room record."""
     if not any(s["id"] == storey_id for s in project["storeys"]):
         raise ValueError(f"There is no level {storey_id}")
-    if (wall_ids is None) == (outline is None):
-        raise ValueError("Give the room's walls in order (wall_ids) or its outline, not both")
-    if wall_ids is not None:
+    if wall_ids and outline:
+        raise ValueError("Give the room's walls (wall_ids) or its outline, not both")
+    if not wall_ids and not outline:
+        wall_ids = [e["id"] for e in walls_in_ring(project["elements"], storey_id)]
+    if wall_ids:
         by_id = {e["id"]: e for e in project["elements"]}
         missing = [i for i in wall_ids if by_id.get(i, {}).get("kind") != "wall"]
         if missing:
             raise ValueError(f"These are not walls: {', '.join(missing)}")
         walls = [by_id[i] for i in wall_ids]
+        if len(walls) > 2:  # in any order, as walls are picked
+            walls = walls_in_order(walls)
         centre = outline_from_walls(walls)  # corner i: where wall i meets wall i + 1
         n = len(centre)
         area = sum(centre[i - 1][0] * centre[i][1] - centre[i][0] * centre[i - 1][1]
@@ -2748,9 +2752,47 @@ def walls_in_order(walls, tolerance_mm=None):
     while len(order) < len(walls):
         following = [o for o in links[order[-1]["id"]] if o["id"] not in seen]
         if not following:
-            raise ValueError("The walls don't run on from one to the next: pass them in order")
+            gap, near, far = min(
+                (math.dist(a[k], b[j]), a["id"], b["id"])
+                for a in order
+                for b in walls
+                if b["id"] not in seen
+                for k in ("start", "end")
+                for j in ("start", "end")
+            )
+            raise ValueError(
+                f"The walls don't run on from one to the next: the ends of {near} and {far} are "
+                f"{gap:.0f} mm apart. Move them together, or leave out the walls beyond the gap"
+            )
         order.append(following[0])
         seen.add(following[0]["id"])
+    return order
+
+
+def walls_in_ring(elements, storey):
+    """The standing walls of `storey`, in order, where they make one ring. A ValueError naming
+    them where they don't, as where a partition divides the storey."""
+    walls = [
+        e
+        for e in elements
+        if e["kind"] == "wall"
+        and e["storey"] == storey
+        and e.get("phase_demolished", "none") == "none"
+    ]
+    try:
+        order = walls_in_order(walls)
+        corners = outline_from_walls(order)
+        for i, corner in enumerate(corners):
+            for wall in (order[i], order[(i + 1) % len(order)]):
+                reach = max(order[i]["thickness_mm"], order[(i + 1) % len(order)]["thickness_mm"])
+                if min(math.dist(corner, wall[k]) for k in ("start", "end")) > reach:
+                    raise ValueError
+    except ValueError:
+        named = ", ".join(w["id"] for w in walls[:20]) or "none"
+        raise ValueError(
+            f"{storey}'s walls don't make one ring, so give the ones around it (wall_ids) or an "
+            f"outline. Its walls: {named}"
+        ) from None
     return order
 
 

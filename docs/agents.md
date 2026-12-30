@@ -224,6 +224,8 @@ buildings against the photos first.
   those groups of tools and core; the README lists each group's tools. If a tool this guide
   names is missing from the tool list, its toolset isn't loaded: ask for it rather than working
   round it.
+- **Small models.** Give them the `core` toolset. `docs/model-benchmark.md` says which cheap models
+  work the tools well, and which don't.
 - **Measured parts.** Where the outline's roof is a stand-in, read the parts from the scan
   instead of guessing: `tower_from_dhm` (a tower's top and its plan band by band, spire to
   shaft) `courtyard_from_dhm` (the open courtyards inside the outline) and

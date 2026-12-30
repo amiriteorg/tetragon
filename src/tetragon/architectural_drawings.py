@@ -25,8 +25,56 @@ from tetragon.wall_arcs import host_for
 CUT_FIXTURES = {"counter", "tall_unit", "sink"}
 
 
-# Plans' and sections' wall cuts fuse their walls within this tolerance (cut_parts' fused).
+# Plans' and sections' wall cuts fuse their walls within this tolerance (fuse_for_cut).
 FUSE_FUZZY_MM = 0.01
+
+
+def fuse_for_cut(solids, normal, pos):
+    """The solids as one shape whose cut at `pos` along `normal` still holds each of theirs.
+
+    Fuzzy by FUSE_FUZZY_MM: walls that meet end to end leave corners microns apart (a mitre's
+    rounding), and OCC's exact fuse then drops whole walls from the cut. The fuzzy one fails in its
+    own ways where a roof caps the walls: it comes out invalid, or, where it leaves an edge about as
+    short as the tolerance, empty and still "valid". So no fuse is taken on trust: the first that
+    keeps every wall's cut is drawn, or else each cut on its own."""
+    import Part
+
+    from tetragon.geometry2d import inside
+
+    if len(solids) == 1:
+        return solids[0]
+
+    def rings(shape):
+        across = [i for i, n in enumerate(normal) if not n]
+        for wire in shape.slice(normal, pos):
+            if wire.isClosed():
+                points = wire.discretize(Deflection=0.5)[:-1]
+                yield [tuple(p[i] for i in across) for p in points]
+
+    def covers(cut, point):
+        return sum(inside(point, ring) for ring in cut) % 2  # even-odd: an outline and its holes
+
+    # A point in each piece of each wall's own cut.
+    pieces = []
+    for solid in solids:
+        cut = list(rings(solid))
+        for ring in cut:
+            ys = [y for _, y in ring]
+            y = (min(ys) + max(ys)) / 2
+            span = _span(ring, y, sum(x for x, _ in ring) / len(ring))
+            if span and covers(cut, point := ((span[0] + span[1]) / 2, y)):
+                pieces.append(point)
+    total = sum(s.Volume for s in solids)
+    for tolerance in (FUSE_FUZZY_MM, None):
+        rest = solids[1:]
+        joined = solids[0].fuse(rest, tolerance) if tolerance else solids[0].fuse(rest)
+        if joined.isValid() and joined.Volume <= total + 1:
+            # removeSplitter can spoil a good fuse too: the shape it leaves is the one checked.
+            joined = joined.removeSplitter()
+            cut = list(rings(joined))
+            if all(covers(cut, point) for point in pieces):
+                return joined
+    return Part.makeCompound(solids)
 
 
 def section_material(kind, material):
@@ -531,8 +579,9 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
     bounds = compound.BoundBox
 
     def project_point(p):
-        if axon:
-            return (p[0] + p[1]) / math.sqrt(2), (p[0] - p[1] - 2 * p[2]) / math.sqrt(6)
+        if axon:  # from the front right, or turned round with direction -1
+            x, y = sign * p[0], sign * p[1]
+            return (x + y) / math.sqrt(2), (x - y - 2 * p[2]) / math.sqrt(6)
         if axis == "z":
             return p[0], -p[1]
         if axis == "x":
@@ -782,11 +831,14 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         """A section's ground: a band of earth 1 m deep below grade (the foot of the exterior
         walls of the storeys at and above ±0), across the drawing and 3 m on past it, less what the cut takes under
         grade (a basement), its 0.7 line drawn up to the building's cut faces, so the
-        building and a cut garden wall stand on it."""
+        building and a cut garden wall stand on it. A detail of some elements with no such wall
+        (a balcony on its facade) has no known ground, so it shows none."""
         standing = {s["id"] for s in project["storeys"] if s["elevation_mm"] >= 0}
         feet = [o.Shape.BoundBox.ZMin for id, o in selected.items()
                 if specs[id]["kind"] == "wall" and specs[id].get("role") != "interior"
                 and specs[id].get("storey") in standing]  # fmt: skip
+        if not feet and drawing.get("element_ids"):
+            return []
         grade_z = min(feet or [bounds.ZMin])
         grade = paper((0, 0, grade_z))[1] if axis != "z" else None
         if grade is None:
@@ -802,7 +854,9 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
         # (a basement, a floor slab sunk in it) the earth leaves room for it.
         runs = runs_along([s for s in spans if s[2] >= grade - 0.05])
         sunk = runs_along([s for s in spans if s[2] > grade + 0.3])
-        rings = earth_band((x0, x1), grade, 1000 / scale, sunk)
+        # Clear of the title block's rule, at whatever scale.
+        room = (height - 24 if presentation else footer) - 2 - grade
+        rings = earth_band((x0, x1), grade, max(1, min(1000 / scale, room)), sunk)
         hatch = " ".join(path(s) for s in hatch_lines(rings, 1.2, (1, 1)))
         out = [
             f'<path class="earth" d="{" ".join(path(r, True) for r in rings)}" fill="#ffffff" '
@@ -1149,21 +1203,10 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
 
         def fused(shapes):
             # Every solid fused, a layered wall's layers too, so the cut's outline is the
-            # walls' outer one: layer boundaries are wall_layers' thin lines. Fuzzy by
-            # FUSE_FUZZY_MM: walls that meet end to end leave corners microns apart (a
-            # mitre's rounding), and OCC's exact fuse then drops whole walls from the cut.
-            solids = [solid for shape in shapes for solid in (shape.Solids or [shape])]
-            if len(solids) == 1:
-                return solids[0]
-            whole = solids[0].fuse(solids[1:], FUSE_FUZZY_MM)
-            if not whole.isValid():
-                # OCC's fuzzy fuse can come out invalid (a top storey's walls capped by a
-                # roof): removeSplitter then made a shape nine times their volume that the
-                # cut plane missed, and the plan cut nothing. The exact fuse instead.
-                whole = solids[0].fuse(solids[1:])
-            if not whole.isValid() or whole.Volume > sum(s.Volume for s in solids) + 1:
-                return Part.makeCompound(solids)  # no fuse to trust: each cut on its own
-            return whole.removeSplitter()
+            # walls' outer one: layer boundaries are wall_layers' thin lines.
+            return fuse_for_cut(
+                [solid for shape in shapes for solid in (shape.Solids or [shape])], normal, pos
+            )
 
         def cut_parts(selected):
             """The cut through `selected`: walls fused by role, every other element on its
@@ -1507,11 +1550,30 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             x, y = dimension_label_point(aa, bb, value)
         annotations.append(label_text(x, y - 1, y, value, angle))
 
+    def beyond_cut(id):
+        """The extent of the part of an element a section shows, or None behind the viewer."""
+        shape = selected[id].Shape
+        box = shape.BoundBox
+        low, high = (box.XMin, box.XMax) if axis == "x" else (box.YMin, box.YMax)
+        if (high <= pos) if sign > 0 else (low >= pos):
+            return box
+        if (low >= pos) if sign > 0 else (high <= pos):
+            return None
+        near = [box.XMin - 1, box.YMin - 1, box.ZMin - 1]
+        size = [box.XLength + 2, box.YLength + 2, box.ZLength + 2]
+        index = "xy".index(axis)
+        size[index] = pos - near[index] if sign > 0 else near[index] + size[index] - pos
+        if sign < 0:
+            near[index] = pos
+        part = shape.common(Part.makeBox(*size, vector(near)))
+        return None if part.isNull() or not part.Vertexes else part.BoundBox
+
     def building_limits():
         """The building's extent in the view (x0, x1, y0, y1, as geometry_limits): its
         exterior walls that join one another, the largest such group where a drawing holds
         several (a house, a shed, a garden wall), with the roofs and floors over it in a
-        section or an elevation. None without exterior walls."""
+        section or an elevation. A section's holds what it shows, not a wing behind the viewer.
+        None without exterior walls."""
         walls = [(id, o.Shape.BoundBox) for id, o in selected.items()
                  if specs[id]["kind"] == "wall" and specs[id].get("role") == "exterior"]  # fmt: skip
         if not walls:
@@ -1531,9 +1593,9 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
             )
 
         group = max(groups, key=area)
-        boxes = [b for _, b in group]
-        x0, x1 = min(b.XMin for b in boxes), max(b.XMax for b in boxes)
-        y0, y1 = min(b.YMin for b in boxes), max(b.YMax for b in boxes)
+        boxes = dict(group)
+        x0, x1 = min(b.XMin for _, b in group), max(b.XMax for _, b in group)
+        y0, y1 = min(b.YMin for _, b in group), max(b.YMax for _, b in group)
         if not plan:
             for id, o in selected.items():
                 b = o.Shape.BoundBox
@@ -1542,7 +1604,10 @@ def sheet(objects, drawing, project, *, partial=False, styles=None, occluders=No
                     and x0 - 1 <= b.Center.x <= x1 + 1
                     and (y0 - 1 <= b.Center.y <= y1 + 1)
                 ):
-                    boxes.append(b)
+                    boxes[id] = b
+        if drawing["kind"] == "section" and axis != "z":
+            boxes = {id: box for id in boxes if (box := beyond_cut(id))} or boxes
+        boxes = boxes.values()
         points = [project_point((x, y, z)) for b in boxes for x in (b.XMin, b.XMax)
                   for y in (b.YMin, b.YMax) for z in (b.ZMin, b.ZMax)]  # fmt: skip
         return (min(p[0] for p in points), max(p[0] for p in points),

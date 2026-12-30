@@ -41,6 +41,7 @@ class ElementsPage(Result):
     elements: list[dict[str, Any]]
     next_cursor: str | None
     missing: list[str]
+    found: str
 
 
 class SchedulesResult(Result):

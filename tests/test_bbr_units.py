@@ -249,9 +249,9 @@ def test_a_merger_shows_in_its_own_stairwell():
     )
     (note,) = summary["anomalies"]
     assert note.startswith(
-        "Testgade 34A, floor 1: BBR has 1 unit (139 m²); floors 2, 3 have 2 each."
+        "Testgade 34A, floor 1: flats may be merged. BBR has 1 unit (139 m²) there, but 2 each on floors 2, 3."
     )
-    assert "check whether the dividing wall still stands" in note
+    assert note.endswith("Check whether floor 1's dividing wall still stands")
 
 
 def test_floors_in_a_row_are_named_as_a_range():

@@ -41,7 +41,7 @@
     <a href="#roadmap">Roadmap</a>
     <a href="#install">Install</a>
   </nav>
-  <a class="button small" href="#install">Install 0.9.0</a>
+  <a class="button small" href="#install">Install 0.10.0</a>
 </header>
 
 <main id="main">
@@ -72,7 +72,7 @@
     <div class="top">
       <h2 class="statement" id="intro-title">One model in FreeCAD gives you the plans, sections, elevations, schedules, sheets and renders, and keeps them in step as you edit.</h2>
       <dl class="facts">
-        <div><dt>Latest</dt><dd>0.9.0, 28 December 2026</dd></div>
+        <div><dt>Latest</dt><dd>0.10.0, 30 December 2026</dd></div>
         <div><dt>Runs on</dt><dd>macOS, FreeCAD 26.3</dd></div>
         <div><dt>Renders in</dt><dd>Blender 5.2, Cycles</dd></div>
         <div><dt>License</dt><dd>MIT</dd></div>
@@ -335,7 +335,7 @@
 <section id="features" class="features" aria-labelledby="features-title">
   <div class="wrap">
     <div class="head">
-      <h2 id="features-title">Everything in 0.9.0</h2>
+      <h2 id="features-title">Everything in 0.10.0</h2>
       <a class="button" href="https://github.com/amiriteorg/tetragon/blob/main/CHANGELOG.md">Read the changelog</a>
     </div>
     <div class="feature-groups" data-features>
@@ -357,10 +357,11 @@
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-sheet.svg" alt="" width="32" height="32"><h3>Document</h3><span class="count">11</span></summary>
+        <summary><img src="/icons/ribbon-sheet.svg" alt="" width="32" height="32"><h3>Document</h3><span class="count">12</span></summary>
         <ul>
           <li>Floor plans, sections, elevations, ceiling plans, callouts, area plans</li>
           <li>Sections and elevations at an angle; view range and underlay</li>
+          <li>3D views with sun, shadows and outlines, from either side</li>
           <li>Crop regions, scope boxes, dependent views and matchlines</li>
           <li>Visibility/Graphics, view filters and view templates</li>
           <li>Aligned, string and angular dimensions that follow the model</li>
@@ -419,9 +420,10 @@
         </ul>
       </details>
       <details open>
-        <summary><img src="/icons/ribbon-keys.svg" alt="" width="32" height="32"><h3>Automate</h3><span class="count">6</span></summary>
+        <summary><img src="/icons/ribbon-keys.svg" alt="" width="32" height="32"><h3>Automate</h3><span class="count">7</span></summary>
         <ul>
           <li>MCP tools for AI agents, in toolsets, with previews, prompts and typed results</li>
+          <li>Errors and descriptions that small, cheap language models can follow, measured by a benchmark</li>
           <li>Every tool from the command line, as <code>tetragon call</code></li>
           <li>Long jobs in the background, reporting their progress</li>
           <li>One command from an address to a finished package</li>
@@ -455,21 +457,19 @@
     <ol class="board">
       <li class="now">
         <p class="stage">Now</p>
-        <h3>0.9.0</h3>
-        <p class="when">Released 28 December 2026</p>
+        <h3>0.10.0</h3>
+        <p class="when">Released 30 December 2026</p>
         <ul>
-          <li>Stacked walls, Attach Base and Structure › Edit…</li>
-          <li>Curtain-wall corners, grid lines placed by hand, and curtain systems round a drum</li>
-          <li>Families whose sketches follow their dimensions; railings that turn at landings</li>
-          <li>Rooms rendered from inside; clear glass railings, metal and plaster</li>
-          <li>Flats and shops per floor from BBR, and drawings from municipal archives</li>
-          <li>Dropbox, Google Drive, S3 and Nextcloud</li>
-          <li>Agents can preview a change before it is saved</li>
+          <li>3D views with sun, shadows and outlines</li>
+          <li>Plans that keep every wall under a hipped or canted roof</li>
+          <li>Timber drawn as boards, and render as a plain face</li>
+          <li>Sections measured on what they show</li>
+          <li>Small, cheap language models finish more of what they are asked, in fewer tokens</li>
         </ul>
       </li>
       <li class="next">
         <p class="stage">Next</p>
-        <h3>0.10</h3>
+        <h3>0.11</h3>
         <p class="when">Planned</p>
         <ul>
           <li>A render server: previews in seconds</li>
@@ -494,6 +494,7 @@
     <details class="history">
       <summary>Earlier releases</summary>
       <dl>
+        <div><dt>0.9.0<span>28 December 2026</span></dt><dd>Stacked walls, Attach Base and Structure › Edit…, curtain-wall corners and families whose sketches follow their dimensions; rooms rendered from inside; flats and shops per floor from BBR, and drawings from municipal archives; cloud storage; previews of every change an agent makes.</dd></div>
         <div><dt>0.8.0<span>12 December 2026</span></dt><dd>Model In-Place and families, walls, floors and roofs by face, curtain walls and systems, ramps, shafts and model groups; keynotes, legends, matchlines, scope boxes and view templates; renders matched to aerial photographs and named looks; one command from an address to a package.</dd></div>
         <div><dt>0.7.0<span>8 December 2026</span></dt><dd>Blue hour with floodlit facades and towers, passers-by and traffic, trees with real leaves, sheet tags that keep clear, marks shared by sheets, browser and schedules, and the one-line installer.</dd></div>
         <div><dt>0.6.0<span>8 December 2026</span></dt><dd>Columns, railings and ceilings; reflected ceiling plans, callouts, area plans and annotated sections; DXF export; render scenes built several times faster, with neighbours' roofs coloured from the orthophoto.</dd></div>

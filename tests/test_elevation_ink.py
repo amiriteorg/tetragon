@@ -51,3 +51,6 @@ def test_coursing_follows_the_material_and_invents_none():
     # An unspecified or rendered wall shows no brick it may not have.
     assert coursing("wall", "unspecified") is None and coursing("wall", "rendered") is None
     assert coursing("window", "slate") is None
+    assert coursing("wall", "vertical timber cladding") == "boards"
+    assert coursing("wall", "træbeklædning") == "boards"
+    assert coursing("wall", "timber frame") is None  # the structure, not what it wears

@@ -14,6 +14,63 @@ def point_distance(point, start, end):
     return math.dist(point, (start[0] + t * dx, start[1] + t * dy))
 
 
+def doubled_walls(walls, tolerance=25):
+    """Pairs of ids of straight walls where one runs inside the other, in plan and in height:
+    Revit's "highlighted walls overlap". Walls of different phases or design options may."""
+    pairs = []
+    standing = [w for w in walls if not w.arc_mm and w.phase_demolished == "none"]
+    for i, a in enumerate(standing):
+        for b in standing[i + 1 :]:
+            if (
+                a.storey != b.storey
+                or min(a.base_mm + a.height_mm, b.base_mm + b.height_mm)
+                <= max(a.base_mm, b.base_mm) + tolerance
+                or a.design_option
+                and b.design_option
+                and a.design_option != b.design_option
+            ):
+                continue
+            inner, outer = sorted((a, b), key=lambda w: math.dist(w.start, w.end))
+            if all(
+                point_distance(p, outer.start, outer.end) <= tolerance
+                for p in (inner.start, inner.end)
+            ):
+                pairs.append((a.id, b.id))
+    return pairs
+
+
+def rooms_through_walls(rooms, walls, reach=500):
+    """Pairs of (room id, wall id) where a room's outline runs through a straight wall of its
+    storey, from beyond one face to beyond the other. Within `reach` mm of the wall's end it
+    doesn't count: a wall that ends in the next one's thickness crosses that one's face there."""
+    standing = [
+        w
+        for w in walls
+        if not w.arc_mm
+        and w.phase_demolished == "none"
+        and w.height_mm >= 1500
+        and w.start != w.end
+    ]
+    pairs = []
+    for room in rooms:
+        edges = list(zip(room.outline, room.outline[1:] + room.outline[:1], strict=True))
+        for wall in standing:
+            if wall.storey != room.storey:
+                continue
+            (x, y), length = wall.start, math.dist(wall.start, wall.end)
+            ux, uy = (wall.end[0] - x) / length, (wall.end[1] - y) / length
+            for (ax, ay), (bx, by) in edges:
+                a, b = (ay - y) * ux - (ax - x) * uy, (by - y) * ux - (bx - x) * uy
+                if a * b >= 0 or min(abs(a), abs(b)) <= wall.thickness_mm / 2 + 25:
+                    continue
+                t = a / (a - b)
+                along = (ax + t * (bx - ax) - x) * ux + (ay + t * (by - ay) - y) * uy
+                if reach < along < length - reach:
+                    pairs.append((room.id, wall.id))
+                    break
+    return pairs
+
+
 def clip_box(start, end, bounds):
     """Where a closed line segment enters an axis-aligned rectangle, as a fraction along it
     (Liang–Barsky); None if it misses."""

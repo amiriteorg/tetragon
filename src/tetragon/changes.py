@@ -72,6 +72,7 @@ def summary(old: dict | None, new: dict, warnings: list[str]) -> dict:
         "previous_revision": old["revision"] if old else None,
         **project_diff(old, new),
         "element_count": len(new.get("elements", [])),
+        "by_kind": counts(new)["by_kind"],
         "warnings": warnings,
     }
 
